@@ -6639,6 +6639,7 @@ source_spec: `_bmad-output/implementation-artifacts/spec-31-2-runtime-dapr-secre
 severity: medium
 reason: Lines 1440–1443 of the exact-source census pin `tools/probe-dapr-secret-scope.sh` for the memories-mcp identity at SHA-256 `b932a85ad5dfb7491984b24e36fc9722962162b6bcb71491323b5528b38ab895`, the probe bytes from commit `0a4e76ae` through `3662d5be`. File the amendment in Hexalith.McpCli for the final probe bytes, SHA-256 `d1c13491052c5e7f556c95b86d0611d2d6eee65de90698dfefd2e471957ea7df` (updated from `049756fd2999cbeb1311539b9c88171f75ed0c57609b98fa7bee213c36fea120` after Epic 31 retro A4 added CR/LF token validation), before the next Memories gitlink update there. Re-derive the target if the probe changes again. Owner: Memories Maintainer with the McpCli owner.
 status: open
+note: 2026-11-29 — Skipped. The pinned and current upstream McpCli census end at 1.0.16 and still bind the probe to the older Memories source. The final d1c13491 digest requires the McpCli owning maintainer’s exact approval and a new append-only receipt.
 
 ### DW-783: Resolve the isolated sidecar version skew
 
@@ -6649,6 +6650,7 @@ severity: medium
 reason: Dapr 1.19.2 state saves call TYPE, and eventstore failed with `ERR ACL failure in script: User eventstore has no permissions to run the 'type' command`. Both Deployments were rolled back to their 1.18.1 revisions at 12:10Z and were Ready alongside the 1.19.2 control plane. If the ACL permits TYPE, retest both Deployments on the pinned 1.19.2 digest. If Dapr fixes the save script, verify the fix and pin that release before testing startup. Revisit before the next control-plane upgrade. Owner: Platform Operations.
 status: open
 note: The sole owner accepted Story 31.2 C2 with this separately owned skew recorded.
+note: 2026-11-29 — Skipped. The two isolated deployments remain a Platform Operations follow-up. No approved registry-state ACL change or verified Dapr patch and live startup retest for both deployments are available.
 
 ### DW-784: Diagnose periodic actor state-store hot-reload aborts
 
@@ -6658,6 +6660,7 @@ source_spec: `_bmad-output/implementation-artifacts/spec-31-2-runtime-dapr-secre
 severity: medium
 reason: Both 1.18.1 sidecars logged the abort every minute before the control-plane upgrade and after their rollback. Diagnose against the actor state-store configuration and runtime version before the next sidecar rollout. Owner: Platform Operations.
 status: open
+note: 2026-11-29 — Skipped. The rollout evidence records one-minute actor-store reload aborts before upgrade and after rollback. The owning Platform Operations team needs the deployed actor-store configuration and correlated component-update/log evidence to identify the trigger.
 
 ### DW-785: Confirm OpenBao key metadata before deleting the residue Secrets
 
@@ -6668,6 +6671,7 @@ severity: medium
 reason: OpenBao returned HTTP 403 to metadata list and read under both bootstrap policies. All four Secrets remain without live grants. Unused namespace copies and their Velero copies remain readable by authorized readers and can go stale after rotation. Delete each copy only after a fresh check finds zero live consumers and an authorized metadata-only read confirms its namesake key without reading a value: `bao kv metadata get -mount=secret hexalith/memories/runtime/<name>` for the three runtime names and `bao kv metadata get -mount=secret hexalith/memories/access-telemetry/access-telemetry-marker-key` for the marker. Target the check before the backup expires on 2026-12-28. Jérôme Piquot owns the operator check under Platform Operations with the Memories Maintainer. Story 27.3 shares ownership of the telemetry marker.
 status: open
 note: The November 28 12:40Z authorization replay found no get on these names or list on Secrets among all eight live namespace ServiceAccounts.
+note: 2026-11-29 — Skipped. The most recent metadata-only replay was denied. The owner must confirm each OpenBao namesake under authorized metadata access and refresh the zero-consumer check before removing any namespace copy.
 
 ### DW-786: Document the non-CSI restore and Dapr upgrade procedure
 
@@ -6676,7 +6680,8 @@ location: docs/operations/backup-restore.md; docs/operations/upgrade-migration.m
 source_spec: `_bmad-output/implementation-artifacts/spec-31-2-runtime-dapr-secret-store-migration-2.md`
 severity: medium
 reason: Restores from `includeClusterResources: false` backups, including the `forgejo-hourly` schedule, keep spec.volumeName and stay Pending unless a resource modifier removes it, and a stuck Restore needed a Velero Deployment restart. `dapr upgrade` resets chart values and passes the trust bundle as release values, so the upgrade used Helm with derived values. The deny-all intake pause blocked the MCP upstream check. Document the recovery and upgrade lessons before repeating this maintenance procedure. Owners: Platform Operations and Memories Maintainer.
-status: open
+status: done 2026-11-29
+resolution: 85c4b4d829d636f554a0a07cb6bb54f768602a13 — Documented the approved non-CSI Velero rehearsal, scoped PVC rebinding, stalled restore recovery, and explicit-values Helm upgrade with the MCP health path preserved. All ten runbook tests passed. Mocked commands refused an empty or source rehearsal namespace before invoking Kubernetes or Velero. Review follow-up 0387c857edd418cfd458e3e2ca39f15d820c13fe.
 
 ### DW-787: Align the tracked overlays with live secret-store enforcement
 
@@ -6697,6 +6702,7 @@ source_spec: `_bmad-output/implementation-artifacts/spec-31-2-runtime-dapr-secre
 severity: medium
 reason: The backup includes all namespace Secrets, including both OpenBao bootstraps, through its 2026-12-28 expiration. The record has no at-rest encryption or reader inventory for the off-cluster copy. When the rollback window closes, decide whether to remove the backup or record the storage protections and readers. Owner: Platform Operations (Jérôme Piquot).
 status: open
+note: 2026-11-29 — Skipped. The backup retention decision and off-cluster storage encryption and reader inventory remain with Platform Operations through the rollback window.
 
 ### DW-789: Align Redis and FalkorDB startup probes with password newline handling
 
@@ -6705,7 +6711,8 @@ location: Redis and FalkorDB startup probe definitions in deploy/kubernetes/base
 source_spec: `_bmad-output/implementation-artifacts/spec-31-2-runtime-dapr-secret-store-migration-2.md`
 severity: medium
 reason: The synthetic password files ended in a newline. The startup probes included the newline and --requirepass dropped it, so startup checks failed while parity succeeded with a trimmed password. A rotation can reproduce the failure. Reopen at the next restore rehearsal or before rotating these Secrets. Owners: Platform Operations and Memories Maintainer.
-status: open
+status: done 2026-11-29
+resolution: 9479e9a4bb1a6774c899c4f0c5a77731636bb34c — Aligned Redis and FalkorDB startup, readiness, and liveness authentication with image entrypoint trailing-LF handling. All six render regressions failed on the baseline and passed on the fix. Forty-eight checks passed against the pinned images, including wrong credentials and CR preservation. Base, qualification, and production overlays rendered.
 
 ### DW-790: Check the access-telemetry linkage tool for the nc half-close cancellation
 
@@ -6716,6 +6723,7 @@ severity: medium
 reason: Unverified. The Story 31.2 evidence shows that BusyBox nc half-closes at stdin EOF and that daprd then cancels an in-flight secret-store read. The linkage tool sends state requests the same way, through `printf ... | nc -w 5 127.0.0.1 3500` at line 316. It is parked under DW-730, so nothing runs it today. Settle by replaying its request against a local daprd with an outbound-backed store, or by switching to the `nc -e` transport used by the Story 31.2 probe. Owner: Story 27.3 / Memories Maintainer. Reopen trigger: DW-730's production-enablement trigger fires.
 status: open
 note: Moved from the free-form list nested under DW-735, where it had no ID.
+note: 2026-11-29 — Skipped. The linkage collector inherits DW-730’s Production lifecycle enablement trigger, which remains pending.
 
 ### DW-791: Remediate EVAL-01 OpenBao peer-TLS SAN omission on hexalith-keys-1 and hexalith-keys-2
 
@@ -6735,7 +6743,8 @@ location: tests/Hexalith.Memories.Server.Tests/Deployment/OpenBaoPlatformDocumen
 source_spec: `_bmad-output/implementation-artifacts/epic-31-retro-2026-11-28.md`
 severity: low
 reason: Consolidate the nine duplicated Deployment `ResolveRepoRoot`/`ReadRepoFile` helpers onto `RepositoryRootLocator`, split `OpenBaoPlatformDocumentationTests` (2,829 lines across four partial files) into cohesive validator/test types, standardize Deployment YAML assertions on `YamlDotNet`, unify scattered OpenBao image and KV-prefix constants (linked to `epic-29-retro-item-85`), harden `fail_closed.py` ephemeral-port allocation, and keep future story/evidence artifacts concise per `hexalith-llm-instructions.md:365-366`. Reopen trigger: next edit to `OpenBaoPlatformDocumentationTests` or `ProductionDeploymentArtifactsTests`. Owners: Winston, Amelia.
-status: open
+status: done 2026-11-29
+resolution: eb6bfaa54e4c80c6eb092ed7e8b04f3b233adf82 — Consolidated deployment repository lookup, YAML assertions, and OpenBao evidence checks while preserving existing test methods and approved manifest bytes. AppHost and tools share image and KV pins with malformed-input refusal. Local daprd retries confirmed allocated-port conflicts. Focused tests and mutations proved registry reference enforcement, Secret refusal, and both fail-closed store cases. Review follow-up dacd58c20e757f0dce77e5d2f31c4267f94c20da.
 
 ### DW-798: Recover failed retry claims stranded by interruption after source admission.
 
