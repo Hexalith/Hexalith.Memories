@@ -8,6 +8,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -19,6 +20,7 @@ UNREACHABLE = "https://127.0.0.1:1"
 PORT_FLAGS = ("--dapr-http-port", "--dapr-grpc-port", "--dapr-internal-grpc-port",
               "--dapr-public-port", "--metrics-port")
 PORT_ATTEMPTS = 3
+STARTUP_TIMEOUT_SECONDS = 15
 
 
 def request(port, path):
@@ -38,13 +40,25 @@ def successful_read(port):
     return status is not None and 200 <= status < 300
 
 
-def start_candidate(command, fixture, environment):
+def allocate_ports():
     with ExitStack() as stack:
         ports = []
         for _ in PORT_FLAGS:
             listener = stack.enter_context(socket.socket())
             listener.bind(("127.0.0.1", 0))
             ports.append(listener.getsockname()[1])
+    return ports
+
+
+def confirmed_bind_conflict(diagnostic, ports):
+    # daprd's top-level HTTP error omits the bind cause. Its debug diagnostic
+    # includes Go's underlying socket error and the affected listener port.
+    collisions = re.findall(rb"listen tcp4? \S*:(\d+): bind: address already in use", diagnostic)
+    return any(int(port) in ports for port in collisions)
+
+
+def start_candidate(command, fixture, environment):
+    ports = allocate_ports()
     command = command + [argument for flag, port in zip(PORT_FLAGS, ports)
                          for argument in (flag, str(port))]
 
@@ -52,11 +66,12 @@ def start_candidate(command, fixture, environment):
     log_path = fixture / "daprd.log"
     listening = f'HTTP server is running on port {http_port}"'.encode()
     read_status, stores, succeeded, bound = None, [], False, False
+    timeout = None
     # Write diagnostics to disk so the process never blocks on an undrained pipe.
     with log_path.open("wb") as log, log_path.open("rb") as diagnostics, subprocess.Popen(
             command, cwd=fixture, env=environment, stdout=log, stderr=subprocess.STDOUT) as process:
         try:
-            deadline = time.monotonic() + 15
+            deadline = time.monotonic() + STARTUP_TIMEOUT_SECONDS
             while True:
                 bound |= any(listening in line for line in diagnostics)
                 # Wait for our child to bind before reading a port that another process could claim.
@@ -75,14 +90,21 @@ def start_candidate(command, fixture, environment):
                 if process.poll() is not None:
                     break
                 if time.monotonic() > deadline:
-                    raise TimeoutError()
+                    raise TimeoutError("The disposable Dapr listener did not become ready.")
                 time.sleep(0.01)
             process.wait(timeout=10)
+        except (TimeoutError, subprocess.TimeoutExpired) as error:
+            timeout = error
         finally:
             if process.poll() is None:
                 process.kill()
                 process.wait()
-    return process.returncode, read_status, stores, log_path.read_bytes(), succeeded
+    diagnostic = log_path.read_bytes()
+    result = process.returncode, read_status, stores, diagnostic, succeeded
+    retry = process.returncode != 0 and read_status is None and not succeeded and confirmed_bind_conflict(diagnostic, ports)
+    if timeout is not None and not retry:
+        raise timeout
+    return result, retry
 
 
 def run(component, bootstrap=None):
@@ -118,11 +140,10 @@ spec:
         binary = os.environ.get("DAPRD") or shutil.which("daprd") or str(Path.home() / ".dapr/bin/daprd")
         command = [binary, "--mode", "standalone", "--app-id", "memories",
                    "--resources-path", str(resources), "--dapr-listen-addresses", "127.0.0.1",
-                   "--enable-metrics=false"]
+                   "--enable-metrics=false", "--log-level", "debug"]
         for _ in range(PORT_ATTEMPTS):
-            result = start_candidate(command, fixture, environment)
-            code, read_status, _, diagnostic, succeeded = result
-            if code == 0 or read_status is not None or succeeded or b"bind: address already in use" not in diagnostic:
+            result, retry = start_candidate(command, fixture, environment)
+            if not retry:
                 return result
         raise OSError("Dapr could not bind to a disposable loopback port after three allocations.")
 

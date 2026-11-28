@@ -316,6 +316,16 @@ public sealed class ProductionDeploymentArtifactsTests
             ReadNamedItem(features, "HotReload")["enabled"].ToString().ShouldBe("false");
         }
 
+        foreach (string name in new[] { "memories", "memories-mcp" })
+        {
+            YamlNode account = ParseDocuments(GetDocument(rendered, "ServiceAccount", name)).Single();
+            ReadNamedItem(account["imagePullSecrets"], "registry-credentials");
+        }
+
+        ParseDocuments(rendered).ShouldNotContain(static resource => resource["kind"].ToString() == "Secret");
+        rendered.ShouldNotContain("conversation.echo", Case.Insensitive);
+        rendered.ShouldNotContain("Authentication__ServerUpstream", Case.Insensitive);
+        (server + mcp + productionConfig).ShouldNotContain("SigningKey", Case.Insensitive);
     }
 
     [Fact]
@@ -730,6 +740,15 @@ public sealed class ProductionDeploymentArtifactsTests
             .ShouldBe(["access-telemetry-marker-key", "redis-secret", "access-telemetry-postgresql"], ignoreOrder: true);
     }
 
+    [Fact]
+    public void HostBasedAuthenticationRules_NormalizeTabsAndPreserveRuleOrder()
+    {
+        const string configMap = "data:\n  pg_hba.conf: |\n    # comment\n    hostssl all\tall  0.0.0.0/0 scram-sha-256\n    hostnossl\tall all 0.0.0.0/0 reject\n";
+
+        ReadHostBasedAuthenticationRules(configMap).ShouldBe(
+            ["hostssl all all 0.0.0.0/0 scram-sha-256", "hostnossl all all 0.0.0.0/0 reject"]);
+    }
+
     /// <summary>
     /// Returns every pg_hba rule in file order, with runs of whitespace collapsed. pg_hba is
     /// first-match-wins, so rule order is the security property and a presence check is not.
@@ -742,7 +761,7 @@ public sealed class ProductionDeploymentArtifactsTests
         var rules = new List<string>();
         foreach (string raw in lines)
         {
-            string rule = CollapseSpaces(raw).Trim();
+            string rule = string.Join(' ', raw.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
             if (rule.StartsWith('#'))
             {
                 continue;
@@ -758,16 +777,6 @@ public sealed class ProductionDeploymentArtifactsTests
         rules.ShouldNotBeEmpty("pg_hba.conf declared no authentication rules.");
 
         return rules;
-    }
-
-    private static string CollapseSpaces(string value)
-    {
-        while (value.Contains("  ", StringComparison.Ordinal))
-        {
-            value = value.Replace("  ", " ", StringComparison.Ordinal);
-        }
-
-        return value;
     }
 
     private static IReadOnlyList<string> ReadYamlSequence(string document, string key)

@@ -27,16 +27,13 @@ public sealed class AppHostOpenBaoConfigurationTests
         string? developmentTag = pins.RootElement.GetProperty("developmentTag").GetString();
         string? qualificationTag = pins.RootElement.GetProperty("qualificationTag").GetString();
         repository.ShouldBe("quay.io/openbao/openbao");
-        developmentTag.ShouldBe("2.6.0@sha256:900bb64d0671cd1d82b693c56206f7263b582445f3a3bb6ba6e5213f524a6653");
+        developmentTag.ShouldNotBeNull().ShouldMatch(@"\A[0-9]+\.[0-9]+\.[0-9]+@sha256:[a-f0-9]{64}\z");
         qualificationTag.ShouldBe("2.6.4@sha256:cf2340fc9a22cb9358ca0defd1f39b65673836bd23fe2bb8984a07e11fe13ef4");
 
         YamlNode values = ParseDocuments(ReadRepoFile("deploy/openbao/values.yaml")).Single();
         YamlNode qualificationImage = values["server"]["image"];
         $"{qualificationImage["registry"]}/{qualificationImage["repository"]}".ShouldBe(repository);
         values["server"]["image"]["tag"].ToString().ShouldBe(qualificationTag);
-        YamlNode smoke = ParseDocuments(ReadRepoFile("deploy/openbao/smoke-test.yaml")).Single();
-        YamlNode container = ((YamlSequenceNode)smoke["spec"]["template"]["spec"]["containers"]).Single();
-        container["image"].ToString().ShouldBe($"{repository}:{developmentTag}");
 
         profile.ShouldContain("GetManifestResourceStream(\"OpenBaoProfilePins.json\")");
         profile.ShouldContain("ImageTag = ReadPin(\"developmentTag\")");

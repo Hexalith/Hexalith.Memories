@@ -6,7 +6,7 @@ function Read-OpenBaoProfilePins {
     $pins = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
     $digestTag = '\A[0-9]+\.[0-9]+\.[0-9]+@sha256:[a-f0-9]{64}\z'
     $kvPrefix = '\Ahexalith/memories/[a-z-]+\z'
-    if ($pins.imageRepository -cne 'quay.io/openbao/openbao' -or
+    if ($pins.imageRepository -isnot [string] -or $pins.imageRepository -cne 'quay.io/openbao/openbao' -or
         $pins.developmentTag -isnot [string] -or $pins.developmentTag -cnotmatch $digestTag -or
         $pins.qualificationTag -isnot [string] -or $pins.qualificationTag -cnotmatch $digestTag -or
         $pins.runtimeKvPrefix -isnot [string] -or $pins.runtimeKvPrefix -cnotmatch $kvPrefix -or

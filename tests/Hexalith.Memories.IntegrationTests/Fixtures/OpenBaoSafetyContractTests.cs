@@ -41,6 +41,21 @@ public sealed class OpenBaoSafetyContractTests
     }
 
     [Fact]
+    public void ValidatePins_RejectsAnUnpinnedImageOrAliasedSecretPaths()
+    {
+        string image = OpenBaoDevelopmentProfile.Image;
+        string imageTag = OpenBaoDevelopmentProfile.ImageTag;
+        string runtimePrefix = OpenBaoDevelopmentProfile.RuntimePrefix;
+        string accessTelemetryPrefix = OpenBaoDevelopmentProfile.AccessTelemetryPrefix;
+
+        Should.NotThrow(() => OpenBaoDevelopmentProfile.ValidatePins(image, imageTag, runtimePrefix, accessTelemetryPrefix));
+        Should.Throw<InvalidOperationException>(() =>
+            OpenBaoDevelopmentProfile.ValidatePins(image, "2.6.0", runtimePrefix, accessTelemetryPrefix));
+        Should.Throw<InvalidOperationException>(() =>
+            OpenBaoDevelopmentProfile.ValidatePins(image, imageTag, runtimePrefix, runtimePrefix));
+    }
+
+    [Fact]
     public void ProtectedFileSystem_EnforcesEffectiveOwnerOnlyPermissions()
     {
         string directory = Path.Combine(Path.GetTempPath(), $"hexalith-openbao-safety-{Guid.NewGuid():N}");

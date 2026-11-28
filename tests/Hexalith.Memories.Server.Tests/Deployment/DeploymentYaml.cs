@@ -11,10 +11,14 @@ internal static class DeploymentYaml
 {
     /// <summary>Reads every mapping in a manifest stream.</summary>
     internal static IEnumerable<YamlMappingNode> ParseDocuments(string source)
+        => ParseNodes(source).Cast<YamlMappingNode>();
+
+    /// <summary>Reads YAML roots, including fragments that do not declare a resource.</summary>
+    internal static IEnumerable<YamlNode> ParseNodes(string source)
     {
         var stream = new YamlStream();
         stream.Load(new StringReader(source));
-        return stream.Documents.Select(static document => (YamlMappingNode)document.RootNode);
+        return stream.Documents.Select(static document => document.RootNode);
     }
 
     /// <summary>Reads the ordered scalar values from a sequence.</summary>

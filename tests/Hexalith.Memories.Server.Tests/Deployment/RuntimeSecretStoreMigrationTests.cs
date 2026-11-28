@@ -130,7 +130,7 @@ public sealed partial class RuntimeSecretStoreMigrationTests
             .Where(file => Path.GetExtension(file) is ".yaml" or ".yml" or ".json");
         foreach (string file in files)
         {
-            foreach (YamlMappingNode resource in ParseDocuments(File.ReadAllText(file)).Where(IsRuntimeStore))
+            foreach (YamlMappingNode resource in ParseNodes(File.ReadAllText(file)).OfType<YamlMappingNode>().Where(IsRuntimeStore))
             {
                 VerifyRuntimeStore(resource);
             }

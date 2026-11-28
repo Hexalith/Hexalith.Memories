@@ -181,7 +181,7 @@ def run_validator(root: Path, env: dict[str, str] | None = None) -> subprocess.C
 
 class ProductionDeploymentEvidenceTests(unittest.TestCase):
 
-    def test_openbao_profile_reader_refuses_incomplete_or_aliased_pins(self):
+    def test_openbao_profile_reader_refuses_malformed_or_aliased_pins(self):
         profile = json.loads((REPO_ROOT / "deploy/openbao/profile-pins.json").read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "profile.json"
@@ -189,6 +189,7 @@ class ProductionDeploymentEvidenceTests(unittest.TestCase):
                 "invalid JSON",
                 json.dumps({key: value for key, value in profile.items() if key != "qualificationTag"}),
                 json.dumps({**profile, "accessTelemetryKvPrefix": profile["runtimeKvPrefix"]}),
+                json.dumps({**profile, "imageRepository": [profile["imageRepository"]]}),
             ):
                 with self.subTest(content=content):
                     path.write_text(content, encoding="utf-8")

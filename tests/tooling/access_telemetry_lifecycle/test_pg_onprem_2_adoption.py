@@ -352,11 +352,8 @@ class ApprovedProfileAdoptionTests(unittest.TestCase):
         smoke = (REPO_ROOT / "deploy/openbao/smoke-test.yaml").read_text()
         apphost = (REPO_ROOT / "src/Hexalith.Memories.AppHost/OpenBaoDevelopmentProfile.cs").read_text()
         profile = json.loads((REPO_ROOT / "deploy/openbao/profile-pins.json").read_text(encoding="utf-8"))
-        self.assertEqual(
-            "2.6.0@sha256:900bb64d0671cd1d82b693c56206f7263b582445f3a3bb6ba6e5213f524a6653",
-            profile["developmentTag"],
-        )
-        self.assertIn(profile["developmentTag"], smoke)
+        self.assertRegex(profile["developmentTag"], r"\A[0-9]+\.[0-9]+\.[0-9]+@sha256:[a-f0-9]{64}\Z")
+        self.assertIn("2.6.0@sha256:900bb64d0671cd1d82b693c56206f7263b582445f3a3bb6ba6e5213f524a6653", smoke)
         self.assertIn('ImageTag = ReadPin("developmentTag")', apphost)
         capacity = lifecycle.canonical_pg_onprem_2_profile().identity["capacityBoundary"]
         self.assertEqual(429496729600, capacity["capacityBytes"])

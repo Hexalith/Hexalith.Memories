@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.AppHost;
 
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 /// <summary>Defines the disposable, development-only OpenBao server profile owned by the AppHost.</summary>
 internal static class OpenBaoDevelopmentProfile
@@ -59,6 +60,7 @@ internal static class OpenBaoDevelopmentProfile
         ImageTag = ReadPin("developmentTag");
         RuntimePrefix = ReadPin("runtimeKvPrefix");
         AccessTelemetryPrefix = ReadPin("accessTelemetryKvPrefix");
+        ValidatePins(Image, ImageTag, RuntimePrefix, AccessTelemetryPrefix);
 
         string ReadPin(string name)
         {
@@ -66,6 +68,21 @@ internal static class OpenBaoDevelopmentProfile
             return string.IsNullOrWhiteSpace(value)
                 ? throw new InvalidOperationException($"OpenBao profile pin '{name}' is empty.")
                 : value;
+        }
+    }
+
+    /// <summary>Requires a digested OpenBao image and distinct scoped secret paths.</summary>
+    internal static void ValidatePins(string image, string imageTag, string runtimePrefix, string accessTelemetryPrefix)
+    {
+        const string digestTag = @"\A[0-9]+\.[0-9]+\.[0-9]+@sha256:[a-f0-9]{64}\z";
+        const string kvPrefix = @"\Ahexalith/memories/[a-z-]+\z";
+        if (image != "quay.io/openbao/openbao"
+            || !Regex.IsMatch(imageTag, digestTag, RegexOptions.CultureInvariant)
+            || !Regex.IsMatch(runtimePrefix, kvPrefix, RegexOptions.CultureInvariant)
+            || !Regex.IsMatch(accessTelemetryPrefix, kvPrefix, RegexOptions.CultureInvariant)
+            || string.Equals(runtimePrefix, accessTelemetryPrefix, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("OpenBao profile pins require a digested image and distinct runtime and access-telemetry KV prefixes.");
         }
     }
 
