@@ -371,7 +371,7 @@ public sealed class RefreshPublicationIntegrationTests(RedisStackFixture redis, 
         IndexInput delayed = IndexInputFactory.Create(memoryUnitId: current, tenantId: tenant, caseId: caseId, sourceUri: source,
             content: "delayed erased output") with { SourceInventoryTracked = true };
         await Should.ThrowAsync<InvalidOperationException>(() => new IndexSemanticActivity(redis.Connection, NullLogger<IndexSemanticActivity>.Instance).RunAsync(context, delayed));
-        await new IndexGraphActivity(graph.Connection, new GraphQueryBuilder(), NullLogger<IndexGraphActivity>.Instance).RunAsync(context, delayed);
+        await new IndexGraphActivity(graph.Connection, new GraphQueryBuilder(), NullLogger<IndexGraphActivity>.Instance, payloadStore: null, redis: redis.Connection).RunAsync(context, delayed);
         (await new NFalkorDB.FalkorDB(graph.Connection.GetDatabase()).SelectGraph(tenant)
             .QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN m.id", new Dictionary<string, object> { ["id"] = current })).ShouldBeEmpty();
         (await redis.Connection.GetDatabase().KeyExistsAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, current))).ShouldBeFalse();
@@ -513,7 +513,7 @@ public sealed class RefreshPublicationIntegrationTests(RedisStackFixture redis, 
             Chunks = [new ChunkEmbeddingResult { Sequence = 0, Text = input.Content, StartOffset = 0, EndOffset = input.Content.Length,
                 EstimatedTokens = 4, Vector = [0.1f, 0.2f, 0.3f] }],
         })).ShouldBe(new IndexResult("semantic", id, tenant));
-        (await new IndexGraphActivity(graph.Connection, new GraphQueryBuilder(), NullLogger<IndexGraphActivity>.Instance).RunAsync(context, input))
+        (await new IndexGraphActivity(graph.Connection, new GraphQueryBuilder(), NullLogger<IndexGraphActivity>.Instance, payloadStore: null, redis: redis.Connection).RunAsync(context, input))
             .ShouldBe(new IndexResult("graph", id, tenant));
         await new RedisDerivedStoreService(redis.Connection, graph.Connection, TimeProvider.System).SaveSourceArtifactAsync(new(
             tenant, id, input.CaseId, source, SourceType.File, "text/plain", content, input.EmbeddingProvider, input.EmbeddingModel,

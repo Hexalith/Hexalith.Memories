@@ -13,14 +13,28 @@ using NSubstitute;
 using Shouldly;
 using StackExchange.Redis;
 
-/// <summary>Protects existing binary constructor shapes and production selection of the fenced adapters.</summary>
+/// <summary>Protects activation of tenant-aware adapters and the retained deletion constructor.</summary>
 public sealed class TenantIngestionCompositionTests
 {
     [Fact]
-    public void ExistingPublicConstructorsRemainAndRegisteredActivitiesSelectTenantAwareAdapters()
+    public void GraphActivityCannotBeActivatedWithoutKeyedRedis()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(Substitute.For<IConnectionMultiplexer>());
+        services.AddKeyedSingleton("falkordb", Substitute.For<IConnectionMultiplexer>());
+        services.AddSingleton<IGraphQueryBuilder, GraphQueryBuilder>();
+        services.AddSingleton(Substitute.For<IWorkflowPayloadStore>());
+        using ServiceProvider provider = services.BuildServiceProvider();
+
+        Should.Throw<InvalidOperationException>(() => ActivatorUtilities.CreateInstance<IndexGraphActivity>(provider));
+    }
+
+    [Fact]
+    public void RegisteredActivitiesUseTenantAwareAdapters()
     {
         typeof(IndexGraphActivity).GetConstructor([typeof(IConnectionMultiplexer), typeof(IGraphQueryBuilder), typeof(ILogger<IndexGraphActivity>), typeof(IWorkflowPayloadStore)])
-            .ShouldNotBeNull();
+            .ShouldBeNull();
         typeof(DeleteTenantDataKeysActivity).GetConstructor([typeof(IConnectionMultiplexer), typeof(IAggregateCaseMappingStore),
             typeof(IObservedEventTypeStore), typeof(IHostApplicationLifetime), typeof(ILogger<DeleteTenantDataKeysActivity>)])
             .ShouldNotBeNull();

@@ -9,6 +9,7 @@ using Hexalith.Memories.Client.Rest;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore;
 using Hexalith.Memories.IntegrationTests.Fixtures;
+using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Activities.Tenants;
 using Hexalith.Memories.Server.Authentication;
@@ -16,6 +17,7 @@ using Hexalith.Memories.Server.Endpoints;
 using Hexalith.Memories.Server.Graph;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.NaturalLanguage;
+using Hexalith.Memories.TestHelpers.Factories;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
@@ -106,6 +108,39 @@ public sealed class TenantIngestionLifecycleIntegrationTests(RedisStackFixture r
         (await Cleanup(restarted, recreated).RunAsync(null!, new(tenant))).ShouldBeTrue();
         (await restarted.GetDatabase().KeyExistsAsync(WorkflowPayloadLedger.PendingKey(tenant, "same-unit"))).ShouldBeFalse();
         await Should.ThrowAsync<InvalidOperationException>(() => recreated.SaveAsync(tenant, "same-unit", WorkflowPayloadKind.SourceBytes, new byte[] { 1, 2 }, cancellationToken: token));
+    }
+
+    [Fact]
+    public async Task FencedTenantCannotMaterializeGraphWhileAnotherTenantWithTheSameUnitCan()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        string tenant = "graph-fenced-" + Guid.NewGuid().ToString("N");
+        string otherTenant = "graph-active-" + Guid.NewGuid().ToString("N");
+        const string unit = "shared-unit-id";
+        const string caseId = "shared-case-id";
+        var input = IndexInputFactory.Create(tenantId: tenant, memoryUnitId: unit, caseId: caseId,
+            sourceUri: "urn:synthetic:graph-write", content: "fenced tenant content");
+        var activity = new IndexGraphActivity(graph.Connection, new GraphQueryBuilder(),
+            NullLogger<IndexGraphActivity>.Instance, payloadStore: null, redis: redis.Connection);
+
+        await TenantIngestionOwnership.PurgeAsync(redis.Connection, tenant, payloads: null, token);
+        var error = await Should.ThrowAsync<InvalidOperationException>(() => activity.RunAsync(null!, input));
+        error.Message.ShouldEndWith("tenant-ingestion-erased");
+        (await graph.Connection.GetDatabase().KeyExistsAsync(tenant)).ShouldBeFalse();
+
+        const string controlContent = "active tenant content";
+        (await activity.RunAsync(null!, input with { TenantId = otherTenant, Content = controlContent }))
+            .ShouldBe(new IndexResult("graph", unit, otherTenant));
+        var graphStore = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase());
+        (await graphStore.SelectGraph(otherTenant).QueryAsync(
+            "MATCH (c:Case {id:$caseId})-[:CONTAINS]->(m:MemoryUnit {id:$unit}) RETURN m.content",
+            new Dictionary<string, object> { ["caseId"] = caseId, ["unit"] = unit }))
+            .ShouldHaveSingleItem().Values[0]!.ToString().ShouldBe(controlContent);
+        (await graph.Connection.GetDatabase().KeyExistsAsync(tenant)).ShouldBeFalse();
+        IDatabase ownership = redis.Connection.GetDatabase();
+        (await ownership.KeyExistsAsync(TenantIngestionOwnership.Operations(tenant))).ShouldBeFalse();
+        (await ownership.SetLengthAsync(TenantIngestionOwnership.Operations(otherTenant))).ShouldBe(0);
+        (await ownership.KeyExistsAsync(TenantIngestionOwnership.Fence(tenant))).ShouldBeTrue();
     }
 
     [Fact]

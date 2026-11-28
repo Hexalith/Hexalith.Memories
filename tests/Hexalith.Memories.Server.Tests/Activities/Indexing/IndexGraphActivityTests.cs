@@ -28,7 +28,7 @@ public class IndexGraphActivityTests
         IndexInput input = CreateTestInput();
         WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
 
-        IndexGraphActivity activity = new(falkorDb, builder, logger);
+        IndexGraphActivity activity = new(falkorDb, builder, logger, payloadStore: null, redis: CreateMockOwnershipStore());
 
         // Act
         IndexResult result = await activity.RunAsync(context, input);
@@ -61,7 +61,7 @@ public class IndexGraphActivityTests
         IndexInput input = CreateTestInput() with { CausationId = "mu-cause-001" };
         WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
 
-        IndexGraphActivity activity = new(falkorDb, builder, logger);
+        IndexGraphActivity activity = new(falkorDb, builder, logger, payloadStore: null, redis: CreateMockOwnershipStore());
 
         // Act
         await activity.RunAsync(context, input);
@@ -83,7 +83,7 @@ public class IndexGraphActivityTests
         IndexInput input = CreateTestInput() with { CorrelationId = "mu-corr-001" };
         WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
 
-        IndexGraphActivity activity = new(falkorDb, builder, logger);
+        IndexGraphActivity activity = new(falkorDb, builder, logger, payloadStore: null, redis: CreateMockOwnershipStore());
 
         // Act
         await activity.RunAsync(context, input);
@@ -105,7 +105,7 @@ public class IndexGraphActivityTests
         IndexInput input = CreateTestInput();
         WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
 
-        IndexGraphActivity activity = new(falkorDb, builder, logger);
+        IndexGraphActivity activity = new(falkorDb, builder, logger, payloadStore: null, redis: CreateMockOwnershipStore());
 
         // Act
         await activity.RunAsync(context, input);
@@ -136,7 +136,7 @@ public class IndexGraphActivityTests
         IndexInput input = CreateTestInput() with { CausationId = "mu-cause", CorrelationId = "mu-corr" };
         WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
 
-        IndexGraphActivity activity = new(falkorDb, builder, logger);
+        IndexGraphActivity activity = new(falkorDb, builder, logger, payloadStore: null, redis: CreateMockOwnershipStore());
 
         // Act
         await activity.RunAsync(context, input);
@@ -160,7 +160,7 @@ public class IndexGraphActivityTests
         IndexInput input = CreateTestInput();
         WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
 
-        IndexGraphActivity activity = new(falkorDb, builder, logger);
+        IndexGraphActivity activity = new(falkorDb, builder, logger, payloadStore: null, redis: CreateMockOwnershipStore());
 
         // Act
         await activity.RunAsync(context, input);
@@ -192,7 +192,7 @@ public class IndexGraphActivityTests
         IndexInput input = CreateTestInput() with { TenantId = "bad tenant; DROP" };
         WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
 
-        IndexGraphActivity activity = new(falkorDb, builder, logger);
+        IndexGraphActivity activity = new(falkorDb, builder, logger, payloadStore: null, redis: CreateMockOwnershipStore());
 
         // Act & Assert
         await Should.ThrowAsync<ArgumentException>(
@@ -212,7 +212,7 @@ public class IndexGraphActivityTests
             CorrelationId = "event-root",
         };
 
-        IndexGraphActivity activity = new(falkorDb, builder, Substitute.For<ILogger<IndexGraphActivity>>());
+        IndexGraphActivity activity = new(falkorDb, builder, Substitute.For<ILogger<IndexGraphActivity>>(), payloadStore: null, redis: CreateMockOwnershipStore());
         await activity.RunAsync(Substitute.For<WorkflowActivityContext>(), input);
 
         builder.Received(1).BuildMergeStubNode("event-root", Arg.Any<DateTimeOffset>());
@@ -235,7 +235,7 @@ public class IndexGraphActivityTests
         };
 
         ILogger<IndexGraphActivity> logger = Substitute.For<ILogger<IndexGraphActivity>>();
-        IndexGraphActivity activity = new(falkorDb, builder, logger);
+        IndexGraphActivity activity = new(falkorDb, builder, logger, payloadStore: null, redis: CreateMockOwnershipStore());
 
         await activity.RunAsync(Substitute.For<WorkflowActivityContext>(), input);
 
@@ -256,7 +256,7 @@ public class IndexGraphActivityTests
         // event, each with the same root as the source node.
         IGraphQueryBuilder builder = CreateMockBuilder();
         (IConnectionMultiplexer falkorDb, _) = CreateMockFalkorDb();
-        IndexGraphActivity activity = new(falkorDb, builder, Substitute.For<ILogger<IndexGraphActivity>>());
+        IndexGraphActivity activity = new(falkorDb, builder, Substitute.For<ILogger<IndexGraphActivity>>(), payloadStore: null, redis: CreateMockOwnershipStore());
 
         string[] siblingIds = ["event-sibling-1", "event-sibling-2", "event-sibling-3"];
         foreach (string id in siblingIds)
@@ -302,7 +302,7 @@ public class IndexGraphActivityTests
         (IConnectionMultiplexer falkorDb, _) = CreateMockFalkorDb();
         IndexInput input = CreateTestInput() with { CorrelationId = null };
 
-        IndexGraphActivity activity = new(falkorDb, builder, Substitute.For<ILogger<IndexGraphActivity>>());
+        IndexGraphActivity activity = new(falkorDb, builder, Substitute.For<ILogger<IndexGraphActivity>>(), payloadStore: null, redis: CreateMockOwnershipStore());
         await activity.RunAsync(Substitute.For<WorkflowActivityContext>(), input);
 
         builder.DidNotReceive().BuildMergeEdge(
@@ -323,11 +323,35 @@ public class IndexGraphActivityTests
         IndexInput input = CreateTestInput();
         WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
 
-        IndexGraphActivity activity = new(falkorDb, builder, logger);
+        IndexGraphActivity activity = new(falkorDb, builder, logger, payloadStore: null, redis: CreateMockOwnershipStore());
 
         // Act & Assert
         await Should.ThrowAsync<RedisConnectionException>(
             () => activity.RunAsync(context, input));
+    }
+
+    [Fact]
+    public void Constructor_RejectsNullTenantOwnershipConnection()
+    {
+        var graph = Substitute.For<IConnectionMultiplexer>();
+
+        var error = Should.Throw<ArgumentNullException>(() =>
+            new IndexGraphActivity(graph, CreateMockBuilder(), Substitute.For<ILogger<IndexGraphActivity>>(), payloadStore: null, redis: null!));
+
+        error.ParamName.ShouldBe("redis");
+    }
+
+    private static IConnectionMultiplexer CreateMockOwnershipStore()
+    {
+        var database = Substitute.For<IDatabase>();
+        database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(RedisResult.Create(1L));
+        database.SetRemoveAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<CommandFlags>())
+            .Returns(true);
+
+        var redis = Substitute.For<IConnectionMultiplexer>();
+        redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(database);
+        return redis;
     }
 
     private static IGraphQueryBuilder CreateMockBuilder()

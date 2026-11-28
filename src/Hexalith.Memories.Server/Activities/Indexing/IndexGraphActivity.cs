@@ -21,21 +21,10 @@ public sealed partial class IndexGraphActivity : WorkflowTraceLinkedActivity<Ind
     private static readonly TimeSpan GraphOperationTimeout = TimeSpan.FromSeconds(10);
 
     private readonly IConnectionMultiplexer _falkorDb;
-    private readonly IConnectionMultiplexer? _redis;
+    private readonly IConnectionMultiplexer _redis;
     private readonly IGraphQueryBuilder _graphQueryBuilder;
     private readonly ILogger<IndexGraphActivity> _logger;
     private readonly IWorkflowPayloadStore? _payloadStore;
-
-    /// <summary>Initializes the compatible graph activity API.</summary>
-    /// <param name="falkorDb">The graph connection.</param>
-    /// <param name="graphQueryBuilder">The parameterized query builder.</param>
-    /// <param name="logger">The activity logger.</param>
-    /// <param name="payloadStore">The optional claim-check reader.</param>
-    public IndexGraphActivity([FromKeyedServices("falkordb")] IConnectionMultiplexer falkorDb,
-        IGraphQueryBuilder graphQueryBuilder, ILogger<IndexGraphActivity> logger, IWorkflowPayloadStore? payloadStore = null)
-        : this(falkorDb, graphQueryBuilder, logger, payloadStore, null)
-    {
-    }
 
     /// <summary>Initializes production graph writes with independent tenant write authority.</summary>
     /// <param name="falkorDb">The graph connection.</param>
@@ -48,8 +37,9 @@ public sealed partial class IndexGraphActivity : WorkflowTraceLinkedActivity<Ind
         IGraphQueryBuilder graphQueryBuilder,
         ILogger<IndexGraphActivity> logger,
         IWorkflowPayloadStore? payloadStore,
-        [FromKeyedServices("redis")] IConnectionMultiplexer? redis)
+        [FromKeyedServices("redis")] IConnectionMultiplexer redis)
     {
+        ArgumentNullException.ThrowIfNull(redis);
         _falkorDb = falkorDb;
         _redis = redis;
         _graphQueryBuilder = graphQueryBuilder;
@@ -71,8 +61,8 @@ public sealed partial class IndexGraphActivity : WorkflowTraceLinkedActivity<Ind
         NFalkorDB.FalkorDB falkor = new(_falkorDb.GetDatabase());
         string graphId = input.TenantId;
 
-        string? writeIdentity = _redis is null ? null
-            : await TenantIngestionOwnership.BeginOperationAsync(_redis.GetDatabase(), input.TenantId, CancellationToken.None).ConfigureAwait(false);
+        IDatabase ownershipStore = _redis.GetDatabase();
+        string writeIdentity = await TenantIngestionOwnership.BeginOperationAsync(ownershipStore, input.TenantId, CancellationToken.None).ConfigureAwait(false);
 
         try
         {
@@ -168,15 +158,12 @@ public sealed partial class IndexGraphActivity : WorkflowTraceLinkedActivity<Ind
                 input.MemoryUnitId,
                 input.TenantId);
 
-            if (_redis is not null)
-            {
-                await TenantIngestionOwnership.CompleteOperationAsync(_redis.GetDatabase(), input.TenantId, writeIdentity!, CancellationToken.None).ConfigureAwait(false);
-            }
+            await TenantIngestionOwnership.CompleteOperationAsync(ownershipStore, input.TenantId, writeIdentity, CancellationToken.None).ConfigureAwait(false);
             return new IndexResult("graph", input.MemoryUnitId, input.TenantId);
         }
-        catch (RedisServerException error) when (_redis is not null && TenantIngestionOwnership.IsDefiniteGraphRejection(error))
+        catch (RedisServerException error) when (TenantIngestionOwnership.IsDefiniteGraphRejection(error))
         {
-            await TenantIngestionOwnership.CompleteOperationAsync(_redis.GetDatabase(), input.TenantId, writeIdentity!, CancellationToken.None).ConfigureAwait(false);
+            await TenantIngestionOwnership.CompleteOperationAsync(ownershipStore, input.TenantId, writeIdentity, CancellationToken.None).ConfigureAwait(false);
             throw;
         }
     }

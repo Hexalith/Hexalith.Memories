@@ -1051,7 +1051,7 @@ public sealed class SourceInventoryProducerIntegrationTests(RedisStackFixture re
             context.CallActivityAsync<IndexResult>(nameof(IndexNaturalLanguageSemanticActivity), Arg.Any<NaturalLanguageIndexInput>(), Arg.Any<WorkflowTaskOptions>())
                 .Returns(call => new IndexNaturalLanguageSemanticActivity(redis.Connection, NullLogger<IndexNaturalLanguageSemanticActivity>.Instance).RunAsync(null!, call.Arg<NaturalLanguageIndexInput>()));
             context.CallActivityAsync<IndexResult>(nameof(IndexGraphActivity), Arg.Any<IndexInput>(), Arg.Any<WorkflowTaskOptions>())
-                .Returns(call => new IndexGraphActivity(graph.Connection, new GraphQueryBuilder(), NullLogger<IndexGraphActivity>.Instance).RunAsync(null!, call.Arg<IndexInput>()));
+                .Returns(call => new IndexGraphActivity(graph.Connection, new GraphQueryBuilder(), NullLogger<IndexGraphActivity>.Instance, payloadStore: null, redis: redis.Connection).RunAsync(null!, call.Arg<IndexInput>()));
             context.CallActivityAsync<ConsistencyResult>(nameof(VerifyConsistencyActivity), Arg.Any<ConsistencyInput>(), Arg.Any<WorkflowTaskOptions>()).Returns(new ConsistencyResult(true, true, true));
             context.CallActivityAsync<DedupKeySaveResult>(nameof(SaveDedupKeyActivity), Arg.Any<DedupKeyInput>(), Arg.Any<WorkflowTaskOptions>())
                 .Returns(call => new SaveDedupKeyActivity(redis.Connection).RunAsync(null!, call.Arg<DedupKeyInput>()));
