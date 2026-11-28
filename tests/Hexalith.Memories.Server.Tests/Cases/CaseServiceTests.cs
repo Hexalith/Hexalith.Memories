@@ -646,12 +646,10 @@ public class CaseServiceTests
         member.MemberId.ShouldBe("user-alice");
 
         // No activity event for idempotent add
-        await activityDb.DidNotReceive().StreamAddAsync(
-            Arg.Any<RedisKey>(),
-            Arg.Any<NameValueEntry[]>(),
-            Arg.Any<RedisValue?>(),
-            Arg.Any<int?>(),
-            Arg.Any<bool>(),
+        await activityDb.DidNotReceive().ScriptEvaluateAsync(
+            Arg.Any<string>(),
+            Arg.Any<RedisKey[]>(),
+            Arg.Any<RedisValue[]>(),
             Arg.Any<CommandFlags>());
     }
 
@@ -704,12 +702,10 @@ public class CaseServiceTests
         // Assert
         created.ShouldBeFalse();
         member.MemberId.ShouldBe("user-alice");
-        await activityDb.DidNotReceive().StreamAddAsync(
-            Arg.Any<RedisKey>(),
-            Arg.Any<NameValueEntry[]>(),
-            Arg.Any<RedisValue?>(),
-            Arg.Any<int?>(),
-            Arg.Any<bool>(),
+        await activityDb.DidNotReceive().ScriptEvaluateAsync(
+            Arg.Any<string>(),
+            Arg.Any<RedisKey[]>(),
+            Arg.Any<RedisValue[]>(),
             Arg.Any<CommandFlags>());
     }
 
@@ -738,12 +734,10 @@ public class CaseServiceTests
             () => service.AddMemberAsync("tenant-1", "case-001", input, CancellationToken.None));
 
         // Activity event must NOT be recorded when the write failed
-        await activityDb.DidNotReceive().StreamAddAsync(
-            Arg.Any<RedisKey>(),
-            Arg.Any<NameValueEntry[]>(),
-            Arg.Any<RedisValue?>(),
-            Arg.Any<int?>(),
-            Arg.Any<bool>(),
+        await activityDb.DidNotReceive().ScriptEvaluateAsync(
+            Arg.Any<string>(),
+            Arg.Any<RedisKey[]>(),
+            Arg.Any<RedisValue[]>(),
             Arg.Any<CommandFlags>());
     }
 
@@ -829,12 +823,10 @@ public class CaseServiceTests
         // Assert
         created.ShouldBeFalse();
         member.MemberId.ShouldBe("user-alice");
-        await activityDb.DidNotReceive().StreamAddAsync(
-            Arg.Any<RedisKey>(),
-            Arg.Any<NameValueEntry[]>(),
-            Arg.Any<RedisValue?>(),
-            Arg.Any<int?>(),
-            Arg.Any<bool>(),
+        await activityDb.DidNotReceive().ScriptEvaluateAsync(
+            Arg.Any<string>(),
+            Arg.Any<RedisKey[]>(),
+            Arg.Any<RedisValue[]>(),
             Arg.Any<CommandFlags>());
     }
 
@@ -883,12 +875,10 @@ public class CaseServiceTests
 
         // Assert
         result.ShouldBeFalse();
-        await activityDb.DidNotReceive().StreamAddAsync(
-            Arg.Any<RedisKey>(),
-            Arg.Any<NameValueEntry[]>(),
-            Arg.Any<RedisValue?>(),
-            Arg.Any<int?>(),
-            Arg.Any<bool>(),
+        await activityDb.DidNotReceive().ScriptEvaluateAsync(
+            Arg.Any<string>(),
+            Arg.Any<RedisKey[]>(),
+            Arg.Any<RedisValue[]>(),
             Arg.Any<CommandFlags>());
     }
 

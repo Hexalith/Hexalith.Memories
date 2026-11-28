@@ -39,11 +39,9 @@ public class RecordCaseActivityActivityTests
 
         // Assert
         result.ShouldBeTrue();
-        IEnumerable<NSubstitute.Core.ICall> calls = db.ReceivedCalls()
-            .Where(c => c.GetMethodInfo().Name == "StreamAddAsync");
-        calls.Count().ShouldBe(1);
-        RedisKey key = (RedisKey)calls.First().GetArguments()[0]!;
-        key.ToString().ShouldBe("tenant-1:case:case-001:activity");
+        var call = db.ReceivedCalls().Single(call => call.GetMethodInfo().Name == nameof(IDatabase.ScriptEvaluateAsync));
+        var keys = (RedisKey[])call.GetArguments()[1]!;
+        keys.ShouldBe(["tenant-1:case:case-001:activity", "tenant-1:case:case-001:activity:summary"]);
     }
 
     [Fact]
@@ -51,11 +49,8 @@ public class RecordCaseActivityActivityTests
     {
         // Arrange
         (IConnectionMultiplexer redis, IDatabase db) = CreateMockRedis();
-        // Cover both StreamAddAsync overloads
-        db.StreamAddAsync(Arg.Any<RedisKey>(), Arg.Any<NameValueEntry[]>(), Arg.Any<RedisValue?>(), Arg.Any<int?>(), Arg.Any<bool>(), Arg.Any<CommandFlags>())
-            .ThrowsAsync(new RedisConnectionException(ConnectionFailureType.UnableToConnect, StackExchange.Redis.CommandFlags.None, "Connection refused"));
-        db.StreamAddAsync(Arg.Any<RedisKey>(), Arg.Any<NameValueEntry[]>(), Arg.Any<RedisValue?>(), Arg.Any<long?>(), Arg.Any<bool>(), Arg.Any<long?>(), Arg.Any<StreamTrimMode>(), Arg.Any<CommandFlags>())
-            .ThrowsAsync(new RedisConnectionException(ConnectionFailureType.UnableToConnect, StackExchange.Redis.CommandFlags.None, "Connection refused"));
+        db.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .ThrowsAsync(new RedisConnectionException(ConnectionFailureType.UnableToConnect, CommandFlags.None, "Connection refused"));
 
         CaseActivityService activityService = new(redis, NullLogger<CaseActivityService>.Instance);
         RecordCaseActivityActivity activity = new(activityService);

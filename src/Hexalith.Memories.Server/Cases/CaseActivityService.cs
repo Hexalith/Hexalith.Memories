@@ -22,6 +22,34 @@ internal sealed class CaseActivityService
     private const string FailedCountReconciledField = "failedCountReconciled";
     private const string LastActivityUnixMillisecondsField = "lastActivityUnixMilliseconds";
 
+    private const string AppendAndSummarizeScript = """
+        local summaryType = redis.call('TYPE', KEYS[2]).ok
+        if summaryType ~= 'none' and summaryType ~= 'hash' then
+            return redis.error_reply('WRONGTYPE case activity summary must be a hash')
+        end
+
+        local update = {KEYS[2], ARGV[5], '0'}
+        if ARGV[2] == '1' then
+            local summary = redis.call('HMGET', KEYS[2], ARGV[3], ARGV[4])
+            local count = tonumber(summary[1])
+            if not count or count < 0 or count >= 2147483647
+                or tostring(count) ~= summary[1] or summary[2] ~= '1' then
+                return redis.error_reply('ERR case activity failure count cannot be incremented')
+            end
+            update[4] = ARGV[3]
+            update[5] = tostring(count + 1)
+        end
+
+        -- Redis does not roll back commands on script errors. Check the summary write first.
+        if not redis.acl_check_cmd('HSET', unpack(update)) then
+            return redis.error_reply('NOPERM cannot update the case activity summary')
+        end
+
+        local id = redis.call('XADD', KEYS[1], 'MAXLEN', '~', ARGV[1], '*', unpack(ARGV, 6))
+        update[3] = string.match(id, '^%d+')
+        return redis.call('HSET', unpack(update))
+        """;
+
     private readonly IConnectionMultiplexer _redis;
     private readonly ILogger<CaseActivityService> _logger;
     private readonly int _streamMaxLength;
@@ -58,32 +86,25 @@ internal sealed class CaseActivityService
                     .ConfigureAwait(false);
             }
 
-            List<NameValueEntry> fields =
+            List<RedisValue> arguments =
             [
-                new NameValueEntry("type", JsonNamingPolicy.CamelCase.ConvertName(eventType.ToString())),
-                new NameValueEntry("actor", actor),
-                new NameValueEntry("description", ProtectIngestionDescription(eventType, memoryUnitId, description)),
+                _streamMaxLength,
+                eventType == CaseActivityEventType.IngestionFailed ? "1" : "0",
+                FailedCountField,
+                FailedCountReconciledField,
+                LastActivityUnixMillisecondsField,
+                "type", JsonNamingPolicy.CamelCase.ConvertName(eventType.ToString()),
+                "actor", actor,
+                "description", ProtectIngestionDescription(eventType, memoryUnitId, description),
             ];
 
             if (memoryUnitId is not null)
             {
-                fields.Add(new NameValueEntry("memoryUnitId", memoryUnitId));
+                arguments.Add("memoryUnitId");
+                arguments.Add(memoryUnitId);
             }
 
-            RedisValue streamId = await db
-                .StreamAddAsync(
-                    key,
-                    [.. fields],
-                    messageId: null,
-                    maxLength: _streamMaxLength,
-                    useApproximateMaxLength: true)
-                .ConfigureAwait(false);
-
-            await UpdateSummaryAsync(
-                    db,
-                    summaryKey,
-                    eventType,
-                    ParseTimestampFromStreamId(streamId.ToString()))
+            _ = await db.ScriptEvaluateAsync(AppendAndSummarizeScript, [key, summaryKey], [.. arguments])
                 .ConfigureAwait(false);
 
             return true;
@@ -296,30 +317,6 @@ internal sealed class CaseActivityService
     private static string ActivityKey(string tenantId, string caseId) => $"{tenantId}:case:{caseId}:activity";
 
     private static string SummaryKey(string tenantId, string caseId) => $"{ActivityKey(tenantId, caseId)}:summary";
-
-    private static async Task UpdateSummaryAsync(
-        IDatabase db,
-        RedisKey summaryKey,
-        CaseActivityEventType eventType,
-        DateTimeOffset? timestamp)
-    {
-        if (eventType == CaseActivityEventType.IngestionFailed)
-        {
-            _ = await db
-                .HashIncrementAsync(summaryKey, FailedCountField)
-                .ConfigureAwait(false);
-        }
-
-        if (timestamp is not null)
-        {
-            _ = await db
-                .HashSetAsync(
-                    summaryKey,
-                    LastActivityUnixMillisecondsField,
-                    timestamp.Value.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture))
-                .ConfigureAwait(false);
-        }
-    }
 
     // Earlier workflow histories and retained stream entries can contain the original source.
     private static string ProtectIngestionDescription(CaseActivityEventType type, string? unitId, string description)

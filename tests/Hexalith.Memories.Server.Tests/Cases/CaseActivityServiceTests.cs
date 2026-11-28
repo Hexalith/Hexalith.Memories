@@ -15,7 +15,7 @@ using StackExchange.Redis;
 public class CaseActivityServiceTests
 {
     [Fact]
-    public async Task RecordEventAsync_ShouldCallStreamAddWithCorrectKeyAndFields()
+    public async Task RecordEventAsync_ShouldPassScopedKeysAndFieldsToRedis()
     {
         // Arrange
         (IConnectionMultiplexer redis, IDatabase db) = CreateMockRedis();
@@ -29,36 +29,19 @@ public class CaseActivityServiceTests
 
         // Assert
         result.ShouldBeTrue();
-        IEnumerable<NSubstitute.Core.ICall> calls = db.ReceivedCalls()
-            .Where(c => c.GetMethodInfo().Name == "StreamAddAsync");
-        calls.Count().ShouldBe(1);
-        NSubstitute.Core.ICall call = calls.First();
-        RedisKey key = (RedisKey)call.GetArguments()[0]!;
-        key.ToString().ShouldBe("tenant-1:case:case-001:activity");
-        NameValueEntry[] entries = (NameValueEntry[])call.GetArguments()[1]!;
-        entries.ShouldContain(e => e.Name == "type" && e.Value == "memoryUnitIngested");
-        entries.ShouldContain(e => e.Name == "actor" && e.Value == "user-123");
-        entries.ShouldContain(e => e.Name == "description" && e.Value == "Unit indexed");
-        entries.ShouldContain(e => e.Name == "memoryUnitId" && e.Value == "mu-abc");
-        Convert.ToInt64(call.GetArguments()[3]).ShouldBe(CaseActivityOptions.DefaultStreamMaxLength);
-        ((bool)call.GetArguments()[4]!).ShouldBeTrue();
+        var call = db.ReceivedCalls().Single(call => call.GetMethodInfo().Name == nameof(IDatabase.ScriptEvaluateAsync));
+        var keys = (RedisKey[])call.GetArguments()[1]!;
+        keys.ShouldBe(["tenant-1:case:case-001:activity", "tenant-1:case:case-001:activity:summary"]);
+        var arguments = (RedisValue[])call.GetArguments()[2]!;
+        arguments[0].ShouldBe((RedisValue)CaseActivityOptions.DefaultStreamMaxLength);
+        arguments[5..].ShouldBe(["type", "memoryUnitIngested", "actor", "user-123", "description", "Unit indexed", "memoryUnitId", "mu-abc"]);
     }
 
     [Fact]
-    public async Task RecordEventAsync_WhenIngestionFailed_ShouldUpdateSummary()
+    public async Task RecordEventAsync_WhenIngestionFailed_ShouldRequestCountIncrement()
     {
         // Arrange
         (IConnectionMultiplexer redis, IDatabase db) = CreateMockRedis();
-        db.StreamAddAsync(
-            Arg.Any<RedisKey>(),
-            Arg.Any<NameValueEntry[]>(),
-            Arg.Any<RedisValue?>(),
-            Arg.Any<long?>(),
-            Arg.Any<bool>(),
-            Arg.Any<long?>(),
-            Arg.Any<StreamTrimMode>(),
-            Arg.Any<CommandFlags>())
-            .Returns(new RedisValue("1712345678901-0"));
         CaseActivityService service = new(redis, NullLogger<CaseActivityService>.Instance);
 
         // Act
@@ -69,17 +52,9 @@ public class CaseActivityServiceTests
 
         // Assert
         result.ShouldBeTrue();
-        await db.Received(1).HashIncrementAsync(
-            "tenant-1:case:case-001:activity:summary",
-            "failedCount",
-            1,
-            Arg.Any<CommandFlags>());
-        await db.Received(1).HashSetAsync(
-            "tenant-1:case:case-001:activity:summary",
-            "lastActivityUnixMilliseconds",
-            "1712345678901",
-            Arg.Any<When>(),
-            Arg.Any<CommandFlags>());
+        var call = db.ReceivedCalls().Single(call => call.GetMethodInfo().Name == nameof(IDatabase.ScriptEvaluateAsync));
+        var arguments = (RedisValue[])call.GetArguments()[2]!;
+        arguments[1..5].ShouldBe(["1", "failedCount", "failedCountReconciled", "lastActivityUnixMilliseconds"]);
     }
 
     [Fact]
@@ -96,12 +71,9 @@ public class CaseActivityServiceTests
             "system", "Case created", null);
 
         // Assert
-        IEnumerable<NSubstitute.Core.ICall> calls = db.ReceivedCalls()
-            .Where(c => c.GetMethodInfo().Name == "StreamAddAsync");
-        calls.Count().ShouldBe(1);
-        NameValueEntry[] entries = (NameValueEntry[])calls.First().GetArguments()[1]!;
-        entries.Length.ShouldBe(3);
-        entries.ShouldNotContain(e => e.Name == "memoryUnitId");
+        var call = db.ReceivedCalls().Single(call => call.GetMethodInfo().Name == nameof(IDatabase.ScriptEvaluateAsync));
+        var arguments = (RedisValue[])call.GetArguments()[2]!;
+        arguments[5..].ShouldBe(["type", "caseCreated", "actor", "system", "description", "Case created"]);
     }
 
     [Fact]
@@ -112,11 +84,8 @@ public class CaseActivityServiceTests
         IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
         redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
 
-        // Throw on any StreamAddAsync call regardless of overload
-        db.StreamAddAsync(Arg.Any<RedisKey>(), Arg.Any<NameValueEntry[]>(), Arg.Any<RedisValue?>(), Arg.Any<int?>(), Arg.Any<bool>(), Arg.Any<CommandFlags>())
-            .ThrowsAsync(new RedisConnectionException(ConnectionFailureType.UnableToConnect, StackExchange.Redis.CommandFlags.None, "Connection refused"));
-        db.StreamAddAsync(Arg.Any<RedisKey>(), Arg.Any<NameValueEntry[]>(), Arg.Any<RedisValue?>(), Arg.Any<long?>(), Arg.Any<bool>(), Arg.Any<long?>(), Arg.Any<StreamTrimMode>(), Arg.Any<CommandFlags>())
-            .ThrowsAsync(new RedisConnectionException(ConnectionFailureType.UnableToConnect, StackExchange.Redis.CommandFlags.None, "Connection refused"));
+        db.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .ThrowsAsync(new RedisConnectionException(ConnectionFailureType.UnableToConnect, CommandFlags.None, "Connection refused"));
 
         CaseActivityService service = new(redis, NullLogger<CaseActivityService>.Instance);
 
@@ -468,9 +437,9 @@ public class CaseActivityServiceTests
         (await service.GetRecentActivityAsync("tenant-a", "case-a")).Single().Description.ShouldBe(expected);
 
         (await service.RecordEventAsync("tenant-a", "case-a", type, "actor", legacy, "mu-1")).ShouldBeTrue();
-        var append = db.ReceivedCalls().Single(call => call.GetMethodInfo().Name == nameof(IDatabase.StreamAddAsync));
-        var fields = (NameValueEntry[])append.GetArguments()[1]!;
-        fields.Single(field => field.Name == "description").Value.ToString().ShouldBe(expected);
+        var append = db.ReceivedCalls().Single(call => call.GetMethodInfo().Name == nameof(IDatabase.ScriptEvaluateAsync));
+        var arguments = (RedisValue[])append.GetArguments()[2]!;
+        arguments[9..11].ShouldBe(["description", expected]);
     }
 
     private static StreamEntry CreateStreamEntry(string id, string type, string actor, string description, string? memoryUnitId)
