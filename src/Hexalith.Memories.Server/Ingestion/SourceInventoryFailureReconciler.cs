@@ -18,6 +18,13 @@ internal sealed class SourceInventoryFailureReconciler(
     /// <summary>Deletes exact scoped artifacts, preserving the obligation on every partial failure.</summary>
     internal async Task ReconcileAsync(string tenant, string source, SourceInventoryEntry entry, CancellationToken token)
     {
+        if (entry.SchedulingState == "Unscheduled" && entry.FailedRetryMemoryUnitId is not null)
+        {
+            // A retry that never reached scheduling cannot own its predecessor's output.
+            await inventory.RecordUnscheduledRetryDeletionAsync(tenant, source, entry, token).ConfigureAwait(false);
+            return;
+        }
+
         if (entry.MemoryUnitId is { } canonical && entry.CandidateMemoryUnitId is { } candidate && canonical != candidate)
         {
             // Output persistence can succeed while its activity acknowledgements are lost.

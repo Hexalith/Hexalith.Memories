@@ -178,6 +178,51 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
         }, token).ConfigureAwait(false);
     }
 
+    /// <summary>Settles retry bookkeeping using the original issued producer's independently verified deletion.</summary>
+    internal async Task RecordUnscheduledRetryDeletionAsync(string tenant, string source, SourceInventoryEntry expected, CancellationToken token)
+    {
+        const string incomplete = "source-inventory-unscheduled-output-reconciliation-required";
+        if (expected.FailedRetryMemoryUnitId is not { } unit || expected.WorkflowInstanceId is null
+            || expected.SchedulingState != "Unscheduled" || expected.State != "Admitted" || expected.TerminalVerified
+            || expected.MemoryUnitId is not null || expected.CandidateMemoryUnitId is not null)
+        {
+            throw new InvalidOperationException(incomplete);
+        }
+
+        RedisKey[] proofKeys = [UnitOwnershipAuthority.Key(tenant, unit), DeletionReceiptKey(tenant, unit), SourcePublicationVisibility.Tombstone(tenant, unit)];
+        RedisValue[] proof = await redis.GetDatabase().StringGetAsync(proofKeys)
+            .WaitAsync(token).ConfigureAwait(false);
+        RedisValue authority = proof[0];
+        if (proof[1] != "1" || proof[2] != "1" || !UnitOwnershipAuthority.IsComplete(authority, authority, tenant, unit))
+        {
+            throw new InvalidOperationException(incomplete);
+        }
+
+        SourceInventoryEntry settled = expected with { MemoryUnitId = unit, State = "Deleted", TerminalVerified = true };
+        await ChangeAsync(tenant, source, current =>
+        {
+            IReadOnlyList<SourceInventoryEntry> entries = current.Entries ?? [];
+            SourceInventoryEntry? retry = entries.SingleOrDefault(entry => entry.WorkflowInstanceId == expected.WorkflowInstanceId);
+            if (retry == settled)
+            {
+                return current;
+            }
+
+            // Historical reconciliation attests keys but does not bind an issuance to this producer.
+            if (!current.AdmissionClosed || retry != expected || !entries.TakeWhile(entry => entry != retry).Any(entry =>
+                entry.WorkflowInstanceId is { } producer && entry.CaseId == expected.CaseId
+                && entry.TerminalVerified && entry.SourcePayloadReference == expected.SourcePayloadReference
+                && ((entry.MemoryUnitId == unit && entry.State == "Deleted")
+                    || (entry.MemoryUnitId is not null && entry.MemoryUnitId != unit && entry.CandidateMemoryUnitId == unit && entry.CandidateArtifactsDeleted))
+                && UnitOwnershipAuthority.IsProducer(authority, producer, source, entry.CaseId)))
+            {
+                throw new InvalidOperationException(incomplete);
+            }
+
+            return current with { Entries = [.. entries.Select(entry => entry == retry ? settled : entry)] };
+        }, token, erasureProof: (proofKeys, proof)).ConfigureAwait(false);
+    }
+
     internal async Task EnsureAdmissionOpenAsync(string tenantId, string sourceUri, CancellationToken cancellationToken)
     {
         SourceInventorySnapshot current = await ReadSnapshotAsync(tenantId, sourceUri, cancellationToken).ConfigureAwait(false);
@@ -458,7 +503,8 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
     }
 
     private async Task ChangeAsync(string tenantId, string sourceUri, Func<SourceInventorySnapshot, SourceInventorySnapshot> change, CancellationToken cancellationToken,
-        string? liveMemoryUnitId = null, (string Workflow, string Candidate)? freshCandidate = null, string? freshAdmission = null)
+        string? liveMemoryUnitId = null, (string Workflow, string Candidate)? freshCandidate = null, string? freshAdmission = null,
+        (RedisKey[] Keys, RedisValue[] Values)? erasureProof = null)
     {
         string key = BuildKey(tenantId, sourceUri);
         IDatabase db = redis.GetDatabase();
@@ -553,10 +599,22 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
                 if (issuedSaved) { return; }
                 continue;
             }
-            bool saved = (long)await TenantIngestionOwnership.WriteAsync(db, tenantId, script,
-                keys, [(RedisValue)(raw.HasValue ? raw.ToString() : string.Empty), (RedisValue)serialized], cancellationToken,
-                precondition: liveMemoryUnitId is null ? null : "if redis.call('EXISTS',KEYS[2])==1 then return redis.error_reply('failed-retry-output-erased') end").ConfigureAwait(false) == 1;
-            if (saved) { return; }
+            RedisValue[] args = [(RedisValue)(raw.HasValue ? raw.ToString() : string.Empty), (RedisValue)serialized];
+            string? precondition = liveMemoryUnitId is null ? null : "if redis.call('EXISTS',KEYS[2])==1 then return redis.error_reply('failed-retry-output-erased') end";
+            if (erasureProof is { } evidence)
+            {
+                keys = [.. keys, .. evidence.Keys];
+                args = [.. args, .. evidence.Values];
+                precondition = """
+                    for i=2,4 do
+                        if redis.call('GET',KEYS[i])~=ARGV[i+1] then return -1 end
+                    end
+                    """;
+            }
+
+            long saved = (long)await TenantIngestionOwnership.WriteAsync(db, tenantId, script, keys, args, cancellationToken, precondition).ConfigureAwait(false);
+            if (saved == 1) { return; }
+            if (saved == -1) { throw new InvalidOperationException("source-inventory-unscheduled-output-reconciliation-required"); }
         }
         throw new InvalidOperationException("source-inventory-concurrency-exhausted");
     }

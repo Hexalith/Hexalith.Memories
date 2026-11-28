@@ -34,6 +34,156 @@ using Hexalith.Memories.Server.Infrastructure;
 public sealed class ReferencedSourceProducerIntegrationTests(RedisStackFixture redis, DaprStateSidecarFixture state, FalkorDbFixture graph)
     : IClassFixture<DaprStateSidecarFixture>, IClassFixture<FalkorDbFixture>
 {
+    /// <summary>A never-scheduled retry can settle after its original producer's exact output has been erased.</summary>
+    /// <param name="duplicateWinner">Whether the producer also retained a different canonical unit.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnscheduledFailedRetrySettlesOnlyAfterItsIssuedPredecessorIsErased(bool duplicateWinner)
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        string tenant = "unscheduled-retry-" + Guid.NewGuid().ToString("N");
+        string controlTenant = tenant + "-control";
+        var settings = Options.Create(new IngestionSettings
+        {
+            OwnershipGeneration = Guid.NewGuid().ToString("N"),
+            OwnershipWriterExclusionEvidenceId = "owned-disposable-writers-excluded",
+        });
+        string unit = UnitOwnershipAuthority.Qualify("original", settings.Value.OwnershipGeneration);
+        const string winner = "canonical-winner";
+        var input = new IngestionInput
+        {
+            TenantId = tenant,
+            CaseId = "case",
+            SourceUri = "https://synthetic.invalid/retry",
+            SourceType = SourceType.Url,
+            ContentType = "text/plain",
+            IngestedBy = "owned-fixture",
+        };
+        var codec = new QueryCursorCodec(new EphemeralDataProtectionProvider(), "UnscheduledRetryTests");
+        var store = new SourceInventoryStore(redis.Connection, codec, settings);
+        await store.AdmitAsync(unit, input, token);
+        await store.SetSchedulingAsync(tenant, input.SourceUri, unit, "Scheduling", token);
+        await store.SetSchedulingAsync(tenant, input.SourceUri, unit, "Scheduled", token);
+        await store.RecordCandidateAsync(tenant, input.SourceUri, unit, unit, token);
+        if (duplicateWinner)
+        {
+            await store.CompleteAsync(tenant, input.SourceUri, unit, input.CaseId, winner, token);
+        }
+
+        IDatabase db = redis.Connection.GetDatabase();
+        string output = IndexSchemaDefinitions.BuildSemanticChunkKey(tenant, unit, 7);
+        string controlOutput = IndexSchemaDefinitions.BuildSemanticChunkKey(controlTenant, unit, 7);
+        string winnerOutput = IndexSchemaDefinitions.BuildSemanticChunkKey(tenant, winner, 7);
+        await SourcePublicationVisibility.WriteAsync(db, tenant, unit, output,
+            [new("tenantId", tenant), new("memoryUnitId", unit), new("content", "original")], true, input.CaseId, input.SourceUri);
+        await db.HashSetAsync(controlOutput, [new("tenantId", controlTenant), new("memoryUnitId", unit), new("content", "control")]);
+        HashEntry[] originalBytes = await db.HashGetAllAsync(output);
+        HashEntry[] controlBytes = await db.HashGetAllAsync(controlOutput);
+        var graphs = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase());
+        var targetGraph = graphs.SelectGraph(tenant);
+        var controlGraph = graphs.SelectGraph(controlTenant);
+        var parameters = new Dictionary<string, object> { ["id"] = unit };
+        const string create = "CREATE (:MemoryUnit {id:$id})";
+        const string lookup = "MATCH (m:MemoryUnit {id:$id}) RETURN m.id";
+        await targetGraph.QueryAsync(create, parameters);
+        await controlGraph.QueryAsync(create, parameters);
+        var winnerParameters = new Dictionary<string, object> { ["id"] = winner };
+        if (duplicateWinner)
+        {
+            await db.HashSetAsync(winnerOutput, [new("tenantId", tenant), new("memoryUnitId", winner), new("content", "winner")]);
+            await targetGraph.QueryAsync(create, winnerParameters);
+        }
+
+        SourceInventoryEntry original = (await store.ReadAsync(tenant, input.SourceUri, null, 100, token)).Entries.ShouldHaveSingleItem();
+        var client = Substitute.For<IDaprWorkflowClient>();
+        client.GetWorkflowStateAsync(unit, true, Arg.Any<CancellationToken>())
+            .Returns(WorkflowStateFor(unit, input with { SourceInventoryTracked = true }));
+        var inFlight = Substitute.For<IIngestionWorkflowInFlightRegistry>();
+        inFlight.TrackAsync(Arg.Any<IngestionWorkflowInFlightEntry>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new IOException("synthetic track failure")));
+        var payloads = Substitute.For<IWorkflowPayloadStore>();
+        var scheduler = new DaprIngestionWorkflowScheduler(client, payloads,
+            new IngestionWorkflowConfigurationCapture(settings, Options.Create(new NaturalLanguageDescriptionOptions())),
+            new WorkflowTraceContextCapture(), inFlight, TimeProvider.System, NullLogger<DaprIngestionWorkflowScheduler>.Instance, store);
+        var failed = new FailedUnitsRegistry(redis.Connection, NullLogger<FailedUnitsRegistry>.Instance);
+        await failed.RestoreAsync(new(tenant, input.CaseId, unit, input.SourceUri, input.SourceType, input.IngestedBy,
+            input.ContentType, "extracting", "synthetic", "synthetic", 1, null, DateTimeOffset.UtcNow), token);
+        var coordinator = new ReIngestionCoordinator(failed, payloads, scheduler, NullLogger<ReIngestionCoordinator>.Instance);
+        (await Should.ThrowAsync<IOException>(() => coordinator.TryScheduleAsync(tenant, input.CaseId, unit, token))).Message
+            .ShouldBe("synthetic track failure");
+        await client.DidNotReceiveWithAnyArgs().ScheduleNewWorkflowAsync(default!, default!, default!, default, default);
+        (await failed.GetAsync(tenant, unit, token)).ShouldNotBeNull();
+        await store.FenceAsync(tenant, input.SourceUri, true, token);
+
+        using IConnectionMultiplexer restarted = await ConnectionMultiplexer.ConnectAsync(redis.ConnectionString);
+        var reopened = new SourceInventoryStore(restarted, codec, settings);
+        var reconciler = new SourceInventoryFailureReconciler(restarted, graph.Connection, new GraphQueryBuilder(), payloads, reopened, client);
+        SourceInventoryEntry retry = (await reopened.ReadAsync(tenant, input.SourceUri, null, 100, token)).Entries
+            .Single(entry => entry.FailedRetryMemoryUnitId == unit);
+        retry.SchedulingState.ShouldBe("Unscheduled");
+        await Should.ThrowAsync<InvalidOperationException>(() => reconciler.ReconcileAsync(tenant, input.SourceUri, retry, token));
+        (await db.HashGetAllAsync(output)).ShouldBe(originalBytes);
+        (await targetGraph.QueryAsync(lookup, parameters)).Count.ShouldBe(1);
+        (await db.KeyExistsAsync(SourcePublicationVisibility.Tombstone(tenant, unit))).ShouldBeFalse();
+
+        await reconciler.ReconcileAsync(tenant, input.SourceUri, original, token);
+        await Should.ThrowAsync<InvalidOperationException>(() => reconciler.ReconcileAsync(tenant, input.SourceUri, retry with { CaseId = "other-case" }, token));
+        string tombstone = SourcePublicationVisibility.Tombstone(tenant, unit);
+        await AssertStaleErasureProofRejectedAsync(db, codec, settings, tenant, input.SourceUri, retry, tombstone, token);
+        await db.StringSetAsync(tombstone, "1");
+        await reconciler.ReconcileAsync(tenant, input.SourceUri, retry, token);
+        await reconciler.ReconcileAsync(tenant, input.SourceUri, retry, token);
+
+        SourceInventoryPage after = await reopened.ReadAsync(tenant, input.SourceUri, null, 100, token);
+        after.AdmissionClosed.ShouldBeTrue();
+        after.Entries.Count.ShouldBe(2);
+        after.Entries.ShouldContain(retry with { State = "Deleted", TerminalVerified = true, MemoryUnitId = unit });
+        if (duplicateWinner)
+        {
+            after.Entries.ShouldContain(original with { CandidateArtifactsDeleted = true, TerminalVerified = true });
+            (await db.HashGetAsync(winnerOutput, "content")).ToString().ShouldBe("winner");
+            (await targetGraph.QueryAsync(lookup, winnerParameters)).Count.ShouldBe(1);
+        }
+        else
+        {
+            after.Entries.ShouldContain(original with { State = "Deleted", TerminalVerified = true, MemoryUnitId = unit });
+        }
+
+        (await failed.GetAsync(tenant, unit, token)).ShouldBeNull();
+        (await db.KeyExistsAsync(output)).ShouldBeFalse();
+        (await db.KeyExistsAsync(tombstone)).ShouldBeTrue();
+        (await targetGraph.QueryAsync(lookup, parameters)).ShouldBeEmpty();
+        (await db.HashGetAllAsync(controlOutput)).ShouldBe(controlBytes);
+        (await controlGraph.QueryAsync(lookup, parameters)).Count.ShouldBe(1);
+    }
+
+    private static async Task AssertStaleErasureProofRejectedAsync(IDatabase db, IQueryCursorCodec codec, IOptions<IngestionSettings> settings,
+        string tenant, string source, SourceInventoryEntry retry, string tombstone, CancellationToken token)
+    {
+        var connection = Substitute.For<IConnectionMultiplexer>();
+        var database = Substitute.For<IDatabase>();
+        connection.GetDatabase().Returns(database);
+        database.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
+            .Returns(call => db.StringGetAsync(call.ArgAt<RedisKey>(0), call.ArgAt<CommandFlags>(1)));
+        database.StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>())
+            .Returns(call => db.StringGetAsync(call.ArgAt<RedisKey[]>(0), call.ArgAt<CommandFlags>(1)));
+        database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(async call =>
+            {
+                // Invalidate the evidence after the client read, just before the actual Redis CAS.
+                (await db.KeyDeleteAsync(tombstone)).ShouldBeTrue();
+                return await db.ScriptEvaluateAsync(call.ArgAt<string>(0), call.ArgAt<RedisKey[]>(1), call.ArgAt<RedisValue[]>(2), call.ArgAt<CommandFlags>(3));
+            });
+        string inventoryKey = SourceInventoryStore.BuildKey(tenant, source);
+        RedisValue original = await db.StringGetAsync(inventoryKey);
+        var store = new SourceInventoryStore(connection, codec, settings);
+        (await Should.ThrowAsync<InvalidOperationException>(() => store.RecordUnscheduledRetryDeletionAsync(tenant, source, retry, token))).Message
+            .ShouldBe("source-inventory-unscheduled-output-reconciliation-required");
+        (await db.KeyExistsAsync(tombstone)).ShouldBeFalse();
+        (await db.StringGetAsync(inventoryKey)).ShouldBe(original);
+    }
+
     [Theory]
     [InlineData(false, "foreign")]
     [InlineData(true, "foreign")]
