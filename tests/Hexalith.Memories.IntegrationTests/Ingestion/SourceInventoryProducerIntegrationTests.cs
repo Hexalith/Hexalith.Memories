@@ -538,6 +538,91 @@ public sealed class SourceInventoryProducerIntegrationTests(RedisStackFixture re
         bytes.ShouldContainKey(retained[1].SourcePayloadReference!.Id);
     }
 
+    /// <summary>Simulates interruption at the persisted boundary after claiming and admitting a retry but before scheduling it.</summary>
+    [Fact]
+    public async Task InterruptedRetryAdmissionSurvivesRestartAndBlocksAnotherRetry()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        string tenant = "interrupted-retry-" + Guid.NewGuid().ToString("N");
+        const string unit = "producer";
+        const string interruptedWorkflow = "retry-interrupted";
+        var input = new IngestionInput
+        {
+            TenantId = tenant,
+            CaseId = "case",
+            SourceUri = "https://synthetic.invalid/interrupted",
+            SourceType = SourceType.Url,
+            ContentType = "text/plain",
+            IngestedBy = "test",
+        };
+        var record = new FailedUnitRecord(tenant, input.CaseId, unit, input.SourceUri, input.SourceType,
+            input.IngestedBy, input.ContentType, "fetching", "failed", "synthetic", 1, null, DateTimeOffset.UtcNow);
+        string failedHash = PersistFailedUnitActivity.BuildHashKey(tenant, unit);
+        string failedCaseIndex = PersistFailedUnitActivity.BuildSortedSetKey(tenant, input.CaseId);
+        var codec = new QueryCursorCodec(new EphemeralDataProtectionProvider(), "InterruptedRetry");
+        SourceInventoryEntry predecessor;
+        using (IConnectionMultiplexer original = await ConnectionMultiplexer.ConnectAsync(redis.ConnectionString))
+        {
+            var inventory = new SourceInventoryStore(original, codec);
+            var failed = new FailedUnitsRegistry(original, NullLogger<FailedUnitsRegistry>.Instance);
+            await inventory.AdmitAsync(unit, input, token);
+            await inventory.SetSchedulingAsync(tenant, input.SourceUri, unit, "Scheduling", token);
+            await inventory.SetSchedulingAsync(tenant, input.SourceUri, unit, "Scheduled", token);
+            await inventory.RecordCandidateAsync(tenant, input.SourceUri, unit, unit, token);
+            await failed.RestoreAsync(record, token);
+            (await original.GetDatabase().SortedSetScoreAsync(failedCaseIndex, unit)).ShouldNotBeNull();
+            (await failed.RemoveAsync(tenant, input.CaseId, unit, input.SourceUri, token)).ShouldBeTrue();
+            predecessor = (await inventory.FindFailedRetryAsync(record, token)).ShouldNotBeNull();
+            await inventory.AdmitFailedRetryAsync(interruptedWorkflow, input with { FailedRetry = new(unit, unit) }, predecessor, token);
+            // Stop after the same durable writes as the coordinator and scheduler. The interrupted
+            // attempt never reaches payload preparation, scheduling, or either compensation path.
+        }
+
+        using IConnectionMultiplexer restarted = await ConnectionMultiplexer.ConnectAsync(redis.ConnectionString);
+        var resumedInventory = new SourceInventoryStore(restarted, codec);
+        var resumedFailed = new FailedUnitsRegistry(restarted, NullLogger<FailedUnitsRegistry>.Instance);
+        SourceInventoryPage before = await resumedInventory.ReadAsync(tenant, input.SourceUri, null, 100, token);
+        before.Entries.Count.ShouldBe(2);
+        before.Entries[0].ShouldBe(predecessor);
+        SourceInventoryEntry interrupted = before.Entries[1];
+        interrupted.WorkflowInstanceId.ShouldBe(interruptedWorkflow);
+        interrupted.FailedRetryMemoryUnitId.ShouldBe(unit);
+        interrupted.SchedulingState.ShouldBe("Preparing");
+        interrupted.State.ShouldBe("Admitted");
+        interrupted.TerminalVerified.ShouldBeFalse();
+        interrupted.MemoryUnitId.ShouldBeNull();
+        interrupted.CandidateMemoryUnitId.ShouldBeNull();
+        (await resumedFailed.GetAsync(tenant, unit, token)).ShouldBeNull();
+
+        var workflowClient = Substitute.For<IDaprWorkflowClient>();
+        workflowClient.GetWorkflowStateAsync(unit, true, Arg.Any<CancellationToken>())
+            .Returns(State(input with { SourceInventoryTracked = true }, WorkflowRuntimeStatus.Failed));
+        var payloads = Substitute.For<IWorkflowPayloadStore>();
+        var scheduler = new DaprIngestionWorkflowScheduler(workflowClient, payloads,
+            new IngestionWorkflowConfigurationCapture(Options.Create(new IngestionSettings()), Options.Create(new NaturalLanguageDescriptionOptions())),
+            new WorkflowTraceContextCapture(), Substitute.For<IIngestionWorkflowInFlightRegistry>(), TimeProvider.System,
+            NullLogger<DaprIngestionWorkflowScheduler>.Instance, resumedInventory);
+        var coordinator = new ReIngestionCoordinator(resumedFailed, payloads, scheduler, NullLogger<ReIngestionCoordinator>.Instance);
+        (await coordinator.TryScheduleAsync(tenant, input.CaseId, unit, token)).Outcome.ShouldBe(ReIngestionAttemptOutcome.NotFound);
+        (await coordinator.TryScheduleAsync(tenant, input.CaseId, unit, token)).Outcome.ShouldBe(ReIngestionAttemptOutcome.NotFound);
+        IDatabase database = restarted.GetDatabase();
+        (await database.KeyExistsAsync(failedHash)).ShouldBeFalse();
+        (await database.SortedSetLengthAsync(failedCaseIndex)).ShouldBe(0);
+        (await database.SortedSetScoreAsync(failedCaseIndex, unit)).ShouldBeNull();
+
+        // Restoring the original claim in this fixture isolates the separate inventory refusal.
+        await resumedFailed.RestoreAsync(record, token);
+        var inventoryFailure = await Should.ThrowAsync<FailedRetryEligibilityException>(() => resumedInventory.FindFailedRetryAsync(record, token));
+        inventoryFailure.Message.ShouldBe("failed-retry-inventory-proof-mismatch");
+        (await coordinator.TryScheduleAsync(tenant, input.CaseId, unit, token)).Outcome.ShouldBe(ReIngestionAttemptOutcome.Conflict);
+        (await resumedFailed.GetAsync(tenant, unit, token)).ShouldBe(record);
+        SourceInventoryPage after = await resumedInventory.ReadAsync(tenant, input.SourceUri, null, 100, token);
+        after.Version.ShouldBe(before.Version);
+        after.Entries.ShouldBe(before.Entries);
+        await workflowClient.DidNotReceiveWithAnyArgs().GetWorkflowStateAsync(default!, default, default);
+        await workflowClient.DidNotReceiveWithAnyArgs().ScheduleNewWorkflowAsync(default!, default!, default!, default, default);
+    }
+
     [Theory]
     [InlineData("Preparing")]
     [InlineData("Unknown")]
