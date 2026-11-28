@@ -2,7 +2,6 @@ namespace Hexalith.Memories.IntegrationTests.Fixtures;
 
 using System.Diagnostics;
 
-using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 
 using Hexalith.Memories.AppHost;
@@ -212,11 +211,8 @@ public sealed class RedisStackFixture : IAsyncLifetime
             return;
         }
 
-        _container = new ContainerBuilder(RedisStackImage)
-            .WithPortBinding(0, RedisPort)
-            .Build();
-
-        Connection = await StartOwnedContainerAsync(_container, TestContext.Current.CancellationToken);
+        (_container, Connection) = await RedisContainerStartup.StartAsync(
+            RedisStackImage, TestContext.Current.CancellationToken);
         // The Redis client handshake and CONFIG call verify the service after the port is mapped.
         // This fixture owns its container. Legacy completeness requires errors on timeout,
         // because RETURN can otherwise report a self-consistent partial result set.
