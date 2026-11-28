@@ -119,6 +119,33 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
             return current with { Entries = [.. current.Entries!.Select(item => item == entry ? item with { SchedulingState = scheduling } : item)] };
         }, token);
 
+    /// <summary>Acknowledges an independently observed annotation execution against its exact retained admission.</summary>
+    internal Task AcknowledgeAnnotationScheduleAsync(
+        string workflow,
+        IngestionInput input,
+        WorkflowPayloadReference? sourceReference,
+        CancellationToken token)
+        => ChangeAsync(input.TenantId, input.SourceUri, current =>
+        {
+            if (current.AdmissionClosed)
+            {
+                throw new InvalidOperationException("source-inventory-admission-closed");
+            }
+
+            SourceInventoryEntry? entry = (current.Entries ?? []).SingleOrDefault(item => item.WorkflowInstanceId == workflow);
+            if (entry is null || entry.CaseId != input.CaseId || entry.SourcePayloadReference != sourceReference
+                || entry.IdempotencyTokenHash is not null || entry.FailedRetryMemoryUnitId is not null || entry.SourceRevisionNumber is not null
+                || entry.State is not ("Admitted" or "Completed") || entry.SchedulingState is not ("Scheduling" or "Scheduled"))
+            {
+                throw new InvalidOperationException("source-inventory-existing-workflow-identity");
+            }
+
+            return entry.SchedulingState == "Scheduled" ? current : current with
+            {
+                Entries = [.. current.Entries!.Select(item => item == entry ? item with { SchedulingState = "Scheduled" } : item)],
+            };
+        }, token);
+
     /// <summary>Settles only an admission whose persisted state proves it never crossed the scheduling boundary.</summary>
     internal Task SetUnscheduledIfPreparingAsync(string workflow, IngestionInput input, CancellationToken token)
     {

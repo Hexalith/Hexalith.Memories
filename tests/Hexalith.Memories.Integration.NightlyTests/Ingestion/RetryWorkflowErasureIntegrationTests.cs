@@ -165,6 +165,202 @@ public sealed class RetryWorkflowErasureIntegrationTests(RedisStackFixture redis
         }
     }
 
+    /// <summary>Verifies normal and retried scheduling acknowledgements across the actual Dapr boundary.</summary>
+    [Theory]
+    [InlineData("lost-completed")]
+    [InlineData("lost-running")]
+    [InlineData("acknowledged")]
+    [InlineData("fenced-during-rpc")]
+    public async Task RetainedAnnotationSchedulingRecordsOnlyAnOwnedAcknowledgement(string scenario)
+    {
+        string? previous = Environment.GetEnvironmentVariable("DAPR_GRPC_ENDPOINT");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(60));
+        CancellationToken token = deadline.Token;
+        bool completeBeforeAcknowledgement = scenario == "lost-completed";
+        bool dropAcknowledgement = scenario is "lost-completed" or "lost-running";
+        bool fenceBeforeAcknowledgement = scenario == "fenced-during-rpc";
+        var childPaused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseChild = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (completeBeforeAcknowledgement) { releaseChild.SetResult(); }
+
+        string tenant = "annotation-ack-" + Guid.NewGuid().ToString("N");
+        string workflow = "annotation-" + Guid.NewGuid().ToString("N");
+        const string canonical = "canonical";
+        var input = new AnnotationProjectionInput(tenant, "case", workflow, "target", "https://synthetic.invalid/annotation",
+            "owned annotation", null, "owned-author", new Dictionary<string, MetadataField>(),
+            new IngestionWorkflowConfiguration { NaturalLanguage = new NaturalLanguageWorkflowOptions { PersistInMetadata = true } },
+            TrackSourceInventory: true);
+        IDatabase db = redis.Connection.GetDatabase();
+        var inventory = new SourceInventoryStore(redis.Connection,
+            new Hexalith.EventStore.Client.Queries.QueryCursorCodec(new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider(), "AnnotationAcknowledgement"));
+        var payloads = new DaprWorkflowPayloadStore(_sidecar.DaprClient,
+            Options.Create(new WorkflowPayloadStoreOptions { StateStoreName = _sidecar.StateStoreName }), TimeProvider.System, redis.Connection);
+        string dedup = DedupKeyBuilder.BuildKey(tenant, input.CaseId, input.SourceUri);
+        RedisKey canonicalKey = IndexSchemaDefinitions.BuildSyntacticKey(tenant, canonical);
+        await db.StringSetAsync(dedup, canonical);
+        await db.HashSetAsync(canonicalKey, "content", "published canonical annotation");
+
+        try
+        {
+            Environment.SetEnvironmentVariable("DAPR_GRPC_ENDPOINT", _sidecar.DaprGrpcEndpoint);
+            var clientAdapter = Substitute.For<IDaprWorkflowClient>();
+            WorkflowState? accepted = null;
+            SourceInventoryPage? beforeAcknowledgement = null;
+            using IHost worker = Host.CreateDefaultBuilder().ConfigureServices(services =>
+            {
+                services.AddSingleton(inventory);
+                services.AddSingleton<IWorkflowPayloadStore>(payloads);
+                services.AddSingleton(new IngestionWorkflowConfigurationCapture(Options.Create(new IngestionSettings()), Options.Create(new NaturalLanguageDescriptionOptions())));
+                services.AddSingleton<WorkflowTraceContextCapture>();
+                services.AddKeyedSingleton<IConnectionMultiplexer>("redis", redis.Connection);
+                services.AddKeyedSingleton<IConnectionMultiplexer>("falkordb", graph.Connection);
+                services.AddSingleton<RefreshPublicationStore>();
+                services.AddSingleton(clientAdapter);
+                services.AddDaprWorkflow(options =>
+                {
+                    options.RegisterWorkflow<IngestionWorkflow>();
+                    options.RegisterWorkflow<RetainedAnnotationSchedulingWorkflow>();
+                    options.RegisterWorkflow<RetryingRetainedAnnotationSchedulingWorkflow>();
+                    options.RegisterActivity<ScheduleAnnotationIngestionActivity>();
+                    options.RegisterActivity<RecordSourceInventoryCandidateActivity>();
+                    options.RegisterActivity<CheckIdempotencyActivity>();
+                    options.RegisterActivity<CleanupWorkflowPayloadsActivity>();
+                    options.RegisterActivity<RecordSourceInventoryOutputActivity>();
+                    options.RegisterActivity<CounterTransitionInput, bool>(nameof(UpdateCaseIngestionCounterActivity), (_, _) => Task.FromResult(true));
+                    options.RegisterActivity<string, bool>(nameof(PauseSourceInventoryProducerActivity), async (_, _) =>
+                    {
+                        childPaused.TrySetResult();
+                        await releaseChild.Task.WaitAsync(TimeSpan.FromSeconds(20), token);
+                        return true;
+                    });
+                });
+            }).Build();
+            var client = worker.Services.GetRequiredService<DaprWorkflowClient>();
+            async Task<string> SubmitAnnotationAsync(NSubstitute.Core.CallInfo call)
+            {
+                string acceptedId = await client.ScheduleNewWorkflowAsync(nameof(IngestionWorkflow), workflow, call.Arg<IngestionInput>(), null, token);
+                await childPaused.Task.WaitAsync(token);
+                accepted = completeBeforeAcknowledgement
+                    ? await client.WaitForWorkflowCompletionAsync(workflow, true, token)
+                    : await client.GetWorkflowStateAsync(workflow, true, token);
+                if (fenceBeforeAcknowledgement)
+                {
+                    await inventory.FenceAsync(tenant, input.SourceUri, permanent: true, token);
+                }
+                beforeAcknowledgement = await inventory.ReadAsync(tenant, input.SourceUri, null, 100, token);
+                if (dropAcknowledgement)
+                {
+                    throw new TimeoutException("owned fixture dropped the scheduling acknowledgement");
+                }
+                return acceptedId;
+            }
+
+            clientAdapter.GetWorkflowStateAsync(workflow, true, Arg.Any<CancellationToken>())
+                .Returns(call => client.GetWorkflowStateAsync(workflow, true, call.Arg<CancellationToken>()));
+            clientAdapter.ScheduleNewWorkflowAsync(nameof(IngestionWorkflow), workflow, Arg.Any<IngestionInput>())
+                .Returns(SubmitAnnotationAsync);
+            await worker.StartAsync(token);
+
+            async Task<WorkflowState> RunParentAsync(AnnotationProjectionInput annotation, bool retry = false)
+            {
+                string parent = "annotation-parent-" + Guid.NewGuid().ToString("N");
+                string workflowName = retry ? nameof(RetryingRetainedAnnotationSchedulingWorkflow) : nameof(RetainedAnnotationSchedulingWorkflow);
+                await client.ScheduleNewWorkflowAsync(workflowName, parent, annotation, null, token);
+                return await client.WaitForWorkflowCompletionAsync(parent, true, token);
+            }
+
+            WorkflowState parentResult = await RunParentAsync(input, retry: dropAcknowledgement);
+            SourceInventoryPage before = beforeAcknowledgement.ShouldNotBeNull();
+            SourceInventoryPage after = await inventory.ReadAsync(tenant, input.SourceUri, null, 100, token);
+            SourceInventoryEntry unacknowledged = before.Entries.ShouldHaveSingleItem();
+            unacknowledged.SchedulingState.ShouldBe("Scheduling");
+            string expectedScheduling = fenceBeforeAcknowledgement ? "Scheduling" : "Scheduled";
+            after.Entries.ShouldHaveSingleItem().ShouldBe(unacknowledged with { SchedulingState = expectedScheduling });
+            if (fenceBeforeAcknowledgement)
+            {
+                parentResult.RuntimeStatus.ShouldBe(WorkflowRuntimeStatus.Failed);
+                JsonSerializer.Serialize(parentResult).ShouldContain("source-inventory-admission-closed");
+                after.AdmissionClosed.ShouldBeTrue();
+                after.Version.ShouldBe(before.Version);
+            }
+            else
+            {
+                parentResult.RuntimeStatus.ShouldBe(WorkflowRuntimeStatus.Completed, JsonSerializer.Serialize(parentResult));
+                parentResult.ReadOutputAs<string>().ShouldBe(workflow);
+                after.Version.ShouldNotBe(before.Version);
+            }
+
+            WorkflowState original = accepted.ShouldNotBeNull();
+            original.RuntimeStatus.ShouldBe(completeBeforeAcknowledgement ? WorkflowRuntimeStatus.Completed : WorkflowRuntimeStatus.Running);
+            if (!completeBeforeAcknowledgement)
+            {
+                (await client.GetWorkflowStateAsync(workflow, true, token)).RuntimeStatus.ShouldBe(WorkflowRuntimeStatus.Running);
+                releaseChild.SetResult();
+            }
+            WorkflowState completed = await client.WaitForWorkflowCompletionAsync(workflow, true, token);
+            completed.RuntimeStatus.ShouldBe(WorkflowRuntimeStatus.Completed, JsonSerializer.Serialize(completed));
+            IngestionResult output = completed.ReadOutputAs<IngestionResult>().ShouldNotBeNull();
+            output.WasDuplicate.ShouldBeTrue();
+            output.MemoryUnitId.ShouldBe(canonical);
+            IngestionInput acceptedInput = completed.ReadInputAs<IngestionInput>().ShouldNotBeNull();
+            acceptedInput.WorkflowConfiguration!.NaturalLanguage.PersistInMetadata.ShouldBeTrue();
+            WorkflowPayloadReference reference = acceptedInput.PayloadReference.ShouldNotBeNull();
+            SourceInventoryPage repaired = await inventory.ReadAsync(tenant, input.SourceUri, null, 100, token);
+            SourceInventoryEntry entry = repaired.Entries.ShouldHaveSingleItem();
+            entry.WorkflowInstanceId.ShouldBe(workflow);
+            entry.State.ShouldBe("Completed");
+            entry.SchedulingState.ShouldBe(expectedScheduling);
+            entry.SourcePayloadReference.ShouldBe(reference);
+            entry.CandidateMemoryUnitId.ShouldBe(workflow);
+            entry.MemoryUnitId.ShouldBe(canonical);
+
+            if (!fenceBeforeAcknowledgement)
+            {
+                WorkflowState repeat = await RunParentAsync(input);
+                repeat.RuntimeStatus.ShouldBe(WorkflowRuntimeStatus.Completed, JsonSerializer.Serialize(repeat));
+                repeat.ReadOutputAs<string>().ShouldBe(workflow);
+                (await inventory.ReadAsync(tenant, input.SourceUri, null, 100, token)).Version.ShouldBe(repaired.Version);
+            }
+
+            WorkflowPayloadException missing = await Should.ThrowAsync<WorkflowPayloadException>(() =>
+                payloads.ReadAsync(reference, tenant, workflow, WorkflowPayloadKind.SourceBytes, token));
+            missing.ErrorCode.ShouldBe("PAYLOAD_NOT_FOUND", "The completed child cleaned up the payload and acknowledgement must leave it absent.");
+
+            if (completeBeforeAcknowledgement)
+            {
+                async Task AssertRefusedAsync(AnnotationProjectionInput rejected, string diagnostic)
+                {
+                    WorkflowState refused = await RunParentAsync(rejected);
+                    refused.RuntimeStatus.ShouldBe(WorkflowRuntimeStatus.Failed);
+                    JsonSerializer.Serialize(refused).ShouldContain(diagnostic);
+                }
+
+                await AssertRefusedAsync(input with { TenantId = tenant + "-foreign" }, "source-inventory-existing-workflow-identity");
+                await AssertRefusedAsync(input with { Content = "different annotation" }, "source-inventory-existing-workflow-identity");
+                (await inventory.ReadAsync(tenant, input.SourceUri, null, 100, token)).Version.ShouldBe(repaired.Version);
+                (await inventory.ReadAsync(tenant + "-foreign", input.SourceUri, null, 100, token)).Entries.ShouldBeEmpty();
+                await inventory.FenceAsync(tenant, input.SourceUri, permanent: true, token);
+                SourceInventoryPage fenced = await inventory.ReadAsync(tenant, input.SourceUri, null, 100, token);
+                await AssertRefusedAsync(input, "source-inventory-admission-closed");
+                (await inventory.ReadAsync(tenant, input.SourceUri, null, 100, token)).Version.ShouldBe(fenced.Version);
+            }
+
+            (await db.HashGetAsync(canonicalKey, "content")).ToString().ShouldBe("published canonical annotation");
+            (await db.StringGetAsync(dedup)).ToString().ShouldBe(canonical);
+            WorkflowState retained = await client.GetWorkflowStateAsync(workflow, true, token);
+            retained.CreatedAt.ShouldBe(original.CreatedAt);
+            retained.ReadOutputAs<IngestionResult>().ShouldBe(output);
+            await clientAdapter.Received(1).ScheduleNewWorkflowAsync(nameof(IngestionWorkflow), workflow, Arg.Any<IngestionInput>());
+            await worker.StopAsync(token);
+        }
+        finally
+        {
+            releaseChild.TrySetResult();
+            Environment.SetEnvironmentVariable("DAPR_GRPC_ENDPOINT", previous);
+        }
+    }
+
     /// <summary>Real purged Dapr history cannot turn source-B coverage or absent metadata into unit erasure authority.</summary>
     /// <param name="crossSource">Whether a distinct reconciled source attempts identity reuse.</param>
     [Theory]

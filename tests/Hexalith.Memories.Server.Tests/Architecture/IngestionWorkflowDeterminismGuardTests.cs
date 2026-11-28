@@ -19,7 +19,7 @@ public static partial class IngestionWorkflowDeterminismGuardTests
         string repoRoot = ResolveRepoRoot();
         (string RelativePath, int Line, string Method, string NameExpression)[] expected =
         [
-            ("src/Hexalith.Memories.Server/Activities/Cases/ScheduleAnnotationIngestionActivity.cs", 77, "direct", "nameof(IngestionWorkflow)"),
+            ("src/Hexalith.Memories.Server/Activities/Cases/ScheduleAnnotationIngestionActivity.cs", 95, "direct", "nameof(IngestionWorkflow)"),
             ("src/Hexalith.Memories.Server/Ingestion/DaprIngestionWorkflowScheduler.cs", 181, "direct", "nameof(IngestionWorkflow)"),
             ("src/Hexalith.Memories.Server/Workflows/AnnotationProjectionWorkflow.cs", 47, "child", "nameof(IngestionWorkflow)"),
         ];
@@ -62,7 +62,12 @@ public static partial class IngestionWorkflowDeterminismGuardTests
             "src/Hexalith.Memories.Server/Endpoints/IngestionEndpoints.cs");
         string annotationActivity = LoadNormalizedSource(
             repoRoot,
-            "src/Hexalith.Memories.Server/Activities/Cases/ScheduleAnnotationIngestionActivity.cs");
+            "src/Hexalith.Memories.Server/Activities/Cases/ScheduleAnnotationIngestionActivity.cs",
+            maskStringAndCharacterLiterals: false);
+        string sourceInventory = LoadNormalizedSource(
+            repoRoot,
+            "src/Hexalith.Memories.Server/Ingestion/SourceInventoryStore.cs",
+            maskStringAndCharacterLiterals: false);
         string annotationWorkflow = LoadNormalizedSource(
             repoRoot,
             "src/Hexalith.Memories.Server/Workflows/AnnotationProjectionWorkflow.cs");
@@ -96,9 +101,20 @@ public static partial class IngestionWorkflowDeterminismGuardTests
             "if (ingestionInput.WorkflowConfiguration is null)",
             "ingestionInput = workflowConfigurationCapture.Apply(ingestionInput);");
         AssertOrdered(annotationActivity,
+            "await inventory.AcknowledgeAnnotationScheduleAsync(input.AnnotationMemoryUnitId, ingestionInput, sourceReference, CancellationToken.None)",
+            "return input.AnnotationMemoryUnitId;",
+            "await inventory.AdmitAsync(input.AnnotationMemoryUnitId, ingestionInput, CancellationToken.None)",
             "ingestionInput = await IngestionPayloadClaimCheck .PrepareAsync(payloadStore, input.AnnotationMemoryUnitId, ingestionInput)",
-            "await inventory.SetSchedulingAsync(ingestionInput.TenantId, ingestionInput.SourceUri, input.AnnotationMemoryUnitId,",
-            "await workflowClient.ScheduleNewWorkflowAsync( nameof(IngestionWorkflow), instanceId: input.AnnotationMemoryUnitId, input: ingestionInput)");
+            "await inventory.SetSchedulingAsync(ingestionInput.TenantId, ingestionInput.SourceUri, input.AnnotationMemoryUnitId, \"Unscheduled\", CancellationToken.None)",
+            "await inventory.SetSchedulingAsync(ingestionInput.TenantId, ingestionInput.SourceUri, input.AnnotationMemoryUnitId, \"Scheduling\", CancellationToken.None)",
+            "await workflowClient.ScheduleNewWorkflowAsync( nameof(IngestionWorkflow), instanceId: input.AnnotationMemoryUnitId, input: ingestionInput)",
+            "await inventory.AcknowledgeAnnotationScheduleAsync(input.AnnotationMemoryUnitId, ingestionInput, ingestionInput.PayloadReference, CancellationToken.None)");
+        AssertOrdered(sourceInventory,
+            "internal Task AcknowledgeAnnotationScheduleAsync(",
+            "if (current.AdmissionClosed)",
+            "entry.SchedulingState is not (\"Scheduling\" or \"Scheduled\")",
+            "return entry.SchedulingState == \"Scheduled\" ? current : current with",
+            "item with { SchedulingState = \"Scheduled\" }");
 
         AssertContains(annotationWorkflow, "ContentBytes = Encoding.UTF8.GetBytes(input.Content),");
         AssertContains(annotationWorkflow, "WorkflowConfiguration = input.WorkflowConfiguration,");
@@ -866,8 +882,8 @@ public static partial class IngestionWorkflowDeterminismGuardTests
             .ToArray();
     }
 
-    private static string LoadNormalizedSource(string repoRoot, string relativePath)
-        => NormalizeWhitespace(MaskNonCodeForWorkflowInventory(File.ReadAllText(Path.Combine(repoRoot, relativePath))));
+    private static string LoadNormalizedSource(string repoRoot, string relativePath, bool maskStringAndCharacterLiterals = true)
+        => NormalizeWhitespace(MaskNonCode(File.ReadAllText(Path.Combine(repoRoot, relativePath)), maskStringAndCharacterLiterals));
 
     private static string NormalizeWhitespace(string source)
         => WhitespaceRegex().Replace(source, " ").Trim();

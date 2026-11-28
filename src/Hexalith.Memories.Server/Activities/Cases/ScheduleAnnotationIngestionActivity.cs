@@ -17,7 +17,7 @@ using Hexalith.Memories.Server.Workflows;
 
 /// <summary>Schedules the ingestion workflow for an annotation memory unit.</summary>
 internal sealed class ScheduleAnnotationIngestionActivity(
-    DaprWorkflowClient workflowClient,
+    IDaprWorkflowClient workflowClient,
     IWorkflowPayloadStore payloadStore,
     IngestionWorkflowConfigurationCapture workflowConfigurationCapture,
     WorkflowTraceContextCapture workflowTraceContextCapture,
@@ -43,6 +43,24 @@ internal sealed class ScheduleAnnotationIngestionActivity(
             TraceContext = input.TraceContext ?? workflowTraceContextCapture.Capture(),
         };
 
+        if (inventory is not null)
+        {
+            WorkflowState? existing = await workflowClient.GetWorkflowStateAsync(input.AnnotationMemoryUnitId, true, CancellationToken.None)
+                .ConfigureAwait(false);
+            if (existing?.Exists == true)
+            {
+                WorkflowPayloadReference? sourceReference = IngestionPayloadClaimCheck.GetSourceReference(input.AnnotationMemoryUnitId, ingestionInput);
+                if (!MatchesAcceptedAnnotation(existing, input.AnnotationMemoryUnitId, ingestionInput, sourceReference))
+                {
+                    throw new InvalidOperationException("source-inventory-existing-workflow-identity");
+                }
+
+                await inventory.AcknowledgeAnnotationScheduleAsync(input.AnnotationMemoryUnitId, ingestionInput, sourceReference, CancellationToken.None)
+                    .ConfigureAwait(false);
+                return input.AnnotationMemoryUnitId;
+            }
+        }
+
         if (ingestionInput.WorkflowConfiguration is null)
         {
             ingestionInput = workflowConfigurationCapture.Apply(ingestionInput);
@@ -50,8 +68,8 @@ internal sealed class ScheduleAnnotationIngestionActivity(
 
         if (inventory is not null)
         {
-            ingestionInput = await new Activities.Ingestion.AdmitSourceInventoryActivity(inventory, workflowClient)
-                .RunAsync(context, new(input.AnnotationMemoryUnitId, ingestionInput)).ConfigureAwait(false);
+            await inventory.AdmitAsync(input.AnnotationMemoryUnitId, ingestionInput, CancellationToken.None).ConfigureAwait(false);
+            ingestionInput = ingestionInput with { SourceInventoryTracked = true };
         }
         try
         {
@@ -74,10 +92,48 @@ internal sealed class ScheduleAnnotationIngestionActivity(
             await inventory.SetSchedulingAsync(ingestionInput.TenantId, ingestionInput.SourceUri, input.AnnotationMemoryUnitId,
                 "Scheduling", CancellationToken.None).ConfigureAwait(false);
         }
-        await workflowClient.ScheduleNewWorkflowAsync(
+        string accepted = await workflowClient.ScheduleNewWorkflowAsync(
             nameof(IngestionWorkflow),
             instanceId: input.AnnotationMemoryUnitId,
             input: ingestionInput).ConfigureAwait(false);
+        if (inventory is not null)
+        {
+            if (accepted != input.AnnotationMemoryUnitId)
+            {
+                throw new InvalidOperationException("source-inventory-scheduler-identity-mismatch");
+            }
+
+            await inventory.AcknowledgeAnnotationScheduleAsync(input.AnnotationMemoryUnitId, ingestionInput, ingestionInput.PayloadReference, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+
         return input.AnnotationMemoryUnitId;
+    }
+
+    private static bool MatchesAcceptedAnnotation(
+        WorkflowState existing,
+        string workflow,
+        IngestionInput expected,
+        WorkflowPayloadReference? sourceReference)
+    {
+        if (existing.WorkflowName != nameof(IngestionWorkflow)
+            || existing.ReadInputAs<IngestionInput>() is not { SourceInventoryTracked: true, SourceType: SourceType.Annotation } stored)
+        {
+            return false;
+        }
+
+        return stored.TenantId == expected.TenantId
+            && stored.CaseId == expected.CaseId
+            && stored.SourceUri == expected.SourceUri
+            && stored.CausationId == expected.CausationId
+            && stored.ContentType == expected.ContentType
+            && stored.IngestedBy == expected.IngestedBy
+            && stored.IdempotencyToken is null
+            && stored.FailedRetry is null
+            && !stored.RefreshExistingSource
+            && stored.Metadata is { } metadata
+            && metadata.Count == expected.Metadata.Count
+            && expected.Metadata.All(pair => metadata.TryGetValue(pair.Key, out MetadataField? value) && value == pair.Value)
+            && IngestionPayloadClaimCheck.GetSourceReference(workflow, stored) == sourceReference;
     }
 }
