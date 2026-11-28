@@ -51,16 +51,11 @@ commands that satisfy them. Before any backup, record and approve:
 
 For CSI snapshots, use `memories`, `curl`, `jq`, `sha256sum`, `python3`, and `kubectl` with permission to
 read/scale the two StatefulSets and create/read `VolumeSnapshot` and PVC resources. Clusters without CSI
-snapshots may use the [approved non-CSI maintenance procedure](#non-csi-velero-rehearsal) below. Obtain
-`$TOKEN` through the approved identity workflow, keep shell tracing disabled, and never print it.
+snapshots may use the [approved non-CSI maintenance procedure](#non-csi-velero-rehearsal) below.
 
 ```bash
 set -euo pipefail
-: "${MEMORIES_BASE_URL:?set the Memories HTTPS base URL}"
-: "${TOKEN:?obtain an approved bearer token}"
-: "${TENANT:?set the tenant id}"
 : "${NAMESPACE:=hexalith-memories}"
-: "${SNAPSHOT_CLASS:?set the approved VolumeSnapshotClass}"
 : "${RESTORE_STORAGE_CLASS:?set the approved restore StorageClass}"
 : "${BACKUP_DESTINATION:?set the immutable off-cluster destination}"
 : "${BACKUP_OWNER:?set the accountable backup owner}"
@@ -69,8 +64,6 @@ set -euo pipefail
 : "${QUIESCE_PLAYBOOK:?set the approved deployment-specific quiescence playbook URI/version}"
 : "${QUIESCE_EVIDENCE:?set the access-controlled evidence file written by that playbook}"
 : "${MAX_QUIESCE_EVIDENCE_AGE_SECONDS:?set the approved maximum evidence age in seconds}"
-export HEXALITH_MEMORIES_ENDPOINT="$MEMORIES_BASE_URL"
-export HEXALITH_MEMORIES_API_TOKEN="$TOKEN"
 RECOVERY_ID="${RECOVERY_ID:-$(date -u +%Y%m%dt%H%M%Sz)}"
 printf '%s\n' "$RECOVERY_ID" | grep -Eq '^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'
 [ "${#RECOVERY_ID}" -le 220 ]
@@ -106,10 +99,21 @@ jq -n --arg recoveryId "$RECOVERY_ID" --arg owner "$BACKUP_OWNER" --arg rpo "$RP
   > "$BACKUP_WORKDIR/recovery-policy.json"
 ```
 
-Keep intake paused until both physical snapshots and their metadata are verified. The resume playbook must be
-an explicit incident-command action; never resume automatically after a failed or timed-out backup.
+Keep intake paused until the coordinated physical backup and its metadata are verified. Resume intake
+only through an explicit incident-command action after verification.
 
 ## Logical backup (export)
+
+Obtain `$TOKEN` through the approved identity workflow, keep shell tracing disabled, and keep the token
+out of logs. Set the export inputs for either the CLI or HTTP path.
+
+```bash
+: "${MEMORIES_BASE_URL:?set the Memories HTTPS base URL}"
+: "${TOKEN:?obtain an approved bearer token}"
+: "${TENANT:?set the tenant id}"
+export HEXALITH_MEMORIES_ENDPOINT="$MEMORIES_BASE_URL"
+export HEXALITH_MEMORIES_API_TOKEN="$TOKEN"
+```
 
 Use the CLI as the primary path. Its `--output` writer writes a `.part` file and atomically renames on success,
 so an interrupted request cannot truncate the preceding recovery point.
@@ -171,7 +175,7 @@ AOF values. A timeout or mismatch is a hard stop.
 
 ```bash
 kubectl -n "$NAMESPACE" exec redis-stack-0 -- sh -ec '
-  export REDISCLI_AUTH="$REDIS_PASSWORD"
+  export REDISCLI_AUTH="$(printf "%s" "${REDIS_PASSWORD}")"
   before="$(redis-cli --no-auth-warning --raw LASTSAVE)"
   redis-cli --no-auth-warning --raw BGSAVE | grep -Eq "Background saving (started|scheduled)"
   deadline=$(( $(date +%s) + 600 ))
@@ -187,7 +191,7 @@ kubectl -n "$NAMESPACE" exec redis-stack-0 -- sh -ec '
 '
 
 kubectl -n "$NAMESPACE" exec falkordb-0 -- sh -ec '
-  export REDISCLI_AUTH="$FALKORDB_PASSWORD"
+  export REDISCLI_AUTH="$(printf "%s" "${FALKORDB_PASSWORD}")"
   before="$(redis-cli --no-auth-warning --raw LASTSAVE)"
   redis-cli --no-auth-warning --raw BGSAVE | grep -Eq "Background saving (started|scheduled)"
   deadline=$(( $(date +%s) + 600 ))
@@ -203,8 +207,9 @@ kubectl -n "$NAMESPACE" exec falkordb-0 -- sh -ec '
 '
 ```
 
-`REDISCLI_AUTH` keeps the credential out of `redis-cli` process arguments. It remains an in-container secret;
-never print the environment or enable shell tracing.
+The command substitution removes only trailing line feeds, matching the datastore probes.
+`REDISCLI_AUTH` keeps the credential out of `redis-cli` process arguments. Keep it in the container
+environment and leave shell tracing disabled.
 
 ### 2. Create the paired recovery point
 
@@ -212,6 +217,7 @@ Use provider-supported atomic group snapshots when available. Otherwise the veri
 mandatory and intake stays paused until both independent snapshots are ready.
 
 ```bash
+: "${SNAPSHOT_CLASS:?set the approved VolumeSnapshotClass}"
 REDIS_SNAPSHOT="redis-stack-$RECOVERY_ID"
 FALKORDB_SNAPSHOT="falkordb-$RECOVERY_ID"
 
@@ -310,18 +316,26 @@ namespace backup with verified logical exports. The Story 31.2 owner accepted an
 check in place of exports because the source stores held no tenant data.
 [Story 31.2 rollout evidence](../../_bmad-output/implementation-artifacts/tests/31-2-runtime-secret-store-evidence.md#recovery-point-and-isolated-restore)
 
-1. Confirm the Velero node-agent and approved backup location are available. Use a one-off
-   `velero backup create` scoped to the source namespace and storage location, with
+1. Confirm the Velero node-agent and approved backup location are available. Have Platform Operations
+   and each data owner approve a consistent physical capture method for the included stores. Verify the
+   [Redis and FalkorDB persistence checks](#1-prove-a-fresh-rdb-save-and-healthy-aof) and any approved
+   store-specific backup hooks or write quiescence before capturing their files. Maintain the required
+   consistency controls until file capture completes. Include PostgreSQL with its own approved consistent
+   capture method. Use a one-off `velero backup create` scoped to the
+   source namespace and storage location, with
    `--include-cluster-resources=false`, `--snapshot-volumes=false`, and file-system backup enabled
    for the required data volumes. After completion, verify every required `PodVolumeBackup` and its
    byte count. Keep the recovery-point record access-controlled because the namespace backup can contain
    Secret copies. [Velero file-system backup](https://velero.io/docs/v1.18/file-system-backup/)
 2. Prepare a disposable namespace with application intake disabled, synthetic credentials, and the required
-   non-secret ConfigMaps. Select only the data pods, PVCs, ConfigMaps, and ServiceAccounts the rehearsal
-   needs. Keep production Secrets and production PVs out of the rehearsal.
-3. Inspect the backed-up claims before restoring. A backup with `includeClusterResources: false` contains
-   no PVs. A restored claim with the source `spec.volumeName` can stay Pending because the PV still belongs
-   to its original claim. Configure a per-restore modifier to remove the binding from the selected claims
+   non-secret ConfigMaps. Before starting any restored data pods, establish effective ingress isolation for
+   the namespace. Confirm that the network plugin enforces policy, review all effective ingress allowances,
+   and verify denial from a source outside the rehearsal using a disposable listener under the same policy.
+   Select only the data pods, PVCs, ConfigMaps, and ServiceAccounts the rehearsal needs. Keep production
+   Secrets and production PVs out of the rehearsal.
+3. Record the names and UIDs of the source PVs before restoring and inspect the backed-up claims.
+   A backup with `includeClusterResources: false` contains no PVs. A restored claim with the source
+   `spec.volumeName` can stay Pending because the PV still belongs to its original claim. Configure a per-restore modifier to remove the binding from the selected claims
    so the rehearsal provisions its own volumes. Apply the same check to other namespace-only backups such
    as `forgejo-hourly`, with that backup's source namespace and claim names.
    [Velero restore resource modifiers](https://velero.io/docs/v1.18/restore-resource-modifiers/)
@@ -369,8 +383,16 @@ check in place of exports because the source stores held no tenant data.
 5. Verify that every rehearsal claim binds a new volume and each required `PodVolumeRestore` completes
    with the expected byte count. Compare Redis key and stream counts, FalkorDB key and graph counts,
    and PostgreSQL readiness and row counts when included. Record and explain each warning and verify the
-   source claims remain Bound. Apply the tenant parity checks below when recovering tenant data. Preserve
-   the result before removing the disposable namespace, its volumes, and the modifier.
+   source claims remain Bound. Apply the tenant parity checks below when recovering tenant data.
+6. Before cleanup, preserve the result and carry forward the recorded source PVs as exclusions. Select
+   the PVCs in the disposable namespace with `velero.io/restore-name=$RESTORE_NAME`. Record each PVC
+   name, UID and bound PV name. Verify the PV's UID and that its `spec.claimRef` matches the rehearsal namespace,
+   PVC name and PVC UID. After removing the rehearsal namespace and modifier, Platform Operations checks
+   those exact PVs for release. For a verified `Released` rehearsal PV with policy `Retain`, use the
+   approved provisioner cleanup procedure. If the provisioner supports it, change that PV to `Delete`
+   and verify removal of the PV and backing storage. Exclude all source PVs and leave any volume with
+   uncertain ownership for the storage owner.
+   [Kubernetes persistent volume reclamation](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#reclaiming)
 
 ## Logical restore procedure
 

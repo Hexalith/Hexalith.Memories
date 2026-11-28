@@ -214,12 +214,15 @@ real results; a skipped infrastructure lane is not passing evidence.
 
 #### Keep the MCP health path available during the pause
 
-Block all intake and publishers before the upgrade. When the maintenance plan uses NetworkPolicy
-to pause intake, preserve the narrowly scoped internal path from the `memories-mcp` pods to
-`memories` required by the `memories-upstream` check. Verify application readiness on that path and
-denial from an intake source that could reach the application before the pause. A kubelet probe or a
-TCP connection already refused before the pause cannot establish that new intake is blocked. Recheck
-the pause and zero-active workflow evidence if the policy changes.
+Block all intake and pause publishers before the upgrade. NetworkPolicy ingress allowances are
+additive. Review the effective union of rules and close every intake path that remains reachable.
+Preserve the narrowly scoped internal path from the `memories-mcp` pods to `memories` for the
+`memories-upstream` check. Verify readiness on that path and denial from an intake source that could
+reach the application before the pause. For any publisher with an admitted internal path, also use
+an effective publisher-side pause or application write gate. Verify that a representative publish
+attempt is refused and no new workflow or write appears while the health check still passes.
+Recheck the pause and zero-active workflow evidence after a policy change.
+[Kubernetes NetworkPolicy semantics](https://kubernetes.io/docs/concepts/services-networking/network-policies/#the-two-sorts-of-pod-isolation)
 [Story 31.2 intake pause and drain](../../_bmad-output/implementation-artifacts/tests/31-2-runtime-secret-store-evidence.md#intake-pause-and-drain)
 
 ### 4. Staging, production rollout, and tenant canary validation
@@ -279,9 +282,11 @@ current mTLS trust bundle, including the issuer key, as chart values. Keep the b
 ownership throughout this procedure.
 [Dapr CLI upgrade implementation](https://github.com/dapr/cli/blob/v1.19.0/pkg/kubernetes/upgrade.go)
 
-1. Retain the current chart digest and rollback revision. Reconstruct the required non-secret values
-   from approved configuration and live non-Secret objects. Render the current pinned chart with
-   `helm template` and compare it to the live control plane. In the 1.18.1 to 1.19.2 rollout, the
+1. Retain the current chart digest and rollback revision. Inventory all affected workloads across
+   namespaces, including those outside Memories. Record each workload's owner, current and target
+   sidecar revision, backend dependencies and permissions, startup checks, and tested rollback target.
+   Reconstruct the required non-secret values from approved configuration and live non-Secret objects.
+   Render the current pinned chart with `helm template` and compare it to the live control plane. In the 1.18.1 to 1.19.2 rollout, the
    values that reproduced the installed settings were `global.ha.enabled=true`,
    `dapr_scheduler.cluster.storageClassName=openebs-hostpath-retain`, and
    `dapr_scheduler.etcdSpaceQuota=16Gi`. Derive these values again for the actual target.
@@ -294,8 +299,11 @@ ownership throughout this procedure.
    the approved `helm upgrade` with the same pinned chart and values and with `--wait` and an
    explicit timeout. Confirm control-plane health with `dapr status -k`, verify the intended replicas
    and scheduler quorum, and check that Sentry still owns the existing trust bundle. Then roll out
-   the approved sidecar images and verify readiness and the MCP upstream check while intake stays
-   paused. [Dapr Kubernetes upgrade guidance](https://v1-19.docs.dapr.io/operations/hosting/kubernetes/kubernetes-upgrade/#upgrade-using-helm)
+   the approved sidecar images in stages. Check startup, readiness and required backend operations
+   under each affected workload's actual identity, including workloads outside Memories. Verify the MCP
+   upstream check while intake stays paused. If a workload fails, stop expansion and use its approved
+   rollback target. Repeat startup, backend and supported mixed-version compatibility checks after rollback.
+   [Dapr Kubernetes upgrade guidance](https://v1-19.docs.dapr.io/operations/hosting/kubernetes/kubernetes-upgrade/#upgrade-using-helm)
    [Story 31.2 control-plane upgrade evidence](../../_bmad-output/implementation-artifacts/tests/31-2-runtime-secret-store-evidence.md#control-plane-upgrade)
 
 ### 5. Post-upgrade migration checks
