@@ -95,6 +95,36 @@ public sealed class ProductionDeploymentArtifactsTests
         binding["metadata"]["namespace"].ShouldBe(deployment["metadata"]["namespace"]);
     }
 
+    [Theory]
+    [InlineData("base", "redis-stack", "redis", "REDIS_PASSWORD")]
+    [InlineData("base", "falkordb", "falkordb", "FALKORDB_PASSWORD")]
+    [InlineData("overlays/qualification", "redis-stack", "redis", "REDIS_PASSWORD")]
+    [InlineData("overlays/qualification", "falkordb", "falkordb", "FALKORDB_PASSWORD")]
+    [InlineData("overlays/production", "redis-stack", "redis", "REDIS_PASSWORD")]
+    [InlineData("overlays/production", "falkordb", "falkordb", "FALKORDB_PASSWORD")]
+    public void KubernetesOverlay_DataStoreProbesNormalizeTrailingPasswordLineFeeds(
+        string overlay,
+        string statefulSetName,
+        string containerName,
+        string passwordVariable)
+    {
+        string rendered = Run(GetRepoRoot(), "kubectl", "kustomize", $"deploy/kubernetes/{overlay}");
+        var yaml = new YamlStream();
+        yaml.Load(new StringReader(rendered));
+        YamlMappingNode statefulSet = yaml.Documents.Select(document => (YamlMappingNode)document.RootNode)
+            .Single(resource => resource["kind"].ToString() == "StatefulSet"
+                && resource["metadata"]["name"].ToString() == statefulSetName);
+        var containers = (YamlSequenceNode)statefulSet["spec"]["template"]["spec"]["containers"];
+        YamlNode container = containers.Single(item => item["name"].ToString() == containerName);
+        string command = $$"""REDISCLI_AUTH="$(printf '%s' "${{{passwordVariable}}}")" redis-cli ping | grep -qx PONG""";
+
+        foreach (string probe in new[] { "startupProbe", "readinessProbe", "livenessProbe" })
+        {
+            var arguments = (YamlSequenceNode)container[probe]["exec"]["command"];
+            arguments.Select(argument => argument.ToString()).ShouldBe(["/bin/sh", "-ec", command]);
+        }
+    }
+
     [Fact]
     public void ProductionOverlay_RendersExactSecurityPersistenceAndResourceContracts()
     {

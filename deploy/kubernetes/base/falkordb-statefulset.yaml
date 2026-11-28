@@ -67,21 +67,35 @@ spec:
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
+          # The image splits REDIS_ARGS on shell whitespace, discarding trailing line feeds.
+          # Command substitution discards those same line feeds from the probe credential.
           startupProbe:
             exec:
-              command: ["/bin/sh", "-ec", "redis-cli -a \"${FALKORDB_PASSWORD}\" --no-auth-warning ping | grep -qx PONG"]
+              command:
+                - /bin/sh
+                - -ec
+                - >-
+                  REDISCLI_AUTH="$(printf '%s' "${FALKORDB_PASSWORD}")" redis-cli ping | grep -qx PONG
             periodSeconds: 5
             timeoutSeconds: 4
             failureThreshold: 60
           readinessProbe:
             exec:
-              command: ["/bin/sh", "-ec", "redis-cli -a \"${FALKORDB_PASSWORD}\" --no-auth-warning ping | grep -qx PONG"]
+              command:
+                - /bin/sh
+                - -ec
+                - >-
+                  REDISCLI_AUTH="$(printf '%s' "${FALKORDB_PASSWORD}")" redis-cli ping | grep -qx PONG
             periodSeconds: 5
             timeoutSeconds: 4
             failureThreshold: 3
           livenessProbe:
             exec:
-              command: ["/bin/sh", "-ec", "redis-cli -a \"${FALKORDB_PASSWORD}\" --no-auth-warning ping | grep -qx PONG"]
+              command:
+                - /bin/sh
+                - -ec
+                - >-
+                  REDISCLI_AUTH="$(printf '%s' "${FALKORDB_PASSWORD}")" redis-cli ping | grep -qx PONG
             periodSeconds: 10
             timeoutSeconds: 4
             failureThreshold: 3
