@@ -20,7 +20,10 @@ public sealed class ContentExtractionClient : IContentExtractionClient
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentException.ThrowIfNullOrWhiteSpace(input.SourceUri);
-        ArgumentNullException.ThrowIfNull(input.ContentBytes);
+        if (!input.TryGetContentSpan(out ReadOnlySpan<byte> contentBytes))
+        {
+            throw new ArgumentNullException("input.ContentBytes");
+        }
 
         string contentType = string.IsNullOrWhiteSpace(input.ContentType)
             ? "application/octet-stream"
@@ -29,13 +32,13 @@ public sealed class ContentExtractionClient : IContentExtractionClient
         string extractedContent;
         if (IsMarkdownContent(contentType, input.SourceUri))
         {
-            extractedContent = DecodeMarkdownBytes(input.ContentBytes, contentType);
+            extractedContent = DecodeMarkdownBytes(contentBytes, contentType);
         }
         else
         {
             Kreuzberg.ExtractionConfig config = new();
             Kreuzberg.ExtractionResult kreuzbergResult = await Kreuzberg.KreuzbergClient
-                .ExtractBytesAsync(input.ContentBytes, contentType, config, cancellationToken)
+                .ExtractBytesAsync(contentBytes.ToArray(), contentType, config, cancellationToken)
                 .ConfigureAwait(false);
 
             extractedContent = kreuzbergResult.Content;
@@ -90,11 +93,10 @@ public sealed class ContentExtractionClient : IContentExtractionClient
     // every downstream hash and embedding from the BOMless equivalent. Non-UTF-8 markdown (UTF-16,
     // Windows-1252) was previously decoded as U+FFFD-littered mojibake. Respect the declared charset
     // when one is provided, fall back to a UTF-8 BOM-skipping decode otherwise.
-    internal static string DecodeMarkdownBytes(byte[] contentBytes, string contentType)
+    internal static string DecodeMarkdownBytes(ReadOnlySpan<byte> bytes, string contentType)
     {
         Encoding encoding = ResolveDeclaredEncoding(contentType) ?? Encoding.UTF8;
 
-        ReadOnlySpan<byte> bytes = contentBytes;
         ReadOnlySpan<byte> preamble = encoding.Preamble;
         if (preamble.Length > 0
             && bytes.Length >= preamble.Length
