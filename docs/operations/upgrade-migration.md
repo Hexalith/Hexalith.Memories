@@ -88,9 +88,10 @@ cannot be established, quiesce case-routing and index-changing operations across
 - Render and review the production Kustomize diff, image provenance, OIDC/Dapr/Redis/provider Secret
   references, config, RBAC/ACLs, probes, resources, and PVC identities. Secret values must not appear in
   renders, logs, diffs, or evidence.
-- Produce an immutable logical export plus physically consistent paired Redis/FalkorDB backup and pass a
-  restore rehearsal before rollout. Confirm CSI VolumeSnapshot CRDs/controller/driver support; retain a
-  logical-export fallback because snapshot capability is cluster-specific.
+- Produce an immutable logical export plus a physically consistent Redis/FalkorDB recovery point and
+  pass a restore rehearsal before rollout. Verify the CSI VolumeSnapshot CRDs, controller, and driver
+  when using snapshots. Use the approved [non-CSI procedure](./backup-restore.md#non-csi-velero-rehearsal)
+  when the cluster lacks CSI support.
 - Destructive data/schema steps require data/tenant/release approval and a tested reverse or forward-
   recovery path. Stop when compatibility, backup, source/target layout, workflow state, or rollback
   ownership is uncertain.
@@ -198,8 +199,10 @@ real results; a skipped infrastructure lane is not passing evidence.
 
 ### 3. Backup, rehearse, and quiesce
 
-1. Follow [Backup and Restore](./backup-restore.md) to freeze intake, drain workflows, capture logical
-   exports and paired physical snapshots, complete Redis persistence, and verify backup identities.
+1. Follow [Backup and Restore](./backup-restore.md) to freeze intake, drain workflows, complete Redis
+   persistence, and verify the physical and logical recovery points. The approved
+   [non-CSI path](./backup-restore.md#non-csi-velero-rehearsal) uses a namespace-only Velero backup
+   paired with logical exports or an owner-approved empty-tenant confirmation.
 2. Restore into an isolated rehearsal target and run tenant/config/count/search/consistency checks. For a
    binary, schema, index, or data-layout migration, rehearse both the source rollback layout and the exact
    target runtime/backend versions and target data layout; a source-only restore does not prove target
@@ -208,6 +211,16 @@ real results; a skipped infrastructure lane is not passing evidence.
    terminal/drained. If workflow shape changes, retain the old workflow version and decide version/patch/
    purge behavior before deploying. Apply the [mapping index writer cutover](#aggregate-to-case-mapping-index-during-mixed-version-rollouts)
    when crossing the change to `FirstWrite` index creation.
+
+#### Keep the MCP health path available during the pause
+
+Block all intake and publishers before the upgrade. When the maintenance plan uses NetworkPolicy
+to pause intake, preserve the narrowly scoped internal path from the `memories-mcp` pods to
+`memories` required by the `memories-upstream` check. Verify application readiness on that path and
+denial from an intake source that could reach the application before the pause. A kubelet probe or a
+TCP connection already refused before the pause cannot establish that new intake is blocked. Recheck
+the pause and zero-active workflow evidence if the policy changes.
+[Story 31.2 intake pause and drain](../../_bmad-output/implementation-artifacts/tests/31-2-runtime-secret-store-evidence.md#intake-pause-and-drain)
 
 ### 4. Staging, production rollout, and tenant canary validation
 
@@ -221,8 +234,9 @@ real results; a skipped infrastructure lane is not passing evidence.
    production approval. `kubectl apply` is not atomic: if any object fails, keep intake quiesced, capture
    every resource that changed, compare it with both renders, and reconcile each partial change from the
    last verified state. Never retry or roll back the whole render blindly.
-3. Apply the approved production render and observe rollout with bounded waits. HTTP 200 with `Degraded`
-   is not a fully healthy canary:
+3. If the shared control plane changes, complete the [Dapr Helm procedure](#upgrade-a-shared-dapr-control-plane-with-helm)
+   before applying workload changes. Apply the approved production render and observe rollout with bounded
+   waits. Verify a successful response and the `Healthy` readiness state.
 
    ```bash
    ROLLOUT_TIMEOUT="${ROLLOUT_TIMEOUT:-10m}"
@@ -256,6 +270,33 @@ real results; a skipped infrastructure lane is not passing evidence.
    A full production render has no post-canary expansion step: keep intake quiesced or limited until the
    canary/control observation window and owner sign-off complete. Retain old images/workflow versions,
    scoped manifests, render/export/snapshots, and the pre-apply inventory through the rollback window.
+
+#### Upgrade a shared Dapr control plane with Helm
+
+For a shared control plane with a Sentry-managed trust bundle, use the reviewed Helm chart and an
+explicit, non-secret values file. The Dapr 1.19 CLI sets Helm to reset release values and passes the
+current mTLS trust bundle, including the issuer key, as chart values. Keep the bundle under Sentry's
+ownership throughout this procedure.
+[Dapr CLI upgrade implementation](https://github.com/dapr/cli/blob/v1.19.0/pkg/kubernetes/upgrade.go)
+
+1. Retain the current chart digest and rollback revision. Reconstruct the required non-secret values
+   from approved configuration and live non-Secret objects. Render the current pinned chart with
+   `helm template` and compare it to the live control plane. In the 1.18.1 to 1.19.2 rollout, the
+   values that reproduced the installed settings were `global.ha.enabled=true`,
+   `dapr_scheduler.cluster.storageClassName=openebs-hostpath-retain`, and
+   `dapr_scheduler.etcdSpaceQuota=16Gi`. Derive these values again for the actual target.
+2. Verify the target chart digest, review the target render and server-side diff, and run
+   `helm upgrade --dry-run=server` with the reviewed values file and `--hide-secret`. Exclude Secret
+   objects from retained renders and diffs. Record only sanitized references and ownership metadata
+   for the trust bundle. Check scheduler replicas, storage class, quota and claim templates, and
+   sidecar image. Record and resolve unexplained changes before proceeding.
+3. Follow the target release's CRD instructions and wait for each changed CRD to be Established. Run
+   the approved `helm upgrade` with the same pinned chart and values and with `--wait` and an
+   explicit timeout. Confirm control-plane health with `dapr status -k`, verify the intended replicas
+   and scheduler quorum, and check that Sentry still owns the existing trust bundle. Then roll out
+   the approved sidecar images and verify readiness and the MCP upstream check while intake stays
+   paused. [Dapr Kubernetes upgrade guidance](https://v1-19.docs.dapr.io/operations/hosting/kubernetes/kubernetes-upgrade/#upgrade-using-helm)
+   [Story 31.2 control-plane upgrade evidence](../../_bmad-output/implementation-artifacts/tests/31-2-runtime-secret-store-evidence.md#control-plane-upgrade)
 
 ### 5. Post-upgrade migration checks
 

@@ -45,13 +45,14 @@ commands that satisfy them. Before any backup, record and approve:
 - `RPO`, logical-export cadence, physical-snapshot cadence, retention, backup owner, and restore-test cadence;
 - an encrypted, immutable, off-cluster destination that survives loss of the application cluster;
 - the deployment's approved intake-quiescence and resume playbook URI/version;
-- the CSI `VolumeSnapshotClass`, restore `StorageClass`, namespace, and permission owner;
-- the recovery-point identifier that binds the logical export, Redis snapshot, FalkorDB snapshot, checksums,
+- the restore `StorageClass`, namespace, permission owner, and CSI `VolumeSnapshotClass` when using snapshots;
+- the recovery-point identifier that binds the logical export, coordinated physical backup, checksums,
   source PVC UIDs, and restore-rehearsal result.
 
-Required tools are `memories`, `curl`, `jq`, `sha256sum`, `python3`, and `kubectl` with permission to read/scale
-the two StatefulSets and create/read `VolumeSnapshot` and PVC resources. Obtain `$TOKEN` through the approved
-identity workflow, keep shell tracing disabled, and never print it.
+For CSI snapshots, use `memories`, `curl`, `jq`, `sha256sum`, `python3`, and `kubectl` with permission to
+read/scale the two StatefulSets and create/read `VolumeSnapshot` and PVC resources. Clusters without CSI
+snapshots may use the [approved non-CSI maintenance procedure](#non-csi-velero-rehearsal) below. Obtain
+`$TOKEN` through the approved identity workflow, keep shell tracing disabled, and never print it.
 
 ```bash
 set -euo pipefail
@@ -299,6 +300,77 @@ The manifest's `restore` flag selects payloads, while its one tenant-scoped expo
 immutable verification baseline. For a tenant larger than the import ceiling, add every case export, set the
 tenant export to `restore:false`, and mark the complete non-overlapping case set `restore:true`. Validate the
 catalog and upload it atomically with the other recovery-point evidence before resuming intake.
+
+## Non-CSI Velero rehearsal
+
+Use this maintenance path only with Platform Operations and the data owner's approval of the recovery
+point, target namespace, storage location, retention, and rehearsal. Story 31.2 exercised it on a cluster
+without CSI snapshot APIs. Reuse the intake pause and zero-active workflow checks above. Pair the
+namespace backup with verified logical exports. The Story 31.2 owner accepted an explicit empty-tenant
+check in place of exports because the source stores held no tenant data.
+[Story 31.2 rollout evidence](../../_bmad-output/implementation-artifacts/tests/31-2-runtime-secret-store-evidence.md#recovery-point-and-isolated-restore)
+
+1. Confirm the Velero node-agent and approved backup location are available. Use a one-off
+   `velero backup create` scoped to the source namespace and storage location, with
+   `--include-cluster-resources=false`, `--snapshot-volumes=false`, and file-system backup enabled
+   for the required data volumes. After completion, verify every required `PodVolumeBackup` and its
+   byte count. Keep the recovery-point record access-controlled because the namespace backup can contain
+   Secret copies. [Velero file-system backup](https://velero.io/docs/v1.18/file-system-backup/)
+2. Prepare a disposable namespace with application intake disabled, synthetic credentials, and the required
+   non-secret ConfigMaps. Select only the data pods, PVCs, ConfigMaps, and ServiceAccounts the rehearsal
+   needs. Keep production Secrets and production PVs out of the rehearsal.
+3. Inspect the backed-up claims before restoring. A backup with `includeClusterResources: false` contains
+   no PVs. A restored claim with the source `spec.volumeName` can stay Pending because the PV still belongs
+   to its original claim. Configure a per-restore modifier to remove the binding from the selected claims
+   so the rehearsal provisions its own volumes. Apply the same check to other namespace-only backups such
+   as `forgejo-hourly`, with that backup's source namespace and claim names.
+   [Velero restore resource modifiers](https://velero.io/docs/v1.18/restore-resource-modifiers/)
+
+   Save this modifier as `restore-pvc-modifier.yaml` for the single-replica Memories rehearsal. The
+   namespace in the rule is the source namespace.
+
+   ```yaml
+   version: v1
+   resourceModifierRules:
+     - conditions:
+         groupResource: persistentvolumeclaims
+         resourceNameRegex: "^data-(redis-stack|falkordb|access-telemetry-postgresql)-0$"
+         namespaces:
+           - hexalith-memories
+       patches:
+         - operation: remove
+           path: /spec/volumeName
+   ```
+
+   Review the resource selector and confirm `$REHEARSAL_NAMESPACE` is the prepared disposable namespace.
+   Use unique names for `$RESTORE_NAME` and `$MODIFIER_CONFIGMAP`.
+
+   ```bash
+   set -euo pipefail
+   : "${REHEARSAL_NAMESPACE:?set the prepared disposable namespace}"
+   : "${VELERO_NAMESPACE:?set the Velero installation namespace}"
+   : "${BACKUP_NAME:?set the approved backup name}"
+   : "${RESTORE_NAME:?set a unique restore name}"
+   : "${MODIFIER_CONFIGMAP:?set a unique modifier ConfigMap name}"
+   test "$REHEARSAL_NAMESPACE" != hexalith-memories
+   kubectl -n "$VELERO_NAMESPACE" create configmap "$MODIFIER_CONFIGMAP" --from-file=restore-pvc-modifier.yaml
+   velero -n "$VELERO_NAMESPACE" restore create "$RESTORE_NAME" --from-backup "$BACKUP_NAME" \
+     --include-namespaces hexalith-memories --namespace-mappings "hexalith-memories:$REHEARSAL_NAMESPACE" \
+     --include-cluster-resources=false --include-resources pods,persistentvolumeclaims,configmaps,serviceaccounts \
+     --selector 'app.kubernetes.io/name in (redis-stack,falkordb,access-telemetry-postgresql)' \
+     --resource-modifier-configmap "$MODIFIER_CONFIGMAP"
+   ```
+
+4. Inspect `velero restore describe`, restore logs, and PVC events. If a claim targets a production PV,
+   capture the evidence, stop the attempt, and clean up only the identified rehearsal resources. If the
+   abandoned Restore stays `InProgress` after cleanup, Platform Operations can restart the Velero
+   Deployment after checking for other active jobs. Wait for Velero to be Ready and the abandoned
+   Restore to clear. Retry with a new Restore name and the corrected modifier.
+5. Verify that every rehearsal claim binds a new volume and each required `PodVolumeRestore` completes
+   with the expected byte count. Compare Redis key and stream counts, FalkorDB key and graph counts,
+   and PostgreSQL readiness and row counts when included. Record and explain each warning and verify the
+   source claims remain Bound. Apply the tenant parity checks below when recovering tenant data. Preserve
+   the result before removing the disposable namespace, its volumes, and the modifier.
 
 ## Logical restore procedure
 
