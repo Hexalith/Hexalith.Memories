@@ -97,7 +97,8 @@ note: 2026-11-24 — Skipped. This is an imported schema rule with no standalone
 origin: migrated from legacy ledger ("Story 24.5 Review Deferred Items (2026-07-06)"), 2026-09-01
 location: src/Hexalith.Memories.Server/Cases/CaseActivityService.cs
 reason: - source_spec: `_bmad-output/implementation-artifacts/spec-24-5-hot-path-write-amplification-cleanup.md` summary: Case activity stream append and summary-hash update should be made atomic if duplicate retry side effects become observable. evidence: Story 24.5 bounded the stream and added summary backfill for missing legacy summaries, but `XADD` and summary hash updates remain separate Redis operations, so a failure between them can leave a read-model summary temporarily stale until rebuild/backfill. - ID: 24.5-CASE-ACTIVITY-ATOMIC-SUMMARY - Status: open - Source story: 24-5-hot-path-write-amplification-cleanup - Target artifact: src/Hexalith.Memories.Server/Cases/CaseActivityService.cs - Re-open trigger: duplicate case activity appends, stale failed-count/last-activity summaries, or Redis partial-write telemetry are observed after Story 24.5 ships. - Evidence: Review pass found `RecordEventAsync` writes the stream and summary hash separately; Story 24.5 mitigated missing legacy summaries with backfill but did not introduce Lua/transactional atomicity for this projection summary.
-status: open
+status: done 2026-11-28
+resolution: ccbe552b7aecd2f97816446bbe3a13b63b8b14fc — Case activity now appends and updates its event count and timestamp in one guarded Redis script. Both baseline ACL-fault cases reproduced a partial append. The fixed patch passed seven live Redis cases and 66 unit cases. A direct Redis probe also verified approximate trim with 300 appends. The guarantee applies to updated writers. Legacy backfill can reconstruct a prior summary independently of an attempted append.
 note: 2026-11-24 — Skipped. The recorded trigger requires observed duplicate appends or stale summaries, and no such incident is linked.
 
 ### DW-13: `MEM-2-ASPIRATE` and `MEM-3-OPENAPI` target Story 19.2 unless the story
@@ -1363,6 +1364,7 @@ status: open
 decision: 2026-09-01 Benchmark Postgres view — Build a representative view prototype, measure query latency and write amplification, and recommend a substrate.
 decision: 2026-09-01 Benchmark Postgres view — Build a representative view prototype, measure query latency and write amplification, and recommend a substrate.
 note: 2026-11-24 — Skipped. No approved PostgreSQL observation read model or p95 benchmark is available.
+note: 2026-11-28 — Skipped. The canonical AccessTelemetryLog schema omits the aggregate and CloudEvent types required by projection observations and retains an opaque tenant marker. The parked lifecycle PostgreSQL target does not change that schema. A synthetic view with those invented fields would not benchmark the requested source.
 
 ### DW-201: Story-9.3-CrossTenantVersionConsumerLookup. A dedicated endpoint for publisher-owners to see "which tenants consume each version of my event type." Requires cross-tenant read permissions (operator-scope authZ). Deferred because the simpler tenant-scoped `VersionMismatch` detection satisfies the operational need inside 9.3; Epic 5 tenant-isolation invariant prevents a naive implementation.
 
@@ -1389,6 +1391,7 @@ location: n/a
 reason: - **Story-9.3-Tier2IntegrationTests.** 9.3's Task 10 (Tier-2 Aspire-AppHost integration tests 10.0–10.12) was deferred during the initial landing pass. Unit coverage (45 new tests) pins the per-component invariants; the Tier-2 tests would add cross-component proof against a real Redis + DAPR sidecar. Specific deferred tests: `HandlersFixtureSmokeTests`, `HandlersListIntegrationTests`, `HandlersMismatchIntegrationTests` (VersionMismatch + healthy + StaleHandler), `ObservationStoreLostWrites_DetectorConvergesWithinTwoWindows` (property-based, dropProbability ∈ {0.0, 0.1, 0.3}), `HandlerEndpointLatencyNfrTests` (N=100 tenants, p95 500ms/200ms), `HandlerObservationKillSwitchIntegrationTests` (AC #21), `EventIngestionTelemetryAdapterSlowRedisTests` (AC #22 — bounded-FAF contract), `RedisObservedEventTypeStoreTests.ServerClockSkew_DoesNotPoisonWindow` (AC #26 — Finding N), `HandlerMetricsCardinalitySmokeTests`, `EndpointRoutingTests` + `MemoriesClientPathConstantTests` (AC #29 — Findings U, V), `HandlersListCommandTests.TableFormat_NoWrap_TruncatesWithEllipsis` + operator-polish tests (AC #30 — Findings B, X). Re-open trigger: first post-landing Tier-2 regression run or any cross-component bug report on 9.3 surface. Each test ~30s startup via Aspire fixture; budget ~1d to close the set.
 status: open
 note: 2026-11-24 — Skipped. The entry calls for thirteen cross-component Aspire scenarios and needs a dedicated verification slice.
+note: 2026-11-28 — Skipped. The existing handler API and CLI remain available, but the original Redis SMEMBERS smoke assertion targets a retired store. The fault cases need an in-process Server fixture and the required authenticated 100-tenant latency run has no supported proof. Existing checks passed 119 cases, including three live Dapr/Redis cases. Full closure requires rebased verification scope.
 
 ### DW-204: Source-prefix observation granularity / true per-handler fidelity.
 
@@ -1499,6 +1502,7 @@ location: n/a
 reason: - **No transient/permanent exception classification for Kreuzberg errors** — AC4 is met (exceptions propagate for DAPR Workflow retry). However, permanent failures (corrupt files) will be retried indefinitely. Future work: classify KreuzbergValidationException as non-retriable, KreuzbergOcrException as retriable.
 status: open
 note: 2026-11-24 — Skipped. Changing extraction retry behavior requires classifying provider failures while preserving deterministic workflow replay.
+note: 2026-11-28 — Skipped. Dapr Workflow 1.19.1 offers no typed retry filter. The pinned SDK retried both actual Kreuzberg validation and typed OCR failures five times. The normal rolling Server deployment does not prevent old workers from replaying a new failure branch. A compatible SDK or verified versioned cutover is required.
 
 ### DW-218: Large byte[] in ExtractionInput persisted to workflow state store
 
@@ -1511,7 +1515,8 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Deferred from: code review of 1-3-content-extraction-via-kreuzberg (2026-03-28)"), 2026-09-01
 location: n/a
 reason: - **byte[] mutable on immutable record** — ExtractionInput uses byte[] which is mutable, breaking record immutability semantics and reference-based equality. No practical alternative exists in .NET for JSON-serializable binary data (ImmutableArray/ReadOnlyMemory don't serialize well).
-status: open
+status: done 2026-11-28
+resolution: 0caf7ca59f1af21477701409d70ae777b0087819 — ExtractionInput snapshots constructor and init bytes, and returns defensive copies through its public surface. Dapr and source-generated JSON preserve retained base64, missing and null payloads. Markdown reads the owned span. All 127 focused cases passed. Independently created records compare their separate snapshots by reference.
 note: 2026-11-24 — Skipped. Changing the binary workflow record needs a wire-compatibility and allocation review for retained workflow payloads.
 
 ### DW-220: End-to-end embedding flow is not wired into orchestration
@@ -1557,6 +1562,7 @@ location: n/a
 reason: - **SaveDedupKeyActivity: no TTL on dedup keys** — Dedup keys persist forever in DAPR state store, preventing re-ingestion of deleted content. Cleanup mechanism belongs to Epic 8 (Story 8.2 consistency verification).
 status: open
 note: 2026-11-24 — Skipped. Expiring permanent deduplication keys changes replay and duplicate-ingestion behavior and needs a retention policy.
+note: 2026-11-28 — Skipped. The current stable-ID contract explicitly requires the committed source-URI record to remain TTL-less. Expiry requires a separate retention and identity decision.
 
 ### DW-226: ContentBytes serialized inline in DAPR workflow state
 
@@ -1571,6 +1577,7 @@ location: n/a
 reason: - **Duplicate dedup entries are returned without confirming the referenced memory unit still exists** — The workflow fast-returns on a dedup hit without verifying that the stored `MemoryUnitId` is still present in the indexed backends, so manual cleanup or backend drift can leave callers with a duplicate response that points at missing data.
 status: open
 note: 2026-11-24 — Skipped. Repairing stale dedup pointers requires consistent Redis, graph, and ingestion lifecycle state under concurrent work.
+note: 2026-11-28 — Skipped. The current recovery and stable-ID contracts intentionally preserve dedup identity after delete and projection loss. A live Redis check reproduced the retained identity for a missing projection and a tombstoned unit while excluding a foreign tenant and transient reservation. Changing the stale outcome needs an agreed contract across the workflow and REST reservation paths.
 
 ### DW-228: indexedAt set to ingestedAt in GraphQueryBuilder
 
@@ -1581,6 +1588,7 @@ status: open
 decision: 2026-09-06 Add distinct timestamp — Persist and expose indexedAt with migration-safe tests.
 decision: 2026-09-06 Add distinct timestamp — Persist and expose indexedAt with migration-safe tests.
 note: 2026-11-24 — Skipped. Changing indexedAt requires a graph schema decision and an explicit fallback for legacy graph records.
+note: 2026-11-28 — Skipped. The published-SDK Release profile built cleanly on the baseline, then reproduced CS0117 for an additive TraversalNode.IndexedAt property assignment. Published Contracts 4.1.4 and 4.1.5 lack the member. Typed exposure requires a coordinated contract publication and hosted pin.
 
 ### DW-229: CaseId not validated for special characters
 
@@ -1635,6 +1643,7 @@ location: n/a
 reason: - **Dedup key orphaning after MU deletion** — Deleting a memory unit removes it from RediSearch, Redis Vector, and FalkorDB, but the DAPR state store dedup key persists. Re-ingesting identical content is silently blocked by dedup detection, returning a stale MU ID. Fix: add dedup key TTL or explicit dedup key deletion during MU deletion. Belongs in Epic 8 (Story 8.2 consistency verification).
 status: open
 note: 2026-11-24 — Skipped. Dedup deletion must coordinate with the existing reservation and publication authorities to keep retries consistent.
+note: 2026-11-28 — Skipped. The current failure-recovery runbook explicitly preserves indexed-unit deduplication after delete. Removing the key would change that contract and needs a coordinated owner and publication policy.
 
 ### DW-237: Ingestion workflow must check `CaseStatus.Deleting`
 
@@ -1643,6 +1652,7 @@ location: n/a
 reason: - **Ingestion workflow must check `CaseStatus.Deleting`** — Story 3.5 sets case status to `Deleting` during case deletion, but the ingestion workflow (`ValidateContentActivity`) does not yet check this status before creating CONTAINS edges. A concurrent ingestion during case deletion could create orphaned MUs. Wire the status check into ingestion validation.
 status: open
 note: 2026-11-24 — Skipped. A single status check cannot close the ingestion/deletion race; the lifecycle needs a shared admission boundary.
+note: 2026-11-28 — Skipped. The deletion path snapshots FalkorDB membership before marking the case as deleting. Ingestion only holds tenant-wide write authority and can create a node after the snapshot. Closure needs a durable case-scoped admission fence shared by both operations.
 
 ### DW-238: Story 3.6 must extend `DeleteMemoryUnitAsync` for annotation cascade
 
@@ -3690,6 +3700,7 @@ location: src/Hexalith.Memories.Server/NaturalLanguage/FailedNaturalLanguageEmbe
 reason: - source_spec: `_bmad-output/implementation-artifacts/spec-24-5-hot-path-write-amplification-cleanup.md` summary: NL retry `EnqueueAsync` writes tenant backlog-set membership, payload hash, and sorted-set member as three non-atomic Redis ops, and the tenant set is pruned by a check-then-`SREM`; the resulting TOCTOU can strand a tenant's live retry entries and can orphan payload-hash fields on a crash. evidence: `EnqueueAsync` (src/Hexalith.Memories.Server/NaturalLanguage/FailedNaturalLanguageEmbeddingRegistry.cs:55-57) does `SetAdd(TenantBacklogKey)`, `HashSet(payload)`, `SortedSetAdd(member)` in sequence; `RemoveTenantBacklogIfEmptyAsync` (:341-348, called from Complete :139, dead-letter :190, trim :436, corrupt-remove :338) reads `SortedSetLength==0` then `SREM`. If a completion's length-read and `SREM` interleave around a concurrent enqueue's `SetAdd`/`SortedSetAdd`, the tenant is dropped from `nl-embedding-retry-tenants` while a live member remains; `ListTenantsWithBacklogAsync` (:270-286) then skips it and the legacy KEYS fallback runs only when the whole set is empty (:260), so the entry is retried only on that tenant's next enqueue. A crash between :56 and :57 also orphans a payload-hash field with no member (DequeueBatch reads members only), leaking `GetBacklogBytes`. A correct fix needs atomic (Lua) enqueue/prune rather than op reordering. - ID: 24.5-NL-RETRY-TENANT-SET-ATOMICITY - Status: open - Source story: 24-5-hot-path-write-amplification-cleanup - Target artifact: `src/Hexalith.Memories.Server/NaturalLanguage/FailedNaturalLanguageEmbeddingRegistry.cs` - Evidence: `EnqueueAsync` writes tenant-set membership, payload hash, and sorted-set member as separate Redis operations, while `RemoveTenantBacklogIfEmptyAsync` uses a check-then-remove sequence that can interleave with enqueue. - Re-open trigger: a tenant's queued NL retry stops being polled while a live member remains, or payload-hash memory grows without a matching sorted-set member.
 status: open
 note: 2026-11-25 — Skipped. Atomic Lua enqueue and empty-queue pruning already ship in the retry registry. Commits 7b0c8b56 and 22b792cf and the natural-language erasure integration tests cover the existing behavior.
+note: 2026-11-28 — Skipped. Already resolved by 7b0c8b56 and 22b792cf. The natural-language retry registry updates enqueue and tenant backlog membership atomically and protects pruning.
 
 ### DW-524: NL retry legacy-tenant discovery runs only when the new tenant-set is entirely empty, so pre-24.5 legacy tenant queues are never surfaced once any new enqueue populates the set.
 
@@ -3714,6 +3725,7 @@ location: src/Hexalith.Memories.Server/Ingestion/RedisIngestionWorkflowInFlightR
 reason: - source_spec: `_bmad-output/implementation-artifacts/spec-24-5-hot-path-write-amplification-cleanup.md` summary: The ingestion in-flight registry has no TTL or size cap and is pruned only by status polls or the startup gate, so un-polled fire-and-forget ingestions accumulate terminal entries unboundedly and inflate the next startup drain. evidence: `RedisIngestionWorkflowInFlightRegistry.TrackAsync` (src/Hexalith.Memories.Server/Ingestion/RedisIngestionWorkflowInFlightRegistry.cs:33-46) only ever adds; the `IngestionWorkflow` and its activities never call `RemoveAsync`, and the only prunes are `DaprIngestionWorkflowStateReader.GetWorkflowStateAsync` (fires only when a client polls `/api/ingest/{instanceId}`) and the startup gate. A long-lived server whose ingestions are never polled grows `ingestion-workflow:in-flight` (sorted set) and `:members` (hash) without bound; the next restart's `TryCountInFlightAsync` (src/Hexalith.Memories.Server/Hosting/WorkflowReplaySafetyHostedService.cs:113-160) then issues one sequential `GetWorkflowStateAsync` (10s per-query timeout) per dead entry and can exceed the 5-minute `TotalTimeout`, so the replay gate proceeds (`event 9172`) without confirming the drain. `RemoveAsync`'s lookup-miss fallback (`FindMembersByInstanceIdAsync`, :159-174) also degrades to a full O(N) sorted-set read, compounding the drain cost. Needs terminal-state removal on workflow completion plus a TTL/size bound and batched status reads. - ID: 24.5-INFLIGHT-REGISTRY-UNBOUNDED - Status: open - Source story: 24-5-hot-path-write-amplification-cleanup - Target artifact: `src/Hexalith.Memories.Server/Ingestion/RedisIngestionWorkflowInFlightRegistry.cs` - Evidence: `TrackAsync` adds entries but workflows never remove terminal entries directly; cleanup depends on polling or startup gating, which can leave unpolled terminal ingestions in Redis indefinitely. - Re-open trigger: the in-flight registry keys grow without bound, or the replay gate times out (`event 9172`) on a normal restart.
 status: open
 note: 2026-11-25 — Skipped. The replay registry deliberately retains unchecked active and suspended workflows. A hard cap or TTL requires an overflow or admission policy that preserves their visibility. Terminal cleanup and bounded startup queries can be designed with that policy.
+note: 2026-11-28 — Skipped. Existing cleanup removes by workflow instance ID alone, which Dapr can reuse for a newer execution. The registry becomes authoritative after the legacy drain marker. A safe size or age bound needs a generation-fenced cleanup and an admission/overflow policy that keeps unresolved executions visible. All 37 existing gate/reader cases passed.
 
 ### DW-527: The replay-safety in-flight registry marks itself initialized on the first `TrackAsync` against shared Redis, so a multi-replica rolling upgrade can disable the one-time enumeration fallback for a sibling replica that still has untracked pre-24.5 in-flight workflows.
 
@@ -5190,6 +5202,7 @@ severity: medium
 reason: Grepping DuplicateInFlight across src/ and tests/ returns only IngestDedupReservation.cs, IngestDedupReservationTests.cs (substitute unit) and the new IngestDedupReservationIntegrationTests.cs. The endpoint branch at src/Hexalith.Memories.Server/Endpoints/IngestionEndpoints.cs:127 that returns Accepted(IngestStatusLocation(winnerInstanceId)) is observed by none of them, so returning the caller's own instance id there — or falling through to a second ScheduleAsync — would not fail any test. Pre-existing: this bundle adds the class-level race proof and does not touch the endpoint.
 status: open
 note: 2026-11-27 — Skipped. Already implemented by f11ce839. IngestionEndpointE2ETests.PostIngest_DuplicateInFlight_ReturnsWinnerWithoutScheduling proves the response points to the winner and schedules no duplicate.
+note: 2026-11-28 — Skipped. Already resolved by f11ce839. The current REST test verifies that an in-flight duplicate returns the winning status URI without scheduling again.
 
 ### DW-723: IngestDedupReservation.TryReserveAsync and ReleaseAsync accept a CancellationToken and never pass it to any StackExchange.Redis call, so an aborted ingest request keeps waiting on Redis.
 origin: spec-deferred 6eb563b84d8e
@@ -5199,6 +5212,7 @@ severity: medium
 reason: src/Hexalith.Memories.Server/Ingestion/IngestDedupReservation.cs declares `CancellationToken cancellationToken` on both public methods; the bodies call StringSetAsync, StringGetAsync and KeyDeleteAsync with no token overload and never read the parameter. The repository convention (project-context.md, "Async APIs carry CancellationToken - public async service/client methods should accept and pass through cancellation") is therefore only half met, and the dead parameter reads as if cancellation were honoured. Pre-existing: this test-only bundle does not touch the production class, and both new tests pass CancellationToken.None, which keeps the gap invisible.
 status: open
 note: 2026-11-27 — Skipped. Already implemented by f11ce839. The reservation and release waits honor caller cancellation, and a late successful reservation write is compensated using an ownership check.
+note: 2026-11-28 — Skipped. Already resolved by f11ce839. Current code and the cancellation regression preserve the owner and compensate a late successful reservation.
 
 ### DW-724: Follow-up review still recommended for dw-redis-ingest-race-proof after the damping cap was spent
 origin: review-budget-followup
@@ -5962,9 +5976,15 @@ resolution: 4c7cb7efb3ed918b3b8c3d09ef940186e511b278 (follow-up 7d7ca81c10b58960
 
 ## Deferred from: code review of spec-30-4-five-image-publication-contract.md round 4 (2026-11-10)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
-  summary: Establish whether an interrupted failed-retry admission can leave a Preparing source-inventory entry that blocks every later re-ingestion of that unit (unverified medium).
-  evidence: Review R4-E13. External ingestion commit 3a62bfe1 (`src/Hexalith.Memories.Server/Ingestion/SourceInventoryStore.cs:57-61`): if the process dies between `AdmitFailedRetryAsync` and the `Unscheduled` catch, a FailedRetry entry may stay in Preparing with no workflow state, and `LatestRetryPredecessor` may then answer Conflict permanently. Not caused by Story 30.4. Owner: Jérôme Piquot. Consequence, if real: one memory unit can no longer be re-ingested. Settle with a crash-injection test that stops after admission and before scheduling, then retries the same unit.
+### DW-794: Verify whether an interrupted failed-retry admission blocks subsequent re-ingestion.
+
+origin: migrated from the Story 30.4 round 4 review (R4-E13), 2026-11-10
+location: tests/Hexalith.Memories.IntegrationTests/Ingestion/SourceInventoryProducerIntegrationTests.cs
+source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+severity: medium
+reason: Review R4-E13. External ingestion commit 3a62bfe1 (`src/Hexalith.Memories.Server/Ingestion/SourceInventoryStore.cs:57-61`): if the process dies between `AdmitFailedRetryAsync` and the `Unscheduled` catch, a FailedRetry entry may stay in Preparing with no workflow state, and `LatestRetryPredecessor` may then answer Conflict permanently. Not caused by Story 30.4. Owner: Jérôme Piquot. Consequence, if real: one memory unit can no longer be re-ingested. Settle with a crash-injection test that stops after admission and before scheduling, then retries the same unit.
+status: done 2026-11-28
+resolution: 36a2b7d97dfcd02da01cb51ea8b74e5e3284b0ea — A real Redis fail-stop simulation proved that interruption after the failed-record claim and the persisted Preparing admission causes repeated NotFound. Restoring the failed record exposes the independent inventory refusal and makes the coordinator return Conflict. The row remains unchanged and no Dapr workflow is looked up or scheduled. All six focused integration cases passed.
 
 ## Deferred from: resumed verification of spec-30-4-five-image-publication-contract.md (2026-11-11)
 
@@ -5989,6 +6009,7 @@ resolution: 4c7cb7efb3ed918b3b8c3d09ef940186e511b278 (follow-up 7d7ca81c10b58960
 - source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
   summary: Verify whether fresh-candidate modern provenance can suppress discovery and deletion of chunk-only legacy semantic output (potentially high, unverified).
   evidence: R5-E4 points to SourceInventoryStore.cs:405-417, introduced by external ingestion work: fresh admission checks exact output keys before retaining modern provenance. A candidate with only untracked historical semantic chunks may therefore need a stronger legacy reconciliation guard, but the complete deletion consequence is not yet established. This is outside the five-image publication intent and is not caused by Story 30.4. Owner: Jérôme Piquot. Consequence if real: a source deletion could leave historical vectors behind. Reopen trigger: a real Redis/graph seed-admit-delete test with chunk-only legacy output either proves it is removed or demonstrates the remaining keys/vectors; fix the owning ingestion story if demonstrated.
+  note: 2026-11-28 — Skipped. Already resolved by 7a5c892508700b2e5c71c921cdaeedf68de5f03d. Five checked-in Redis/FalkorDB cases and two disposable chunk-only variants confirmed that admission does not certify legacy coverage, and exact reconciliation permits physical deletion while preserving control artifacts.
 
 ## Deferred from: code review of spec-30-4-five-image-publication-contract.md round 6 (2026-11-11)
 
@@ -6046,9 +6067,15 @@ resolution: 1faf94b28d67ddbf888ae3b9172300be14eff01e (follow-up 39f8acaad2899f33
 
 ## Deferred from: Story 30.4 round-7 cumulative review (2026-11-15)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
-  summary: Complete fenced erasure after an unscheduled failed retry retains its predecessor's provenance (medium).
-  evidence: R7-B1; external ingestion code selects FailedRetryMemoryUnitId for the Unscheduled entry, then the never-scheduled reconciliation refuses retained KeyProvenance, which projection deletion preserves. Current preparation-failure cases stop after rescheduling rather than asserting full erasure. Owner: Memories ingestion/erasure maintainer. Consequence: a failed retry may leave its source-inventory obligation permanently unreconciled. Reopen trigger: add a real Redis/graph prepare-or-track-failure plus fencing/erasure end-state regression, then correct the reconciliation ownership semantics in the ingestion work.
+### DW-795: Complete fenced erasure after an unscheduled retry retains issued predecessor provenance.
+
+origin: migrated from the Story 30.4 round 7 review (R7-B1), 2026-11-15
+location: src/Hexalith.Memories.Server/Ingestion/SourceInventoryFailureReconciler.cs; src/Hexalith.Memories.Server/Ingestion/SourceInventoryStore.cs
+source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+severity: medium
+reason: R7-B1; external ingestion code selects FailedRetryMemoryUnitId for the Unscheduled entry, then the never-scheduled reconciliation refuses retained KeyProvenance, which projection deletion preserves. Current preparation-failure cases stop after rescheduling rather than asserting full erasure. Owner: Memories ingestion/erasure maintainer. Consequence: a failed retry may leave its source-inventory obligation permanently unreconciled. Reopen trigger: add a real Redis/graph prepare-or-track-failure plus fencing/erasure end-state regression, then correct the reconciliation ownership semantics in the ingestion work.
+status: done 2026-11-28
+resolution: 234f51e7d3edd50853b077a4e088e1b0363c5725 — Settlement now requires the matching issued predecessor and rechecks its authority, deletion receipt, and tombstone in the Redis inventory update. Forty-five live integration cases passed, including tracker failure, proof invalidation, repeated settlement and preservation of a separate canonical winner and control tenant. Historical authority without a producer binding still requires separate reconciliation evidence.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
   summary: Verify the pre-existing one-hour NuGet OIDC key lifetime against delayed semantic-release preparation (medium, unverified).
@@ -6060,9 +6087,15 @@ resolution: 1faf94b28d67ddbf888ae3b9172300be14eff01e (follow-up 39f8acaad2899f33
   note: 2026-11-28 — Skipped. The proof is included in DW-731's eight-class enrollment and exact predecessor TRX catalog. This duplicate did not count toward the batch.
   note: 2026-11-28 — Skipped. Already covered by DW-731, including the predecessor result catalog.
 
-- source_spec: `spec-30-4-five-image-publication-contract.md`
-  summary: Make tracked annotation scheduling retries repair an accepted schedule instead of attempting the same workflow again (R8-B8).
-  evidence: Preserved external ingestion change c4addf98c6a4017d54e0c3aaeb3b57a52f82bffa makes AdmitSourceInventoryActivity accept an existing matching tracked workflow but return only IngestionInput. ScheduleAnnotationIngestionActivity then re-enters payload preparation, leaves Scheduling unchanged and calls ScheduleNewWorkflowAsync; DaprIngestionWorkflowScheduler instead repairs tracking/Scheduled state and returns for the accepted workflow. Owner: ingestion/workspace maintainer Jérôme Piquot. Consequence: an annotation activity retry after a lost scheduling acknowledgement can repeat a remote schedule and fail or reuse existing workflow authority; no annotation retry-safety credit is claimed. Reopen trigger: owning ingestion work adds an actual Dapr annotation lost-acknowledgement regression, demonstrates one accepted execution with repaired scheduling state and persisted source/output/history end-state, and verifies fence/identity refusals remain intact. This is outside the five-image publication intent and does not activate another story.
+### DW-796: Repair a retained tracked annotation scheduling acknowledgement after Dapr accepts it.
+
+origin: migrated from the Story 30.4 round 7 review (R8-B8), 2026-11-15
+location: src/Hexalith.Memories.Server/Activities/Cases/ScheduleAnnotationIngestionActivity.cs; src/Hexalith.Memories.Server/Ingestion/SourceInventoryStore.cs
+source_spec: `spec-30-4-five-image-publication-contract.md`
+severity: medium
+reason: Preserved external ingestion change c4addf98c6a4017d54e0c3aaeb3b57a52f82bffa makes AdmitSourceInventoryActivity accept an existing matching tracked workflow but return only IngestionInput. ScheduleAnnotationIngestionActivity then re-enters payload preparation, leaves Scheduling unchanged and calls ScheduleNewWorkflowAsync; DaprIngestionWorkflowScheduler instead repairs tracking/Scheduled state and returns for the accepted workflow. Owner: ingestion/workspace maintainer Jérôme Piquot. Consequence: an annotation activity retry after a lost scheduling acknowledgement can repeat a remote schedule and fail or reuse existing workflow authority; no annotation retry-safety credit is claimed. Reopen trigger: owning ingestion work adds an actual Dapr annotation lost-acknowledgement regression, demonstrates one accepted execution with repaired scheduling state and persisted source/output/history end-state, and verifies fence/identity refusals remain intact. This is outside the five-image publication intent and does not activate another story.
+status: done 2026-11-28
+resolution: 9bd564d48ecd3b31da318ebfe4375fe894116c77 — Initial and recovered acknowledgements verify the exact admission and source fence. Active and completed accepted children survived lost responses without duplicate scheduling or payload recreation. Five live nightly cases and 29 Server cases passed, including normal acknowledgement, fenced refusal and a stable already-acknowledged replay.
 
 ## Deferred from: Story 30.5 owner scope decision D3 (2026-11-15)
 
@@ -6261,6 +6294,7 @@ severity: medium
 reason: The scanner proceeds with any connected primary and does not account for expected slot ownership. A cluster-topology check needs to distinguish missing shard coverage from a disconnected seed or a completed failover.
 status: open
 note: 2026-11-28 — Skipped. A live three-primary Redis 7.4 test showed StackExchange.Redis 3.4.35 blocks current topology queries with AllowAdmin=false, and ConfigureAsync left a discovered primary’s migrating-slot view stale. A supported fresh read path is required to distinguish healthy, failover, and incomplete coverage.
+note: 2026-11-28 — Skipped. A fresh three-primary Redis 7.4.12 replay confirmed that the pinned client rejects typed and generic CLUSTER topology reads with AllowAdmin=false. ROLE has no slot coverage and ConfigureAsync left the migrated-slot view stale. A supported fresh read or a separately approved diagnostic identity is required.
 
 ### DW-737: Set a byte budget for individual stored values displayed in tenant isolation evidence.
 
@@ -6324,6 +6358,7 @@ resolution: b7f49e3396b5008508a075e4edece5c2d6a41046 — Canonical JSON path bul
 - source_spec: `_bmad-output/implementation-artifacts/spec-ten-deferred-projection-registry.md`
   summary: Preserve concurrent observation writes when written-index compensation runs.
   evidence: After CAS exhaustion the observation store checks the written index and then deletes state for an absent aggregate. A writer can publish its observation and index entry between those calls. Coordinate compensation with the competing write and assert the resulting persisted observation and membership.
+  note: 2026-11-28 — Skipped. The CI-pinned daprd 1.19.1 embeds components-contrib 1.19.0. A fresh Redis 7.4 probe observed a secondary write applied by a failed stale-ETag transaction and an ETag reused after TTL that let a stale delete remove the new owner. Index-first alone also reverses written-index lifetime. Closure needs a verified atomic store and writer cutover or compatible persistence redesign.
 
 ## Deferred from review of spec-ten-deferred-search-response-reliability.md (2026-11-24)
 
@@ -6357,9 +6392,14 @@ reason: The BeforeResourceStartedEvent handler in src/Hexalith.Memories.AppHost/
 status: done 2026-11-27
 resolution: 81a2e6efb340cd0a3cce3e98793c146156331ca6 (follow-up 2b97916624e94781d85f0b75ef169b5c5aec398b) — Redis consumers share one readiness probe per resource start. Four gate tests and an in-place Redis/MCP restart verified generation isolation and component rewrite.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-seven-ordered-deferred-items.md`
-  summary: Remove the IndexGraphActivity compatibility constructor that skips the tenant-ownership write check without the keyed Redis connection.
-  evidence: IndexGraphActivity keeps a public constructor without the keyed "redis" connection and then skips TenantIngestionOwnership.BeginOperationAsync. The server host always registers that connection, so the guard runs today, but a host without it would silently create the unguarded activity, the pattern DW-400 removed from the embedding activities.
+### DW-797: Require keyed Redis authority for all graph indexing activity callers.
+
+origin: migrated from review of spec-seven-ordered-deferred-items.md, 2026-11-24
+location: src/Hexalith.Memories.Server/Activities/Indexing/IndexGraphActivity.cs; tests/Hexalith.Memories.IntegrationTests/Ingestion/TenantIngestionLifecycleIntegrationTests.cs
+source_spec: `_bmad-output/implementation-artifacts/spec-seven-ordered-deferred-items.md`
+reason: IndexGraphActivity keeps a public constructor without the keyed "redis" connection and then skips TenantIngestionOwnership.BeginOperationAsync. The server host always registers that connection, so the guard runs today, but a host without it would silently create the unguarded activity, the pattern DW-400 removed from the embedding activities.
+status: done 2026-11-28
+resolution: fa45ad3a2df7f5b010f19dc5732d0818680bcacd — Graph indexing requires the keyed Redis connection and retains tenant write authority before mutation. Fifteen Server and 78 live integration cases passed. Identical unit and case IDs could be written for the active control tenant while the fenced tenant produced no graph data.
 
 ### DW-744: Make the nightly PipelinePersistenceIntegrationTests topology restart reliable when restarted container host ports are slow to become reachable.
 
@@ -6647,6 +6687,7 @@ severity: high
 reason: The approved live rollout used scoped candidate patches. Align the tracked overlays with the candidate’s pinned Dapr 1.19.2 sidecar image, built-in store deny scope and narrowed grants. The tracked base, production and qualification still keep the old grants and omit the deny scope. Applying them to their respective targets can reopen the built-in path and grant residue access. Without the deny scope the built-in store returns any Secret that the sidecar's ServiceAccount may get, including `openbao-runtime-bootstrap` for memories, so the application could obtain the runtime OpenBao token through its own sidecar. Preserve telemetry bootstrap while the live telemetry component scopes memories. Reopen before an overlay apply or on a PG-ONPREM-2 requalification decision. Owners: Platform Operations and Memories Maintainer.
 status: open
 note: Live bypass closed 2026-11-28. The November 22 Blind 1 review observed the unscoped Kubernetes store through sidecar metadata. Platform Operations and the Memories Maintainer added the deny scope to all four live Configurations on November 28. The five running 1.19.2 sidecars returned HTTP 403 to the synthetic built-in-store check, and permitted Vault reads passed. The sole owner accepted C2. See [the rollout evidence](tests/31-2-runtime-secret-store-evidence.md#built-in-kubernetes-store-and-vault-probe-matrix). 2026-11-28 (Epic 31 retro A1): `deploy/kubernetes/overlays/production/kustomization.yaml` is now aligned with live Dapr `1.19.2` digest pins, `{storeName: kubernetes, defaultAccess: deny}` across all four Configurations, and `op: test`-guarded removal of all four residue Secret grants; `deploy/kubernetes/overlays/production-dapr-1.19` is retired. `deploy/kubernetes/base` and `deploy/kubernetes/overlays/qualification` remain unchanged until a PG-ONPREM-2 requalification decision, and CI workflow Dapr `1.19.2` pin alignment stays with `Hexalith.CiCd`.
+note: 2026-11-28 — Skipped. The Production overlay and retired candidate were already addressed in b7d4ff98. The remaining base and qualification changes still require the recorded PG-ONPREM-2 requalification or an overlay-apply decision.
 
 ### DW-788: Decide Velero backup retention and record storage controls
 
@@ -6685,6 +6726,7 @@ severity: high
 reason: The shared live OpenBao leaf certificate in Secret `openbao-server-tls` covers `hexalith-keys-0` and the Service DNS names but omits `hexalith-keys-1` and `hexalith-keys-2` DNS SANs, causing CA-verifying hostname failures on peers 1 and 2 (`EVAL-01`). `spec-31-1-eval-01-peer-tls-remediation.md` remains `status: draft` and unapproved. Approve and execute the peer-TLS leaf rotation under Platform Operations and verify CA-validating TLS across all three pods without exposing private keys. Owner: Jérôme Piquot (Platform Operations).
 status: open
 note: Registered in `deferred-work.md` by Epic 31 retrospective A2 so the High-severity live platform finding is visible to deferred-work sweeps.
+note: 2026-11-28 — Skipped. The live OpenBao peer leaf rotation requires an approved remediation spec and a Platform Operations change window. The draft and tracked TLS identities alone cannot close live evidence.
 
 ### DW-792: Consolidate Epic 31 deployment test structural debt and OpenBao constant duplication
 
@@ -6693,4 +6735,20 @@ location: tests/Hexalith.Memories.Server.Tests/Deployment/OpenBaoPlatformDocumen
 source_spec: `_bmad-output/implementation-artifacts/epic-31-retro-2026-11-28.md`
 severity: low
 reason: Consolidate the nine duplicated Deployment `ResolveRepoRoot`/`ReadRepoFile` helpers onto `RepositoryRootLocator`, split `OpenBaoPlatformDocumentationTests` (2,829 lines across four partial files) into cohesive validator/test types, standardize Deployment YAML assertions on `YamlDotNet`, unify scattered OpenBao image and KV-prefix constants (linked to `epic-29-retro-item-85`), harden `fail_closed.py` ephemeral-port allocation, and keep future story/evidence artifacts concise per `hexalith-llm-instructions.md:365-366`. Reopen trigger: next edit to `OpenBaoPlatformDocumentationTests` or `ProductionDeploymentArtifactsTests`. Owners: Winston, Amelia.
+status: open
+
+### DW-798: Recover failed retry claims stranded by interruption after source admission.
+
+origin: DW-794 durable interruption verification, 2026-11-28
+location: src/Hexalith.Memories.Server/Ingestion/ReIngestionCoordinator.cs; src/Hexalith.Memories.Server/Ingestion/SourceInventoryStore.cs
+severity: medium
+reason: An interruption after the failed-unit claim and before scheduling leaves a Preparing admission and no failed record. Recover the claim and settle the admission using durable proof that excludes a still-active or already accepted scheduler. Prove successful same-unit retry after interruption without scheduling twice or changing unrelated source inventory.
+status: open
+
+### DW-799: Diagnose the intermittent C1.15 stream-budget chronology refusal.
+
+origin: Full tooling verification of the tenant data deferred-work batch, 2026-11-28
+location: tests/tooling/access_telemetry_c1/pg2_runtime_control_plane_identity_test.py; tools/verify-access-telemetry-c1.ps1
+severity: low
+reason: One tooling attempt rejected the retained packet in test_producer_exact_stream_limit_and_aggregate_occurrences_are_bounded with artifact-command-chronology. The first attempt and the final 40-case group on 1dd0c8be18bc4e52306179de39fc1b8c25682a54 passed. Capture the failing command intervals and host clock behavior on recurrence while preserving chronology validation.
 status: open
