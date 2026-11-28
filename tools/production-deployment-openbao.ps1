@@ -2,12 +2,14 @@
 # Dot-sourced by tools/verify-production-deployment.ps1. Never logs secret values.
 
 # Immutable digest pin. Never overwrite this from OPENBAO_IMAGE or any other caller input.
-$script:OpenBaoPinnedImage = 'quay.io/openbao/openbao:2.6.4@sha256:cf2340fc9a22cb9358ca0defd1f39b65673836bd23fe2bb8984a07e11fe13ef4'
+. (Join-Path $PSScriptRoot 'read-openbao-profile-pins.ps1')
+$openBaoProfile = Read-OpenBaoProfilePins
+$script:OpenBaoPinnedImage = "$($openBaoProfile.imageRepository):$($openBaoProfile.qualificationTag)"
 $script:OpenBaoImagePin = $script:OpenBaoPinnedImage
 $script:OpenBaoNamespace = 'openbao'
 $script:OpenBaoServiceDns = 'hexalith-keys.openbao.svc.cluster.local'
-$script:OpenBaoRuntimePrefix = 'hexalith/memories/runtime'
-$script:OpenBaoAccessPrefix = 'hexalith/memories/access-telemetry'
+$script:OpenBaoRuntimePrefix = $openBaoProfile.runtimeKvPrefix
+$script:OpenBaoAccessPrefix = $openBaoProfile.accessTelemetryKvPrefix
 $script:OpenBaoRuntimePolicy = 'hexalith-memories-runtime'
 $script:OpenBaoAccessPolicy = 'hexalith-memories-access-telemetry'
 $script:OpenBaoRedactionSecrets = [System.Collections.Generic.List[string]]::new()

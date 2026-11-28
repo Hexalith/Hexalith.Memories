@@ -718,6 +718,8 @@ static void WriteOpenBaoComponentDocuments(GeneratedDaprComponentPaths paths, Ur
     string vaultAddress = EscapeYamlDoubleQuotedScalar(endpoint.GetLeftPart(UriPartial.Authority));
     string runtimeTokenPath = EscapeYamlDoubleQuotedScalar(paths.RuntimeToken);
     string accessTelemetryTokenPath = EscapeYamlDoubleQuotedScalar(paths.AccessTelemetryToken);
+    string runtimePrefix = EscapeYamlDoubleQuotedScalar(OpenBaoDevelopmentProfile.RuntimePrefix);
+    string accessTelemetryPrefix = EscapeYamlDoubleQuotedScalar(OpenBaoDevelopmentProfile.AccessTelemetryPrefix);
 
     OpenBaoProtectedFileSystem.WriteAllTextAtomically(
         paths.SecretStore,
@@ -737,7 +739,7 @@ static void WriteOpenBaoComponentDocuments(GeneratedDaprComponentPaths paths, Ur
             - name: enginePath
               value: "secret"
             - name: vaultKVPrefix
-              value: "hexalith/memories/runtime"
+              value: "{runtimePrefix}"
             - name: vaultKVUsePrefix
               value: "true"
             - name: vaultValueType
@@ -764,7 +766,7 @@ static void WriteOpenBaoComponentDocuments(GeneratedDaprComponentPaths paths, Ur
             - name: enginePath
               value: "secret"
             - name: vaultKVPrefix
-              value: "hexalith/memories/access-telemetry"
+              value: "{accessTelemetryPrefix}"
             - name: vaultKVUsePrefix
               value: "true"
             - name: vaultValueType

@@ -15,11 +15,9 @@ using System.Text.Json;
 internal sealed class OpenBaoInitializer
 {
     private const string AccessPolicyName = "memories-access-telemetry-read";
-    private const string AccessPrefix = "hexalith/memories/access-telemetry";
     private const string ClockSecretName = "access-telemetry-clock-key";
     private const string MarkerSecretName = "access-telemetry-marker-key";
     private const string RuntimePolicyName = "memories-runtime-read";
-    private const string RuntimePrefix = "hexalith/memories/runtime";
     private const string TokenLifetime = "168h";
     private const long TokenLifetimeSeconds = 604800;
 
@@ -87,12 +85,12 @@ internal sealed class OpenBaoInitializer
             cancellationToken).ConfigureAwait(false);
 
         await EnsureKvV2MountAsync(endpoint, rootToken, cancellationToken).ConfigureAwait(false);
-        await PutPolicyAsync(endpoint, rootToken, RuntimePolicyName, RuntimePrefix, cancellationToken).ConfigureAwait(false);
-        await PutPolicyAsync(endpoint, rootToken, AccessPolicyName, AccessPrefix, cancellationToken).ConfigureAwait(false);
+        await PutPolicyAsync(endpoint, rootToken, RuntimePolicyName, OpenBaoDevelopmentProfile.RuntimePrefix, cancellationToken).ConfigureAwait(false);
+        await PutPolicyAsync(endpoint, rootToken, AccessPolicyName, OpenBaoDevelopmentProfile.AccessTelemetryPrefix, cancellationToken).ConfigureAwait(false);
 
         foreach ((string name, string value) in seeds.RuntimeSecrets)
         {
-            await PutSecretAsync(endpoint, rootToken, RuntimePrefix, name, name, value, cancellationToken)
+            await PutSecretAsync(endpoint, rootToken, OpenBaoDevelopmentProfile.RuntimePrefix, name, name, value, cancellationToken)
                 .ConfigureAwait(false);
         }
 
@@ -104,7 +102,7 @@ internal sealed class OpenBaoInitializer
                 ClockSecretName => "signing-key-pkcs8",
                 _ => throw new InvalidOperationException("An unexpected access-telemetry seed name reached initialization."),
             };
-            await PutSecretAsync(endpoint, rootToken, AccessPrefix, name, field, value, cancellationToken)
+            await PutSecretAsync(endpoint, rootToken, OpenBaoDevelopmentProfile.AccessTelemetryPrefix, name, field, value, cancellationToken)
                 .ConfigureAwait(false);
         }
 

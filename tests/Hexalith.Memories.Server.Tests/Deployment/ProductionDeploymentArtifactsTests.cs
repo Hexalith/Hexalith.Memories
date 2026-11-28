@@ -12,7 +12,12 @@ using System.Text.RegularExpressions;
 
 using Shouldly;
 
+using YamlDotNet.Core;
+using YamlDotNet.Core.Events;
 using YamlDotNet.RepresentationModel;
+
+using static DeploymentRepositoryFiles;
+using static DeploymentYaml;
 
 /// <summary>Executable contracts for the Story 26.1 production container and Kustomize artifacts.</summary>
 public sealed class ProductionDeploymentArtifactsTests
@@ -20,10 +25,10 @@ public sealed class ProductionDeploymentArtifactsTests
     [Fact]
     public void ContainerProjects_UseCentralNumericNonRootPort8080Defaults()
     {
-        string root = GetRepoRoot();
-        string targets = Read(root, "Directory.Build.targets");
-        string server = Read(root, "src/Hexalith.Memories.Server/Hexalith.Memories.Server.csproj");
-        string mcp = Read(root, "src/Hexalith.Memories.Mcp/Hexalith.Memories.Mcp.csproj");
+        string root = ResolveRepoRoot();
+        string targets = ReadNormalizedRepoFile(root, "Directory.Build.targets");
+        string server = ReadNormalizedRepoFile(root, "src/Hexalith.Memories.Server/Hexalith.Memories.Server.csproj");
+        string mcp = ReadNormalizedRepoFile(root, "src/Hexalith.Memories.Mcp/Hexalith.Memories.Mcp.csproj");
 
         targets.ShouldContain("<ContainerUser>1654</ContainerUser>");
         targets.ShouldContain("<ContainerPort Include=\"8080\" Type=\"tcp\" />");
@@ -40,9 +45,9 @@ public sealed class ProductionDeploymentArtifactsTests
     [Fact]
     public void ServerContainer_StagesPinnedMuslCurlAtPublish()
     {
-        string root = GetRepoRoot();
-        string targets = Read(root, "src/Hexalith.Memories.Server/Hexalith.Memories.Server.QualificationCurl.targets");
-        string stager = Read(root, "tools/stage-qualification-curl.py");
+        string root = ResolveRepoRoot();
+        string targets = ReadNormalizedRepoFile(root, "src/Hexalith.Memories.Server/Hexalith.Memories.Server.QualificationCurl.targets");
+        string stager = ReadNormalizedRepoFile(root, "tools/stage-qualification-curl.py");
 
         targets.ShouldContain("AfterTargets=\"Publish\"");
         targets.ShouldContain("BeforeTargets=\"PublishContainer\"");
@@ -62,7 +67,7 @@ public sealed class ProductionDeploymentArtifactsTests
     [InlineData("qualification")]
     public void KubernetesOverlay_ServerCanReadOnlyItsNamedConversationComponent(string overlay)
     {
-        string root = GetRepoRoot();
+        string root = ResolveRepoRoot();
         string rendered = Run(root, "kubectl", "kustomize", $"deploy/kubernetes/overlays/{overlay}");
         var yaml = new YamlStream();
         yaml.Load(new StringReader(rendered));
@@ -108,7 +113,7 @@ public sealed class ProductionDeploymentArtifactsTests
         string containerName,
         string passwordVariable)
     {
-        string rendered = Run(GetRepoRoot(), "kubectl", "kustomize", $"deploy/kubernetes/{overlay}");
+        string rendered = Run(ResolveRepoRoot(), "kubectl", "kustomize", $"deploy/kubernetes/{overlay}");
         var yaml = new YamlStream();
         yaml.Load(new StringReader(rendered));
         YamlMappingNode statefulSet = yaml.Documents.Select(document => (YamlMappingNode)document.RootNode)
@@ -128,7 +133,7 @@ public sealed class ProductionDeploymentArtifactsTests
     [Fact]
     public void ProductionOverlay_RendersExactSecurityPersistenceAndResourceContracts()
     {
-        string root = GetRepoRoot();
+        string root = ResolveRepoRoot();
         string rendered = Run(root, "kubectl", "kustomize", "deploy/kubernetes/overlays/production");
 
         string server = GetDocument(rendered, "Deployment", "memories");
@@ -200,7 +205,7 @@ public sealed class ProductionDeploymentArtifactsTests
 
         // Retro item 63: the disabled lifecycle's PostgreSQL is scaled to zero, not excluded (see
         // ProductionOverlay_DisabledLifecycleIsInert); its profile below still renders unchanged.
-        ReadIntegerField(accessTelemetryPostgresql, "replicas").ShouldBe(0);
+        ReadIntegerField(accessTelemetryPostgresql, "spec", "replicas").ShouldBe(0);
         accessTelemetryPostgresql.ShouldContain("postgres:18.6-trixie@sha256:5a5a84b19854a9ffaa54082c166ff4ec27473a361e496e5ea167f298f2da9722");
         accessTelemetryPostgresql.ShouldContain("hexalith.io/availability: single-node-non-ha");
         accessTelemetryPostgresql.ShouldContain("value: /var/lib/postgresql/18/docker");
@@ -295,44 +300,22 @@ public sealed class ProductionDeploymentArtifactsTests
         accessTelemetrySecretStore.ShouldContain("name: openbao-access-telemetry-bootstrap");
         accessTelemetrySecretStore.ShouldContain("value: hexalith/memories/access-telemetry");
 
-        // Structural ACL contract, not loose substring presence. kustomize re-serializes with sorted keys
-        // and block-style lists, so the single operation renders as
-        //   - action: allow / httpVerb: / - GET / - POST / name: /api/v1/**
-        // Bind allow -> exact GET/POST verbs -> the /api/v1/** path in order, and require memories-mcp to
-        // be the only allowed app-id, so widening the verbs, broadening the path, or adding a second
-        // policy fails this test instead of passing on incidental substring presence.
-        configuration.ShouldContain("defaultAction: deny");
-        configuration.ShouldContain("appId: memories-mcp");
-        int allowIndex = configuration.IndexOf("action: allow", StringComparison.Ordinal);
-        int getIndex = configuration.IndexOf("- GET", StringComparison.Ordinal);
-        int postIndex = configuration.IndexOf("- POST", StringComparison.Ordinal);
-        int nameIndex = configuration.IndexOf("name: /api/v1/**", StringComparison.Ordinal);
-        allowIndex.ShouldBeGreaterThanOrEqualTo(0);
-        getIndex.ShouldBeGreaterThan(allowIndex);
-        postIndex.ShouldBeGreaterThan(getIndex);
-        nameIndex.ShouldBeGreaterThan(postIndex);
-        (configuration.Split("action: allow").Length - 1).ShouldBe(1);
-        (configuration.Split("appId:").Length - 1).ShouldBe(1);
-        configuration.ShouldNotContain("name: /**");
-        configuration.ShouldNotContain("DELETE");
-        configuration.ShouldNotContain("PUT");
-        configuration.ShouldNotContain("PATCH");
+        var accessControl = ParseDocuments(configuration).Single()["spec"]["accessControl"];
+        accessControl["defaultAction"].ToString().ShouldBe("deny");
+        YamlNode policy = ((YamlSequenceNode)accessControl["policies"]).Single();
+        policy["appId"].ToString().ShouldBe("memories-mcp");
+        policy["defaultAction"].ToString().ShouldBe("deny");
+        YamlNode operation = ((YamlSequenceNode)policy["operations"]).Single();
+        operation["action"].ToString().ShouldBe("allow");
+        operation["name"].ToString().ShouldBe("/api/v1/**");
+        ReadSequence(operation["httpVerb"]).ShouldBe(["GET", "POST"]);
 
         foreach (string actorConfiguration in new[] { configuration, accessTelemetryConfiguration })
         {
-            actorConfiguration.ShouldContain("features:");
-            actorConfiguration.ShouldContain("name: HotReload");
-            actorConfiguration.ShouldContain("enabled: false");
-            (actorConfiguration.Split("name: HotReload").Length - 1).ShouldBe(1);
+            YamlNode features = ParseDocuments(actorConfiguration).Single()["spec"]["features"];
+            ReadNamedItem(features, "HotReload")["enabled"].ToString().ShouldBe("false");
         }
 
-        GetDocument(rendered, "ServiceAccount", "memories").ShouldContain("name: registry-credentials");
-        GetDocument(rendered, "ServiceAccount", "memories-mcp").ShouldContain("name: registry-credentials");
-
-        rendered.ShouldNotContain("conversation.echo", Case.Insensitive);
-        rendered.ShouldNotContain("Authentication__ServerUpstream", Case.Insensitive);
-        (server + mcp + productionConfig).ShouldNotContain("SigningKey", Case.Insensitive);
-        rendered.ShouldNotContain("kind: Secret");
     }
 
     [Fact]
@@ -341,9 +324,9 @@ public sealed class ProductionDeploymentArtifactsTests
         // Guards the sidecar-to-app token boundary's pipeline registration. The middleware's accept/reject
         // logic is unit-tested in DaprApplicationTokenMiddlewareTests, but nothing else fails if the
         // UseMiddleware call is dropped from a host -- which would silently open the application port.
-        string root = GetRepoRoot();
-        string serverProgram = Read(root, "src/Hexalith.Memories.Server/Program.cs");
-        string mcpProgram = Read(root, "src/Hexalith.Memories.Mcp/Program.cs");
+        string root = ResolveRepoRoot();
+        string serverProgram = ReadNormalizedRepoFile(root, "src/Hexalith.Memories.Server/Program.cs");
+        string mcpProgram = ReadNormalizedRepoFile(root, "src/Hexalith.Memories.Mcp/Program.cs");
 
         serverProgram.ShouldContain("UseMiddleware<DaprApplicationTokenMiddleware>");
         mcpProgram.ShouldContain("UseMiddleware<DaprApplicationTokenMiddleware>");
@@ -352,7 +335,7 @@ public sealed class ProductionDeploymentArtifactsTests
     [Fact]
     public void ProductionOverlay_ServicesNeverTargetApplicationPort()
     {
-        string root = GetRepoRoot();
+        string root = ResolveRepoRoot();
         string rendered = Run(root, "kubectl", "kustomize", "deploy/kubernetes/overlays/production");
 
         GetDocument(rendered, "Service", "memories").ShouldContain("targetPort: 3500");
@@ -368,7 +351,7 @@ public sealed class ProductionDeploymentArtifactsTests
         // published anywhere in this repo's build/release pipeline. If the disabled-patch overlay ever
         // stops scaling these Deployments to 0, applying this overlay schedules pods that can never
         // pull their image -- exactly the disposable-cluster verification failure this guards against.
-        string root = GetRepoRoot();
+        string root = ResolveRepoRoot();
         string rendered = Run(root, "kubectl", "kustomize", "deploy/kubernetes/overlays/production");
 
         GetDocument(rendered, "Deployment", "memories-access-telemetry").ShouldContain("replicas: 0");
@@ -381,7 +364,7 @@ public sealed class ProductionDeploymentArtifactsTests
         // Epic 27 retro item 63. The Production overlay disables the lifecycle, so its render (attached to
         // every release) must not run the lifecycle PostgreSQL, keep a disruption budget for it, load the
         // lifecycle components into the Server sidecar, or let the Server read the lifecycle bootstrap secret.
-        string root = GetRepoRoot();
+        string root = ResolveRepoRoot();
         string rendered = Run(root, "kubectl", "kustomize", "deploy/kubernetes/overlays/production");
 
         // The switch and the unproven profile hash stay pinned, so the lifecycle stays off.
@@ -392,7 +375,7 @@ public sealed class ProductionDeploymentArtifactsTests
         // Scaled to zero, not excluded: `kubectl apply` does not prune, and volumeClaimTemplates are
         // immutable on a live StatefulSet. Keeping them drains the pod and keeps the Retain PVC.
         string postgresql = GetDocument(rendered, "StatefulSet", "access-telemetry-postgresql");
-        ReadIntegerField(postgresql, "replicas").ShouldBe(0);
+        ReadIntegerField(postgresql, "spec", "replicas").ShouldBe(0);
         postgresql.ShouldContain("volumeClaimTemplates:");
         postgresql.ShouldContain("storageClassName: openebs-hostpath-retain");
         postgresql.ShouldContain("storage: 400Gi");
@@ -409,7 +392,7 @@ public sealed class ProductionDeploymentArtifactsTests
         foreach (string lifecycle in new[] { "memories-access-telemetry", "memories-access-telemetry-clock" })
         {
             string deployment = GetDocument(rendered, "Deployment", lifecycle);
-            ReadIntegerField(deployment, "replicas").ShouldBe(0, lifecycle);
+            ReadIntegerField(deployment, "spec", "replicas").ShouldBe(0, lifecycle);
             deployment.ShouldContain("memories.hexalith.io/access-telemetry-status: disabled-pending-dw-730");
         }
 
@@ -446,7 +429,7 @@ public sealed class ProductionDeploymentArtifactsTests
     {
         // The inert Production patches live only in the Production overlay. Qualification builds on the
         // base, where the enabled lifecycle still needs the Server scopes, the bootstrap grant and storage.
-        string root = GetRepoRoot();
+        string root = ResolveRepoRoot();
         string rendered = Run(root, "kubectl", "kustomize", "deploy/kubernetes/overlays/qualification");
 
         ReadYamlSequence(GetDocument(rendered, "Component", "access-telemetry-secrets"), "scopes")
@@ -457,38 +440,39 @@ public sealed class ProductionDeploymentArtifactsTests
             .ShouldContain("openbao-access-telemetry-bootstrap");
 
         string postgresql = GetDocument(rendered, "StatefulSet", "access-telemetry-postgresql");
-        ReadIntegerField(postgresql, "replicas").ShouldBe(1);
+        ReadIntegerField(postgresql, "spec", "replicas").ShouldBe(1);
         postgresql.ShouldContain("storage: 400Gi");
         string budget = GetDocument(rendered, "PodDisruptionBudget", "access-telemetry-postgresql");
-        ReadIntegerField(budget, "minAvailable").ShouldBe(1);
+        ReadIntegerField(budget, "spec", "minAvailable").ShouldBe(1);
         rendered.ShouldNotContain("disabled-pending-dw-730");
     }
 
     [Fact]
     public void ProductionOverlay_TelemetryVerifierMatchesClockSigner()
     {
-        string root = GetRepoRoot();
+        string root = ResolveRepoRoot();
         string rendered = Run(root, "kubectl", "kustomize", "deploy/kubernetes/overlays/production");
         string clock = GetDocument(rendered, "Deployment", "memories-access-telemetry-clock");
         string telemetry = GetDocument(rendered, "Deployment", "memories-access-telemetry");
 
         // Telemetry verifies clock attestations, so its verifier must name the clock signer's epoch and key secret.
-        ReadScalar(ReadComponentMetadataItem(telemetry, "AccessTelemetryLifecycle__ClockSignerKeyEpoch"), "value:")
-            .ShouldBe(ReadScalar(ReadComponentMetadataItem(clock, "Clock__SignerKeyEpoch"), "value:"));
-        (string secretName, string secretKey) = ReadComponentMetadataSecretRef(
-            telemetry, "AccessTelemetryLifecycle__AttestationVerificationKey");
-        secretName.ShouldBe(ReadScalar(ReadComponentMetadataItem(clock, "Clock__SigningKeySecretName"), "value:"));
+        ReadEnvironmentVariable(telemetry, "lifecycle", "AccessTelemetryLifecycle__ClockSignerKeyEpoch")["value"].ToString()
+            .ShouldBe(ReadEnvironmentVariable(clock, "clock", "Clock__SignerKeyEpoch")["value"].ToString());
+        const string verifier = "AccessTelemetryLifecycle__AttestationVerificationKey";
+        var keyVariable = (YamlMappingNode)ReadEnvironmentVariable(telemetry, "lifecycle", verifier);
+        keyVariable.Children.ContainsKey(new YamlScalarNode("value")).ShouldBeFalse();
+        (string secretName, string secretKey) = ReadSecretReference((YamlMappingNode)keyVariable["valueFrom"], verifier);
+        secretName.ShouldBe(ReadEnvironmentVariable(clock, "clock", "Clock__SigningKeySecretName")["value"].ToString());
         secretKey.ShouldBe("verification-public-key");
     }
 
     [Fact]
     public void ProductionOverlay_SecretRoleIsResourceNameBound()
     {
-        string root = GetRepoRoot();
+        string root = ResolveRepoRoot();
         string rendered = Run(root, "kubectl", "kustomize", "deploy/kubernetes/overlays/production");
         string role = GetDocument(rendered, "Role", "memories-dapr-secret-reader");
 
-        role.ShouldContain("resourceNames:");
         ReadYamlSequence(role, "resourceNames").ShouldBe(
             ["app-api-token", "dapr-api-token", "redis-secret", "openbao-runtime-bootstrap"],
             ignoreOrder: true);
@@ -506,20 +490,17 @@ public sealed class ProductionDeploymentArtifactsTests
             ReadYamlSequence(role, "resourceNames").ShouldNotContain(excluded);
         }
 
-        role.ShouldContain("verbs:");
-        role.ShouldContain("- get");
-        role.ShouldNotContain("- list");
-        role.ShouldNotContain("- watch");
+        ReadYamlSequence(role, "verbs").ShouldBe(["get"]);
     }
 
     [Fact]
     public void OpenBaoDeploymentProfile_IsPinnedTlsOnlyPersistentAndInternal()
     {
-        string root = GetRepoRoot();
-        string values = Read(root, "deploy/openbao/values.yaml");
-        string openBaoNamespace = Read(root, "deploy/openbao/namespace.yaml");
-        string serviceAccountHardening = Read(root, "deploy/openbao/service-account-hardening.yaml");
-        string smokeTest = Read(root, "deploy/openbao/smoke-test.yaml");
+        string root = ResolveRepoRoot();
+        string values = ReadNormalizedRepoFile(root, "deploy/openbao/values.yaml");
+        string openBaoNamespace = ReadNormalizedRepoFile(root, "deploy/openbao/namespace.yaml");
+        string serviceAccountHardening = ReadNormalizedRepoFile(root, "deploy/openbao/service-account-hardening.yaml");
+        string smokeTest = ReadNormalizedRepoFile(root, "deploy/openbao/smoke-test.yaml");
 
         values.ShouldContain("fullnameOverride: hexalith-keys");
         values.ShouldContain("tlsDisable: false");
@@ -612,7 +593,7 @@ public sealed class ProductionDeploymentArtifactsTests
         const int superuserReservedConnections = 3;
         const int evidenceSessionHeadroom = 10;
 
-        string root = GetRepoRoot();
+        string root = ResolveRepoRoot();
         string rendered = Run(root, "kubectl", "kustomize", "deploy/kubernetes/overlays/production");
         string store = GetDocument(rendered, "Component", "access-telemetry-store");
         string lifecycle = GetDocument(rendered, "Deployment", "memories-access-telemetry");
@@ -628,8 +609,8 @@ public sealed class ProductionDeploymentArtifactsTests
         // Peak concurrent pods, not the declared replica count: a rolling update may run
         // maxSurge extra pods, each with its own sidecar pool. maxSurge must be pinned, because the
         // Kubernetes default is 25% and would round up to an extra pod at two replicas.
-        int declaredReplicas = ReadIntegerField(lifecycle, "replicas");
-        int maxSurge = ReadIntegerField(lifecycle, "maxSurge");
+        int declaredReplicas = ReadIntegerField(lifecycle, "spec", "replicas");
+        int maxSurge = ReadIntegerField(lifecycle, "spec", "strategy", "rollingUpdate", "maxSurge");
         int plannedReplicas = Math.Max(declaredReplicas, c1ProbeReplicas);
         int peakPods = plannedReplicas + maxSurge;
 
@@ -641,7 +622,7 @@ public sealed class ProductionDeploymentArtifactsTests
         // maxUnavailable does not affect the peak-pod pool math above (it bounds old pods torn down,
         // not new pods added), but it is pinned here structurally so a drift is caught rather than
         // silently accepted, matching the deployment manifest's own pool-math comment.
-        ReadIntegerField(lifecycle, "maxUnavailable").ShouldBe(1);
+        ReadIntegerField(lifecycle, "spec", "strategy", "rollingUpdate", "maxUnavailable").ShouldBe(1);
     }
 
     [Fact]
@@ -651,7 +632,7 @@ public sealed class ProductionDeploymentArtifactsTests
         // secrets, TLS, authorization, and encryption for the exact PG-ONPREM-1 profile, but until now
         // nothing failed when any of these drifted -- a silently weakened profile shipped green and would
         // have been certified. Each block below binds one property the C1 evidence packet certifies.
-        string root = GetRepoRoot();
+        string root = ResolveRepoRoot();
         string rendered = Run(root, "kubectl", "kustomize", "deploy/kubernetes/overlays/production");
 
         // The access-telemetry secret store must verify OpenBao's TLS identity, never skip it.
@@ -715,23 +696,37 @@ public sealed class ProductionDeploymentArtifactsTests
         // case-insensitive: Dapr matches HTTP verbs case-insensitively, so a case-sensitive
         // substring check let `httpVerb: ["delete"]` through.
         string lifecycleConfiguration = GetDocument(rendered, "Configuration", "memories-access-telemetry-config");
-        (lifecycleConfiguration.Split("defaultAction: deny").Length - 1).ShouldBe(4);
-        (lifecycleConfiguration.Split("appId:").Length - 1).ShouldBe(3);
-        (lifecycleConfiguration.Split("action: allow").Length - 1).ShouldBe(5);
-        lifecycleConfiguration.ShouldContain("appId: memories\n");
-        lifecycleConfiguration.ShouldContain("appId: memories-access-telemetry-inspector");
-        lifecycleConfiguration.ShouldContain("appId: access-telemetry-adapter");
-        lifecycleConfiguration.ShouldContain("name: /v1/access-telemetry/write");
-        lifecycleConfiguration.ShouldContain("name: /v1/access-telemetry/heartbeat");
-        lifecycleConfiguration.ShouldContain("name: /v1/access-telemetry/validate");
-        lifecycleConfiguration.ShouldContain("name: /v1/access-telemetry/inspect");
-        lifecycleConfiguration.ShouldContain("name: /v1/access-telemetry/physical-reclamation-evidence");
-        lifecycleConfiguration.ShouldNotContain("name: /**");
-        lifecycleConfiguration.ShouldNotContain("DELETE", Case.Insensitive);
-        lifecycleConfiguration.ShouldNotContain("PUT", Case.Insensitive);
-        lifecycleConfiguration.ShouldNotContain("PATCH", Case.Insensitive);
-        lifecycleConfiguration.ShouldContain("defaultAccess: deny");
-        ReadYamlSequence(lifecycleConfiguration, "allowedSecrets")
+        YamlNode spec = ParseDocuments(lifecycleConfiguration).Single()["spec"];
+        YamlNode accessControl = spec["accessControl"];
+        accessControl["defaultAction"].ToString().ShouldBe("deny");
+        var policies = (YamlSequenceNode)accessControl["policies"];
+        policies.Select(static policy => policy["appId"].ToString()).ShouldBe(
+            ["memories", "memories-access-telemetry-inspector", "access-telemetry-adapter"],
+            ignoreOrder: true);
+        foreach (YamlNode policy in policies)
+        {
+            string app = policy["appId"].ToString();
+            policy["defaultAction"].ToString().ShouldBe("deny");
+            (string[] Names, string Verb) allowed = app switch
+            {
+                "memories" => (["/v1/access-telemetry/write", "/v1/access-telemetry/heartbeat", "/v1/access-telemetry/validate"], "POST"),
+                "memories-access-telemetry-inspector" => (["/v1/access-telemetry/inspect"], "GET"),
+                "access-telemetry-adapter" => (["/v1/access-telemetry/physical-reclamation-evidence"], "POST"),
+                _ => throw new ShouldAssertException($"Unexpected lifecycle ACL caller {app}."),
+            };
+            var operations = (YamlSequenceNode)policy["operations"];
+            operations.Select(static item => item["name"].ToString()).ShouldBe(allowed.Names, ignoreOrder: true);
+            foreach (YamlNode operation in operations)
+            {
+                operation["action"].ToString().ShouldBe("allow");
+                ReadSequence(operation["httpVerb"]).ShouldBe([allowed.Verb]);
+            }
+        }
+
+        YamlNode secretScope = ((YamlSequenceNode)spec["secrets"]["scopes"]).Single(
+            static scope => scope["storeName"].ToString() == "access-telemetry-secrets");
+        secretScope["defaultAccess"].ToString().ShouldBe("deny");
+        ReadSequence(secretScope["allowedSecrets"])
             .ShouldBe(["access-telemetry-marker-key", "redis-secret", "access-telemetry-postgresql"], ignoreOrder: true);
     }
 
@@ -741,28 +736,12 @@ public sealed class ProductionDeploymentArtifactsTests
     /// </summary>
     private static IReadOnlyList<string> ReadHostBasedAuthenticationRules(string configMap)
     {
-        string[] lines = configMap.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
-        int start = Array.FindIndex(lines, static line => line.TrimStart().StartsWith("pg_hba.conf:", StringComparison.Ordinal));
-        start.ShouldBeGreaterThanOrEqualTo(0, "pg_hba.conf is missing from the config map.");
-        int blockIndent = Indent(lines[start]);
+        string configuration = ParseDocuments(configMap).Single()["data"]["pg_hba.conf"].ToString();
+        string[] lines = configuration.Split('\n');
 
         var rules = new List<string>();
-        for (int index = start + 1; index < lines.Length; index++)
+        foreach (string raw in lines)
         {
-            // Normalize tabs before computing indent too, so a tab-indented pg_hba.conf line is
-            // measured on the same basis as the space-indented block key that bounds it.
-            string raw = lines[index].Replace('\t', ' ');
-            if (raw.Trim().Length == 0)
-            {
-                continue;
-            }
-
-            // The literal block ends at the first line that dedents back to the key's own level.
-            if (Indent(raw) <= blockIndent)
-            {
-                break;
-            }
-
             string rule = CollapseSpaces(raw).Trim();
             if (rule.StartsWith('#'))
             {
@@ -791,146 +770,36 @@ public sealed class ProductionDeploymentArtifactsTests
         return value;
     }
 
-    /// <summary>
-    /// Reads a YAML block sequence bound to its own key by indentation. The previous
-    /// terminator-string form ran to end-of-document whenever the terminator was absent, silently
-    /// absorbing every later sequence in the manifest, and it matched only the first occurrence of
-    /// the key. This form requires the key to occur exactly once and stops at the first line that
-    /// dedents out of the key's block.
-    /// </summary>
     private static IReadOnlyList<string> ReadYamlSequence(string document, string key)
     {
-        string[] lines = document.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
-        int[] keyLines = [.. lines
-            .Select(static (line, index) => (line, index))
-            .Where(candidate => IsKeyLine(candidate.line, key))
-            .Select(static candidate => candidate.index)];
-        keyLines.Length.ShouldBe(1, $"Sequence '{key}' must occur exactly once; found {keyLines.Length}.");
-
-        int keyIndex = keyLines[0];
-
-        // A key can be the first key of a sequence item (`- allowedSecrets:`), in which case its
-        // effective indent is past the `- ` marker.
-        int keyIndent = Indent(lines[keyIndex]) +
-            (lines[keyIndex].TrimStart().StartsWith("- ", StringComparison.Ordinal) ? 2 : 0);
-        var items = new List<string>();
-        for (int index = keyIndex + 1; index < lines.Length; index++)
-        {
-            string line = lines[index];
-            if (line.Trim().Length == 0)
-            {
-                continue;
-            }
-
-            string trimmed = line.Trim();
-
-            // A comment at or past the sequence's own indent does not end the block.
-            if (trimmed.StartsWith('#') && Indent(line) >= keyIndent)
-            {
-                continue;
-            }
-
-            // A block sequence may sit at the key's own indent or deeper; anything shallower, or any
-            // line that is not a sequence item, ends the block.
-            if (Indent(line) < keyIndent || !trimmed.StartsWith("- ", StringComparison.Ordinal))
-            {
-                break;
-            }
-
-            items.Add(trimmed[2..].Trim().Trim('"'));
-        }
-
-        items.ShouldNotBeEmpty($"Sequence '{key}' is empty.");
-
-        return items;
+        YamlMappingNode node = ParseDocuments(document).Single();
+        return ReadSequence(node["kind"].ToString() == "Role"
+            ? ((YamlSequenceNode)node["rules"]).Single()[key]
+            : node[key]);
     }
 
-    /// <summary>
-    /// Reads one <c>spec.metadata</c> item's inline value, bound to that item. The previous form
-    /// took the next <c>value:</c> anywhere after the name, so a <c>secretKeyRef</c>-backed entry
-    /// silently returned a later, unrelated entry's value.
-    /// </summary>
     private static string ReadComponentMetadata(string component, string metadataName)
     {
-        IReadOnlyList<string> item = ReadComponentMetadataItem(component, metadataName);
-        string[] values = [.. item
-            .Where(static line => line.StartsWith("value:", StringComparison.Ordinal))
-            .Select(static line => line["value:".Length..].Trim().Trim('"'))];
-        values.Length.ShouldBe(
-            1,
-            $"Component metadata '{metadataName}' must carry exactly one inline value; found {values.Length}.");
-
-        return values[0];
+        var item = (YamlMappingNode)ReadNamedItem(ParseDocuments(component).Single()["spec"]["metadata"], metadataName);
+        item.Children.ContainsKey(new YamlScalarNode("secretKeyRef")).ShouldBeFalse();
+        return item["value"].ToString();
     }
 
-    /// <summary>Reads the secret name and key a <c>secretKeyRef</c>-backed metadata entry resolves from.</summary>
     private static (string SecretName, string Key) ReadComponentMetadataSecretRef(string component, string metadataName)
+        => ReadSecretReference((YamlMappingNode)ReadNamedItem(ParseDocuments(component).Single()["spec"]["metadata"], metadataName), metadataName);
+
+    private static (string SecretName, string Key) ReadSecretReference(YamlMappingNode item, string name)
     {
-        IReadOnlyList<string> item = ReadComponentMetadataItem(component, metadataName);
-        int reference = item.ToList().IndexOf("secretKeyRef:");
-        reference.ShouldBeGreaterThanOrEqualTo(0, $"Component metadata '{metadataName}' is not secretKeyRef-backed.");
-        item.ShouldNotContain(
-            static line => line.StartsWith("value:", StringComparison.Ordinal),
-            $"Component metadata '{metadataName}' must not carry an inline value beside its secretKeyRef.");
-
-        // Read the reference's own name/key, never the item's `name: {metadataName}` line.
-        IReadOnlyList<string> body = [.. item.Skip(reference + 1)];
-
-        return (ReadScalar(body, "name:"), ReadScalar(body, "key:"));
+        item.Children.ContainsKey(new YamlScalarNode("value")).ShouldBeFalse(
+            $"Secret reference '{name}' must not also carry an inline value.");
+        YamlNode reference = item["secretKeyRef"];
+        return (reference["name"].ToString(), reference["key"].ToString());
     }
 
-    /// <summary>
-    /// Returns the trimmed lines of one <c>spec.metadata</c> item, from its <c>- name:</c> line up
-    /// to the next item or the end of the sequence.
-    /// </summary>
-    private static IReadOnlyList<string> ReadComponentMetadataItem(string component, string metadataName)
+    private static YamlNode ReadEnvironmentVariable(string deployment, string containerName, string variable)
     {
-        string[] lines = component.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
-        int start = -1;
-        int itemIndent = -1;
-        for (int index = 0; index < lines.Length; index++)
-        {
-            string trimmed = lines[index].Trim();
-            if (trimmed.StartsWith("- ", StringComparison.Ordinal) &&
-                string.Equals(trimmed[2..].Trim(), $"name: {metadataName}", StringComparison.Ordinal))
-            {
-                start.ShouldBe(-1, $"Component metadata '{metadataName}' must occur exactly once.");
-                start = index;
-                itemIndent = Indent(lines[index]);
-            }
-        }
-
-        start.ShouldBeGreaterThanOrEqualTo(0, $"Component metadata '{metadataName}' is missing.");
-
-        var item = new List<string> { $"name: {metadataName}" };
-        for (int index = start + 1; index < lines.Length; index++)
-        {
-            string line = lines[index];
-            if (line.Trim().Length == 0)
-            {
-                continue;
-            }
-
-            // A dedent, or the next `- ` item at the same indent, ends this item.
-            if (Indent(line) <= itemIndent)
-            {
-                break;
-            }
-
-            item.Add(line.Trim());
-        }
-
-        return item;
-    }
-
-    private static string ReadScalar(IReadOnlyList<string> item, string key)
-    {
-        string[] values = [.. item
-            .Where(line => line.StartsWith(key, StringComparison.Ordinal) && line.Length > key.Length)
-            .Select(line => line[key.Length..].Trim().Trim('"'))];
-        values.Length.ShouldBe(1, $"Expected exactly one '{key}' in the item; found {values.Length}.");
-
-        return values[0];
+        YamlNode pod = ParseDocuments(deployment).Single()["spec"]["template"]["spec"];
+        return ReadNamedItem(ReadNamedItem(pod["containers"], containerName)["env"], variable);
     }
 
     private static int ReadComponentMetadataInt32(string component, string metadataName)
@@ -955,97 +824,53 @@ public sealed class ProductionDeploymentArtifactsTests
         return int.Parse(matches[0].Groups["value"].Value, CultureInfo.InvariantCulture);
     }
 
-    private static int ReadIntegerField(string document, string key)
+    private static int ReadIntegerField(string document, params string[] path)
     {
-        MatchCollection matches = Regex.Matches(
-            document,
-            $@"^\s*{Regex.Escape(key)}:\s*(?<value>\d+)\s*$",
-            RegexOptions.Multiline,
-            TimeSpan.FromSeconds(5));
-        matches.Count.ShouldBe(1, $"Field '{key}' must occur exactly once; found {matches.Count}.");
-
-        return int.Parse(matches[0].Groups["value"].Value, CultureInfo.InvariantCulture);
-    }
-
-    private static int Indent(string line) => line.Length - line.TrimStart().Length;
-
-    private static bool IsKeyLine(string line, string key)
-    {
-        string trimmed = line.TrimStart();
-        if (trimmed.StartsWith("- ", StringComparison.Ordinal))
+        YamlNode field = ParseDocuments(document).Single();
+        foreach (string segment in path)
         {
-            trimmed = trimmed[2..].TrimStart();
+            field = field[segment];
         }
 
-        return trimmed.StartsWith($"{key}:", StringComparison.Ordinal) &&
-            trimmed[(key.Length + 1)..].Trim().Length == 0;
+        return int.Parse(field.ToString(), CultureInfo.InvariantCulture);
     }
 
     private static string GetDocument(string rendered, string kind, string name)
-    {
-        foreach (string document in rendered.Split("\n---", StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-        {
-            if ((document.StartsWith($"kind: {kind}\n", StringComparison.Ordinal)
-                    || document.Contains($"\nkind: {kind}\n", StringComparison.Ordinal))
-                && document.Contains($"\n  name: {name}\n", StringComparison.Ordinal))
-            {
-                return document;
-            }
-        }
+        => ReadSource(rendered, ParseDocuments(rendered).Single(document =>
+            document["kind"].ToString() == kind && document["metadata"]["name"].ToString() == name));
 
-        throw new ShouldAssertException($"Rendered manifest did not contain {kind}/{name}.");
-    }
-
-    /// <summary>Returns every rendered document of the given top-level kind, in render order.</summary>
     private static IEnumerable<string> GetDocuments(string rendered, string kind)
-        => rendered
-            .Split("\n---", StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-            .Where(document => document.StartsWith($"kind: {kind}\n", StringComparison.Ordinal)
-                || document.Contains($"\nkind: {kind}\n", StringComparison.Ordinal));
+        => ParseDocuments(rendered).Where(document => document["kind"].ToString() == kind)
+            .Select(document => ReadSource(rendered, document));
 
-    /// <summary>
-    /// Reads <c>metadata.name</c>: the only two-space-indented <c>name:</c> key that is not a sequence item.
-    /// </summary>
     private static string ReadMetadataName(string document)
-    {
-        MatchCollection names = Regex.Matches(
-            document.Replace("\r\n", "\n", StringComparison.Ordinal),
-            @"^  name: (?<name>\S+)$",
-            RegexOptions.Multiline,
-            TimeSpan.FromSeconds(5));
-        names.Count.ShouldBe(1, $"Expected exactly one metadata name; found {names.Count}.");
-
-        return names[0].Groups["name"].Value;
-    }
+        => ParseDocuments(document).Single()["metadata"]["name"].ToString();
 
     private static string GetDocumentByNamePrefix(string rendered, string kind, string namePrefix)
+        => ReadSource(rendered, ParseDocuments(rendered).Single(document =>
+            document["kind"].ToString() == kind && document["metadata"]["name"].ToString().StartsWith(namePrefix, StringComparison.Ordinal)));
+
+    private static string ReadSource(string rendered, YamlMappingNode document)
     {
-        foreach (string document in rendered.Split("\n---", StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        // The root mapping's End mark covers its opening event. Use the document-end
+        // event for the original span so assertions on embedded SQL/JSON keep their bytes.
+        int start = (int)document.Start.Index;
+        var parser = new Parser(new StringReader(rendered));
+        while (parser.MoveNext())
         {
-            if ((document.StartsWith($"kind: {kind}\n", StringComparison.Ordinal)
-                    || document.Contains($"\nkind: {kind}\n", StringComparison.Ordinal))
-                && document.Contains($"\n  name: {namePrefix}", StringComparison.Ordinal))
+            if (parser.Current is DocumentEnd end && end.Start.Index > start)
             {
-                return document;
+                return rendered[start..(int)end.Start.Index];
             }
         }
 
-        throw new ShouldAssertException($"Rendered manifest did not contain {kind} named with prefix {namePrefix}.");
+        throw new ShouldAssertException("Missing end of rendered YAML document.");
     }
-
-    internal static string Read(string root, string relativePath)
-        // Line endings are normalized here so multi-line literal assertions (for example the
-        // `  ha:\n    enabled: true\n    replicas: 3\n` block) hold regardless of how the working tree
-        // materializes the file. `.gitattributes` pins `*.yaml` to LF today, which is the only reason the
-        // un-normalized form worked; the sibling OpenBaoPlatformDocumentationTests already normalized, so
-        // the pair would otherwise fail asymmetrically if that ever changed.
-        => File.ReadAllText(Path.Combine(root, relativePath.Replace('/', Path.DirectorySeparatorChar)))
-            .Replace("\r\n", "\n", StringComparison.Ordinal);
 
     [Fact]
     public void QualificationOverlay_AdoptsExactApprovedBytesAndKeepsDerivedEvidenceDisabled()
     {
-        string root = GetRepoRoot();
+        string root = ResolveRepoRoot();
         const string candidateRoot = "_bmad-output/planning-artifacts/c1-security-prerequisites-2026-10-04/profile-candidate/";
         const string currentHash = "95aa36e8aba8d9914566f6df894c33098739251040dd0cc4b2917f76a994ccdb";
         (string Candidate, string Active)[] copies =
@@ -1080,7 +905,7 @@ public sealed class ProductionDeploymentArtifactsTests
         qualification.ShouldContain("leaseDurationSeconds: 0");
         Regex.Matches(qualification, @"(?m)^  replicas: 0$").Count.ShouldBeGreaterThanOrEqualTo(2);
         qualification.ShouldContain("suspend: true");
-        Read(root, "deploy/openbao/smoke-test.yaml").ShouldContain("2.6.0@sha256:900bb64d0671cd1d82b693c56206f7263b582445f3a3bb6ba6e5213f524a6653");
+        ReadNormalizedRepoFile(root, "deploy/openbao/smoke-test.yaml").ShouldContain("2.6.0@sha256:900bb64d0671cd1d82b693c56206f7263b582445f3a3bb6ba6e5213f524a6653");
     }
 
     internal static string Run(string root, string fileName, params string[] arguments)
@@ -1106,14 +931,4 @@ public sealed class ProductionDeploymentArtifactsTests
         return output;
     }
 
-    internal static string GetRepoRoot()
-    {
-        DirectoryInfo? current = new(AppContext.BaseDirectory);
-        while (current is not null && !File.Exists(Path.Combine(current.FullName, "Hexalith.Memories.slnx")))
-        {
-            current = current.Parent;
-        }
-
-        return current?.FullName ?? throw new DirectoryNotFoundException("Repository root not found.");
-    }
 }

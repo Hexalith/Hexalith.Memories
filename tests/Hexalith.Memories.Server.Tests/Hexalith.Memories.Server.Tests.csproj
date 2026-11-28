@@ -39,6 +39,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\src\Hexalith.Memories.AppHost\RepositoryRootLocator.cs" Link="Deployment\RepositoryRootLocator.cs" />
     <Compile Remove="DerivedStores\RedisDerivedStoreServiceTests.cs" />
   </ItemGroup>
 

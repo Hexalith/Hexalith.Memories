@@ -25,6 +25,8 @@ using Microsoft.Extensions.Hosting;
 
 using Shouldly;
 
+using static DeploymentRepositoryFiles;
+
 /// <summary>Guards the documented REST, pub/sub, health, MCP and /process operation surfaces.</summary>
 public sealed class RouteSurfaceContractTests
 {
@@ -337,30 +339,4 @@ public sealed class RouteSurfaceContractTests
     private static string ResolveDocPath()
         => Path.Combine(ResolveRepoRoot(), "docs", "operations", "route-surface.md");
 
-    private static string ReadRepoFile(params string[] segments)
-    {
-        string[] parts = new string[segments.Length + 1];
-        parts[0] = ResolveRepoRoot();
-        System.Array.Copy(segments, 0, parts, 1, segments.Length);
-        string path = Path.Combine(parts);
-        File.Exists(path).ShouldBeTrue($"Authoritative source file not found at {path}");
-        return File.ReadAllText(path);
-    }
-
-    private static string ResolveRepoRoot()
-    {
-        // Walk up from the test binary to the repo root identified by the Hexalith.Memories.slnx marker.
-        string candidate = System.AppContext.BaseDirectory;
-        for (int i = 0; i < 8; i++)
-        {
-            if (File.Exists(Path.Combine(candidate, "Hexalith.Memories.slnx")))
-            {
-                return candidate;
-            }
-
-            candidate = Path.GetFullPath(Path.Combine(candidate, ".."));
-        }
-
-        return System.AppContext.BaseDirectory;
-    }
 }

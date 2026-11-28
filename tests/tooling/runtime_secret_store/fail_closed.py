@@ -3,6 +3,7 @@
 Case 1 supplies no bootstrap Secret. Case 2 supplies a synthetic bootstrap with an unreachable
 OpenBao address and records whether the component load or the read failed.
 """
+from contextlib import ExitStack
 import http.client
 import json
 import os
@@ -15,6 +16,9 @@ import tempfile
 import time
 
 UNREACHABLE = "https://127.0.0.1:1"
+PORT_FLAGS = ("--dapr-http-port", "--dapr-grpc-port", "--dapr-internal-grpc-port",
+              "--dapr-public-port", "--metrics-port")
+PORT_ATTEMPTS = 3
 
 
 def request(port, path):
@@ -32,6 +36,53 @@ def request(port, path):
 def successful_read(port):
     status, _ = request(port, "/v1.0/secrets/secretstore/redis-secret")
     return status is not None and 200 <= status < 300
+
+
+def start_candidate(command, fixture, environment):
+    with ExitStack() as stack:
+        ports = []
+        for _ in PORT_FLAGS:
+            listener = stack.enter_context(socket.socket())
+            listener.bind(("127.0.0.1", 0))
+            ports.append(listener.getsockname()[1])
+    command = command + [argument for flag, port in zip(PORT_FLAGS, ports)
+                         for argument in (flag, str(port))]
+
+    http_port = ports[0]
+    log_path = fixture / "daprd.log"
+    listening = f'HTTP server is running on port {http_port}"'.encode()
+    read_status, stores, succeeded, bound = None, [], False, False
+    # Write diagnostics to disk so the process never blocks on an undrained pipe.
+    with log_path.open("wb") as log, log_path.open("rb") as diagnostics, subprocess.Popen(
+            command, cwd=fixture, env=environment, stdout=log, stderr=subprocess.STDOUT) as process:
+        try:
+            deadline = time.monotonic() + 15
+            while True:
+                bound |= any(listening in line for line in diagnostics)
+                # Wait for our child to bind before reading a port that another process could claim.
+                if bound and process.poll() is None:
+                    succeeded |= successful_read(http_port)
+                    status, _ = request(http_port, "/v1.0/healthz/outbound")
+                    if status is not None and status < 300:
+                        status, body = request(http_port, "/v1.0/metadata")
+                        if status == 200:
+                            stores = [(item.get("name"), item.get("type")) for item in json.loads(body).get("components", [])
+                                      if str(item.get("type", "")).startswith("secretstores.")]
+                        read_status, _ = request(http_port, "/v1.0/secrets/secretstore/redis-secret")
+                        succeeded |= read_status is not None and 200 <= read_status < 300
+                        process.terminate()
+                        break
+                if process.poll() is not None:
+                    break
+                if time.monotonic() > deadline:
+                    raise TimeoutError()
+                time.sleep(0.01)
+            process.wait(timeout=10)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+    return process.returncode, read_status, stores, log_path.read_bytes(), succeeded
 
 
 def run(component, bootstrap=None):
@@ -64,57 +115,16 @@ spec:
         (resources / "secretstore.yaml").write_text(source)
         environment = {k: v for k, v in os.environ.items()
                        if not k.startswith(("DAPR_", "VAULT_", "BAO_", "KUBERNETES_", "OPENBAO_"))}
-        ports = []
-        sockets = []
-        try:
-            for _ in range(5):
-                sock = socket.socket()
-                sockets.append(sock)
-                sock.bind(("127.0.0.1", 0))
-                ports.append(sock.getsockname()[1])
-        finally:
-            for sock in sockets:
-                sock.close()
-        flags = ["--dapr-http-port", "--dapr-grpc-port", "--dapr-internal-grpc-port",
-                 "--dapr-public-port", "--metrics-port"]
         binary = os.environ.get("DAPRD") or shutil.which("daprd") or str(Path.home() / ".dapr/bin/daprd")
         command = [binary, "--mode", "standalone", "--app-id", "memories",
                    "--resources-path", str(resources), "--dapr-listen-addresses", "127.0.0.1",
                    "--enable-metrics=false"]
-        for flag, port in zip(flags, ports):
-            command.extend([flag, str(port)])
-        read_status, stores = None, []
-        log_path = fixture / "daprd.log"
-        # Polling readiness must not leave daprd blocked on an undrained pipe.
-        with log_path.open("wb") as log, subprocess.Popen(
-                command, cwd=fixture, env=environment, stdout=log, stderr=subprocess.STDOUT) as process:
-            try:
-                deadline = time.monotonic() + 15
-                succeeded = False
-                while process.poll() is None:
-                    succeeded |= successful_read(ports[0])
-                    status, _ = request(ports[0], "/v1.0/healthz/outbound")
-                    if status is not None and status < 300:
-                        # Started: record the registered secret stores, then the read outcome.
-                        status, body = request(ports[0], "/v1.0/metadata")
-                        if status == 200:
-                            stores = [(item.get("name"), item.get("type")) for item in json.loads(body).get("components", [])
-                                      if str(item.get("type", "")).startswith("secretstores.")]
-                        read_status, _ = request(ports[0], "/v1.0/secrets/secretstore/redis-secret")
-                        succeeded |= read_status is not None and 200 <= read_status < 300
-                        process.terminate()
-                        break
-                    if time.monotonic() > deadline:
-                        raise TimeoutError()
-                    time.sleep(0.01)
-                if read_status is None:
-                    succeeded |= successful_read(ports[0])
-                process.wait(timeout=10)
-            finally:
-                if process.poll() is None:
-                    process.kill()
-                    process.wait()
-        return process.returncode, read_status, stores, log_path.read_bytes(), succeeded
+        for _ in range(PORT_ATTEMPTS):
+            result = start_candidate(command, fixture, environment)
+            code, read_status, _, diagnostic, succeeded = result
+            if code == 0 or read_status is not None or succeeded or b"bind: address already in use" not in diagnostic:
+                return result
+        raise OSError("Dapr could not bind to a disposable loopback port after three allocations.")
 
 
 def missing_bootstrap(component):

@@ -16,6 +16,8 @@ using Hexalith.Memories.Aspire;
 
 using Shouldly;
 
+using static DeploymentRepositoryFiles;
+
 /// <summary>
 /// Story 29.2 -- <c>Hexalith.Memories.Aspire</c> must accept an externally-provisioned secret-store
 /// component for both hosting extensions instead of hard-coding a <c>secretstores.local.file</c>
@@ -77,7 +79,7 @@ public sealed class HexalithMemoriesAspireSecretStoreTests
     [Fact]
     public void ServerExtension_NeverCreatesALocalFileSecretStoreComponentAndValidatesSecretStoreLikeItsSiblings()
     {
-        string source = ReadRepoFile("src", "Hexalith.Memories.Aspire", "HexalithMemoriesServerExtensions.cs");
+        string source = ReadNormalizedRepoFile(ResolveRepoRoot(), "src", "Hexalith.Memories.Aspire", "HexalithMemoriesServerExtensions.cs");
 
         // Quoted form only -- the type name may still appear in XML-doc prose explaining it is no longer used.
         source.ShouldNotContain("\"secretstores.local.file\"", Case.Sensitive);
@@ -91,7 +93,7 @@ public sealed class HexalithMemoriesAspireSecretStoreTests
     [Fact]
     public void AccessTelemetryExtension_NeverCreatesALocalFileSecretStoreComponentAndValidatesSecretStoreLikeItsSiblings()
     {
-        string source = ReadRepoFile("src", "Hexalith.Memories.Aspire", "HexalithMemoriesAccessTelemetryExtensions.cs");
+        string source = ReadNormalizedRepoFile(ResolveRepoRoot(), "src", "Hexalith.Memories.Aspire", "HexalithMemoriesAccessTelemetryExtensions.cs");
 
         // Quoted form only -- the type name may still appear in XML-doc prose explaining it is no longer used.
         source.ShouldNotContain("\"secretstores.local.file\"", Case.Sensitive);
@@ -110,7 +112,7 @@ public sealed class HexalithMemoriesAspireSecretStoreTests
         // alone would not catch a regression that drops one wiring call while adding a compensating duplicate
         // elsewhere, so each site below is also pinned to its exact attachment point via unique surrounding
         // context ([Review][Patch] hardening).
-        string source = ReadRepoFile("src", "Hexalith.Memories.Aspire", "HexalithMemoriesServerExtensions.cs");
+        string source = ReadNormalizedRepoFile(ResolveRepoRoot(), "src", "Hexalith.Memories.Aspire", "HexalithMemoriesServerExtensions.cs");
 
         CountOccurrences(source, ".WithReference(secretStore)").ShouldBe(2);
         CountOccurrences(source, ".WaitFor(secretStore)").ShouldBe(1);
@@ -142,7 +144,7 @@ public sealed class HexalithMemoriesAspireSecretStoreTests
         // server project-level. Expected `.WaitFor(secretStore)` call sites (2): clock, lifecycle -- `server`
         // never waits for it in the current design. Removing any wiring call drops a count below its
         // expected value.
-        string source = ReadRepoFile("src", "Hexalith.Memories.Aspire", "HexalithMemoriesAccessTelemetryExtensions.cs");
+        string source = ReadNormalizedRepoFile(ResolveRepoRoot(), "src", "Hexalith.Memories.Aspire", "HexalithMemoriesAccessTelemetryExtensions.cs");
 
         CountOccurrences(source, ".WithReference(secretStore)").ShouldBe(5);
         CountOccurrences(source, ".WaitFor(secretStore)").ShouldBe(2);
@@ -203,31 +205,4 @@ public sealed class HexalithMemoriesAspireSecretStoreTests
         public bool SuppressBuild => true;
     }
 
-    private static string ReadRepoFile(params string[] segments)
-    {
-        string[] parts = new string[segments.Length + 1];
-        parts[0] = ResolveRepoRoot();
-        Array.Copy(segments, 0, parts, 1, segments.Length);
-        string path = Path.Combine(parts);
-        File.Exists(path).ShouldBeTrue($"Source file not found at {path}");
-        // Working-tree checkouts use CRLF via .gitattributes (* eol=crlf); assertion needles use LF.
-        return File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal);
-    }
-
-    private static string ResolveRepoRoot()
-    {
-        string candidate = AppContext.BaseDirectory;
-        for (int i = 0; i < 8; i++)
-        {
-            if (File.Exists(Path.Combine(candidate, "Hexalith.Memories.slnx")))
-            {
-                return candidate;
-            }
-
-            candidate = Path.GetFullPath(Path.Combine(candidate, ".."));
-        }
-
-        throw new InvalidOperationException(
-            $"Could not locate the repository root (Hexalith.Memories.slnx) within 8 levels above {AppContext.BaseDirectory}.");
-    }
 }

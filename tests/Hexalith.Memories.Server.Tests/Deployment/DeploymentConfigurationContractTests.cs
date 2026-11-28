@@ -13,6 +13,8 @@ using Hexalith.Memories.TestHelpers.Documentation;
 
 using Shouldly;
 
+using static DeploymentRepositoryFiles;
+
 /// <summary>Story 18.2 AC2 — drift guard for the deployment-configuration contract published at
 /// <c>docs/operations/deployment-configuration.md</c>. Asserts the documented environment-variable names,
 /// Dapr sidecar ports, pub/sub component name, topic, and routes stay in lock-step with the authoritative
@@ -240,30 +242,4 @@ public sealed class DeploymentConfigurationContractTests
     private static string ResolveDocPath()
         => Path.Combine(ResolveRepoRoot(), "docs", "operations", "deployment-configuration.md");
 
-    private static string ReadRepoFile(params string[] segments)
-    {
-        string[] parts = new string[segments.Length + 1];
-        parts[0] = ResolveRepoRoot();
-        System.Array.Copy(segments, 0, parts, 1, segments.Length);
-        string path = Path.Combine(parts);
-        File.Exists(path).ShouldBeTrue($"Authoritative source file not found at {path}");
-        return File.ReadAllText(path);
-    }
-
-    private static string ResolveRepoRoot()
-    {
-        // Walk up from the test binary to the repo root identified by the Hexalith.Memories.slnx marker.
-        string candidate = System.AppContext.BaseDirectory;
-        for (int i = 0; i < 8; i++)
-        {
-            if (File.Exists(Path.Combine(candidate, "Hexalith.Memories.slnx")))
-            {
-                return candidate;
-            }
-
-            candidate = Path.GetFullPath(Path.Combine(candidate, ".."));
-        }
-
-        return System.AppContext.BaseDirectory;
-    }
 }

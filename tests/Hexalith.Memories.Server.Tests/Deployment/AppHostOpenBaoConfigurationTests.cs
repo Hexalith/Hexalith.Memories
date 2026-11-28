@@ -5,7 +5,14 @@
 
 namespace Hexalith.Memories.Server.Tests.Deployment;
 
+using System.Text.Json;
+
 using Shouldly;
+
+using YamlDotNet.RepresentationModel;
+
+using static DeploymentRepositoryFiles;
+using static DeploymentYaml;
 
 /// <summary>Structural guards for the Story 29.1 development-only OpenBao AppHost profile.</summary>
 public sealed class AppHostOpenBaoConfigurationTests
@@ -15,8 +22,24 @@ public sealed class AppHostOpenBaoConfigurationTests
     {
         string profile = ReadRepoFile("src", "Hexalith.Memories.AppHost", "OpenBaoDevelopmentProfile.cs");
 
-        profile.ShouldContain("quay.io/openbao/openbao");
-        profile.ShouldContain("2.6.0@sha256:900bb64d0671cd1d82b693c56206f7263b582445f3a3bb6ba6e5213f524a6653");
+        using var pins = JsonDocument.Parse(ReadRepoFile("deploy/openbao/profile-pins.json"));
+        string? repository = pins.RootElement.GetProperty("imageRepository").GetString();
+        string? developmentTag = pins.RootElement.GetProperty("developmentTag").GetString();
+        string? qualificationTag = pins.RootElement.GetProperty("qualificationTag").GetString();
+        repository.ShouldBe("quay.io/openbao/openbao");
+        developmentTag.ShouldBe("2.6.0@sha256:900bb64d0671cd1d82b693c56206f7263b582445f3a3bb6ba6e5213f524a6653");
+        qualificationTag.ShouldBe("2.6.4@sha256:cf2340fc9a22cb9358ca0defd1f39b65673836bd23fe2bb8984a07e11fe13ef4");
+
+        YamlNode values = ParseDocuments(ReadRepoFile("deploy/openbao/values.yaml")).Single();
+        YamlNode qualificationImage = values["server"]["image"];
+        $"{qualificationImage["registry"]}/{qualificationImage["repository"]}".ShouldBe(repository);
+        values["server"]["image"]["tag"].ToString().ShouldBe(qualificationTag);
+        YamlNode smoke = ParseDocuments(ReadRepoFile("deploy/openbao/smoke-test.yaml")).Single();
+        YamlNode container = ((YamlSequenceNode)smoke["spec"]["template"]["spec"]["containers"]).Single();
+        container["image"].ToString().ShouldBe($"{repository}:{developmentTag}");
+
+        profile.ShouldContain("GetManifestResourceStream(\"OpenBaoProfilePins.json\")");
+        profile.ShouldContain("ImageTag = ReadPin(\"developmentTag\")");
         profile.ShouldContain("storage \"inmem\" {}");
         profile.ShouldContain("listener \"tcp\"");
         profile.ShouldContain("address = \"0.0.0.0:8200\"");
@@ -68,8 +91,10 @@ public sealed class AppHostOpenBaoConfigurationTests
         program.Split("type: secretstores.hashicorp.vault", StringSplitOptions.None).Length.ShouldBe(3);
         program.ShouldContain("vaultTokenMountPath");
         program.ShouldContain("vaultKVPrefix");
-        program.ShouldContain("hexalith/memories/runtime");
-        program.ShouldContain("hexalith/memories/access-telemetry");
+        program.ShouldContain("value: \"{runtimePrefix}\"");
+        program.ShouldContain("value: \"{accessTelemetryPrefix}\"");
+        program.ShouldContain("EscapeYamlDoubleQuotedScalar(OpenBaoDevelopmentProfile.RuntimePrefix)");
+        program.ShouldContain("EscapeYamlDoubleQuotedScalar(OpenBaoDevelopmentProfile.AccessTelemetryPrefix)");
         program.ShouldContain("vaultKVUsePrefix");
         program.ShouldContain("vaultValueType");
         program.ShouldContain("WriteAllTextAtomically(paths.RuntimeToken");
@@ -80,6 +105,19 @@ public sealed class AppHostOpenBaoConfigurationTests
         program.ShouldNotContain("secretsFile");
         program.ShouldNotContain("secrets.json");
         program.ShouldNotContain("skipVerify");
+    }
+
+    [Theory]
+    [InlineData("deploy/dapr/components/secretstore.yaml", "runtimeKvPrefix", "hexalith/memories/runtime")]
+    [InlineData("deploy/kubernetes/base/dapr/secretstore.yaml", "runtimeKvPrefix", "hexalith/memories/runtime")]
+    [InlineData("deploy/dapr/components/access-telemetry-secrets.yaml", "accessTelemetryKvPrefix", "hexalith/memories/access-telemetry")]
+    [InlineData("deploy/kubernetes/base/dapr/access-telemetry-secrets.yaml", "accessTelemetryKvPrefix", "hexalith/memories/access-telemetry")]
+    public void OpenBaoKvPinsMatchTheStandaloneAndKubernetesComponents(string path, string name, string expected)
+    {
+        using var pins = JsonDocument.Parse(ReadRepoFile("deploy/openbao/profile-pins.json"));
+        pins.RootElement.GetProperty(name).GetString().ShouldBe(expected);
+        YamlNode component = ParseDocuments(ReadRepoFile(path)).Single();
+        ReadNamedItem(component["spec"]["metadata"], "vaultKVPrefix")["value"].ToString().ShouldBe(expected);
     }
 
     [Fact]
@@ -102,29 +140,4 @@ public sealed class AppHostOpenBaoConfigurationTests
         daprConfiguration.Split("defaultAccess: deny", StringSplitOptions.None).Length.ShouldBe(3);
     }
 
-    private static string ReadRepoFile(params string[] segments)
-    {
-        string[] parts = new string[segments.Length + 1];
-        parts[0] = ResolveRepoRoot();
-        Array.Copy(segments, 0, parts, 1, segments.Length);
-        string path = Path.Combine(parts);
-        File.Exists(path).ShouldBeTrue($"Source file not found at {path}");
-        return File.ReadAllText(path);
-    }
-
-    private static string ResolveRepoRoot()
-    {
-        string candidate = AppContext.BaseDirectory;
-        for (int i = 0; i < 8; i++)
-        {
-            if (File.Exists(Path.Combine(candidate, "Hexalith.Memories.slnx")))
-            {
-                return candidate;
-            }
-
-            candidate = Path.GetFullPath(Path.Combine(candidate, ".."));
-        }
-
-        return AppContext.BaseDirectory;
-    }
 }

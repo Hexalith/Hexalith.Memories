@@ -5,11 +5,6 @@
 
 namespace Hexalith.Memories.Server.Tests.Deployment;
 
-using System;
-using System.Collections.Generic;
-using System.Globalization;
-using System.IO;
-using System.Linq;
 using System.Text.RegularExpressions;
 
 using Hexalith.Memories.TestHelpers.Documentation;
@@ -17,6 +12,12 @@ using Hexalith.Memories.TestHelpers.Documentation;
 using Shouldly;
 
 using YamlDotNet.RepresentationModel;
+
+using static DeploymentRepositoryFiles;
+using static DeploymentYaml;
+using static OpenBaoPublicationRecords;
+using static OpenBaoPublishedRecordTests;
+using static OpenBaoReviewEvidenceValidator;
 
 /// <summary>Story 31.1 — executable guard binding <c>docs/operations/openbao.md</c> to the deployed
 /// OpenBao <c>hexalith-keys</c> platform and to the four manifests under <c>deploy/openbao/</c>.
@@ -40,55 +41,61 @@ using YamlDotNet.RepresentationModel;
 /// <see cref="MarkdownContractDocument"/>, narrative claims bound to their exact ATX section, and
 /// anti-corruption via <see cref="ContractDocumentGuard"/>. Whole-document vocabulary never satisfies an
 /// authoritative claim.</summary>
-public sealed partial class OpenBaoPlatformDocumentationTests
+public sealed class OpenBaoPlatformDocumentationTests
 {
-    private const string DocRelativePath = "docs/operations/openbao.md";
-    private const string EvidenceRelativePath =
-        "_bmad-output/implementation-artifacts/tests/31-1-openbao-platform-evidence.md";
+    internal const string LimitationsHeading = "Accepted limitations";
 
-    /// <summary>The story's second evidence artifact. AC3 binds "any evidence artifact", so the negative
-    /// guards below cover this one too; scanning only the platform evidence left a sibling record written
-    /// in the same phase unguarded.</summary>
-    private const string CreateStoryEvidenceRelativePath =
-        "_bmad-output/implementation-artifacts/tests/31-1-create-story-scope-evidence.md";
-
-    private const string LimitationsHeading = "Accepted limitations";
     private const string ProfileHeading = "Deployed profile as measured";
+
     private const string CurrentProfileHeading = "Current deployment measured on 2026-11-16";
-    private const string CurrentProfileEvidenceHeading = "9.1 Current measured profile";
+
+    internal const string CurrentProfileEvidenceHeading = "9.1 Current measured profile";
+
     private const string CurrentSmokeHeading = "Current smoke result on 2026-11-16";
+
     private const string CurrentSmokeEvidenceHeading = "9.3 Current smoke execution";
+
     private const string CurrentServerVersion = "2.6.2";
+
     private const string CurrentServerImage =
         "quay.io/openbao/openbao:2.6.2@sha256:11fd73a2102cda9c55d5d881a8c3210303146a7ec1e8ac76f526e175c6d24641";
+
     private const string CurrentSmokeApplyCommand = "kubectl --context=jpiquot@local apply -f deploy/openbao/smoke-test.yaml";
+
     private const string CurrentSmokeWaitCommand =
         "kubectl --context=jpiquot@local -n openbao wait --for=condition=complete job/hexalith-keys-smoke-test --timeout=2m";
+
     private const string AvailabilityHeading = "Availability profile";
-    private const string DivergencesHeading = "Named divergences";
+
+    internal const string DivergencesHeading = "Named divergences";
+
     private const string UntrackedStateHeading = "Deployed platform state not tracked in this repository";
-    private const string ReviewerEvaluationHeading =
-        "4. Security reviewer evaluation (Task 6, checkpoint C7)";
+
     private const string SmokeTestRerunHeading =
         "3.1 Re-run under the CA-only volume projection (dev-story, 2026-07-28)";
+
     private const string BoundedRemeasureHeading = "8. Bounded live re-measure (2026-09-06)";
+
     private const string ReplicasSchedulingHeading = "8.2 Replicas and scheduling";
+
     private const string ExtraObjectsHeading =
         "8.8 Additional objects seen, outside the bound comparison";
-    private const string StoryRelativePath =
-        "_bmad-output/implementation-artifacts/31-1-openbao-platform-hardening-and-documentation.md";
-    private const string CheckpointsHeading = "Implementation Checkpoints";
+
     private const string OpenObligationsHeading = "6.4 Obligations this review opened";
+
     private const string SealLimitationKey = "Static file-based seal";
+
     private const string IngressLimitationKey = "Namespace-wide port 8200 ingress";
 
     // AC2 (amended 2026-07-28): the documented availability profile must match the platform measured on
     // 2026-07-28, not what deploy/openbao/values.yaml declares. Changing either literal below is a claim
     // that the running platform changed, and must be re-measured before it is made.
     private const string MeasuredRaftVoters = "3";
+
     private const string MeasuredHaMode = "ha_enabled: true";
 
     private const string SmokeTestApplyCommand = "kubectl apply -f deploy/openbao/smoke-test.yaml";
+
     private const string SmokeTestWaitCommand =
         "kubectl -n openbao wait --for=condition=complete job/hexalith-keys-smoke-test --timeout=2m";
 
@@ -108,58 +115,6 @@ public sealed partial class OpenBaoPlatformDocumentationTests
         "production ready",
         "production-grade",
     ];
-
-    /// <summary>Placeholder cell contents that record an acceptance nobody owns.</summary>
-    private static readonly string[] PlaceholderCells = ["TBD", "TODO", "N/A", "-", "—", "?", "none"];
-
-    /// <summary>Context labels that identify a long run as a digest, hash, or commit these records publish
-    /// on purpose.
-    /// <para>
-    /// Story 31.1 code review replaced an exact-value allow-list with this context test. The literal set
-    /// failed closed on every legitimately added hash — a new method-set SHA-256, a full commit SHA — and
-    /// reported it as "long key-shaped run(s) that are not allow-listed published digests", which reads as
-    /// a security incident for a routine documentation edit and could only be cleared by editing test
-    /// source. The trade is explicit: a pasted secret evades this check only if it is placed on a line, or
-    /// in a paragraph, that also labels it as a digest or hash.
-    /// </para>
-    /// <para>
-    /// Story 31.1 second-pass code review 2026-07-28 anchored these to whole words. They were matched as
-    /// case-insensitive substrings, so <c>hash</c> fired inside <c>hashicorp</c> and <c>head</c> inside
-    /// <c>headless</c>/<c>headers</c> — which exempted the entire paragraph introducing
-    /// <c>secretstores.hashicorp.vault</c>, the one place an OpenBao token would plausibly be pasted.
-    /// Proven by inserting a 44-character base64 payload there and observing it excused.
-    /// </para></summary>
-    private static readonly string[] PublishedDigestMarkers =
-    [
-        "sha256",
-        "sha-256",
-        "digest",
-        "digests",
-        "hash",
-        "hashes",
-        "hashed",
-        "method-set",
-        "manifest",
-        "manifests",
-        "profile-id",
-        "chart",
-
-        // Git object ids are labelled by the vocabulary around them rather than by the word "sha".
-        "commit",
-        "commits",
-        "baseline",
-        "revision",
-        "revisions",
-        "git",
-        "head",
-    ];
-
-    /// <summary>Whole-word matcher for <see cref="PublishedDigestMarkers"/>. Substring matching excused a
-    /// paste merely because an unrelated word happened to contain a marker.</summary>
-    private static readonly Regex PublishedDigestMarkerPattern = new(
-        @"(?<![A-Za-z0-9])(" + string.Join("|", PublishedDigestMarkers.Select(Regex.Escape)) + @")(?![A-Za-z0-9])",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
-        TimeSpan.FromSeconds(5));
 
     [Fact]
     public void OpenBaoPlatformRecords_Exist()
@@ -246,13 +201,10 @@ public sealed partial class OpenBaoPlatformDocumentationTests
         availability.ShouldContain("node1", Case.Sensitive, "Name the single node that hosts every voter.");
         availability.ShouldContain("failure domain", Case.Insensitive, "State that the node is the entire failure domain.");
 
-        // The manifest must agree with the measurement too, so a values.yaml-only drift is caught.
-        string values = ReadRepoFile("deploy/openbao/values.yaml");
-        values.ShouldContain(
-            $"  ha:\n    enabled: true\n    replicas: {MeasuredRaftVoters}\n",
-            Case.Sensitive,
-            "deploy/openbao/values.yaml must declare the measured HA voter count.");
-        values.ShouldNotContain("  standalone:\n    enabled: true", Case.Sensitive, "The standalone single-voter path was measured off.");
+        YamlNode server = ParseDocuments(ReadOpenBaoRecord("deploy/openbao/values.yaml")).Single()["server"];
+        server["ha"]["enabled"].ToString().ShouldBe("true");
+        server["ha"]["replicas"].ToString().ShouldBe(MeasuredRaftVoters);
+        server["standalone"]["enabled"].ToString().ShouldBe("false");
     }
 
     [Fact]
@@ -284,31 +236,52 @@ public sealed partial class OpenBaoPlatformDocumentationTests
         var document = new MarkdownContractDocument(ReadDoc());
         const string valuesHeading = "`deploy/openbao/values.yaml`";
 
-        // values.yaml — chart identity, digest pin, HA shape, TLS, seal, audit, registration, policy.
-        // Each call asserts the literal in the manifest AND binds the document's deployed-value cell.
-        // Where the row key already carries the manifest text, the fifth argument is omitted and the cell
-        // is instead required to be a substantive description: re-matching the key against the row would
-        // be circular, because ReadManifestRow selects the row BY that key.
-        string values = ReadRepoFile("deploy/openbao/values.yaml");
-        ShouldBindManifest("fullnameOverride: hexalith-keys", document, valuesHeading, "`fullnameOverride: hexalith-keys`", values);
-        ShouldBindManifest("2.6.4@sha256:cf2340fc9a22cb9358ca0defd1f39b65673836bd23fe2bb8984a07e11fe13ef4", document, valuesHeading, "`server.image.tag`", values, "2.6.4@sha256:cf2340fc9a22cb9358ca0defd1f39b65673836bd23fe2bb8984a07e11fe13ef4");
-        ShouldBindManifest("tlsDisable: false", document, valuesHeading, "`global.tlsDisable: false`", values, "tls_min_version = \"tls12\"");
-        ShouldBindManifest("tls_min_version = \"tls12\"", document, valuesHeading, "`global.tlsDisable: false`", values, "tls_min_version = \"tls12\"");
-        ShouldBindManifest("replicas: 3", document, valuesHeading, "`server.ha.replicas: 3`", values, ".spec.replicas = 3");
-        ShouldBindManifest("storage \"raft\"", document, valuesHeading, "`server.ha.raft.enabled: true`", values, "storage \"raft\"");
-        ShouldBindManifest("setNodeId: true", document, valuesHeading, "`server.ha.raft.setNodeId: true`", values, "BAO_RAFT_NODE_ID");
-        ShouldBindManifest("type: ClusterIP", document, valuesHeading, "`server.service.type: ClusterIP`", values, "ClusterIP");
-        ShouldBindManifest("service_registration \"kubernetes\"", document, valuesHeading, "`server.serviceAccount.serviceDiscovery.enabled: true`", values, "service_registration \"kubernetes\"");
-        ShouldBindManifest("authDelegator", document, valuesHeading, "`server.authDelegator.enabled: true`", values, "system:auth-delegator");
-        ShouldBindManifest("seal \"static\"", document, valuesHeading, "`server.ha.raft.config` seal stanza", values, "seal \"static\"");
-        ShouldBindManifest("audit \"file\" \"persistent\"", document, valuesHeading, "`server.ha.raft.config` audit stanza", values, "audit \"file\" \"persistent\"");
-        ShouldBindManifest("openebs-hostpath-retain", document, ProfileHeading, "Persistent volumes", values, "openebs-hostpath-retain");
+        YamlNode values = ParseDocuments(ReadOpenBaoRecord("deploy/openbao/values.yaml")).Single();
+        YamlNode server = values["server"];
+        YamlNode raft = server["ha"]["raft"];
+        string config = raft["config"].ToString();
+        const string qualificationTag = "2.6.4@sha256:cf2340fc9a22cb9358ca0defd1f39b65673836bd23fe2bb8984a07e11fe13ef4";
+        values["fullnameOverride"].ToString().ShouldBe("hexalith-keys");
+        server["image"]["tag"].ToString().ShouldBe(qualificationTag);
+        values["global"]["tlsDisable"].ToString().ShouldBe("false");
+        server["ha"]["replicas"].ToString().ShouldBe("3");
+        raft["enabled"].ToString().ShouldBe("true");
+        raft["setNodeId"].ToString().ShouldBe("true");
+        server["service"]["type"].ToString().ShouldBe("ClusterIP");
+        server["serviceAccount"]["serviceDiscovery"]["enabled"].ToString().ShouldBe("true");
+        server["authDelegator"]["enabled"].ToString().ShouldBe("true");
+        server["dataStorage"]["storageClass"].ToString().ShouldBe("openebs-hostpath-retain");
+        server["auditStorage"]["storageClass"].ToString().ShouldBe("openebs-hostpath-retain");
+        config.ShouldContain("tls_min_version = \"tls12\"", Case.Sensitive);
+        config.ShouldContain("storage \"raft\"", Case.Sensitive);
+        config.ShouldContain("service_registration \"kubernetes\"", Case.Sensitive);
+        config.ShouldContain("seal \"static\"", Case.Sensitive);
+        config.ShouldContain("audit \"file\" \"persistent\"", Case.Sensitive);
+
+        ShouldBindManifestRow(document, valuesHeading, "`fullnameOverride: hexalith-keys`");
+        ShouldBindManifestRow(document, valuesHeading, "`server.image.tag`", qualificationTag);
+        ShouldBindManifestRow(document, valuesHeading, "`global.tlsDisable: false`", "tls_min_version = \"tls12\"");
+        ShouldBindManifestRow(document, valuesHeading, "`server.ha.replicas: 3`", ".spec.replicas = 3");
+        ShouldBindManifestRow(document, valuesHeading, "`server.ha.raft.enabled: true`", "storage \"raft\"");
+        ShouldBindManifestRow(document, valuesHeading, "`server.ha.raft.setNodeId: true`", "BAO_RAFT_NODE_ID");
+        ShouldBindManifestRow(document, valuesHeading, "`server.service.type: ClusterIP`", "ClusterIP");
+        ShouldBindManifestRow(document, valuesHeading, "`server.serviceAccount.serviceDiscovery.enabled: true`", "service_registration \"kubernetes\"");
+        ShouldBindManifestRow(document, valuesHeading, "`server.authDelegator.enabled: true`", "system:auth-delegator");
+        ShouldBindManifestRow(document, valuesHeading, "`server.ha.raft.config` seal stanza", "seal \"static\"");
+        ShouldBindManifestRow(document, valuesHeading, "`server.ha.raft.config` audit stanza", "audit \"file\" \"persistent\"");
+        ShouldBindManifestRow(document, ProfileHeading, "Persistent volumes", "openebs-hostpath-retain");
 
         // The cert-manager ingress source is asserted as AGREEMENT, not presence. It has no measured
         // consumer and the document names its removal as the reopen trigger, so pinning its presence would
         // have made executing that remediation a test failure. This form fails only when the manifest and
         // the document disagree, so a coordinated removal from both is a passing state.
-        bool manifestAdmitsCertManager = values.Contains("kubernetes.io/metadata.name: cert-manager", StringComparison.Ordinal);
+        var ingress = (YamlSequenceNode)server["networkPolicy"]["ingress"];
+        bool manifestAdmitsCertManager = ingress.SelectMany(static rule => (YamlSequenceNode)rule["from"])
+            .OfType<YamlMappingNode>()
+            .Where(static source => source.Children.ContainsKey("namespaceSelector"))
+            .Select(static source => (YamlMappingNode)source["namespaceSelector"]["matchLabels"])
+            .Any(static selector => selector.Children.TryGetValue("kubernetes.io/metadata.name", out YamlNode? label)
+                && label.ToString() == "cert-manager");
         IReadOnlyList<string> ingressRow = ReadManifestRow(document, valuesHeading, "`server.networkPolicy.ingress`");
         ingressRow[1].Contains("cert-manager", StringComparison.OrdinalIgnoreCase).ShouldBe(
             manifestAdmitsCertManager,
@@ -319,40 +292,45 @@ public sealed partial class OpenBaoPlatformDocumentationTests
         // 2026-07-28: a lone ShouldNotContain("tls_disable = 1") pinned one spelling — the valid HCL
         // `tls_disable = true` disabled TLS with every assertion green. Assert the positive and reject the
         // enabling forms by pattern.
-        values.ShouldContain("tls_disable = 0", Case.Sensitive, "TLS must stay enabled on the listener.");
-        values.ShouldNotMatch(@"tls_disable\s*=\s*""?(1|true|yes|on)""?", "TLS must never be disabled on the listener, by any spelling.");
-        values.ShouldNotContain("type: LoadBalancer", Case.Sensitive, "The Service must stay ClusterIP-only.");
-        values.ShouldNotContain("type: NodePort", Case.Sensitive, "The Service must stay ClusterIP-only.");
+        config.ShouldContain("tls_disable = 0", Case.Sensitive, "TLS must stay enabled on the listener.");
+        config.ShouldNotMatch(@"tls_disable\s*=\s*""?(1|true|yes|on)""?", "TLS must never be disabled on the listener, by any spelling.");
 
-        // Raft durability. Flipping either retention policy to `Delete` destroys the encrypted Raft store
-        // and the audit trail on StatefulSet deletion, while the document keeps promising retention and the
-        // suite stays green. Neither key had any assertion before this review.
-        values.ShouldContain("whenDeleted: Retain", Case.Sensitive, "The Raft data and audit PVCs must survive StatefulSet deletion.");
-        values.ShouldContain("whenScaled: Retain", Case.Sensitive, "The Raft data and audit PVCs must survive scale-down.");
+        // The encrypted Raft store and audit trail survive StatefulSet deletion and scale-down.
+        YamlNode retention = server["persistentVolumeClaimRetentionPolicy"];
+        retention["whenDeleted"].ToString().ShouldBe("Retain");
+        retention["whenScaled"].ToString().ShouldBe("Retain");
 
-        // Secret file mode and the retry_join TLS identity: documented as deployed, previously unasserted.
-        values.ShouldContain("defaultMode: 288", Case.Sensitive, "Mounted secret files must stay 0440.");
-        values.ShouldContain("leader_ca_cert_file", Case.Sensitive, "retry_join must verify the leader's TLS identity.");
-        values.ShouldNotMatch(@"node_id\s*=", "A static node_id would give every voter one identity; setNodeId supplies it per pod.");
+        foreach (string secret in new[] { "openbao-server-tls", "openbao-seal" })
+        {
+            ReadNamedItem(server["volumes"], secret)["secret"]["defaultMode"].ToString().ShouldBe("288");
+        }
+
+        config.ShouldContain("leader_ca_cert_file", Case.Sensitive, "retry_join must verify the leader's TLS identity.");
+        config.ShouldNotMatch(@"node_id\s*=", "A static node_id would give every voter one identity; setNodeId supplies it per pod.");
 
         // namespace.yaml — Restricted Pod Security and the two ownership annotations.
         const string namespaceHeading = "`deploy/openbao/namespace.yaml`";
-        string openBaoNamespace = ReadRepoFile("deploy/openbao/namespace.yaml");
-        // Story 31.1 second-pass code review 2026-07-28: moving the assertion to row[1] closed the literal
-        // circularity but not the semantic one — several literals merely restated the row key in different
-        // words. Rewriting the platform-owner cell to "owner is nobody at all, unowned" left the suite green
-        // (proven by mutation). Each literal below is now a measured value that does NOT appear in its key.
-        ShouldBindManifest("pod-security.kubernetes.io/enforce: restricted", document, namespaceHeading, "`pod-security.kubernetes.io/enforce: restricted`", openBaoNamespace, "Restricted profile");
-        ShouldBindManifest("hexalith.io/platform-owner: jpiquot", document, namespaceHeading, "`hexalith.io/platform-owner: jpiquot`", openBaoNamespace, "jpiquot");
-        ShouldBindManifest("hexalith.io/security-reviewer: murat-tea-for-jpiquot", document, namespaceHeading, "`hexalith.io/security-reviewer: murat-tea-for-jpiquot`", openBaoNamespace, "murat-tea-for-jpiquot");
-        ShouldBindManifest("pod-security.kubernetes.io/audit: restricted", document, namespaceHeading, "`pod-security.kubernetes.io/enforce: restricted`", openBaoNamespace, "Restricted profile");
-        ShouldBindManifest("pod-security.kubernetes.io/warn: restricted", document, namespaceHeading, "`pod-security.kubernetes.io/enforce: restricted`", openBaoNamespace, "Restricted profile");
-        ShouldBindManifest("kubernetes.io/metadata.name: openbao", document, namespaceHeading, "`kubernetes.io/metadata.name: openbao`", openBaoNamespace, "namespaceSelector");
+        YamlNode openBaoNamespace = ParseDocuments(ReadOpenBaoRecord("deploy/openbao/namespace.yaml")).Single();
+        YamlNode labels = openBaoNamespace["metadata"]["labels"];
+        foreach (string key in new[] { "enforce", "audit", "warn" })
+        {
+            labels[$"pod-security.kubernetes.io/{key}"].ToString().ShouldBe("restricted");
+        }
 
-        // service-account-hardening.yaml — the file's real effect, not the claim it used to carry.
+        YamlNode annotations = openBaoNamespace["metadata"]["annotations"];
+        annotations["hexalith.io/platform-owner"].ToString().ShouldBe("jpiquot");
+        annotations["hexalith.io/security-reviewer"].ToString().ShouldBe("murat-tea-for-jpiquot");
+        labels["kubernetes.io/metadata.name"].ToString().ShouldBe("openbao");
+
+        ShouldBindManifestRow(document, namespaceHeading, "`pod-security.kubernetes.io/enforce: restricted`", "Restricted profile");
+        ShouldBindManifestRow(document, namespaceHeading, "`hexalith.io/platform-owner: jpiquot`", "jpiquot");
+        ShouldBindManifestRow(document, namespaceHeading, "`hexalith.io/security-reviewer: murat-tea-for-jpiquot`", "murat-tea-for-jpiquot");
+        ShouldBindManifestRow(document, namespaceHeading, "`kubernetes.io/metadata.name: openbao`", "namespaceSelector");
+
         const string hardeningHeading = "`deploy/openbao/service-account-hardening.yaml`";
-        string hardening = ReadRepoFile("deploy/openbao/service-account-hardening.yaml");
-        ShouldBindManifest("automountServiceAccountToken: false", document, hardeningHeading, "`automountServiceAccountToken: false`", hardening, "overridden to `true` at pod level");
+        YamlNode hardening = ParseDocuments(ReadOpenBaoRecord("deploy/openbao/service-account-hardening.yaml")).Single();
+        hardening["automountServiceAccountToken"].ToString().ShouldBe("false");
+        ShouldBindManifestRow(document, hardeningHeading, "`automountServiceAccountToken: false`", "overridden to `true` at pod level");
 
         string hardeningSection = NormalizeWhitespace(document.GetSection(hardeningHeading));
         hardeningSection.ShouldContain("pod-level", Case.Insensitive, "The section must state that the pod-level setting overrides the ServiceAccount default.");
@@ -367,14 +345,27 @@ public sealed partial class OpenBaoPlatformDocumentationTests
 
         // smoke-test.yaml — endpoint, CA-only projection, one-shot semantics.
         const string smokeTestHeading = "`deploy/openbao/smoke-test.yaml`";
-        string smokeTest = ReadRepoFile("deploy/openbao/smoke-test.yaml");
-        ShouldBindManifest("name: hexalith-keys-smoke-test", document, smokeTestHeading, "`kind: Job`, `name: hexalith-keys-smoke-test`", smokeTest, "hexalith-keys-smoke-test");
-        ShouldBindManifest("https://hexalith-keys.openbao.svc.cluster.local:8200", document, smokeTestHeading, "`BAO_ADDR: https://hexalith-keys.openbao.svc.cluster.local:8200`", smokeTest, "hexalith-keys.openbao.svc.cluster.local");
-        ShouldBindManifest("/openbao/tls/ca.crt", document, smokeTestHeading, "`BAO_CACERT: /openbao/tls/ca.crt`", smokeTest, "openbao-server-tls");
-        ShouldBindManifest("ttlSecondsAfterFinished: 300", document, smokeTestHeading, "`backoffLimit: 0`, `activeDeadlineSeconds: 60`, `ttlSecondsAfterFinished: 300`", smokeTest, "one attempt");
-        ShouldBindManifest("backoffLimit: 0", document, smokeTestHeading, "`backoffLimit: 0`, `activeDeadlineSeconds: 60`, `ttlSecondsAfterFinished: 300`", smokeTest, "one attempt");
-        ShouldBindManifest("activeDeadlineSeconds: 60", document, smokeTestHeading, "`backoffLimit: 0`, `activeDeadlineSeconds: 60`, `ttlSecondsAfterFinished: 300`", smokeTest, "one minute");
-        ShouldBindManifest("2.6.0@sha256:900bb64d0671cd1d82b693c56206f7263b582445f3a3bb6ba6e5213f524a6653", document, smokeTestHeading, "image digest `sha256:900bb64d0671cd1d82b693c56206f7263b582445f3a3bb6ba6e5213f524a6653`", smokeTest, "fixed approved OpenBao 2.6.0 CA-only CLI");
+        string smokeTest = ReadOpenBaoRecord("deploy/openbao/smoke-test.yaml");
+        YamlNode smokeRoot = ParseDocuments(smokeTest).Single();
+        YamlNode smokeSpec = smokeRoot["spec"];
+        YamlNode smokePod = smokeSpec["template"]["spec"];
+        YamlNode status = ReadNamedItem(smokePod["containers"], "status");
+        const string smokeDigest = "sha256:900bb64d0671cd1d82b693c56206f7263b582445f3a3bb6ba6e5213f524a6653";
+        smokeRoot["kind"].ToString().ShouldBe("Job");
+        smokeRoot["metadata"]["name"].ToString().ShouldBe("hexalith-keys-smoke-test");
+        smokeSpec["ttlSecondsAfterFinished"].ToString().ShouldBe("300");
+        smokeSpec["backoffLimit"].ToString().ShouldBe("0");
+        smokeSpec["activeDeadlineSeconds"].ToString().ShouldBe("60");
+        status["image"].ToString().ShouldBe($"quay.io/openbao/openbao:2.6.0@{smokeDigest}");
+        ReadNamedItem(status["env"], "BAO_ADDR")["value"].ToString().ShouldBe("https://hexalith-keys.openbao.svc.cluster.local:8200");
+        ReadNamedItem(status["env"], "BAO_CACERT")["value"].ToString().ShouldBe("/openbao/tls/ca.crt");
+        ShouldBindManifestRow(document, smokeTestHeading, "`kind: Job`, `name: hexalith-keys-smoke-test`", "hexalith-keys-smoke-test");
+        ShouldBindManifestRow(document, smokeTestHeading, "`BAO_ADDR: https://hexalith-keys.openbao.svc.cluster.local:8200`", "hexalith-keys.openbao.svc.cluster.local");
+        ShouldBindManifestRow(document, smokeTestHeading, "`BAO_CACERT: /openbao/tls/ca.crt`", "openbao-server-tls");
+        const string smokeLimits = "`backoffLimit: 0`, `activeDeadlineSeconds: 60`, `ttlSecondsAfterFinished: 300`";
+        ShouldBindManifestRow(document, smokeTestHeading, smokeLimits, "one attempt");
+        ShouldBindManifestRow(document, smokeTestHeading, smokeLimits, "one minute");
+        ShouldBindManifestRow(document, smokeTestHeading, $"image digest `{smokeDigest}`", "fixed approved OpenBao 2.6.0 CA-only CLI");
         NormalizeWhitespace(document.GetSection("Repository adoption on 2026-10-04"))
             .ShouldContain("compatibility verification remains pending security requalification", Case.Sensitive);
         smokeTest.ShouldNotMatch(
@@ -384,14 +375,7 @@ public sealed partial class OpenBaoPlatformDocumentationTests
         // The Job must project only the CA. Without `items` the whole Secret is mounted, which hands the
         // server private key to a throwaway status pod. Parse structurally via YamlDotNet so key ordering
         // or whitespace differences (e.g. `- path: tls.key\n  key: tls.key`) cannot bypass the single-key guard.
-        var smokeYaml = new YamlStream();
-        using (var smokeReader = new StringReader(smokeTest))
-        {
-            smokeYaml.Load(smokeReader);
-        }
-
-        YamlMappingNode smokeRoot = smokeYaml.Documents.Select(static d => d.RootNode).OfType<YamlMappingNode>().Single();
-        var volumes = (YamlSequenceNode)smokeRoot["spec"]["template"]["spec"]["volumes"];
+        var volumes = (YamlSequenceNode)smokePod["volumes"];
         var tlsVolume = volumes.Children.OfType<YamlMappingNode>()
             .Single(static v => v.Children.ContainsKey("secret")
                 && ((YamlMappingNode)v["secret"])["secretName"].ToString() == "openbao-server-tls");
@@ -603,34 +587,9 @@ public sealed partial class OpenBaoPlatformDocumentationTests
     }
 
     [Fact]
-    public void SecretShapeGuard_ExcusesALabelledDigestAndReportsAnUnlabelledPaste()
-    {
-        // Story 31.1 second-pass code review 2026-07-28. Positive control. Every one of the 22 long runs in
-        // the three scanned records is excused by context, so PlatformRecords_ContainNoSecretShapedMaterial
-        // currently passes for the same reason it would pass if the detector were disabled outright. This
-        // method exercises the reporting branch, so a regression in the marker logic fails here instead of
-        // silently disarming AC3's only negative guard.
-        const string labelled = "The image digest sha256:900bb64d0671cd1d82b693c56206f7263b582445f3a3bb6ba6e5213f524a6653 is pinned.";
-        FindUnexpectedLongRuns(labelled).ShouldBeEmpty("A run labelled as a published digest must stay excused.");
-
-        const string unlabelled = "Dapr reaches OpenBao through the component type `secretstores.hashicorp.vault`.\nThe value is 9Xk2Lm4Qp7Rt1Vw8Zc3Nb6Hj5Fd0Gs2Ay4Ue7Ik9Ol1Pr3Tw5=\n";
-        FindUnexpectedLongRuns(unlabelled).ShouldNotBeEmpty(
-            "An unlabelled key-shaped run must be reported even when a nearby word contains a marker substring such as 'hash' inside 'hashicorp'.");
-    }
-
-    [Fact]
-    public void PlatformRecords_ContainNoSecretShapedMaterial()
-    {
-        foreach (string relativePath in ScannedRecords())
-        {
-            ValidateSecretSafeRecord(ReadRepoFile(relativePath), relativePath);
-        }
-    }
-
-    [Fact]
     public void PlatformEvidence_RecordsExecutedSmokeTestAndReviewerState()
     {
-        string evidence = ReadRepoFile(EvidenceRelativePath);
+        string evidence = ReadOpenBaoRecord(EvidenceRelativePath);
 
         // C3: an executed command with its observed outcome, not a synthesized payload. Story 31.1
         // second-pass code review 2026-07-28: these were whole-document ShouldContain calls — the exact
@@ -691,8 +650,8 @@ public sealed partial class OpenBaoPlatformDocumentationTests
             Case.Sensitive,
             "§8.8 must keep DW-729 for the uncaptured deployment-seal-external .spec.");
 
-        var storyDocument = new MarkdownContractDocument(ReadRepoFile(StoryRelativePath));
-        string storyText = ReadRepoFile(StoryRelativePath);
+        var storyDocument = new MarkdownContractDocument(ReadOpenBaoRecord(StoryRelativePath));
+        string storyText = ReadOpenBaoRecord(StoryRelativePath);
         storyText.ShouldContain(
             "Correction to the 2026-09-06 completion notes",
             Case.Sensitive,
@@ -725,87 +684,11 @@ public sealed partial class OpenBaoPlatformDocumentationTests
         ValidateSecurityReviewerEvidence(evidence);
     }
 
-    /// <summary>Validates the actual C7 evidence state independently of smoke and history records.</summary>
-    private static void ValidateSecurityReviewerEvidence(string evidence, DateOnly? currentDate = null)
-    {
-        DateOnly today = currentDate ?? DateOnly.FromDateTime(DateTime.UtcNow);
-        // C7 is read structurally from its own section, and every permitted outcome passes.
-        //
-        // The previous form asserted the literal words "Accepted blocker", "Consequence" and "Reopen
-        // trigger" against the whole 486-line artifact. That was satisfied by unrelated section 2 prose —
-        // so the C7 record could be gutted while the suite stayed green — and it hard-required the story's
-        // unresolved state, meaning the build would have turned red at the moment the reviewer signed.
-        var evidenceDocument = new MarkdownContractDocument(evidence);
-        evidenceDocument.GetTableHeader(ReviewerEvaluationHeading).ShouldBe(["Field", "Record"]);
-        Dictionary<string, string> record = evidenceDocument
-            .GetTableRows(ReviewerEvaluationHeading)
-            .ToDictionary(static row => row[0], static row => row[1], StringComparer.OrdinalIgnoreCase);
-
-        record.ShouldContainKey("Reviewer of record");
-        ShouldBeSubstantiveCell(record["Reviewer of record"], "Reviewer of record", ReviewerEvaluationHeading);
-        record.ShouldContainKey("Checkpoint C7 state");
-
-        string state = record["Checkpoint C7 state"];
-        if (IsSoleOwnerRecord(record))
-        {
-            ValidateSoleOwnerEvidence(evidenceDocument, record, today);
-        }
-        else if (state.Contains("waived", StringComparison.OrdinalIgnoreCase))
-        {
-            // Closed by an approved waiver rather than by an evaluation. project-context requires a named
-            // approver plus a time-bounded expiry or a measurable reopen trigger.
-            foreach (string field in new[] { "Waiver approver", "Waiver expiry", "Consequence", "Reopen trigger", "Approver independence" })
-            {
-                record.ShouldContainKey(field, $"A waived C7 must record '{field}'.");
-                ShouldBeSubstantiveCell(record[field], field, ReviewerEvaluationHeading);
-            }
-
-            // Story 31.1 second-pass code review 2026-07-28: the expiry was asserted present and never
-            // compared to a date. Replacing every `2026-10-26` with `2020-01-01` left the suite green —
-            // proven by mutation — so the "reopens automatically" the evidence promises was prose only.
-            Match expiry = Regex.Match(
-                record["Waiver expiry"], @"20\d{2}-\d{2}-\d{2}", RegexOptions.None, TimeSpan.FromSeconds(5));
-            expiry.Success.ShouldBeTrue("A waived C7 must record a parseable ISO expiry date.");
-            DateOnly.Parse(expiry.Value, CultureInfo.InvariantCulture).ShouldBeGreaterThan(
-                today,
-                "The C7 waiver has expired: checkpoint C7 reverts to `pending` / `not complete` and the security evaluation AC2 requires is owed.");
-        }
-        else if (state.Contains("not complete", StringComparison.OrdinalIgnoreCase)
-            || state.Contains("pending", StringComparison.OrdinalIgnoreCase))
-        {
-            // Still open: the accepted-blocker record must be complete.
-            foreach (string field in new[] { "Owner of the blocker", "Consequence", "Reopen trigger" })
-            {
-                record.ShouldContainKey(field, $"An open C7 must record '{field}'.");
-                ShouldBeSubstantiveCell(record[field], field, ReviewerEvaluationHeading);
-            }
-        }
-        else
-        {
-            // Signed: the evaluation must be dated and attributed, per Task 6 — a recommendation to seek
-            // review is not a recorded evaluation. Story 31.1 second-pass code review 2026-07-28: requiring
-            // only a date let a cell reading "No evaluation performed as of 2026-07-28" close C7 as signed,
-            // so the signer must now be bound to the date.
-            record.ShouldContainKey("Evaluation status");
-            string evaluation = record["Evaluation status"];
-            bool separate = evaluation.StartsWith("Per-checkpoint evaluations.", StringComparison.Ordinal);
-            if (separate)
-            {
-                record.ShouldContainKey("Checkpoint C7 evaluation", "Separate C7 completion needs its own signature.");
-                evaluation = record["Checkpoint C7 evaluation"];
-            }
-
-            (string signer, _) = ValidateSignature(evaluation, separate ? "C7" : "C4b/C5b/C7", C7SignatureScope, today);
-            ValidateIndependence(record, separate ? "Checkpoint C7 independence" : "Evaluator independence", signer);
-            ValidateProvenance(record, separate ? "Checkpoint C7 provenance" : "Evaluator provenance", signer);
-        }
-    }
-
     [Fact]
     public void CurrentDeploymentProfile_IsDatedAndBoundSeparatelyFromHistoryAndApprovedInputs()
     {
         var document = new MarkdownContractDocument(ReadDoc());
-        var evidence = new MarkdownContractDocument(ReadRepoFile(EvidenceRelativePath));
+        var evidence = new MarkdownContractDocument(ReadOpenBaoRecord(EvidenceRelativePath));
         Dictionary<string, string> current = ReadMatchingDatedTables(
             document, CurrentProfileHeading, evidence, CurrentProfileEvidenceHeading,
             ["Contract", "Measured value on 2026-11-16"]);
@@ -843,7 +726,8 @@ public sealed partial class OpenBaoPlatformDocumentationTests
         current["Profile annotations"].ShouldContain("hexalith-memories has no hexalith.io profile annotations", Case.Sensitive);
 
         ReadProfileRow(document, "Server version")[1].ShouldBe("`2.6.0`");
-        ReadRepoFile("deploy/openbao/values.yaml").ShouldContain("2.6.4@sha256:", Case.Sensitive);
+        ParseDocuments(ReadOpenBaoRecord("deploy/openbao/values.yaml")).Single()["server"]["image"]["tag"]
+            .ToString().ShouldStartWith("2.6.4@sha256:", Case.Sensitive);
         string divergence = NormalizeWhitespace(string.Join(" ", document.GetTableRows(DivergencesHeading)
             .Single(static row => row[0] == "Approved inputs differ from current deployment")));
         divergence.ShouldContain("Platform Operations", Case.Sensitive);
@@ -865,7 +749,7 @@ public sealed partial class OpenBaoPlatformDocumentationTests
     public void CurrentSmokeResult_BindsExecutedCommandsOutcomeAndAdmittedCaOnlyProjection()
     {
         var document = new MarkdownContractDocument(ReadDoc());
-        var evidence = new MarkdownContractDocument(ReadRepoFile(EvidenceRelativePath));
+        var evidence = new MarkdownContractDocument(ReadOpenBaoRecord(EvidenceRelativePath));
         Dictionary<string, string> result = ReadMatchingDatedTables(
             document, CurrentSmokeHeading, evidence, CurrentSmokeEvidenceHeading,
             ["Field", "Observed value on 2026-11-16"], requireSubstantiveValues: false);
@@ -888,19 +772,15 @@ public sealed partial class OpenBaoPlatformDocumentationTests
         execution.ShouldContain("get job hexalith-keys-smoke-test -o json", Case.Sensitive);
         execution.ShouldContain("get pods -l job-name=hexalith-keys-smoke-test -o json", Case.Sensitive);
         execution.ShouldContain("before TTL cleanup", Case.Sensitive);
-        ValidateCurrentSmokeCheckpoint(ReadRepoFile(StoryRelativePath), result);
+        ValidateCurrentSmokeCheckpoint(ReadOpenBaoRecord(StoryRelativePath), result);
 
     }
-
-    [Fact]
-    public void CurrentSecurityCheckpoints_AgreeWithUnsignedEvidenceAndReviewerDivergence()
-        => ValidateCurrentSecurityRecords(ReadCurrentSecurityRecords());
 
     [Fact]
     public void CurrentProfileSecurity_RejectsJointPlaceholderAndDisabledTlsCorruption()
     {
         string document = ReadDoc();
-        string evidence = ReadRepoFile(EvidenceRelativePath);
+        string evidence = ReadOpenBaoRecord(EvidenceRelativePath);
         foreach ((string key, string value) in new[]
         {
             ("TLS listener", "TODO"),
@@ -918,39 +798,6 @@ public sealed partial class OpenBaoPlatformDocumentationTests
                     ["Contract", "Measured value on 2026-11-16"]);
                 AssertCurrentMeasuredSecurity(current);
             });
-        }
-    }
-
-    [Fact]
-    public void CurrentSecurityRecords_AllowIndependentSignedClosureAndRejectOwnerPersonaOrStaleSummary()
-    {
-        // Run the same control path for both possible source states. Actual files are validated by
-        // CurrentSecurityCheckpoints_AgreeWithUnsignedEvidenceAndReviewerDivergence, separately.
-        VerifySyntheticSecurityControls(CreateUnsignedSecurityControl());
-        VerifySyntheticSecurityControls(CreateSignedSecurityControl());
-    }
-
-    /// <summary>Proves control generation and negative checks remain runnable when source records
-    /// have already transitioned from pending to independently signed closure.</summary>
-    private static void VerifySyntheticSecurityControls(IReadOnlyDictionary<string, string> sourceRecords)
-    {
-        ValidateCurrentSecurityRecords(sourceRecords);
-        Dictionary<string, string> signed = CreateSignedSecurityControl();
-        ValidateCurrentSecurityRecords(signed);
-        var nonIndependent = signed.ToDictionary(static pair => pair.Key,
-            static pair => pair.Value.Replace("independent-security-reviewer", "murat-tea-for-jpiquot", StringComparison.Ordinal));
-        Should.Throw<ShouldAssertException>(() => ValidateCurrentSecurityRecords(nonIndependent));
-
-        foreach ((string before, string after) in new[]
-        {
-            ("pending / not complete", "waived / complete"),
-            ("2026-10-26", "2027-10-26"),
-            ("Administrator (`jpiquot`)", "Former administrator (`other-owner`)"),
-        })
-        {
-            Dictionary<string, string> stale = CreateUnsignedSecurityControl();
-            stale["evidence"] = ReplaceSectionText(stale["evidence"], "9.4 Current independent-review ownership", before, after);
-            Should.Throw<ShouldAssertException>(() => ValidateCurrentSecurityRecords(stale));
         }
     }
 
@@ -1001,172 +848,6 @@ public sealed partial class OpenBaoPlatformDocumentationTests
         row[5].ShouldBe(result["Completion UTC"].Trim('`')[..10]);
     }
 
-    /// <summary>Loads the current records for a pure state-dependent consistency check.</summary>
-    private static Dictionary<string, string> ReadCurrentSecurityRecords() => new(StringComparer.Ordinal)
-    {
-        ["evidence"] = ReadRepoFile(EvidenceRelativePath),
-        ["story"] = ReadRepoFile(StoryRelativePath),
-        ["runbook"] = ReadDoc(),
-        // Preserve the signed section, including repeated newlines, when canonicalizing for its CRLF digest.
-        ["decision"] = File.ReadAllText(ResolveRepoPath("_bmad-output/implementation-artifacts/" + CloseoutSpec)).ReplaceLineEndings("\n"),
-        ["remediation"] = ReadRepoFile("_bmad-output/implementation-artifacts/" + PeerTlsSpec),
-        ["context"] = ReadRepoFile("_bmad-output/implementation-artifacts/epic-31-context.md"),
-        ["handoff"] = ReadRepoFile("docs/governance/openbao-independent-security-review.md"),
-        ["epic"] = ReadRepoFile("_bmad-output/planning-artifacts/epics.md"),
-        ["sprint"] = ReadRepoFile("_bmad-output/implementation-artifacts/sprint-status.yaml"),
-    };
-
-    /// <summary>Fixed, minimal pending records for synthetic controls. Fixture construction never
-    /// reads the mutable real records or relies on their current pending/signed state.</summary>
-    private static Dictionary<string, string> CreateUnsignedSecurityControl() => new(StringComparer.Ordinal)
-    {
-        ["evidence"] = $"""
-            ## {ReviewerEvaluationHeading}
-
-            **No reviewer signature was obtained.** Synthetic unsigned control.
-
-            | Field | Record |
-            | :--- | :--- |
-            | Reviewer of record | Historical owner-persona annotation, not independent authority |
-            | Evaluation status | **Not signed.** No independent evaluation recorded |
-            | Independent reviewer | **unassigned** — independent appointment outstanding |
-            | Owner of the blocker | Independent reviewer unassigned; Administrator accountable for scheduling |
-            | Scheduling accountable owner | Administrator (`jpiquot`); schedule independent evaluation |
-            | Consequence | Both accepted limitations await an independent evaluation |
-            | Waiver expiry | 2026-10-26, historical expiry |
-            | Reopen trigger | Expiry 2026-10-26 already fired; obtain independent evaluation of current measured profile and both limitations; reassess on seal/ingress/voter changes or Story 31.2 activation |
-            | Checkpoint C4b state | `pending` / `not complete` |
-            | Checkpoint C5b state | `pending` / `not complete` |
-            | Checkpoint C7 state | `pending` / `not complete` |
-
-            ### 9.4 Current independent-review ownership
-
-            As of **2026-11-16**, C4b/C5b/C7 are **pending / not complete**, with **no completion date**.
-            Independent reviewer **unassigned**; **Administrator (`jpiquot`) accountable for scheduling and escalation**.
-            No independent signed evidence exists. The historical waiver expired on **2026-10-26**.
-
-            Additional read-only checks are outside this synthetic control.
-            """.ReplaceLineEndings("\n"),
-        ["story"] = $"""
-            Status: in-progress
-
-            ## {CheckpointsHeading}
-
-            | Checkpoint | Accountable owner | Required evidence artifact and command | Review state | Completion state | Completion date |
-            | :--- | :--- | :--- | :--- | :--- | :--- |
-            | C1 - Documentation | Platform Operations | Executed documentation evidence | verified | complete | 2026-11-16 |
-            | C2 - Documentation | Platform Operations | Executed documentation evidence | verified | complete | 2026-11-16 |
-            | C3 - Documentation | Platform Operations | Executed documentation evidence | verified | complete | 2026-11-16 |
-            | C4a - Documentation | Platform Operations | Executed documentation evidence | verified | complete | 2026-11-16 |
-            | C5a - Documentation | Platform Operations | Executed documentation evidence | verified | complete | 2026-11-16 |
-            | C6 - Documentation | Platform Operations | Executed documentation evidence | verified | complete | 2026-11-16 |
-            | C4b - Seal countersignature | Independent reviewer unassigned; Administrator accountable | Current independent evaluation | pending — no countersignature | not complete | — |
-            | C5b - Ingress countersignature | Independent reviewer unassigned; Administrator accountable | Current independent evaluation | pending — no countersignature | not complete | — |
-            | C7 - Platform evaluation | Independent reviewer unassigned; Administrator accountable | Current independent evaluation | pending — no evaluation | not complete | — |
-            """.ReplaceLineEndings("\n"),
-        ["runbook"] = $"""
-            Independent reviewer: **unassigned**.
-
-            ## {DivergencesHeading}
-
-            | Divergence | Owner | Why it is open | Reopen trigger |
-            | :--- | :--- | :--- | :--- |
-            | The security reviewer of record is not independent of the platform owner | Administrator accountable for scheduling; independent reviewer unassigned | C4b, C5b and C7 are pending / not complete with no completion date; waiver expired on 2026-10-26 and is historical only | Obtain an independent reviewer and a dated signed evaluation |
-
-            ## {LimitationsHeading}
-
-            Their independent countersignatures remain pending.
-            """.ReplaceLineEndings("\n"),
-        ["epic"] = """
-            ### Story 31.1: OpenBao Platform Hardening and Documentation
-
-            **Status:** in-progress. C4b/C5b/C7 remain pending / not complete. Helm reproduction is separate Platform Operations work.
-            """.ReplaceLineEndings("\n"),
-        ["sprint"] = """
-              # Story 31.1 renamed; synthetic tracking context.
-              # Story 31.1 stays in-progress: independent review outstanding.
-              # C7 waiver expiry 2026-10-26 has fired; C4b/C5b/C7 are pending/not complete with no completion date.
-              epic-31: in-progress
-              31-1-openbao-platform-hardening-and-documentation: in-progress
-              31-2-runtime-secret-store-migration: ready-for-dev
-            """.ReplaceLineEndings("\n"),
-    };
-
-    /// <summary>Builds a synthetic signed control in memory. No real record or approval is changed.</summary>
-    private static Dictionary<string, string> CreateSignedSecurityControl()
-    {
-        const string signer = "independent-security-reviewer";
-        const string date = "2026-11-16";
-        const string closure = "C4b/C5b/C7 are independently signed / complete by independent-security-reviewer on 2026-11-16";
-        Dictionary<string, string> sources = CreateUnsignedSecurityControl();
-        string evidence = sources["evidence"];
-        evidence = ReplaceTableCell(evidence, ReviewerEvaluationHeading, "Evaluation status", 1,
-            $"Signed by {signer} on {date}; covers current measured profile and C4b/C5b/C7; independently evaluated both accepted limitations and the amended AC2 qualifier.");
-        evidence = ReplaceTableCell(evidence, ReviewerEvaluationHeading, "Independent reviewer", 1, signer);
-        evidence = evidence.Replace("| Checkpoint C7 state |", $"| Evaluator provenance | Verified signature by {signer}; source: synthetic signed review control; method: synthetic signature verification control |\n| Evaluator independence | Reviewer {signer} is independent of Platform Operations owner jpiquot and waiver approver jpiquot; evidence: synthetic independent appointment and signed evaluation control |\n| Checkpoint C7 state |", StringComparison.Ordinal);
-        foreach (string checkpoint in new[] { "C4b", "C5b", "C7" })
-        {
-            evidence = ReplaceTableCell(evidence, ReviewerEvaluationHeading, $"Checkpoint {checkpoint} state", 1, $"signed / complete by {signer} on {date}");
-            string key = new MarkdownContractDocument(sources["story"]).GetTableRows(CheckpointsHeading)
-                .Single(row => row[0].StartsWith($"{checkpoint} -", StringComparison.Ordinal))[0];
-            sources["story"] = ReplaceTableCell(sources["story"], CheckpointsHeading, key, 1, $"Independent reviewer {signer}; Administrator accountable for scheduling");
-            sources["story"] = ReplaceTableCell(sources["story"], CheckpointsHeading, key, 3, $"signed by {signer} on {date}; measured profile and both limitations evaluated");
-            sources["story"] = ReplaceTableCell(sources["story"], CheckpointsHeading, key, 4, "complete");
-            sources["story"] = ReplaceTableCell(sources["story"], CheckpointsHeading, key, 5, date);
-        }
-
-        string introduction = new MarkdownContractDocument(evidence).GetSection(ReviewerEvaluationHeading).Split("| Field |", StringSplitOptions.None)[0];
-        evidence = ReplaceSectionText(evidence, ReviewerEvaluationHeading, introduction,
-            $"\nIndependent evaluation signed by {signer} on {date}, covering the current profile and both accepted limitations. Historical waiver fields remain dated.\n\n");
-        evidence = ReplaceTableCell(evidence, ReviewerEvaluationHeading, "Owner of the blocker", 1,
-            $"No open independent-review blocker; evaluation signed by {signer} on {date}; Administrator accountable for records");
-        evidence = ReplaceTableCell(evidence, ReviewerEvaluationHeading, "Scheduling accountable owner", 1,
-            $"Administrator (`jpiquot`); records independent evaluation by {signer} on {date}");
-        evidence = ReplaceTableCell(evidence, ReviewerEvaluationHeading, "Consequence", 1,
-            $"Both accepted limitations and current measured profile independently evaluated by {signer} on {date}");
-        evidence = ReplaceTableCell(evidence, ReviewerEvaluationHeading, "Reopen trigger", 1,
-            "Reassess on seal/ingress/voter changes or Story 31.2 activation");
-        int summaryStart = evidence.IndexOf("As of **2026-11-16**, C4b/C5b/C7", StringComparison.Ordinal);
-        int summaryEnd = evidence.IndexOf("Additional read-only checks", summaryStart, StringComparison.Ordinal);
-        evidence = evidence[..summaryStart] + $"{closure}; completion date {date}. Independent reviewer {signer}; Administrator (`jpiquot`) accountable for scheduling and escalation. The historical waiver expired on 2026-10-26. Story 31.1 is done.\n\n" + evidence[summaryEnd..];
-        sources["evidence"] = evidence;
-        sources["story"] = sources["story"].Replace("Status: in-progress", "Status: done", StringComparison.Ordinal);
-        sources["runbook"] = sources["runbook"].Replace("Independent reviewer: **unassigned**", $"Independent reviewer: **{signer}**", StringComparison.Ordinal)
-            .Replace("countersignatures remain pending", "countersignatures are complete", StringComparison.Ordinal);
-        const string divergenceKey = "The security reviewer of record is not independent of the platform owner";
-        sources["runbook"] = ReplaceTableCell(sources["runbook"], DivergencesHeading, divergenceKey, 1,
-            $"Administrator accountable for scheduling; independent reviewer {signer}");
-        sources["runbook"] = ReplaceTableCell(sources["runbook"], DivergencesHeading, divergenceKey, 2,
-            $"{closure}; waiver expired on 2026-10-26 and is historical only");
-        sources["epic"] = ReplaceSectionText(sources["epic"], "Story 31.1: OpenBao Platform Hardening and Documentation",
-            new MarkdownContractDocument(sources["epic"]).GetSection("Story 31.1: OpenBao Platform Hardening and Documentation")
-                .Split('\n').Single(static line => line.StartsWith("**Status:**", StringComparison.Ordinal)),
-            $"**Status:** done. {closure}. Helm reproduction is separate Platform Operations work. Independent reviewer {signer}.");
-        int commentStart = sources["sprint"].IndexOf("  # Story 31.1 stays in-progress:", StringComparison.Ordinal);
-        int commentEnd = sources["sprint"].IndexOf("  epic-31:", commentStart, StringComparison.Ordinal);
-        sources["sprint"] = sources["sprint"][..commentStart] + $"  # {closure}; historical waiver expired on 2026-10-26.\n" + sources["sprint"][commentEnd..];
-        sources["sprint"] = sources["sprint"].Replace("31-1-openbao-platform-hardening-and-documentation: in-progress", "31-1-openbao-platform-hardening-and-documentation: done", StringComparison.Ordinal);
-        return sources;
-    }
-
-    /// <summary>Changes one selected table cell in a synthetic control, retaining exact section scope.</summary>
-    private static string ReplaceTableCell(string text, string heading, string key, int cell, string value)
-    {
-        string section = new MarkdownContractDocument(text).GetSection(heading);
-        string line = section.Split('\n').Single(candidate => candidate.StartsWith($"| {key} |", StringComparison.Ordinal));
-        string[] cells = line.Split('|');
-        cells[cell + 1] = $" {value} ";
-        return ReplaceSectionText(text, heading, line, string.Join('|', cells));
-    }
-
-    /// <summary>Changes text within exactly one Markdown section for in-memory controls.</summary>
-    private static string ReplaceSectionText(string text, string heading, string before, string after)
-    {
-        string section = new MarkdownContractDocument(text).GetSection(heading);
-        section.ShouldContain(before, Case.Sensitive);
-        return text.Replace(section, section.Replace(before, after, StringComparison.Ordinal), StringComparison.Ordinal);
-    }
-
     /// <summary>Compares every exact row/value across two current, dated records. Historical tables
     /// cannot satisfy either lookup, and duplicated or missing keys fail before value comparison.</summary>
     private static Dictionary<string, string> ReadMatchingDatedTables(
@@ -1199,224 +880,13 @@ public sealed partial class OpenBaoPlatformDocumentationTests
         return rows.ToDictionary(static row => row[0], static row => row[1], StringComparer.Ordinal);
     }
 
-    [Fact]
-    public void PlatformRecords_ContainNoLeakedToolCallMarkup()
-    {
-        foreach (string relativePath in ScannedRecords())
-        {
-            IReadOnlyList<string> diagnostics = ContractDocumentGuard.FindLeakedToolCallMarkup(ReadRepoFile(relativePath));
-
-            diagnostics.ShouldBeEmpty($"{relativePath} contains leaked tool-call markup: {string.Join("; ", diagnostics)}");
-        }
-    }
-
-    /// <summary>The records AC3's "any evidence artifact" clause covers, plus the operations document.
-    /// <para>
-    /// Story 31.1 second-pass code review 2026-07-28 added the four owned manifests. AC3's subject is "no
-    /// unseal key, recovery key, root or operator token, or other secret value" — and
-    /// <c>deploy/openbao/values.yaml</c> carries the <c>seal "static"</c> stanza whose <c>current_key</c>
-    /// field accepts an inline key value in place of the <c>file://</c> reference. Replacing it with a
-    /// literal key failed nothing: the file was unscanned and no assertion read the field. A committed seal
-    /// key beside the committed data-PVC configuration is precisely the consequence the `Static file-based
-    /// seal` limitation row describes.
-    /// </para></summary>
-    private static string[] ScannedRecords()
-        =>
-        [
-            DocRelativePath,
-            EvidenceRelativePath,
-            CreateStoryEvidenceRelativePath,
-            "docs/operations/openbao-peer-tls-eval-01.md",
-            "docs/governance/openbao-independent-security-review.md",
-            "deploy/openbao/values.yaml",
-            "deploy/openbao/namespace.yaml",
-            "deploy/openbao/service-account-hardening.yaml",
-            "deploy/openbao/smoke-test.yaml",
-            "deploy/openbao/server-tls-identities.cnf",
-        ];
-
-    /// <summary>Collapses every whitespace run to one space so a narrative assertion is independent of
-    /// where the hard-wrapped document happens to break a line.</summary>
-    private static string NormalizeWhitespace(string text)
-        => Regex.Replace(text, @"\s+", " ", RegexOptions.None, TimeSpan.FromSeconds(5)).Trim();
-
-    /// <summary>Finds runs long enough and dense enough to be key material, minus the digests these
-    /// records publish on purpose.
-    /// <para>
-    /// Two shapes are scanned. A hexadecimal run of 32 or more characters covers digests, hashes, and
-    /// hex-encoded keys. A base64 run of 40 or more characters — now including <c>/</c> and trailing
-    /// <c>=</c> padding, which real encoded key material contains and the previous character class
-    /// excluded — covers encoded payloads, but only when it also mixes digits with upper and lower case.
-    /// Encoded key material always does; a long PascalCase identifier such as a descriptive test-method
-    /// name never does. Without that density requirement this guard reports its own test names, which
-    /// would train a reader to ignore it.
-    /// </para></summary>
-    private static IReadOnlyList<string> FindUnexpectedLongRuns(string text)
-    {
-        var unexpected = new List<string>();
-        foreach ((string pattern, bool requireMixedDensity) in new[] { ("[0-9a-fA-F]{32,}", false), ("[A-Za-z0-9+/_-]{40,}={0,2}", true) })
-        {
-            foreach (Match match in Regex.Matches(text, pattern, RegexOptions.None, TimeSpan.FromSeconds(5)))
-            {
-                string value = match.Value;
-                if (requireMixedDensity && !(value.Any(char.IsDigit) && value.Any(char.IsUpper) && value.Any(char.IsLower)))
-                {
-                    continue;
-                }
-
-                if (!HasPublishedDigestContext(text, match.Index) && !unexpected.Contains(value))
-                {
-                    unexpected.Add(value);
-                }
-            }
-        }
-
-        return unexpected;
-    }
-
-    /// <summary>Non-secret UUID-bearing fields these records publish. A UUID on a line naming one of these
-    /// is a cluster or object identifier; anywhere else it is treated as possible credential material.
-    /// </summary>
-    private static readonly string[] PublishedIdentifierMarkers =
-        ["cluster_id", "cluster id", "uid", "resourceversion", "deployment-id", "deployment id"];
-
-    /// <summary>Whole-word matcher for <see cref="PublishedIdentifierMarkers"/>. Substring matching allowed
-    /// <c>uid</c> to fire inside <c>uuid</c>, <c>guide</c>, <c>guidance</c>, and <c>guid</c>.</summary>
-    private static readonly Regex PublishedIdentifierMarkerPattern = new(
-        @"(?<![A-Za-z0-9])(" + string.Join("|", PublishedIdentifierMarkers.Select(Regex.Escape)) + @")(?![A-Za-z0-9])",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
-        TimeSpan.FromSeconds(5));
-
-    /// <summary>Finds UUID-shaped values that no identifier label on their own line accounts for.</summary>
-    private static IReadOnlyList<string> FindUnexpectedUuids(string text)
-    {
-        var unexpected = new List<string>();
-        foreach (Match match in Regex.Matches(
-            text,
-            @"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b",
-            RegexOptions.None,
-            TimeSpan.FromSeconds(5)))
-        {
-            int lineStart = text.LastIndexOf('\n', Math.Min(Math.Max(match.Index - 1, 0), text.Length - 1)) + 1;
-            int lineEnd = text.IndexOf('\n', match.Index);
-            string line = text[lineStart..(lineEnd < 0 ? text.Length : lineEnd)];
-
-            if (!PublishedIdentifierMarkerPattern.IsMatch(line)
-                && !unexpected.Contains(match.Value))
-            {
-                unexpected.Add(match.Value);
-            }
-        }
-
-        return unexpected;
-    }
-
-    /// <summary>Decides whether a long run is labelled as a published digest, hash, or commit.
-    /// <para>
-    /// Inside a Markdown table the label must sit on the same row, which keeps one cell's digest from
-    /// excusing an unlabelled paste in another. In flowing prose the enclosing blank-line-delimited
-    /// paragraph is used instead, because these records are hard-wrapped and a label routinely lands one
-    /// or two lines above the value it introduces.
-    /// </para></summary>
-    private static bool HasPublishedDigestContext(string text, int matchIndex)
-    {
-        int lineStart = text.LastIndexOf('\n', Math.Min(Math.Max(matchIndex - 1, 0), text.Length - 1)) + 1;
-        int lineEnd = text.IndexOf('\n', matchIndex);
-        lineEnd = lineEnd < 0 ? text.Length : lineEnd;
-        string line = text[lineStart..lineEnd];
-
-        if (line.TrimStart().StartsWith('|'))
-        {
-            return PublishedDigestMarkerPattern.IsMatch(line)
-                || PublishedDigestMarkerPattern.IsMatch(ReadTableHeaderLine(text, lineStart));
-        }
-
-        string context = ReadParagraph(text, lineStart, lineEnd);
-        return PublishedDigestMarkerPattern.IsMatch(context);
-    }
-
-    private static string ReadTableHeaderLine(string text, int lineStart)
-    {
-        int currentStart = lineStart;
-        int headerStart = lineStart;
-        while (currentStart > 0)
-        {
-            int prevEnd = currentStart - 1;
-            int prevStart = prevEnd == 0 ? 0 : text.LastIndexOf('\n', prevEnd - 1) + 1;
-            string prevLine = text[prevStart..prevEnd];
-            if (!prevLine.TrimStart().StartsWith('|'))
-            {
-                break;
-            }
-
-            headerStart = prevStart;
-            currentStart = prevStart;
-        }
-
-        int headerEnd = text.IndexOf('\n', headerStart);
-        return text[headerStart..(headerEnd < 0 ? text.Length : headerEnd)];
-    }
-
-    private static string ReadParagraph(string text, int lineStart, int lineEnd)
-    {
-        int start = lineStart;
-        while (start > 1)
-        {
-            // `start > 1` rather than `start > 0`: at start == 1 the index below is -1, which throws
-            // ArgumentOutOfRangeException on a non-empty string, so the AC3 guard would error rather than
-            // report. Reachable for any scanned record whose first character is a newline.
-            int previousStart = text.LastIndexOf('\n', start - 2) + 1;
-            if (previousStart >= start - 1 || string.IsNullOrWhiteSpace(text[previousStart..(start - 1)]))
-            {
-                break;
-            }
-
-            start = previousStart;
-        }
-
-        int end = lineEnd;
-        while (end < text.Length)
-        {
-            int nextEnd = text.IndexOf('\n', end + 1);
-            nextEnd = nextEnd < 0 ? text.Length : nextEnd;
-            if (string.IsNullOrWhiteSpace(text[(end + 1)..nextEnd]))
-            {
-                break;
-            }
-
-            end = nextEnd;
-        }
-
-        return text[start..end];
-    }
-
-    /// <summary>Reports only a safe category and match count, never scanned input or matches.</summary>
-    private static void ShouldHaveNoMatch(string text, string pattern, string relativePath, string description)
-        => RejectSecretMatches(Regex.Matches(text, pattern, RegexOptions.IgnoreCase, TimeSpan.FromSeconds(5)).Count,
-            relativePath, description);
-
-    /// <summary>Asserts a literal stays in its authoritative manifest and that the document's row binds it.
-    /// <para>
-    /// When <paramref name="documentedLiteral"/> is supplied it must appear in the row's deployed-value
-    /// cell. When it is omitted the row key itself carries the manifest text, so the cell is instead
-    /// required to be a substantive description: asserting the literal against the whole row would be
-    /// circular, since <see cref="ReadManifestRow"/> selects the row by that key. The previous form joined
-    /// the whole row, so in fourteen of twenty-two calls the literal matched the lookup key and the
-    /// deployed-value cell was never asserted at all.
-    /// </para></summary>
-    private static void ShouldBindManifest(
-        string manifestLiteral,
+    /// <summary>Binds the deployed-value cell rather than matching the row's lookup key.</summary>
+    private static void ShouldBindManifestRow(
         MarkdownContractDocument document,
         string heading,
         string rowKey,
-        string source,
         string? documentedLiteral = null)
     {
-        source.ShouldContain(
-            manifestLiteral,
-            Case.Sensitive,
-            $"'{manifestLiteral}' must remain in its authoritative manifest; reconcile it with {DocRelativePath}.");
-
         IReadOnlyList<string> row = ReadManifestRow(document, heading, rowKey);
         if (documentedLiteral is null)
         {
@@ -1490,58 +960,9 @@ public sealed partial class OpenBaoPlatformDocumentationTests
     private static string StripMarkdownPunctuation(string text)
         => Regex.Replace(text, @"[`*_~\[\]#]", string.Empty, RegexOptions.None, TimeSpan.FromSeconds(5));
 
-    private static void ShouldBeSubstantiveCell(string cell, string rowKey, string heading)
-    {
-        // A blank or placeholder cell records an acceptance nobody owns.
-        cell.ShouldNotBeNullOrWhiteSpace($"Row '{rowKey}' under '{heading}' has an empty cell.");
-        cell.Trim().ShouldNotBeOneOf(
-            PlaceholderCells,
-            $"Row '{rowKey}' under '{heading}' has placeholder cell '{cell}'.");
-        cell.Trim().Length.ShouldBeGreaterThan(
-            12,
-            $"Row '{rowKey}' under '{heading}' has cell '{cell}', too short to be a substantive record.");
-    }
-
     private static IReadOnlyList<string> ReadProfileRow(MarkdownContractDocument document, string key)
         => document.GetTableRows(ProfileHeading).Single(row => string.Equals(row[0], key, StringComparison.Ordinal));
 
-    private static IReadOnlyList<string> ReadManifestRow(MarkdownContractDocument document, string heading, string key)
+    internal static IReadOnlyList<string> ReadManifestRow(MarkdownContractDocument document, string heading, string key)
         => document.GetTableRows(heading).Single(row => string.Equals(row[0], key, StringComparison.Ordinal));
-
-    private static string ReadDoc() => ReadRepoFile(DocRelativePath);
-
-    private static string ReadRepoFile(string relativePath)
-    {
-        string path = ResolveRepoPath(relativePath);
-        File.Exists(path).ShouldBeTrue($"Authoritative file not found at {path}");
-        // Story 31.1 second-pass code review 2026-07-28: the chained form
-        // `.Replace("\r\n","\n").Replace('\r','\n')` turned a `\r\r\n`-corrupted file into `\n\n`, inserting
-        // a blank line that splits every Markdown table and reports as `GetTable ... found 0`. That is
-        // exactly the corruption a bare append-CR normalization produces, which this repo's own CRLF
-        // guidance warns about. One regex collapses any CR run plus optional LF to a single LF.
-        return CarriageReturnRuns.Replace(File.ReadAllText(path), "\n");
-    }
-
-    private static readonly Regex CarriageReturnRuns =
-        new(@"\r+\n?", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(5));
-
-    private static string ResolveRepoPath(string relativePath)
-        => Path.Combine(ResolveRepoRoot(), Path.Combine(relativePath.Split('/')));
-
-    private static string ResolveRepoRoot()
-    {
-        // Walk up from the test binary to the repo root identified by the Hexalith.Memories.slnx marker.
-        string candidate = AppContext.BaseDirectory;
-        for (int i = 0; i < 8; i++)
-        {
-            if (File.Exists(Path.Combine(candidate, "Hexalith.Memories.slnx")))
-            {
-                return candidate;
-            }
-
-            candidate = Path.GetFullPath(Path.Combine(candidate, ".."));
-        }
-
-        return AppContext.BaseDirectory;
-    }
 }

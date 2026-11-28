@@ -14,6 +14,8 @@ using System.Xml.Linq;
 
 using Shouldly;
 
+using static DeploymentRepositoryFiles;
+
 /// <summary>
 /// Drift guards for the approved 2026-06-26 AppHost security-service correction
 /// and the centrally selected EventStore published catalog/restore consumption
@@ -525,29 +527,4 @@ public sealed class AppHostSecurityConfigurationTests
         }
     }
 
-    private static string ReadRepoFile(params string[] segments)
-    {
-        string[] parts = new string[segments.Length + 1];
-        parts[0] = ResolveRepoRoot();
-        Array.Copy(segments, 0, parts, 1, segments.Length);
-        string path = Path.Combine(parts);
-        File.Exists(path).ShouldBeTrue($"Source file not found at {path}");
-        return File.ReadAllText(path);
-    }
-
-    private static string ResolveRepoRoot()
-    {
-        string candidate = AppContext.BaseDirectory;
-        for (int i = 0; i < 8; i++)
-        {
-            if (File.Exists(Path.Combine(candidate, "Hexalith.Memories.slnx")))
-            {
-                return candidate;
-            }
-
-            candidate = Path.GetFullPath(Path.Combine(candidate, ".."));
-        }
-
-        return AppContext.BaseDirectory;
-    }
 }

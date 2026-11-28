@@ -1,13 +1,10 @@
-// <copyright file="OpenBaoPlatformDocumentationTests.SoleOwner.cs" company="ITANEO">
+// <copyright file="OpenBaoSoleOwnerCloseoutValidator.cs" company="ITANEO">
 // Copyright (c) ITANEO (https://www.itaneo.com). All rights reserved.
 // Licensed under the MIT license. See LICENSE file in the project root for full license information.
 // </copyright>
 
 namespace Hexalith.Memories.Server.Tests.Deployment;
 
-using System;
-using System.Collections.Generic;
-using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -15,25 +12,58 @@ using Hexalith.Memories.TestHelpers.Documentation;
 
 using Shouldly;
 
-public sealed partial class OpenBaoPlatformDocumentationTests
-{
-    private const string CloseoutSpec = "spec-31-1-openbao-platform-hardening-and-documentation-4.md";
-    private const string PeerTlsSpec = "spec-31-1-eval-01-peer-tls-remediation.md";
-    private const string DecisionOwner = "Jérôme Piquot (`jpiquot`)";
-    private const string DecisionDate = "2026-11-22";
-    private const string OwnerRoute = "Sole-owner closeout of Story 31.1";
-    private const string OwnerDeclaration = "I approve sole-owner closeout for 31.1, accept the documented static seal and namespace-wide ingress, and will track the peer-TLS finding separately.";
-    private const string DeclarationDigest = "ef8e896223c43acf0ec13cece966d84ccee1d8e435c4613f984ce66d350fc2a9";
-    private const string VerificationHeading = "2026-11-22 closeout check";
-    private const string SignatureHeading = "Signature for the November 22 verification";
-    private const string VerificationDigest = "748731eb663b76bdc7a9d53724683c48c46dc36c3db3fc60e325fecf7aa45b01";
-    private const string OwnerSummary = "On " + DecisionDate + ", " + DecisionOwner + " closed Story 31.1 by sole-owner risk acceptance for C4b, C5b and C7. No independent countersignatures were obtained. EVAL-01 remains open with Platform Operations.";
-    private const string WaiverHistory = "The July C7 waiver expired on 2026-10-26.";
-    private const string OwnerSummaryHeading = "9.4 Current independent-review ownership";
-    private const string HandoffHeading = "Story 31.1 disposition on 2026-11-22";
-    private const string PeerFindingStatus = "EVAL-01 remained open with Platform Operations owner " + DecisionOwner + " at Story 31.1 closeout. The decision did not approve or execute peer-TLS remediation.";
+using static OpenBaoPlatformDocumentationTests;
+using static OpenBaoPublicationRecords;
+using static OpenBaoReviewEvidenceValidator;
 
-    private static readonly (string Checkpoint, string Decision)[] OwnerDispositions =
+/// <summary>Binds the scoped approval, signed evidence and dated owner decision.</summary>
+internal static class OpenBaoSoleOwnerCloseoutValidator
+{
+    /// <summary>The immutable owner-closeout specification filename.</summary>
+    internal const string CloseoutSpec = "spec-31-1-openbao-platform-hardening-and-documentation-4.md";
+
+    /// <summary>The separately tracked peer certificate remediation filename.</summary>
+    internal const string PeerTlsSpec = "spec-31-1-eval-01-peer-tls-remediation.md";
+
+    /// <summary>The recorded sole owner of the closeout.</summary>
+    internal const string DecisionOwner = "Jérôme Piquot (`jpiquot`)";
+
+    /// <summary>The signed decision date.</summary>
+    internal const string DecisionDate = "2026-11-22";
+
+    private const string OwnerRoute = "Sole-owner closeout of Story 31.1";
+
+    /// <summary>The exact approved declaration.</summary>
+    internal const string OwnerDeclaration = "I approve sole-owner closeout for 31.1, accept the documented static seal and namespace-wide ingress, and will track the peer-TLS finding separately.";
+
+    private const string DeclarationDigest = "ef8e896223c43acf0ec13cece966d84ccee1d8e435c4613f984ce66d350fc2a9";
+
+    /// <summary>The signed verification section heading.</summary>
+    internal const string VerificationHeading = "2026-11-22 closeout check";
+
+    /// <summary>The heading of the bound signature section.</summary>
+    internal const string SignatureHeading = "Signature for the November 22 verification";
+
+    /// <summary>The expected digest of the verification section.</summary>
+    internal const string VerificationDigest = "748731eb663b76bdc7a9d53724683c48c46dc36c3db3fc60e325fecf7aa45b01";
+
+    /// <summary>The required public scope summary.</summary>
+    internal const string OwnerSummary = "On " + DecisionDate + ", " + DecisionOwner + " closed Story 31.1 by sole-owner risk acceptance for C4b, C5b and C7. No independent countersignatures were obtained. EVAL-01 remains open with Platform Operations.";
+
+    /// <summary>The expiry statement for the previous waiver.</summary>
+    internal const string WaiverHistory = "The July C7 waiver expired on 2026-10-26.";
+
+    /// <summary>The authoritative current ownership summary.</summary>
+    internal const string OwnerSummaryHeading = "9.4 Current independent-review ownership";
+
+    /// <summary>The current independent-review handoff heading.</summary>
+    internal const string HandoffHeading = "Story 31.1 disposition on 2026-11-22";
+
+    /// <summary>The disposition of the separately tracked peer-TLS finding.</summary>
+    internal const string PeerFindingStatus = "EVAL-01 remained open with Platform Operations owner " + DecisionOwner + " at Story 31.1 closeout. The decision did not approve or execute peer-TLS remediation.";
+
+    /// <summary>The exact checkpoint dispositions carried by the decision.</summary>
+    internal static readonly (string Checkpoint, string Decision)[] OwnerDispositions =
     [
         ("C4b", "accepted the documented static file-based seal"),
         ("C5b", "accepted the documented namespace-wide port 8200 ingress"),
@@ -41,7 +71,8 @@ public sealed partial class OpenBaoPlatformDocumentationTests
     ];
 
     // This exception is one attributable decision. A new owner, date, profile or declaration needs its own authority.
-    private static readonly Dictionary<string, string> OwnerDecisionFields = new(StringComparer.Ordinal)
+    /// <summary>The required fields in the attributable decision.</summary>
+    internal static readonly Dictionary<string, string> OwnerDecisionFields = new(StringComparer.Ordinal)
     {
         ["Evaluation status"] = OwnerRoute,
         ["Platform Operations owner"] = DecisionOwner,
@@ -63,11 +94,13 @@ public sealed partial class OpenBaoPlatformDocumentationTests
         ["Reopen trigger"] = "Reassess on seal/ingress/voter changes or Story 31.2 activation.",
     };
 
-    private static bool IsSoleOwnerRecord(IReadOnlyDictionary<string, string> record)
+    /// <summary>Selects the sole-owner path for records declaring it.</summary>
+    internal static bool IsSoleOwnerRecord(IReadOnlyDictionary<string, string> record)
         => record.ContainsKey("Owner declaration") || record.ContainsKey("Decision owner")
             || (record.TryGetValue("Evaluation status", out string? evaluation) && evaluation == OwnerRoute);
 
-    private static void ValidateSoleOwnerEvidence(MarkdownContractDocument evidence, IReadOnlyDictionary<string, string> record, DateOnly today)
+    /// <summary>Checks the evidence rows for the exact sole-owner decision.</summary>
+    internal static void ValidateSoleOwnerEvidence(MarkdownContractDocument evidence, IReadOnlyDictionary<string, string> record, DateOnly today)
     {
         today.ShouldBeGreaterThanOrEqualTo(new DateOnly(2026, 11, 22));
         foreach ((string field, string value) in OwnerDecisionFields)
@@ -107,7 +140,8 @@ public sealed partial class OpenBaoPlatformDocumentationTests
             && voters.Contains("three healthy servers observed, voting membership unmeasured", StringComparison.Ordinal), "profile voting membership");
     }
 
-    private static void ValidateSoleOwnerCloseout(IReadOnlyDictionary<string, string> sources, MarkdownContractDocument story, string epic, string tracking)
+    /// <summary>Binds the signed decision, parent status, and public summaries.</summary>
+    internal static void ValidateSoleOwnerCloseout(IReadOnlyDictionary<string, string> sources, MarkdownContractDocument story, string epic, string tracking)
     {
         var decisionSpec = new MarkdownContractDocument(sources["decision"]);
         string intent = decisionSpec.GetSection("Intent");

@@ -5,6 +5,8 @@
 
 namespace Hexalith.Memories.AppHost;
 
+using System.Text.Json;
+
 /// <summary>Defines the disposable, development-only OpenBao server profile owned by the AppHost.</summary>
 internal static class OpenBaoDevelopmentProfile
 {
@@ -12,10 +14,16 @@ internal static class OpenBaoDevelopmentProfile
     internal const string ResourceName = "openbao";
 
     /// <summary>Gets the OpenBao image repository.</summary>
-    internal const string Image = "quay.io/openbao/openbao";
+    internal static string Image { get; }
 
-    /// <summary>Gets the exact OpenBao version and image digest used by production.</summary>
-    internal const string ImageTag = "2.6.0@sha256:900bb64d0671cd1d82b693c56206f7263b582445f3a3bb6ba6e5213f524a6653";
+    /// <summary>Gets the OpenBao image tag and digest for disposable development.</summary>
+    internal static string ImageTag { get; }
+
+    /// <summary>Gets the shared path for runtime secret maps.</summary>
+    internal static string RuntimePrefix { get; }
+
+    /// <summary>Gets the shared path for access-telemetry secret maps.</summary>
+    internal static string AccessTelemetryPrefix { get; }
 
     /// <summary>Gets the stable Aspire endpoint name.</summary>
     internal const string EndpointName = "http";
@@ -41,6 +49,25 @@ internal static class OpenBaoDevelopmentProfile
 
         storage "inmem" {}
         """;
+
+    static OpenBaoDevelopmentProfile()
+    {
+        using Stream stream = typeof(OpenBaoDevelopmentProfile).Assembly.GetManifestResourceStream("OpenBaoProfilePins.json")
+            ?? throw new InvalidOperationException("OpenBao profile pins are missing from the AppHost assembly.");
+        using var document = JsonDocument.Parse(stream);
+        Image = ReadPin("imageRepository");
+        ImageTag = ReadPin("developmentTag");
+        RuntimePrefix = ReadPin("runtimeKvPrefix");
+        AccessTelemetryPrefix = ReadPin("accessTelemetryKvPrefix");
+
+        string ReadPin(string name)
+        {
+            string? value = document.RootElement.GetProperty(name).GetString();
+            return string.IsNullOrWhiteSpace(value)
+                ? throw new InvalidOperationException($"OpenBao profile pin '{name}' is empty.")
+                : value;
+        }
+    }
 
     /// <summary>Rejects any attempt to select this disposable profile outside an explicit development run.</summary>
     /// <param name="isRunMode">Whether Aspire is evaluating the AppHost for a run operation.</param>

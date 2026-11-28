@@ -12,6 +12,8 @@ using Hexalith.Memories.TestHelpers.Documentation;
 
 using Shouldly;
 
+using static DeploymentRepositoryFiles;
+
 /// <summary>Story 27.4 structure guards for the lifecycle operations contract.</summary>
 public sealed class AccessTelemetryOperationsContractTests
 {
@@ -159,29 +161,7 @@ public sealed class AccessTelemetryOperationsContractTests
         NormalizeWhitespace(rateLimiting).ShouldContain("not closed as qualified", Case.Sensitive);
     }
 
-    private static string ReadRepoFile(string relativePath)
-    {
-        string path = Path.Combine(ResolveRepoRoot(), relativePath);
-        File.Exists(path).ShouldBeTrue($"Required Story 27.4 artifact not found at {path}");
-        return File.ReadAllText(path);
-    }
-
     private static string NormalizeWhitespace(string value)
         => string.Join(' ', value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
-    private static string ResolveRepoRoot()
-    {
-        string candidate = AppContext.BaseDirectory;
-        for (int index = 0; index < 8; index++)
-        {
-            if (File.Exists(Path.Combine(candidate, "Hexalith.Memories.slnx")))
-            {
-                return candidate;
-            }
-
-            candidate = Path.GetFullPath(Path.Combine(candidate, ".."));
-        }
-
-        throw new DirectoryNotFoundException("Could not find the repository root.");
-    }
 }

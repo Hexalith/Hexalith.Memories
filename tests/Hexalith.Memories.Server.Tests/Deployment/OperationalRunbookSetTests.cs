@@ -18,6 +18,8 @@ using Shouldly;
 
 using MemoriesRoutes = Hexalith.Memories.Contracts.V1.MemoriesRoutes;
 
+using static DeploymentRepositoryFiles;
+
 /// <summary>Story 26.5 — source-tied contract for the operational runbook set.</summary>
 public sealed class OperationalRunbookSetTests
 {
@@ -125,7 +127,7 @@ public sealed class OperationalRunbookSetTests
     [Fact]
     public void ChangedRunbookRelativeLinks_StayInsideRepositoryAndResolve()
     {
-        string repoRoot = TestRepository.Root;
+        string repoRoot = ResolveRepoRoot();
 
         foreach (string runbookPath in ChangedRunbookPaths)
         {
@@ -716,18 +718,4 @@ public sealed class OperationalRunbookSetTests
         return delimiter < 0 ? string.Empty : target[(delimiter + 1)..];
     }
 
-    private static string ReadRepoFile(string relativePath)
-    {
-        string path = ResolveRepoPath(relativePath.Split('/'));
-        File.Exists(path).ShouldBeTrue($"Repository file not found at {path}");
-        return File.ReadAllText(path);
-    }
-
-    private static string ResolveRepoPath(params string[] segments)
-    {
-        string[] parts = new string[segments.Length + 1];
-        parts[0] = TestRepository.Root;
-        Array.Copy(segments, 0, parts, 1, segments.Length);
-        return Path.Combine(parts);
-    }
 }

@@ -1,56 +1,106 @@
-// <copyright file="OpenBaoPlatformDocumentationTests.SecurityGuards.cs" company="ITANEO">
+// <copyright file="OpenBaoReviewEvidenceValidator.cs" company="ITANEO">
 // Copyright (c) ITANEO (https://www.itaneo.com). All rights reserved.
 // Licensed under the MIT license. See LICENSE file in the project root for full license information.
 // </copyright>
 
 namespace Hexalith.Memories.Server.Tests.Deployment;
 
-using System;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using System.Text.RegularExpressions;
 
 using Hexalith.Memories.TestHelpers.Documentation;
 
 using Shouldly;
 
-/// <summary>Secret-safe diagnostics and independent checkpoint validation for Story 31.1.</summary>
-public sealed partial class OpenBaoPlatformDocumentationTests
+using static OpenBaoPlatformDocumentationTests;
+using static OpenBaoPublicationRecords;
+using static OpenBaoSoleOwnerCloseoutValidator;
+
+/// <summary>Checks independent review evidence, provenance and checkpoint completion.</summary>
+internal static class OpenBaoReviewEvidenceValidator
 {
-    private const string C7SignatureScope = "platform-wide evaluation, both accepted limitations and the amended AC2 qualifier";
-    /// <summary>Runs the actual published-record detector without handing scanned text or collections
-    /// to an assertion formatter. A timeout also omits the regex exception's input and inner exception.</summary>
-    internal static void ValidateSecretSafeRecord(string text, string relativePath)
+    /// <summary>Validates the actual C7 evidence state independently of smoke and history records.</summary>
+    internal static void ValidateSecurityReviewerEvidence(string evidence, DateOnly? currentDate = null)
     {
-        try
+        DateOnly today = currentDate ?? DateOnly.FromDateTime(DateTime.UtcNow);
+        // C7 is read structurally from its own section, and every permitted outcome passes.
+        //
+        // The previous form asserted the literal words "Accepted blocker", "Consequence" and "Reopen
+        // trigger" against the whole 486-line artifact. That was satisfied by unrelated section 2 prose —
+        // so the C7 record could be gutted while the suite stayed green — and it hard-required the story's
+        // unresolved state, meaning the build would have turned red at the moment the reviewer signed.
+        var evidenceDocument = new MarkdownContractDocument(evidence);
+        evidenceDocument.GetTableHeader(ReviewerEvaluationHeading).ShouldBe(["Field", "Record"]);
+        Dictionary<string, string> record = evidenceDocument
+            .GetTableRows(ReviewerEvaluationHeading)
+            .ToDictionary(static row => row[0], static row => row[1], StringComparer.OrdinalIgnoreCase);
+
+        record.ShouldContainKey("Reviewer of record");
+        ShouldBeSubstantiveCell(record["Reviewer of record"], "Reviewer of record", ReviewerEvaluationHeading);
+        record.ShouldContainKey("Checkpoint C7 state");
+
+        string state = record["Checkpoint C7 state"];
+        if (IsSoleOwnerRecord(record))
         {
-            ShouldHaveNoMatch(text, "-----BEGIN|-----END", relativePath, "PEM marker");
-            ShouldHaveNoMatch(text, @"\bhv[sbr]\.[A-Za-z0-9_-]{8,}", relativePath, "OpenBao token");
-            ShouldHaveNoMatch(text, @"\b[sbr]\.[A-Za-z0-9_-]{20,}", relativePath, "legacy token");
-            RejectSecretMatches(FindUnexpectedUuids(text).Count, relativePath, "unlabelled UUID");
-            ShouldHaveNoMatch(text, @"(?:Unseal|Recovery)\s+Key\s*\d*\s*:", relativePath, "init key label");
-            ShouldHaveNoMatch(text, @"Initial\s+Root\s+Token\s*:", relativePath, "init root-token label");
-            RejectSecretMatches(FindUnexpectedLongRuns(text).Count, relativePath, "unlabelled long run");
+            ValidateSoleOwnerEvidence(evidenceDocument, record, today);
         }
-        catch (RegexMatchTimeoutException)
+        else if (state.Contains("waived", StringComparison.OrdinalIgnoreCase))
         {
-            throw new ShouldAssertException($"{relativePath}: credential detection timeout.");
+            // Closed by an approved waiver rather than by an evaluation. project-context requires a named
+            // approver plus a time-bounded expiry or a measurable reopen trigger.
+            foreach (string field in new[] { "Waiver approver", "Waiver expiry", "Consequence", "Reopen trigger", "Approver independence" })
+            {
+                record.ShouldContainKey(field, $"A waived C7 must record '{field}'.");
+                ShouldBeSubstantiveCell(record[field], field, ReviewerEvaluationHeading);
+            }
+
+            // Story 31.1 second-pass code review 2026-07-28: the expiry was asserted present and never
+            // compared to a date. Replacing every `2026-10-26` with `2020-01-01` left the suite green —
+            // proven by mutation — so the "reopens automatically" the evidence promises was prose only.
+            Match expiry = Regex.Match(
+                record["Waiver expiry"], @"20\d{2}-\d{2}-\d{2}", RegexOptions.None, TimeSpan.FromSeconds(5));
+            expiry.Success.ShouldBeTrue("A waived C7 must record a parseable ISO expiry date.");
+            DateOnly.Parse(expiry.Value, CultureInfo.InvariantCulture).ShouldBeGreaterThan(
+                today,
+                "The C7 waiver has expired: checkpoint C7 reverts to `pending` / `not complete` and the security evaluation AC2 requires is owed.");
+        }
+        else if (state.Contains("not complete", StringComparison.OrdinalIgnoreCase)
+            || state.Contains("pending", StringComparison.OrdinalIgnoreCase))
+        {
+            // Still open: the accepted-blocker record must be complete.
+            foreach (string field in new[] { "Owner of the blocker", "Consequence", "Reopen trigger" })
+            {
+                record.ShouldContainKey(field, $"An open C7 must record '{field}'.");
+                ShouldBeSubstantiveCell(record[field], field, ReviewerEvaluationHeading);
+            }
+        }
+        else
+        {
+            // Signed: the evaluation must be dated and attributed, per Task 6 — a recommendation to seek
+            // review is not a recorded evaluation. Story 31.1 second-pass code review 2026-07-28: requiring
+            // only a date let a cell reading "No evaluation performed as of 2026-07-28" close C7 as signed,
+            // so the signer must now be bound to the date.
+            record.ShouldContainKey("Evaluation status");
+            string evaluation = record["Evaluation status"];
+            bool separate = evaluation.StartsWith("Per-checkpoint evaluations.", StringComparison.Ordinal);
+            if (separate)
+            {
+                record.ShouldContainKey("Checkpoint C7 evaluation", "Separate C7 completion needs its own signature.");
+                evaluation = record["Checkpoint C7 evaluation"];
+            }
+
+            (string signer, _) = ValidateSignature(evaluation, separate ? "C7" : "C4b/C5b/C7", C7SignatureScope, today);
+            ValidateIndependence(record, separate ? "Checkpoint C7 independence" : "Evaluator independence", signer);
+            ValidateProvenance(record, separate ? "Checkpoint C7 provenance" : "Evaluator provenance", signer);
         }
     }
 
-    /// <summary>Constructs a failure from trusted metadata alone, bypassing expression capture.</summary>
-    private static void RejectSecretMatches(int count, string relativePath, string category)
-    {
-        if (count != 0)
-        {
-            throw new ShouldAssertException($"{relativePath}: {category}; count {count}.");
-        }
-    }
+    /// <summary>The reviewed scope bound by the C7 signature.</summary>
+    internal const string C7SignatureScope = "platform-wide evaluation, both accepted limitations and the amended AC2 qualifier";
 
     /// <summary>Validates reviewer appointment, signatures and parent completion independently.
     /// The optional clock is fixed only by in-memory controls; real records use today's UTC date.</summary>
-    private static void ValidateCurrentSecurityRecords(IReadOnlyDictionary<string, string> sources, DateOnly? currentDate = null)
+    internal static void ValidateCurrentSecurityRecords(IReadOnlyDictionary<string, string> sources, DateOnly? currentDate = null)
     {
         DateOnly today = currentDate ?? DateOnly.FromDateTime(DateTime.UtcNow);
         var evidence = new MarkdownContractDocument(sources["evidence"]);
@@ -281,7 +331,7 @@ public sealed partial class OpenBaoPlatformDocumentationTests
     }
 
     /// <summary>Requires the exact checkpoint row, never another section's vocabulary.</summary>
-    private static IReadOnlyList<string> ReadSecurityCheckpoint(MarkdownContractDocument story, string checkpoint)
+    internal static IReadOnlyList<string> ReadSecurityCheckpoint(MarkdownContractDocument story, string checkpoint)
     {
         story.GetTableHeader(CheckpointsHeading).ShouldBe(["Checkpoint", "Accountable owner", "Required evidence artifact and command", "Review state", "Completion state", "Completion date"]);
         IReadOnlyList<string>[] rows = story.GetTableRows(CheckpointsHeading)

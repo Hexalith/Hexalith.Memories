@@ -15,6 +15,8 @@ using Shouldly;
 
 using YamlDotNet.RepresentationModel;
 
+using static DeploymentRepositoryFiles;
+using static DeploymentYaml;
 using static ProductionDeploymentArtifactsTests;
 
 [Collection(TelemetryTestCollection.Name)]
@@ -34,11 +36,11 @@ public sealed partial class RuntimeSecretStoreMigrationTests
     [Fact]
     public void ActivationGate_MatchesEpicAndCurrentCheckpointSet()
     {
-        string root = GetRepoRoot();
+        string root = ResolveRepoRoot();
         ValidateActivationGate(
-            Read(root, "_bmad-output/planning-artifacts/epics.md"),
-            Read(root, Story),
-            Read(root, Artifacts + "31-1-openbao-platform-hardening-and-documentation.md"));
+            ReadNormalizedRepoFile(root, "_bmad-output/planning-artifacts/epics.md"),
+            ReadNormalizedRepoFile(root, Story),
+            ReadNormalizedRepoFile(root, Artifacts + "31-1-openbao-platform-hardening-and-documentation.md"));
     }
 
     private static void ValidateActivationGate(string epicText, string storyText, string platformText)
@@ -85,10 +87,10 @@ public sealed partial class RuntimeSecretStoreMigrationTests
     [Fact]
     public void ActivationGate_RejectsMissingDuplicateIncompleteAndStatusMutations()
     {
-        string root = GetRepoRoot();
-        string epic = Read(root, "_bmad-output/planning-artifacts/epics.md");
-        string story = Read(root, Story);
-        string platform = Read(root, Artifacts + "31-1-openbao-platform-hardening-and-documentation.md");
+        string root = ResolveRepoRoot();
+        string epic = ReadNormalizedRepoFile(root, "_bmad-output/planning-artifacts/epics.md");
+        string story = ReadNormalizedRepoFile(root, Story);
+        string platform = ReadNormalizedRepoFile(root, Artifacts + "31-1-openbao-platform-hardening-and-documentation.md");
         const string tableStart = "## Implementation Checkpoints";
         string row = platform[platform.IndexOf(tableStart, StringComparison.Ordinal)..].Split('\n')
             .Single(line => line.StartsWith("| C4a -", StringComparison.Ordinal));
@@ -122,26 +124,26 @@ public sealed partial class RuntimeSecretStoreMigrationTests
     [Fact]
     public void KubernetesRuntimeStore_UsesVaultBootstrapTlsAndBothScopes()
     {
-        string root = GetRepoRoot();
+        string root = ResolveRepoRoot();
         // Epic 29 owns deploy/dapr. Check every Kubernetes source manifest and every rendered overlay.
         var files = Directory.EnumerateFiles(Path.Combine(root, "deploy/kubernetes"), "*", SearchOption.AllDirectories)
             .Where(file => Path.GetExtension(file) is ".yaml" or ".yml" or ".json");
         foreach (string file in files)
         {
-            foreach (YamlMappingNode resource in Resources(File.ReadAllText(file)).Where(IsRuntimeStore))
+            foreach (YamlMappingNode resource in ParseDocuments(File.ReadAllText(file)).Where(IsRuntimeStore))
             {
                 VerifyRuntimeStore(resource);
             }
         }
 
-        VerifyRuntimeStore(Resources(Read(root, Component)).Single(IsRuntimeStore));
+        VerifyRuntimeStore(ParseDocuments(ReadNormalizedRepoFile(root, Component)).Single(IsRuntimeStore));
         string[] overlays = Directory.EnumerateDirectories(Path.Combine(root, "deploy/kubernetes/overlays"))
             .Select(static directory => Path.GetFileName(directory)).Order(StringComparer.Ordinal).ToArray();
         overlays.ShouldContain("production");
         overlays.ShouldContain("qualification");
         foreach (string overlay in overlays)
         {
-            var resources = Resources(Run(root, "kubectl", "kustomize", "deploy/kubernetes/overlays/" + overlay)).ToList();
+            var resources = ParseDocuments(Run(root, "kubectl", "kustomize", "deploy/kubernetes/overlays/" + overlay)).ToList();
             VerifyRuntimeStore(resources.Single(IsRuntimeStore));
             var appIds = resources.Where(resource => resource.Children.TryGetValue("kind", out var kind)
                     && kind.ToString() is "Deployment" or "StatefulSet" or "DaemonSet" or "Job" or "CronJob")
@@ -271,14 +273,6 @@ public sealed partial class RuntimeSecretStoreMigrationTests
         (!resource.Children.TryGetValue("auth", out var auth) || auth["secretStore"].ToString() == "kubernetes").ShouldBeTrue();
     }
 
-    private static IEnumerable<YamlMappingNode> Resources(string text)
-    {
-        var yaml = new YamlStream();
-        using var reader = new StringReader(text);
-        yaml.Load(reader);
-        return yaml.Documents.Select(doc => doc.RootNode).OfType<YamlMappingNode>();
-    }
-
     private static bool IsRuntimeStore(YamlMappingNode resource) => IsResource(resource, "Component", "secretstore");
 
     private static bool IsResource(YamlMappingNode resource, string kind, string name)
@@ -287,8 +281,8 @@ public sealed partial class RuntimeSecretStoreMigrationTests
     [Fact]
     public void Inventory_CoversJulyAndMeasuredNamesInBothDirections()
     {
-        string root = GetRepoRoot();
-        var doc = new MarkdownContractDocument(Read(root, "docs/operations/openbao.md"));
+        string root = ResolveRepoRoot();
+        var doc = new MarkdownContractDocument(ReadNormalizedRepoFile(root, "docs/operations/openbao.md"));
         doc.GetTableHeader(Inventory).ShouldBe(["Secret", "Namespace", "Referenced by", "Justification class", "Owner", "Reopen trigger"]);
         var rows = doc.GetTableRows(Inventory);
         foreach (var row in rows)
@@ -297,7 +291,7 @@ public sealed partial class RuntimeSecretStoreMigrationTests
             row[3].ShouldBeOneOf("openbao-bootstrap", "direct-pod-input", "story-27.3-retained", "platform-31.1", "residue");
         }
 
-        string history = new MarkdownContractDocument(Read(root, Story)).GetSection("Measured Runtime State At Creation");
+        string history = new MarkdownContractDocument(ReadNormalizedRepoFile(root, Story)).GetSection("Measured Runtime State At Creation");
         MatchCollection july = Regex.Matches(history.Split("**Kubernetes Secrets present", StringSplitOptions.None)[1], @"(?m)^\| `([\w-]+)` \|");
         july.Count.ShouldBe(15);
         var expected = july
@@ -309,7 +303,7 @@ public sealed partial class RuntimeSecretStoreMigrationTests
             .ToArray();
         november.Length.ShouldBe(14);
 
-        var evidence = new MarkdownContractDocument(Read(root, Evidence));
+        var evidence = new MarkdownContractDocument(ReadNormalizedRepoFile(root, Evidence));
         foreach (string table in MeasuredSecretTables)
         {
             evidence.GetTableHeader(table).ShouldBe(["Secret", "Type"]);
@@ -340,7 +334,7 @@ public sealed partial class RuntimeSecretStoreMigrationTests
     [Fact]
     public void ProductProjects_DoNotAccessTheSecretProviderDirectly()
     {
-        string root = GetRepoRoot();
+        string root = ResolveRepoRoot();
         var files = Run(root, "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "src")
             .Split('\0', StringSplitOptions.RemoveEmptyEntries);
         // git ls-files --cached also lists deleted but unstaged files.
@@ -361,7 +355,7 @@ public sealed partial class RuntimeSecretStoreMigrationTests
                     or ".razor" or ".props" or ".targets" or ".config" or ".http" or ".js" or ".ts" or ".resx" or ".ini" or ".toml"
                     || Path.GetFileName(file).StartsWith(".env", StringComparison.Ordinal))))
             {
-                string content = Read(root, path);
+                string content = ReadNormalizedRepoFile(root, path);
                 if (stripComments && Path.GetExtension(path).Equals(".cs", StringComparison.OrdinalIgnoreCase))
                 {
                     content = StripCSharpComments(content);
@@ -378,7 +372,7 @@ public sealed partial class RuntimeSecretStoreMigrationTests
         foreach (string path in buildFiles)
         {
             RejectProviderPackages(path, root, rejectKeyVaultPackages: false);
-            RejectProviderReference(Read(root, path), path);
+            RejectProviderReference(ReadNormalizedRepoFile(root, path), path);
         }
     }
 
@@ -417,7 +411,7 @@ public sealed partial class RuntimeSecretStoreMigrationTests
     [Fact]
     public void PublishedMigrationEvidence_ContainsNoSecretMaterial()
     {
-        string root = GetRepoRoot();
+        string root = ResolveRepoRoot();
         foreach (string path in new[]
         {
             Evidence,
@@ -425,20 +419,20 @@ public sealed partial class RuntimeSecretStoreMigrationTests
             Artifacts + "spec-31-2-runtime-dapr-secret-store-migration-2.md",
         })
         {
-            OpenBaoPlatformDocumentationTests.ValidateSecretSafeRecord(Read(root, path), path);
+            OpenBaoPublishedRecordGuard.ValidateSecretSafeRecord(ReadNormalizedRepoFile(root, path), path);
         }
 
         // spec-31-2-runtime-dapr-secret-store-migration.md line 97 documents the C# example `b.ConfigureHttpClientDefaults`.
         string spec1Path = Artifacts + "spec-31-2-runtime-dapr-secret-store-migration.md";
-        string spec1 = Read(root, spec1Path).Replace("`b.ConfigureHttpClientDefaults`", "`builder.ConfigureHttpClientDefaults`", StringComparison.Ordinal);
-        OpenBaoPlatformDocumentationTests.ValidateSecretSafeRecord(spec1, spec1Path);
+        string spec1 = ReadNormalizedRepoFile(root, spec1Path).Replace("`b.ConfigureHttpClientDefaults`", "`builder.ConfigureHttpClientDefaults`", StringComparison.Ordinal);
+        OpenBaoPublishedRecordGuard.ValidateSecretSafeRecord(spec1, spec1Path);
 
         // spec-31-2-runtime-dapr-secret-store-migration-3.md line 47 lists five git commit SHAs without the word "commit".
         string spec3Path = Artifacts + "spec-31-2-runtime-dapr-secret-store-migration-3.md";
-        string spec3 = Read(root, spec3Path).Replace("Attribute the overlay to ", "Attribute the overlay to commit ", StringComparison.Ordinal);
-        OpenBaoPlatformDocumentationTests.ValidateSecretSafeRecord(spec3, spec3Path);
+        string spec3 = ReadNormalizedRepoFile(root, spec3Path).Replace("Attribute the overlay to ", "Attribute the overlay to commit ", StringComparison.Ordinal);
+        OpenBaoPublishedRecordGuard.ValidateSecretSafeRecord(spec3, spec3Path);
 
-        string inventory = new MarkdownContractDocument(Read(root, "docs/operations/openbao.md")).GetSection(Inventory);
-        OpenBaoPlatformDocumentationTests.ValidateSecretSafeRecord(inventory, Inventory);
+        string inventory = new MarkdownContractDocument(ReadNormalizedRepoFile(root, "docs/operations/openbao.md")).GetSection(Inventory);
+        OpenBaoPublishedRecordGuard.ValidateSecretSafeRecord(inventory, Inventory);
     }
 }

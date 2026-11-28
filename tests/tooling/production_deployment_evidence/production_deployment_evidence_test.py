@@ -180,6 +180,24 @@ def run_validator(root: Path, env: dict[str, str] | None = None) -> subprocess.C
 
 
 class ProductionDeploymentEvidenceTests(unittest.TestCase):
+
+    def test_openbao_profile_reader_refuses_incomplete_or_aliased_pins(self):
+        profile = json.loads((REPO_ROOT / "deploy/openbao/profile-pins.json").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "profile.json"
+            for content in (
+                "invalid JSON",
+                json.dumps({key: value for key, value in profile.items() if key != "qualificationTag"}),
+                json.dumps({**profile, "accessTelemetryKvPrefix": profile["runtimeKvPrefix"]}),
+            ):
+                with self.subTest(content=content):
+                    path.write_text(content, encoding="utf-8")
+                    powershell_path = str(path).replace("'", "''")
+                    result = run_pwsh(
+                        ". ./tools/read-openbao-profile-pins.ps1; "
+                        f"Read-OpenBaoProfilePins -Path '{powershell_path}'"
+                    )
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
     def test_fault_rollouts_preserve_capacity_and_restore_deployment_state(self) -> None:
         verifier = VERIFIER.read_text(encoding="utf-8-sig")
 
@@ -950,11 +968,19 @@ printf 'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{"schemaVersion
         self.assertIn("Refusing to confirm production secret stores", verifier)
         self.assertIn("secret-store-substitution.json", verifier)
         self.assertIn("openbao-bootstrap.json", verifier)
-        self.assertIn("hexalith/memories/runtime", openbao)
-        self.assertIn("hexalith/memories/access-telemetry", openbao)
+        profile = json.loads((REPO_ROOT / "deploy/openbao/profile-pins.json").read_text(encoding="utf-8"))
+        self.assertEqual("hexalith/memories/runtime", profile["runtimeKvPrefix"])
+        self.assertEqual("hexalith/memories/access-telemetry", profile["accessTelemetryKvPrefix"])
+        self.assertIn("$script:OpenBaoRuntimePrefix = $openBaoProfile.runtimeKvPrefix", openbao)
+        self.assertIn("$script:OpenBaoAccessPrefix = $openBaoProfile.accessTelemetryKvPrefix", openbao)
         self.assertIn("hexalith-memories-runtime", openbao)
         self.assertIn("hexalith-memories-access-telemetry", openbao)
-        self.assertIn("quay.io/openbao/openbao:2.6.4@sha256:cf2340fc9a22cb9358ca0defd1f39b65673836bd23fe2bb8984a07e11fe13ef4", openbao)
+        self.assertEqual(
+            "quay.io/openbao/openbao:2.6.4@sha256:cf2340fc9a22cb9358ca0defd1f39b65673836bd23fe2bb8984a07e11fe13ef4",
+            f'{profile["imageRepository"]}:{profile["qualificationTag"]}',
+        )
+        self.assertIn("Read-OpenBaoProfilePins", openbao)
+        self.assertIn('$($openBaoProfile.imageRepository):$($openBaoProfile.qualificationTag)', openbao)
         self.assertNotIn("-dev", openbao)
         self.assertNotIn("BAO_DEV", openbao)
         self.assertIn('tls_min_version = "tls12"', openbao)

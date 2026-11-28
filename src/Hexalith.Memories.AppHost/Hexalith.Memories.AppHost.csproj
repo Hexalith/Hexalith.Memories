@@ -30,6 +30,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="..\..\deploy\openbao\profile-pins.json" LogicalName="OpenBaoProfilePins.json" />
     <InternalsVisibleTo Include="Hexalith.Memories.IntegrationTests" />
     <InternalsVisibleTo Include="Hexalith.Memories.Integration.NightlyTests" />
   </ItemGroup>

@@ -351,8 +351,13 @@ class ApprovedProfileAdoptionTests(unittest.TestCase):
     def test_smoke_client_apphost_and_fault_capacity_boundaries_are_preserved(self):
         smoke = (REPO_ROOT / "deploy/openbao/smoke-test.yaml").read_text()
         apphost = (REPO_ROOT / "src/Hexalith.Memories.AppHost/OpenBaoDevelopmentProfile.cs").read_text()
-        for source in (smoke, apphost):
-            self.assertIn("2.6.0@sha256:900bb64d0671cd1d82b693c56206f7263b582445f3a3bb6ba6e5213f524a6653", source)
+        profile = json.loads((REPO_ROOT / "deploy/openbao/profile-pins.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            "2.6.0@sha256:900bb64d0671cd1d82b693c56206f7263b582445f3a3bb6ba6e5213f524a6653",
+            profile["developmentTag"],
+        )
+        self.assertIn(profile["developmentTag"], smoke)
+        self.assertIn('ImageTag = ReadPin("developmentTag")', apphost)
         capacity = lifecycle.canonical_pg_onprem_2_profile().identity["capacityBoundary"]
         self.assertEqual(429496729600, capacity["capacityBytes"])
         self.assertEqual(300647710720, capacity["steadyStateBytes"])

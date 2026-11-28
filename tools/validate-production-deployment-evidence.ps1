@@ -146,7 +146,9 @@ if ($currentLogs.Count -eq 0 -or $previousLogs.Count -eq 0) {
 # The file is REQUIRED on a succeeded run. Making it optional made its absence the off-switch
 # for its own gate. Absence of the positive unmodified assertion is a real defect.
 $substitutionPath = Join-Path $evidencePath 'secret-store-substitution.json'
-$openBaoPinnedImage = 'quay.io/openbao/openbao:2.6.4@sha256:cf2340fc9a22cb9358ca0defd1f39b65673836bd23fe2bb8984a07e11fe13ef4'
+. (Join-Path $PSScriptRoot 'read-openbao-profile-pins.ps1')
+$openBaoProfile = Read-OpenBaoProfilePins
+$openBaoPinnedImage = "$($openBaoProfile.imageRepository):$($openBaoProfile.qualificationTag)"
 $openBaoRequiredStages = @(
     'service-ready',
     'initialized',

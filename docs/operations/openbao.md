@@ -38,7 +38,9 @@ they do not prove the new server runs. The CA-only `deploy/openbao/smoke-test.ya
 client remains exactly pinned to 2.6.0 and mounts no server key/seal material. The
 chart's built-in test cannot replace it. The 2026-11-16 smoke below proves only 2.6.0-client-to-measured-2.6.2-server status access.
 Fresh 2.6.0-client-to-2.6.4-server compatibility verification remains pending security requalification; the historical result is not that verification.
-Development AppHost defaults are unchanged. Story 27.4 closed `done` on 2026-11-01 with A41 resolved by accepted debt (`DW-17`), while Production access-telemetry lifecycle remains disabled (`DW-730`).
+[OpenBao profile pins](../../deploy/openbao/profile-pins.json) supply the AppHost's development image,
+the disposable Production verifier's approved server image, and the shared runtime and telemetry KV prefixes.
+Deployment tests compare those pins with the approved Helm values, CA-only smoke Job, and Dapr components. Story 27.4 closed `done` on 2026-11-01 with A41 resolved by accepted debt (`DW-17`), while Production access-telemetry lifecycle remains disabled (`DW-730`).
 
 ## Current deployment measured on 2026-11-16
 
