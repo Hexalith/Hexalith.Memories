@@ -1068,6 +1068,52 @@ tag read.
 - If exact-source push CI reports a test failure, investigate the failing CI lane and rerun that lane after a fix. A failed or missing exact-source `ci.yml` run blocks dispatch.
 - Never print, copy, or store the `NUGET_API_KEY` value in logs, docs, screenshots, or repo files.
 
+### Retained recovery bundle disk usage (DW-810)
+
+Recovery keeps the downloaded Actions ZIP and the bundle while it verifies a private extraction.
+When all five images are missing, their materialized OCI layouts coexist until the image phase
+ends.
+
+The 2026-11-29 controlled run used version `0.0.987` and SDK 11.0.100. To reproduce it:
+
+1. Under `run-with-temp`, check out Memories `6772ab2903876c646f4a4db321ebfab35d2db8ba` and
+   Builds `aebabdadadffa108801992253c7910f37437b115`. Run
+   `pwsh -NoProfile -File tools/pack-release.ps1 -Version 0.0.987 -PackageOnly`.
+2. Use `build_archives` from `tools/container-publication-contract.py` for the five single-RID
+   deployment archives and five dual-RID OCI archives. Stub the shared live publication
+   verification and use a local fixture for the failed-run identity. Record the ten packages
+   with `write_package_identity`, render the deployment, and call `archive_recovery_bundle`
+   from `tools/archive-release-evidence.py`. Wrap the recoverable bundle and receipt in an
+   uncompressed ZIP.
+3. On a private 4 GiB tmpfs, supply the ZIP and failed-run metadata through a local `gh`
+   fixture. Run `workflow_gate` in `download-bundle` mode, `verify_bundle`, and
+   `materialize_oci_archive` for all five images. With the ZIP, bundle, extraction and layouts
+   on that mount, measure allocated bytes using `shutil.disk_usage(mount).used` after each
+   stage.
+4. Repeat the download on a fresh tmpfs with space for the ZIP, bundle and about half the
+   private expansion. Call `current_completion` in `recovery-metadata` mode and check its
+   summary, private extraction cleanup and downloaded bundle receipt.
+
+| Stage | Bytes allocated |
+| --- | ---: |
+| Downloaded ZIP and extracted bundle | 2,046,320,640 |
+| Plus verified private extraction | 3,077,312,512 |
+| Plus all five materialized OCI layouts | 3,757,355,008 |
+| After private extraction and layouts were removed | 2,046,320,640 |
+
+A separate 2,561,744,896-byte tmpfs accepted the download and returned `ENOSPC` in
+`current_completion` at the `recovery-metadata` extraction stage. In that controlled case,
+the summary recorded failure and zero destination side effects. The private extraction was
+removed and the downloaded bundle still matched its receipt.
+
+For a capacity failure, retain the original failed run and bundle. Identify the last completed
+recovery stage and inspect `completion-summary.json` and any retained `recovery-progress.json`
+before retrying. A later failure can follow destination writes. Check headroom for the workspace,
+the temporary directory and Docker's storage. If they share a filesystem, budget for their
+combined use. These measurements cover the bundle files for one source revision. Hosted-runner
+free space and Docker health-pull storage remain unmeasured.
+[GitHub-hosted runner storage specification](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-public-repositories)
+
 ### NuGet repository-signing readback (DW-778)
 
 On 2026-11-28, a read-only comparison of `Hexalith.Memories.Contracts` `4.1.4` found that
