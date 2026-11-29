@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prove every versioned release destination absent with the pinned Builds helper."""
+"""Prove the shared release version floor and absence of every exact destination."""
 
 import argparse
 import importlib.util
@@ -53,23 +53,33 @@ def main() -> int:
     parser.add_argument("--shared-directory", type=Path, default=Path(".hexalith/builds-execution/Github/publish-containers"))
     arguments = parser.parse_args()
     try:
-        if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?", arguments.version):
-            raise ValueError("Release version must be an image-taggable semantic version.")
+        if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", arguments.version):
+            raise ValueError("Release version must be a stable, image-taggable semantic version.")
+        repository = os.environ.get("GITHUB_REPOSITORY")
+        if not repository:
+            raise ValueError("GITHUB_REPOSITORY is required to prove the release version floor.")
         helper = load_pinned_helper(arguments.shared_directory)
         package_ids = helper._load_package_identity(arguments.manifest, EXPECTED_PACKAGE_COUNT)["ids"]
         registry = os.environ.get("HEXALITH_ZOT_REGISTRY") or "registry.hexalith.com"
         repositories = [f"{registry}/{name}" for name in IMAGE_REPOSITORIES]
-        probe = helper.destination_probe(
-            os.environ.get("HEXALITH_ZOT_USERNAME", ""),
-            os.environ.get("HEXALITH_ZOT_API_KEY", ""),
+        registry_username = os.environ.get("HEXALITH_ZOT_USERNAME", "")
+        registry_api_key = os.environ.get("HEXALITH_ZOT_API_KEY", "")
+        observations = helper.read_external_version_observations(
+            repository, package_ids, repositories, os.environ.get("GITHUB_TOKEN", ""),
+            registry_username, registry_api_key,
         )
+        helper.validate_version_floor(arguments.version, observations)
+        probe = helper.destination_probe(registry_username, registry_api_key)
         helper.validate_destination_absence(
             package_ids, arguments.version, repositories, probe, EXPECTED_PACKAGE_COUNT
         )
     except Exception as error:
         print(f"[release-destinations] refused: {error}", file=sys.stderr)
         return 1
-    print(f"[release-destinations] pass: {EXPECTED_PACKAGE_COUNT} NuGet packages and {len(IMAGE_REPOSITORIES)} images absent for {arguments.version}")
+    print(
+        f"[release-destinations] pass: {arguments.version} is newer than observed stable versions, "
+        f"and its {EXPECTED_PACKAGE_COUNT} NuGet packages and {len(IMAGE_REPOSITORIES)} images are absent"
+    )
     return 0
 
 

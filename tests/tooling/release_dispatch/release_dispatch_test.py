@@ -21,6 +21,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE_SCRIPT = ROOT / "tools/check-release-source.py"
 DESTINATION_SCRIPT = ROOT / "tools/check-release-destinations.py"
+PINNED_HELPER = ROOT / "references/Hexalith.Builds/Github/publish-containers"
+RELEASE_REPOSITORY = "Hexalith/Hexalith.Memories"
 
 
 def load_script(path: Path, name: str):
@@ -45,6 +47,12 @@ def write_controlled_pinned_helper(directory: Path) -> Path:
 
             def destination_probe(username, api_key):
                 return lambda *arguments: int(os.environ.get("CONTROLLED_DESTINATION_STATUS", "404"))
+
+            def read_external_version_observations(repository, ids, repositories, token, username, api_key):
+                return []
+
+            def validate_version_floor(version, observations):
+                pass
 
             def validate_destination_absence(ids, version, repositories, probe, count):
                 if probe("nuget", ids[0], version) != 404:
@@ -128,7 +136,7 @@ class ReleaseDispatchTests(unittest.TestCase):
             ([str(SOURCE_SCRIPT)], "[release-source] refused: Release dispatch must select refs/heads/main."),
             (
                 [str(DESTINATION_SCRIPT), "--version", "invalid"],
-                "[release-destinations] refused: Release version must be an image-taggable semantic version.",
+                "[release-destinations] refused: Release version must be a stable, image-taggable semantic version.",
             ),
         )
         with tempfile.TemporaryDirectory() as temporary:
@@ -195,7 +203,8 @@ class ReleaseDispatchTests(unittest.TestCase):
             for status, expected_exit in ((404, 0), (200, 1)):
                 with self.subTest(status=status):
                     stdout, stderr = io.StringIO(), io.StringIO()
-                    with mock.patch.dict(os.environ, {"CONTROLLED_DESTINATION_STATUS": str(status),
+                    with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": RELEASE_REPOSITORY,
+                                                      "CONTROLLED_DESTINATION_STATUS": str(status),
                                                       "CONTROLLED_SOURCE_STATE": ""}), mock.patch.object(
                         self.destination.subprocess, "run",
                         return_value=SimpleNamespace(stdout=self.destination.APPROVED_BUILDS_SHA + "\n"),
@@ -220,11 +229,14 @@ class ReleaseDispatchTests(unittest.TestCase):
             with mock.patch.object(self.destination.subprocess, "run", return_value=approved_sha):
                 with self.assertRaisesRegex(ValueError, "helper is unavailable"):
                     self.destination.load_pinned_helper(shared)
-            with mock.patch.object(self.destination, "load_pinned_helper") as loader, mock.patch.object(
-                sys, "argv", ["check-release-destinations.py", "--version", "invalid"]
-            ), redirect_stderr(io.StringIO()):
-                self.assertEqual(1, self.destination.main())
-                loader.assert_not_called()
+            for version in ("invalid", "1.2.3-rc.1"):
+                with self.subTest(version=version), mock.patch.object(
+                    self.destination, "load_pinned_helper"
+                ) as loader, mock.patch.object(
+                    sys, "argv", ["check-release-destinations.py", "--version", version]
+                ), redirect_stderr(io.StringIO()):
+                    self.assertEqual(1, self.destination.main())
+                    loader.assert_not_called()
 
     def test_destination_wrapper_probes_exact_publisher_set_and_refuses_uncertain_results(self):
         package_ids = [f"Package.{index}" for index in range(10)]
@@ -271,8 +283,12 @@ class ReleaseDispatchTests(unittest.TestCase):
                     _load_package_identity=load_identity,
                     destination_probe=destination_probe,
                     validate_destination_absence=validate,
+                    read_external_version_observations=mock.Mock(return_value=[]),
+                    validate_version_floor=mock.Mock(),
                 )
                 environ = {
+                    "GITHUB_REPOSITORY": RELEASE_REPOSITORY,
+                    "GITHUB_TOKEN": "test-token",
                     "HEXALITH_ZOT_REGISTRY": "registry.test",
                     "HEXALITH_ZOT_USERNAME": "test-user",
                     "HEXALITH_ZOT_API_KEY": "test-key",
@@ -288,6 +304,67 @@ class ReleaseDispatchTests(unittest.TestCase):
                 self.assertEqual(10, captured["count"])
                 self.assertEqual(("test-user", "test-key"), captured["credentials"])
                 self.assertEqual((package_ids, "1.2.3", expected_repositories, 10), captured["validation"])
+                helper.read_external_version_observations.assert_called_once_with(
+                    RELEASE_REPOSITORY, package_ids, expected_repositories, "test-token", "test-user", "test-key"
+                )
+                helper.validate_version_floor.assert_called_once_with("1.2.3", [])
+
+    def test_destination_wrapper_requires_readable_version_floors_before_exact_absence(self):
+        helper = self.destination.load_pinned_helper(PINNED_HELPER)
+        environ = {
+            "GITHUB_REPOSITORY": RELEASE_REPOSITORY,
+            "GITHUB_TOKEN": "fixture-token",
+            "HEXALITH_ZOT_REGISTRY": "registry.test",
+            "HEXALITH_ZOT_USERNAME": "fixture-user",
+            "HEXALITH_ZOT_API_KEY": "fixture-key",
+        }
+        arguments = [
+            "check-release-destinations.py", "--version", "1.3.0",
+            "--manifest", str(ROOT / "tools/release-packages.json"),
+        ]
+        cases = (
+            (None, "", 0),
+            ("releases", "not newer than github-release destination", 1),
+            ("tags", "not newer than git-tag destination", 1),
+            ("unreadable-github", "could not read the fixture GitHub inventory", 1),
+            ("nuget", "not newer than nuget destination", 1),
+            ("oci-registry", "not newer than oci-registry destination", 1),
+            ("unreadable", "could not read the fixture version inventory", 1),
+        )
+        for failing_kind, error_message, exit_code in cases:
+            with self.subTest(failing_kind=failing_kind):
+                def observe(kind, identity):
+                    if failing_kind == "unreadable" and kind == "oci-registry":
+                        raise ValueError("could not read the fixture version inventory")
+                    versions = ["2.0.0"] if kind == failing_kind else ["1.2.9", "2.0.0-rc.1"]
+                    return {"kind": kind, "identity": identity, "versions": versions}
+
+                def github_page(_repository, endpoint, _token):
+                    if failing_kind == "unreadable-github":
+                        raise ValueError("could not read the fixture GitHub inventory")
+                    version = "v2.0.0" if endpoint == failing_kind else "v1.2.9"
+                    return [{"tag_name" if endpoint == "releases" else "name": version}]
+
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with (
+                    mock.patch.dict(os.environ, environ),
+                    mock.patch.object(sys, "argv", arguments),
+                    mock.patch.object(self.destination, "load_pinned_helper", return_value=helper),
+                    mock.patch.object(helper, "_github_version_pages", side_effect=github_page),
+                    mock.patch.object(helper, "_nuget_version_observation", side_effect=lambda name: observe("nuget", name)),
+                    mock.patch.object(helper, "_registry_version_observation", side_effect=lambda name, _: observe("oci-registry", name)),
+                    mock.patch.object(helper, "_http_status", return_value=404) as exact_version_probe,
+                    redirect_stdout(stdout),
+                    redirect_stderr(stderr),
+                ):
+                    self.assertEqual(exit_code, self.destination.main(), stdout.getvalue() + stderr.getvalue())
+                if exit_code == 0:
+                    self.assertIn("[release-destinations] pass:", stdout.getvalue())
+                    self.assertEqual(15, exact_version_probe.call_count)
+                else:
+                    self.assertEqual("", stdout.getvalue())
+                    self.assertIn(error_message, stderr.getvalue())
+                    exact_version_probe.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -78,7 +78,7 @@ class ReleasePreflightTests(unittest.TestCase):
             result = self._run_preflight(repo, "-NextVersion", "1.2.3", "-CheckDestinations", env=env)
 
             self.assertNotEqual(0, result.returncode)
-            self.assertIn("Versioned NuGet and image destination absence was not proved", result.stdout + result.stderr)
+            self.assertIn("The external version floor and exact NuGet and image destination absence were not proved", result.stdout + result.stderr)
             self.assertFalse(output.exists())
 
     def test_dispatch_path_writes_dry_run_version_after_destination_proof(self):

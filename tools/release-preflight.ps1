@@ -324,7 +324,7 @@ try {
         try {
             & python3 ./tools/check-release-destinations.py --version $version
             if ($LASTEXITCODE -ne 0) {
-                throw "Versioned NuGet and image destination absence was not proved for $version."
+                throw "The external version floor and exact NuGet and image destination absence were not proved for $version."
             }
         }
         finally {

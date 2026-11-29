@@ -119,7 +119,7 @@ settings observed at the time. Story 30.1 made no remote settings changes.
   records fail preflight. A peeled-only exact remote ref also counts as a collision.
   Invalid `RepositoryPath` values name the required checkout directory. A failed local
   ref probe blocks publication and identifies the ref to inspect; failures retain the
-  original exception, inner causes and PowerShell script stack for diagnosis. With `-CheckDestinations`, it uses the pinned Builds destination probe to reject any occupied or ambiguous NuGet package or image tag before OIDC login. The semantic-release verify hook repeats that probe; the prepare hook probes again after packing and before tag creation.
+  original exception, inner causes and PowerShell script stack for diagnosis. With `-CheckDestinations`, the pinned Builds helper proves the candidate exceeds every observed stable GitHub release or tag, NuGet package version, and registry tag. It also refuses occupied or ambiguous exact destinations before OIDC login. The semantic-release verify hook repeats both checks. The prepare hook runs them again after packing and before tag creation.
 - Semantic-release runs the destination preflight and `tools/verify-container-registry.ps1` as its `verifyReleaseCmd`, before
   prepare creates release artifacts or a tag can be published. The verifier first requires the
   unauthenticated `/v2/` response to advertise a Basic `WWW-Authenticate` realm, then opens and
