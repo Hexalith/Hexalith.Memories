@@ -4,7 +4,8 @@ param(
     [string] $TagFormat = 'v${version}',
     [string] $NextVersion,
     [string] $SemanticReleaseDryRunOutputPath,
-    [switch] $CheckDestinations
+    [switch] $CheckDestinations,
+    [switch] $CheckTerminalTag
 )
 
 Set-StrictMode -Version Latest
@@ -234,14 +235,18 @@ function Test-RemoteTagCollision {
         [string] $TagRef,
 
         [Parameter(Mandatory)]
-        [string] $Remote
+        [string] $Remote,
+
+        [switch] $RequireRemote
     )
 
-    # `git remote get-url` exits 2 on most builds but 128 on some when the remote is missing;
-    # both must be treated as "remote not configured" so the preflight can skip the check loudly
-    # via a warning instead of failing the release on the wrong code path.
+    # Git can report a missing remote as exit 2 or 128. Only the regular preflight
+    # supports running without a configured remote.
     $remoteResult = Invoke-GitCommand -Arguments @("remote", "get-url", $Remote) -AllowedExitCodes @(0, 2, 128)
     if ($remoteResult.ExitCode -ne 0) {
+        if ($RequireRemote) {
+            throw "Remote '$Remote' is not configured; tag absence has not been established."
+        }
         Write-Warning "Remote '$Remote' is not configured; skipping remote stale-tag check."
         return
     }
@@ -262,13 +267,16 @@ function Test-RemoteTagCollision {
 
 try {
     $hasNextVersion = $PSBoundParameters.ContainsKey('NextVersion')
+    if ($CheckTerminalTag -and (!$hasNextVersion -or $CheckDestinations)) {
+        throw '-CheckTerminalTag requires -NextVersion and cannot be combined with -CheckDestinations.'
+    }
     if ($hasNextVersion -and !$script:SemverPattern.IsMatch($NextVersion)) {
         throw "NextVersion '$NextVersion' does not match the expected semver shape '<major>.<minor>.<patch>[-prerelease][+build]'. Pass the bare semver value (no leading 'v') or omit -NextVersion to let semantic-release dry-run compute it."
     }
 
     # Semantic Release invokes verifyReleaseCmd during classification dry-runs. The caller's
     # outer preflight performs the real tag and destination checks after classification.
-    if ($hasNextVersion -and $env:HEXALITH_RELEASE_CLASSIFICATION_ONLY -ceq 'true') {
+    if (!$CheckTerminalTag -and $hasNextVersion -and $env:HEXALITH_RELEASE_CLASSIFICATION_ONLY -ceq 'true') {
         Write-Host 'Semantic-release classification only; live release preflight is deferred to the caller.'
         exit 0
     }
@@ -317,7 +325,7 @@ try {
     $tagRef = "refs/tags/$tagName"
 
     Test-LocalTagCollision -TagRef $tagRef
-    Test-RemoteTagCollision -TagRef $tagRef -Remote $RemoteName
+    Test-RemoteTagCollision -TagRef $tagRef -Remote $RemoteName -RequireRemote:$CheckTerminalTag
 
     if ($CheckDestinations) {
         Push-Location -LiteralPath $script:ResolvedRepositoryPath
@@ -332,7 +340,7 @@ try {
         }
     }
 
-    if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_OUTPUT)) {
+    if (!$CheckTerminalTag -and ![string]::IsNullOrWhiteSpace($env:GITHUB_OUTPUT)) {
         Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "next-version=$version"
     }
 

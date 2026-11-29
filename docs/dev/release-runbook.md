@@ -132,7 +132,7 @@ settings observed at the time. Story 30.1 made no remote settings changes.
   receive credentials. `authorization.json` records the actual `preemptive-basic` probe mode,
   whether a Basic challenge was observed, the exact repositories, cleanup, owner, consequence
   and reopen trigger; it always records `pushProven: false`.
-- `tools/pack-release.ps1` starts the `prepareCmd` for `@semantic-release/exec`; destination validation runs next, followed by the terminal source proof immediately before semantic-release creates the tag.
+- `tools/pack-release.ps1` starts the `prepareCmd` for `@semantic-release/exec`. Destination validation and the terminal source proof run next. The final command rechecks exact candidate tag absence locally and on `origin` before semantic-release creates the tag.
 - `tools/publish-release.ps1` is the `publishCmd` for `@semantic-release/exec`. It validates the
   frozen five-image identity and all prepared archive hashes, then executes the shared publish
   preflight before either publication family writes. After authorization, it attempts both NuGet

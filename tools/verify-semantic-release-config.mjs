@@ -28,7 +28,7 @@ const expectedConfiguration = {
       {
         verifyReleaseCmd: "pwsh -NoLogo -NoProfile -File ./tools/release-preflight.ps1 -NextVersion ${nextRelease.version} -CheckDestinations && pwsh -NoLogo -NoProfile -File ./tools/verify-container-registry.ps1",
         prepareCmd:
-          "pwsh -NoLogo -NoProfile -File ./tools/pack-release.ps1 -Version ${nextRelease.version} -OutputDirectory ./artifacts/packages/release && python3 ./tools/check-release-destinations.py --version ${nextRelease.version} && python3 ./tools/check-release-source.py",
+          "pwsh -NoLogo -NoProfile -File ./tools/pack-release.ps1 -Version ${nextRelease.version} -OutputDirectory ./artifacts/packages/release && python3 ./tools/check-release-destinations.py --version ${nextRelease.version} && python3 ./tools/check-release-source.py && pwsh -NoLogo -NoProfile -File ./tools/release-preflight.ps1 -NextVersion ${nextRelease.version} -CheckTerminalTag",
         publishCmd: "pwsh -NoLogo -NoProfile -File ./tools/publish-release.ps1 -Version ${nextRelease.version}",
       },
     ],
@@ -150,6 +150,7 @@ async function validateActiveConfiguration(root) {
 
   ensure(!Object.hasOwn(packageManifest, "release"), "package.json must not define a shadow 'release' configuration.");
   ensure(!Object.hasOwn(packageManifest, "cosmiconfig"), "package.json must not redefine cosmiconfig search precedence.");
+  ensure(!Object.hasOwn(packageManifest, "repository"), "package.json must leave the release repository URL bound to origin.");
 
   for (const relativePath of [...alternateReleaseConfigPaths, ...cosmiconfigMetaPaths]) {
     ensure(!(await pathExists(join(root, relativePath))), `Shadow configuration '${relativePath}' must not exist.`);
@@ -299,6 +300,14 @@ async function runSelfTests(root) {
       packageManifest.release = { plugins: expectedPlugins };
     },
     "shadow 'release'",
+  );
+  await expectStaticFailure(
+    root,
+    "package repository override",
+    async ({ packageManifest }) => {
+      packageManifest.repository = { type: "git", url: "https://example.invalid/other.git" };
+    },
+    "release repository URL bound to origin",
   );
   await expectStaticFailure(
     root,
