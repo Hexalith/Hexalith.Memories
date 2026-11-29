@@ -28,7 +28,6 @@ Create the Secret resources below in namespace `hexalith-memories` through the i
 | Resource | Required keys | Consumers |
 | :------- | :------------ | :-------- |
 | Secret `redis-secret` | `password`, `falkordb-password` | Redis Stack, FalkorDB, Server, DAPR state/pubsub |
-| Secret `llm-secret` | `OPENAI_API_KEY` | `llm-openai` Conversation component |
 | Secret `google-embedding-api-key` | `google-embedding-api-key` | default Google embedding provider |
 | Secret `memories-embedding-client-secret` | `memories-embedding-client-secret` | OIDC embedding provider mode |
 | Secret `app-api-token` | `token` | DAPR sidecar-to-app authentication (`APP_API_TOKEN`) |
@@ -68,7 +67,12 @@ readable and writable. Confirm your CSI driver's behavior before upgrading an ex
 If the driver leaves ownership unchanged, arrange an offline volume permission update to GID
 1654 with group read/write access and directory traversal before restarting the StatefulSet.
 
-### Conversation cache configuration
+### Conversation configuration
+
+The production `llm-openai` Dapr component reads `OPENAI_API_KEY` from the `llm-secret`
+KV entry under the OpenBao runtime prefix `hexalith/memories/runtime` via `secretstore`.
+Provision that key in OpenBao. The Memories and MCP service accounts have no Kubernetes
+`llm-secret` read grant.
 
 The Server reads the applied `llm-openai` Dapr Component in its own namespace at startup.
 Its service account has `get` access to that Component. If an overlay renames the Component,
@@ -84,7 +88,11 @@ Standalone deployments validate their local Dapr component material.
 2. Create the external resources above and make the two versioned images pullable through `registry-credentials`.
 3. Render and run client-side validation using the commands above, then apply the rendered file.
 4. Wait until the `memories` and `memories-mcp` application containers are running. Within 60 seconds, parse `/ready` and require top-level JSON `status` to equal `Healthy`; HTTP 200 alone is insufficient because `Degraded` also returns 200.
-5. Run `tools/verify-production-deployment.ps1` with the four locally published OCI archives. The verifier creates a disposable DAPR-enabled cluster, stages a pinned TLS OpenBao (`2.6.0`) with the production endpoint DNS and bootstrap Secrets, leaves the production `secretstores.hashicorp.vault` components unmodified, checks schema/RBAC/ACL and Dapr secret allow/deny behavior, proves startup timing within the existing 60-second contract, and exercises optional-axis degradation plus critical Redis/DAPR/MCP-upstream failures. It has no skip path and must not fall back to `secretstores.kubernetes`.
+5. Run `tools/verify-production-deployment.ps1` with the four locally published OCI archives. The verifier creates a disposable DAPR-enabled cluster, stages the pinned TLS OpenBao image with the production endpoint DNS and bootstrap Secrets, leaves the production `secretstores.hashicorp.vault` components unmodified, checks schema/RBAC/ACL and Dapr secret allow/deny behavior, proves startup timing within the existing 60-second contract, and exercises optional-axis degradation plus critical Redis/DAPR/MCP-upstream failures. It has no skip path and must not fall back to `secretstores.kubernetes`.
+
+   The rollout checks that the Memories sidecar loads the OpenAI component and reads the seeded
+   LLM field from OpenBao. It also asserts the missing KV version error and the scoped-out MCP
+   sidecar denial. The `openbao-llm-access.json` evidence records the outcomes without credentials.
 
 The application port `8080` has no direct Service target. The committed `memories` and `memories-mcp` Services target DAPR port `3500`; any public ingress, TLS issuer, hostname, or network edge remains infrastructure-owned and must terminate at that DAPR seam.
 

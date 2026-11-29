@@ -42,6 +42,36 @@ def write_complete_evidence(
     }
     (root / "verification-result.json").write_text(json.dumps(result), encoding="utf-8")
     (root / "last-stage.txt").write_text(result["stage"], encoding="utf-8")
+    if status == "succeeded":
+        (root / "openbao-llm-access.json").write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "component": "llm-openai",
+                    "store": "secretstore",
+                    "secret": "llm-secret",
+                    "field": "OPENAI_API_KEY",
+                    "workloads": {
+                        "memories": {
+                            "pod": "memories-test-pod",
+                            "observations": [
+                                "2026-07-14T00:00:00Z",
+                                "app=memories runtime=unchecked store=secretstore registration=registered key=llm-secret field=OPENAI_API_KEY HTTP/result=200 fixture-match",
+                                "app=memories store=secretstore key=llm-secret version=2 HTTP/result=500 missing-version",
+                            ],
+                        },
+                        "memories-mcp": {
+                            "pod": "memories-mcp-test-pod",
+                            "observations": [
+                                "2026-07-14T00:00:00Z",
+                                "app=memories-mcp runtime=unchecked store=secretstore registration=absent key=llm-secret field=OPENAI_API_KEY HTTP/result=401 store-unavailable",
+                            ],
+                        },
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
     for name in (
         "pods.txt",
         "events.txt",
@@ -1065,6 +1095,27 @@ printf 'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{"schemaVersion
 
             self.assertNotEqual(0, result.returncode)
             self.assertIn("openbao-bootstrap.json is missing", flattened_output(result))
+
+    def test_succeeded_run_requires_openbao_llm_access_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            write_complete_evidence(root)
+            path = root / "openbao-llm-access.json"
+            evidence = json.loads(path.read_text(encoding="utf-8"))
+            path.unlink()
+            result = run_validator(root)
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("must include openbao-llm-access.json", flattened_output(result))
+
+            missing_observation = json.loads(json.dumps(evidence))
+            missing_observation["workloads"]["memories"]["observations"].pop()
+            for invalid_evidence in (missing_observation, [evidence], dict(evidence, schemaVersion="1"),
+                                     dict(evidence, unexpected="unexpected-value")):
+                with self.subTest(invalid_evidence=invalid_evidence):
+                    path.write_text(json.dumps(invalid_evidence), encoding="utf-8")
+                    result = run_validator(root)
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertIn("must confirm workload retrieval", flattened_output(result))
 
     def test_openbao_bootstrap_skip_verify_true_fails(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

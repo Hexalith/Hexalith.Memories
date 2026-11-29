@@ -364,6 +364,38 @@ function Assert-SubstitutionDisclosureShape {
 
 # Presence rule restated at the call site above; see the gating comment there.
 if ($result.status -eq 'succeeded') {
+    $llmAccessPath = Join-Path $evidencePath 'openbao-llm-access.json'
+    if (-not (Test-Path -LiteralPath $llmAccessPath -PathType Leaf)) {
+        throw 'Succeeded production deployment evidence must include openbao-llm-access.json.'
+    }
+    try {
+        $llmAccess = Get-Content -LiteralPath $llmAccessPath -Raw | ConvertFrom-Json -AsHashtable -NoEnumerate
+    }
+    catch {
+        throw 'The OpenBao LLM access evidence is not valid JSON.'
+    }
+    $serverLlm = $llmAccess.workloads.memories
+    $mcpLlm = $llmAccess.workloads.'memories-mcp'
+    $timestampPattern = '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$'
+    $serverObservations = @($serverLlm.observations | Where-Object { $_ -isnot [datetime] -and $_ -cnotmatch $timestampPattern })
+    $mcpObservations = @($mcpLlm.observations | Where-Object { $_ -isnot [datetime] -and $_ -cnotmatch $timestampPattern })
+    if ($llmAccess -isnot [System.Collections.IDictionary] -or $llmAccess.Count -ne 6 -or
+        $llmAccess.schemaVersion -isnot [long] -or $llmAccess.schemaVersion -ne 1 -or
+        $llmAccess.component -cne 'llm-openai' -or
+        $llmAccess.store -cne 'secretstore' -or $llmAccess.secret -cne 'llm-secret' -or
+        $llmAccess.field -cne 'OPENAI_API_KEY' -or
+        $llmAccess.workloads -isnot [System.Collections.IDictionary] -or $llmAccess.workloads.Count -ne 2 -or
+        $serverLlm -isnot [System.Collections.IDictionary] -or $serverLlm.Count -ne 2 -or
+        $mcpLlm -isnot [System.Collections.IDictionary] -or $mcpLlm.Count -ne 2 -or
+        $serverLlm.pod -cnotmatch '^memories-[a-z0-9-]+$' -or $mcpLlm.pod -cnotmatch '^memories-mcp-[a-z0-9-]+$' -or
+        $serverLlm.observations -isnot [array] -or $mcpLlm.observations -isnot [array] -or
+        $serverObservations.Count -ne 2 -or $mcpObservations.Count -ne 1 -or
+        $serverObservations[0] -cnotmatch '^app=memories runtime=[0-9A-Za-z.-]+ store=secretstore registration=registered key=llm-secret field=OPENAI_API_KEY HTTP/result=200 fixture-match$' -or
+        $serverObservations[1] -cne 'app=memories store=secretstore key=llm-secret version=2 HTTP/result=500 missing-version' -or
+        $mcpObservations[0] -cnotmatch '^app=memories-mcp runtime=[0-9A-Za-z.-]+ store=secretstore registration=absent key=llm-secret field=OPENAI_API_KEY HTTP/result=(401|500) store-unavailable$') {
+        throw 'The OpenBao LLM access evidence must confirm workload retrieval, missing-version rejection, and MCP scope denial.'
+    }
+
     if (-not (Test-Path -LiteralPath $substitutionPath -PathType Leaf)) {
         throw 'Production deployment evidence must disclose the verification-scoped secret-store substitution (secret-store-substitution.json is missing). A succeeded run always writes this record, including when no substitution was performed.'
     }

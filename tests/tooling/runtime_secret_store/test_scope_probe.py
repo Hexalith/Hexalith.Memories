@@ -18,6 +18,8 @@ RUNTIME = {"name": "secretstore", "type": VAULT}
 TELEMETRY = {"name": "access-telemetry-secrets", "type": VAULT}
 BUILTIN = {"name": "kubernetes", "type": "secretstores.kubernetes"}
 SYNTHETIC = "dapr-scope-probe-synthetic-absent"
+LLM = {"name": "llm-openai", "type": "conversation.openai"}
+LLM_CANARY = "verification-openai-key"
 
 
 class ScopeProbeTests(unittest.TestCase):
@@ -39,17 +41,20 @@ class ScopeProbeTests(unittest.TestCase):
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 state["requests"].append(self.path)
+                secret_path = "/v1.0/secrets/" + state["store"] + "/" + state["key"]
                 if self.headers.get("dapr-api-token") != token:
                     status, body = 401, {"message": credential}
                 elif self.path == "/v1.0/metadata":
                     raw = state["metadata"]
                     status, body = 200, (raw if isinstance(raw, bytes) else dict(raw, components=state["components"]))
-                elif self.path == "/v1.0/secrets/" + state["store"] + "/" + state["key"]:
+                elif self.path == secret_path:
                     status, body = state["response"]
                     # daprd decides scope and name policy locally, then cancels the store read
                     # when the client half-closes before the response, as BusyBox nc does at stdin EOF.
                     if status not in (401, 403) and client_closed(self.connection):
                         status, body = 500, canceled
+                elif self.path == secret_path + "?metadata.version_id=2":
+                    status, body = state["missing_response"] or (404, {})
                 else:
                     status, body = 404, {}
                 self.send_response(status)
@@ -70,18 +75,19 @@ class ScopeProbeTests(unittest.TestCase):
         self.addCleanup(thread.join)
         self.addCleanup(self.server.shutdown)
 
-    def replay(self, cases, *, metadata_only=False):
+    def replay(self, cases, *, metadata_only=False, missing_response=None, input_suffix=b""):
         """Replay probe cases with an optional expected runtime diagnostic."""
-        probe = PROBE.read_bytes()
+        probe = PROBE.read_bytes() + input_suffix
         for index, (args, metadata, components, store, key, response, expected_exit, *runtime_marker) in enumerate(cases):
             with self.subTest(case=index, args=args):
-                self.state.update(requests=[], metadata=metadata, components=components, store=store, key=key, response=response)
+                self.state.update(requests=[], metadata=metadata, components=components, store=store, key=key,
+                                  response=response, missing_response=missing_response)
                 env = dict(os.environ, PATH=self.probe_path, DAPR_API_TOKEN=self.token,
                            DAPR_HTTP_PORT=str(self.server.server_port))
                 result = subprocess.run([str(Path(self.probe_path) / "busybox"), "sh", "-s", "--", *args], input=probe, env=env, capture_output=True, timeout=20)
                 output = result.stdout + result.stderr
                 # The credential contains a quote, so also check its JSON-escaped form.
-                leaks = (self.token, self.credential, json.dumps(self.credential)[1:-1], self.version_canary)
+                leaks = (self.token, self.credential, json.dumps(self.credential)[1:-1], self.version_canary, LLM_CANARY)
                 self.assertFalse(any(value.encode() in output for value in leaks),
                                  "Credential appeared in probe diagnostics")
                 self.assertEqual(result.returncode, expected_exit)
@@ -89,6 +95,10 @@ class ScopeProbeTests(unittest.TestCase):
                     self.assertEqual(self.state["requests"], [], "Invalid arguments sent an HTTP request")
                 elif metadata_only:
                     self.assertEqual(self.state["requests"], ["/v1.0/metadata"])
+                elif missing_response is not None:
+                    secret_path = f"/v1.0/secrets/{store}/{key}"
+                    self.assertEqual(self.state["requests"], ["/v1.0/metadata", secret_path,
+                                                               secret_path + "?metadata.version_id=2"])
                 else:
                     self.assertEqual(self.state["requests"][0], "/v1.0/metadata")
                     self.assertEqual(len(self.state["requests"]), 2, "The probe stopped before its secret request")
@@ -175,6 +185,34 @@ class ScopeProbeTests(unittest.TestCase):
                                         input=PROBE.read_bytes(), env=env, capture_output=True, timeout=20)
                 self.assertEqual(result.returncode, 2)
                 self.assertEqual(self.state["requests"], [], "CR/LF token must fail closed before HTTP I/O")
+
+    def test_rollout_llm_probes_verify_configuration_and_classify_failures(self):
+        server = ("memories", "rollout-llm"), {"id": "memories"}
+        mcp = ("memories-mcp", "rollout-llm-unscoped"), {"id": "memories-mcp"}
+        secret = "secretstore", "llm-secret"
+        present = 200, {"OPENAI_API_KEY": LLM_CANARY}
+        missing_error = {"errorCode": "ERR_SECRET_GET", "message": "secret key or version not exist"}
+        scope_error = 401, {"errorCode": "ERR_SECRET_STORE_NOT_FOUND"}
+
+        self.replay([(*server, [RUNTIME], *secret, present, 1)], metadata_only=True)
+        self.replay([
+            (*server, [RUNTIME, LLM], *secret, (200, {"OPENAI_API_KEY": self.credential}), 1),
+            (*mcp, [BUILTIN], *secret, scope_error, 0),
+            (*mcp, [], *secret, (500, {"errorCode": "ERR_SECRET_STORES_NOT_CONFIGURED"}), 0),
+            (*mcp, [], *secret, present, 1),
+            (*mcp, [], *secret, (401, {"message": "invalid API token"}), 1),
+            (*mcp, [], *secret, (401, dict(scope_error[1], message=LLM_CANARY)), 1),
+        ])
+        for response, expected_exit in [
+            ((500, missing_error), 0),
+            ((500, dict(missing_error, message="connection timed out")), 1),
+            ((500, dict(missing_error, OPENAI_API_KEY=self.credential)), 1),
+            (present, 1),
+        ]:
+            self.replay([(*server, [RUNTIME, LLM], *secret, present, expected_exit)], missing_response=response)
+        # PowerShell appends a native stdin line terminator when piping a string on Windows.
+        self.replay([(*server, [RUNTIME, LLM], *secret, present, 0)],
+                    missing_response=(500, missing_error), input_suffix=b"\r\n")
 
     def test_builtin_kubernetes_store_denial_and_runtime_identity(self):
         credential = self.credential

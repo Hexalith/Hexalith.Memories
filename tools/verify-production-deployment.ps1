@@ -74,6 +74,7 @@ $ownedEvidenceNames = @(
     # substitution it never performed.
     'secret-store-substitution.json',
     'openbao-bootstrap.json',
+    'openbao-llm-access.json',
     'openbao-pods.txt',
     'openbao-events.txt',
     'openbao-server.log',
@@ -407,6 +408,61 @@ function Get-CapturedProcessText {
     }
 
     return ([string]$captured).Trim()
+}
+
+function Confirm-OpenBaoLlmAccess {
+    param(
+        [Parameter(Mandatory)][string]$ServerPod,
+        [Parameter(Mandatory)][string]$McpPod
+    )
+
+    $componentJson = @(& kubectl --request-timeout=12s get component llm-openai -n $namespace -o json 2>$null) -join [Environment]::NewLine
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Could not read the deployed llm-openai component.'
+    }
+    try {
+        $component = $componentJson | ConvertFrom-Json
+    }
+    catch {
+        throw 'The deployed llm-openai component could not be parsed.'
+    }
+    $keyMetadata = @($component.spec.metadata | Where-Object { $_.name -ceq 'key' })
+    if ($component.auth.secretStore -cne 'secretstore' -or $keyMetadata.Count -ne 1 -or
+        $keyMetadata[0].secretKeyRef.name -cne 'llm-secret' -or
+        $keyMetadata[0].secretKeyRef.key -cne 'OPENAI_API_KEY' -or
+        $null -ne $keyMetadata[0].PSObject.Properties['value'] -or
+        -not [string]::IsNullOrEmpty($keyMetadata[0].envRef)) {
+        throw 'The deployed llm-openai component must reference secretstore/llm-secret:OPENAI_API_KEY.'
+    }
+
+    # The shared probe uses the workload's API token in-pod and prints only classified results.
+    $probe = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'probe-dapr-secret-scope.sh') -Raw
+    $workloads = [ordered]@{}
+    foreach ($target in @(
+            @{ Pod = $ServerPod; Container = 'memories'; Check = 'rollout-llm' },
+            @{ Pod = $McpPod; Container = 'memories-mcp'; Check = 'rollout-llm-unscoped' })) {
+        $probeArguments = @('--request-timeout=35s', 'exec', '-i', '-n', $namespace, $target.Pod,
+            '-c', $target.Container, '--', '/bin/sh', '-s', '--', $target.Container, $target.Check)
+        $observations = @($probe | & kubectl @probeArguments 2>$null)
+        $exitCode = $LASTEXITCODE
+        # The probe output is classified in the container. Redact again before publishing it.
+        $observations = @($observations | ForEach-Object { Protect-EvidenceText $_ })
+        $observations | ForEach-Object { Write-Host $_ }
+        if ($exitCode -ne 0) {
+            throw "The Dapr LLM probe '$($target.Check)' failed (exit $exitCode). $($observations -join ' ')"
+        }
+        $workloads[$target.Container] = [ordered]@{ pod = $target.Pod; observations = $observations }
+    }
+
+    [ordered]@{
+        schemaVersion = 1
+        component = 'llm-openai'
+        store = 'secretstore'
+        secret = 'llm-secret'
+        field = 'OPENAI_API_KEY'
+        workloads = $workloads
+    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $evidencePath 'openbao-llm-access.json') -Encoding utf8
+    Write-Host 'Verified OpenBao LLM configuration retrieval, missing-version handling, and MCP scope denial.'
 }
 
 function Get-PodApplicationToken {
@@ -1072,7 +1128,6 @@ try {
 
     Invoke-Checked kubectl @('create', 'namespace', $namespace) | Out-Null
     Apply-GeneratedSecret 'redis-secret' @('password=verification-redis-password', 'falkordb-password=verification-falkordb-password')
-    Apply-GeneratedSecret 'llm-secret' @('OPENAI_API_KEY=verification-openai-key')
     Apply-GeneratedSecret 'google-embedding-api-key' @('google-embedding-api-key=verification-google-key')
     Apply-GeneratedSecret 'memories-embedding-client-secret' @('memories-embedding-client-secret=verification-embedding-secret')
     Apply-GeneratedSecret 'app-api-token' @('token=verification-app-api-token')
@@ -1131,8 +1186,13 @@ try {
     if ($LASTEXITCODE -notin @(0, 1)) {
         throw "Unable to evaluate memories-mcp Secret RBAC (kubectl exit $LASTEXITCODE)."
     }
-    if ($canReadLlm -ne 'yes' -or $mcpCanReadLlm -ne 'no') {
-        throw "Secret RBAC contract failed: memories=$canReadLlm memories-mcp=$mcpCanReadLlm"
+    if ($canReadLlm -ne 'no' -or $mcpCanReadLlm -ne 'no') {
+        throw 'Kubernetes Secret RBAC must deny llm-secret to both the Memories and MCP service accounts.'
+    }
+    $legacyLlmSecret = Invoke-Checked kubectl @(
+        'get', 'secret', 'llm-secret', '-n', $namespace, '--ignore-not-found', '-o', 'name')
+    if ($legacyLlmSecret) {
+        throw 'The disposable rollout must source LLM configuration without a Kubernetes llm-secret.'
     }
 
     # The production overlay disables the access-telemetry lifecycle (DW-730), so the Server account
@@ -1208,6 +1268,9 @@ try {
     if ($mcpDenied -match 'verification-redis-password') {
         throw 'memories-mcp secret denial transcript leaked the redis password.'
     }
+
+    Set-VerificationStage 'dapr-openbao-llm-access'
+    Confirm-OpenBaoLlmAccess -ServerPod $serverPod -McpPod $mcpPodForSecrets
 
     Set-VerificationStage 'dapr-allowed-invocation'
     $mcpPod = Get-RunningPodName 'memories-mcp' 'memories-mcp'
