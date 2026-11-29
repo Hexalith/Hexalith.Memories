@@ -5338,9 +5338,15 @@ retarget: 2026-11-15 — Story 30.6 D4; target and reopen trigger are `epic-30-r
 
 ## Deferred from: code review of spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md (2026-11-02)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
-  summary: Regenerate `epic-30-context.md` from `epics.md`; the Story 30.3 rewrite (commit `637eaa1b`) dropped binding constraints that later stories read as loaded context.
-  evidence: Review findings HSG-F6, BH10, AA9 (medium). Removed or weakened: the Zot challenge-response 401 re-check before calling publication green, "one immutable Builds revision", never `@main`, `cancel-in-progress: false`, registry push-blocker owner/consequence/trigger, "remove duplicate work only after equivalence is proven", and the Story 30.4/30.6 runbook section ownership. `epics.md` still carries them. Deferred because the fix edits an agent-context file. Owner: Jérôme Piquot. Reopen trigger: the next Epic 30 story (30.4) is created or its context is compiled.
+### DW-811: Regenerate `epic-30-context.md` from `epics.md`; the Story 30.3 rewrite (commit `637eaa1b`) dropped binding constraints that later stories read as loaded context.
+
+origin: migrated from attended ledger ('Deferred from: code review of spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md (2026-11-02)'), 2026-11-29
+location: _bmad-output/implementation-artifacts/epic-30-context.md; _bmad-output/planning-artifacts/epics.md
+source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
+severity: medium
+reason: Review findings HSG-F6, BH10, AA9 (medium). Removed or weakened: the Zot challenge-response 401 re-check before calling publication green, "one immutable Builds revision", never `@main`, `cancel-in-progress: false`, registry push-blocker owner/consequence/trigger, "remove duplicate work only after equivalence is proven", and the Story 30.4/30.6 runbook section ownership. `epics.md` still carries them. Deferred because the fix edits an agent-context file. Owner: Jérôme Piquot. Reopen trigger: the next Epic 30 story (30.4) is created or its context is compiled.
+status: done 2026-11-29
+resolution: Restored the Zot challenge-response recheck and runbook ownership, preserved the separately owned registry race policy, and rechecked all seven original constraints. Corrected the coverage inventory and DW-731 disposition against current sources. Release dispatch passed 12 cases and release cutover passed 34. Commit: 098c51bbd2c60ed12463793490b280997a83082f.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
   summary: The pinned NuGet absence probe is eventually consistent, and `--skip-duplicate` records HTTP 409 as pushed; together they leave a window where an occupied version reads as absent and then as successfully published.
@@ -5478,6 +5484,7 @@ archived: 2026-11-29
 - source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
   summary: Establish whether the shared CI Builds workflow pin is meant to differ from the Builds publication qualification profile (unverified medium).
   evidence: Review R3-B9b. `.github/workflows/ci.yml:171` calls `Hexalith/Hexalith.Builds/.github/workflows/domain-ci.yml@6e7011fc754e74ac2a8864da1ce0b6d8f7178a48`, while `tools/builds-publication-qualification.json` binds `buildsSha` 5fa2b97c8b22047c2c33e2c9f7017fd5d604c9ef (moved by owner commits 38572369 and 246157a7). No test asserts the intended relation. Owner: Jérôme Piquot. Consequence, if unintended: CI runs a Builds workflow revision other than the qualified one. Settle with an owner statement of the intended relation, or a pin-relation test that encodes it.
+  note: 2026-11-29 — Skipped. Already resolved. Commit 3662d5be aligns the shared CI Workflow ref, builds-execution-sha, qualification profile and Builds gitlink at aebabdadadffa108801992253c7910f37437b115.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
   summary: Record the provenance of the re-pinned qualification curl 8.20.0 musl asset hashes (unverified medium-to-high).
@@ -5553,6 +5560,7 @@ archived: 2026-11-29
 - source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
   summary: Restore the full `org.opencontainers.image.base.name` label on multi-RID image children.
   evidence: Review R6-E1/R6-E2, decision D2 (owner, 2026-11-11: defer and track). The SDK passes generated labels to each inner RID build as `Identity:Value` and rebuilds them with `Split(':')[1]`. In the retained v3.0.26 packet (run 43018206370), both children of every image therefore carry `"org.opencontainers.image.base.name": "mcr.microsoft.com/dotnet/aspnet"`; the declared base is `mcr.microsoft.com/dotnet/aspnet:10.0-alpine` (`Directory.Build.targets:10`). `org.opencontainers.image.base.digest` is intact. Runtime-config parity compares only the six runtime fields, so it cannot detect label drift. Owner reason for deferring: low-severity metadata only; base identity stays provable through base.digest. Owner: Jérôme Piquot. Consequence: tooling that reads `base.name` sees an untagged base reference on v3.0.20 and later multi-RID images, which are immutable. Reopen trigger: the next change to `Directory.Build.targets` container rebinding, or an SDK release that fixes the multi-RID label parser.
+  note: 2026-11-29 — Skipped. Already resolved by SDK 11.0.100. Offline release builds at 6772ab29 verified the full digest-qualified base image reference in both platform children of all five OCI archives.
 
 ### DW-760: Verify mutation sensitivity of the clock startup ordering regression under controlled Redis allocation and readiness delay.
 
@@ -5582,9 +5590,15 @@ source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publica
 severity: medium
 archived: 2026-11-29
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
-  summary: Verify the pre-existing one-hour NuGet OIDC key lifetime against delayed semantic-release preparation (medium, unverified).
-  evidence: R7-B8; both original baseline d959bdae5af9c22f53573eda71c091cb5c0aae4c and current workflow mint the temporary key before semantic-release packing. The 120-minute job limit exceeds the key lifetime, but no reviewed execution demonstrates expiry before push. Owner: workspace-release maintainer. Consequence if confirmed: slow preparation can fail package publication despite successful earlier gates. Reopen trigger: key-to-push elapsed timing or a controlled delayed-prepare test demonstrates the boundary, followed by an explicitly approved credential refresh/order change.
+### DW-808: Verify the pre-existing one-hour NuGet OIDC key lifetime against delayed semantic-release preparation (medium, unverified).
+
+origin: migrated from attended ledger ('Deferred from: Story 30.4 round-7 cumulative review (2026-11-15)'), 2026-11-29
+location: .github/workflows/release.yml; .releaserc.json
+source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+severity: medium
+reason: R7-B8; both original baseline d959bdae5af9c22f53573eda71c091cb5c0aae4c and current workflow mint the temporary key before semantic-release packing. The 120-minute job limit exceeds the key lifetime, but no reviewed execution demonstrates expiry before push. Owner: workspace-release maintainer. Consequence if confirmed: slow preparation can fail package publication despite successful earlier gates. Reopen trigger: key-to-push elapsed timing or a controlled delayed-prepare test demonstrates the boundary, followed by an explicitly approved credential refresh/order change.
+status: open
+note: 2026-11-29 — Skipped. Read-only Actions timing covered 19 credentialed attempts. The longest login-to-step-completion bound was 22m06s (run 41748998467). These runs did not reach the one-hour boundary. Delayed-boundary evidence and an approved credential refresh or ordering change are still required.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
   summary: Enroll the failed-retry and fresh-candidate producer integration proofs in normal CI execution (medium).
@@ -5654,6 +5668,7 @@ retarget: 2026-11-15 — Story 30.6 D4; target and reopen trigger are `epic-30-r
   summary: Configure the owner-required NuGet recovery Trusted Publishing policy (D1).
   status: open
   evidence: Frozen D1 requires policy `Hexalith/Hexalith.Memories/recover-partial-release.yml/production`, with `vars.NUGET_USER`. Owner: Jérôme Piquot. Consequence: absent-package recovery refuses at NuGet/login until the policy exists; image/asset-only recovery can proceed. Reopen trigger: owner configures the policy and an explicitly authorized exact-source recovery login retains successful policy-bound proof. No policy setting or live login was attempted during implementation.
+  note: 2026-11-29 — Skipped. Still requires the NuGet policy owner and an explicitly authorized successful policy-bound current recovery login.
 
 ### DW-778: Verify the NuGet repository-signing ZIP-entry identity rule against real retained and nuget.org-served bytes.
 
@@ -5668,23 +5683,35 @@ archived: 2026-11-29
   status: open
   evidence: At HEAD 1306a0f84cf78160a192be6bc341798fe32427d4, `git ls-tree HEAD references/Hexalith.Builds` selects e2bbbd0893f586e4d447ef8358ff747ea3d34435; `tools/builds-publication-qualification.json` declares 73e60af8a1fcdf3f06726d5d1b6e1199cce778ee. Neither changed in this run. Exact commands: `run-with-temp python3 -B -m unittest discover -s tests/tooling/release_dispatch -p '*_test.py' -v` reports 16/17 passing, with the pin agreement failure; the same discovery command for `builds_publication_qualification` executes 60 tests with 3 failures/9 errors after the prerequisite failure (70 discoverable). Focused unaffected fallbacks pass 16/16 and 48/48 respectively. Owner: Jérôme Piquot / workspace-release maintainer. Consequence: broad qualification and story completion remain blocked; fixture passes do not authorize publication. Reopen trigger: explicitly authorized identity reconciliation followed by both exact full commands passing and exact-source push CI. The spec at that checkpoint forbade dependency/Builds pin changes in this implementation.
   local_resolution: 2026-11-15 — Owner decision D4 explicitly authorized reconciling only the qualification profile and current test expectation with existing committed/index/checkout Builds e2bbbd0893f586e4d447ef8358ff747ea3d34435. The two exact full commands now pass under run-with-temp: release_dispatch 17/17 (0.342 seconds), builds_publication_qualification 70/70 (28.896 seconds), both zero skips. Logs: artifacts/partial-release-d4-dispatch.log and artifacts/partial-release-d4-builds.log. Malformed/staged/checkout/helper drift refusals and immutable capture checks all executed. The local mismatch is resolved; this entry stays open for successful exact-source push CI. Owner: Jérôme Piquot / workspace-release maintainer. Consequence: no current clean-source CI qualification or live publication credit until that remaining trigger fires. No gitlink, release execution pin, D2 recovery allowlist, historical capture, setting, commit, push or release changed.
+  note: 2026-11-29 — Skipped. Already resolved. Successful push CI run 46276588535 at 3de244b8699b87f6f5dc99b3a429e0dedd79e8d2 used the matching qualification and committed Builds identity that remains selected.
 
 ## Deferred from: Story 30.5 independent workflow review R4 (2026-11-15)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-5-partial-release-recovery.md`
-  summary: Qualify the recovery temporary NuGet key lifetime against several slow package-validation waits (unverified medium).
-  evidence: R4 BH4. A single NuGet/login precedes recover, and each successful push may wait read-only for up to 600 seconds. Ten near-deadline successful validations could consume about 100 minutes, but no delayed multi-package key-expiry run was supplied. Owner: Jérôme Piquot / release maintainer. Consequence: no slow-validation credential-budget qualification. Reopen trigger: controlled elapsed-time/key-expiry evidence or an explicitly authorized delayed multi-package fixture demonstrates the boundary and selects the appropriate credential/order response. This is separate from the pre-existing release-path preparation lifetime entry; no login policy or credential surface is changed here.
-  status: open
+### DW-809: Qualify the recovery temporary NuGet key lifetime against several slow package-validation waits (unverified medium).
+
+origin: migrated from attended ledger ('Deferred from: Story 30.5 independent workflow review R4 (2026-11-15)'), 2026-11-29
+location: .github/workflows/recover-partial-release.yml; tools/container-publication-contract.py
+source_spec: `_bmad-output/implementation-artifacts/spec-30-5-partial-release-recovery.md`
+severity: medium
+reason: R4 BH4. A single NuGet/login precedes recover, and each successful push may wait read-only for up to 600 seconds. Ten near-deadline successful validations could consume about 100 minutes, but no delayed multi-package key-expiry run was supplied. Owner: Jérôme Piquot / release maintainer. Consequence: no slow-validation credential-budget qualification. Reopen trigger: controlled elapsed-time/key-expiry evidence or an explicitly authorized delayed multi-package fixture demonstrates the boundary and selects the appropriate credential/order response. This is separate from the pre-existing release-path preparation lifetime entry; no login policy or credential surface is changed here.
+status: open
+note: 2026-11-29 — Skipped. An offline clock control reached six successful 600-second validation waits and refused the simulated seventh push at the documented one-hour expiry. The current hosted recovery workflow has no elapsed-time evidence. Closure requires an approved key or ordering policy, or an authorized current-run qualification.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-30-5-partial-release-recovery.md`
   summary: Decide and qualify whether live-main validity must be rechecked after switching to the tagged recovery source (unverified medium).
   evidence: R4 BH7. Current source proofs run before/after production approval and immediately before source switching. No main-advancement-after-switch fixture or continuous-validity policy decision was supplied. Owner: Jérôme Piquot / release maintainer. Consequence: no continuous tip-validity guarantee across later initialization/publication; the exact green dispatched source is still proven at the existing boundaries. Reopen trigger: owner defines the required final boundary and an isolated advance-after-switch fixture demonstrates the expected refusal. No stronger continuous invariant or publication credit is inferred.
   status: open
+  note: 2026-11-29 — Skipped. The required post-source-switch boundary is an owner policy decision. The existing proofs still cover dispatch, approval and the pre-switch checkpoint.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-5-partial-release-recovery.md`
-  summary: Measure the supported recovery bundle's peak disk footprint on the GitHub runner (unverified medium).
-  evidence: R4 BH9. Downloaded ZIP, retained bundle, extraction and materialized OCI layouts coexist; the review supplied no supported-size/free-space or ENOSPC execution. Owner: Jérôme Piquot / platform operations. Consequence: runner capacity for a full live release bundle is unqualified. Reopen trigger: measure a supported bundle's peak filesystem usage and runner free space, or reproduce a controlled capacity failure, before selecting cleanup/capacity changes. Offline tiny fixtures are not capacity evidence.
-  status: open
+### DW-810: Measure the supported recovery bundle's peak disk footprint on the GitHub runner (unverified medium).
+
+origin: migrated from attended ledger ('Deferred from: Story 30.5 independent workflow review R4 (2026-11-15)'), 2026-11-29
+location: docs/dev/release-runbook.md; tools/container-publication-contract.py
+source_spec: `_bmad-output/implementation-artifacts/spec-30-5-partial-release-recovery.md`
+severity: medium
+reason: R4 BH9. Downloaded ZIP, retained bundle, extraction and materialized OCI layouts coexist; the review supplied no supported-size/free-space or ENOSPC execution. Owner: Jérôme Piquot / platform operations. Consequence: runner capacity for a full live release bundle is unqualified. Reopen trigger: measure a supported bundle's peak filesystem usage and runner free space, or reproduce a controlled capacity failure, before selecting cleanup/capacity changes. Offline tiny fixtures are not capacity evidence.
+status: done 2026-11-29
+resolution: The complete ten-package, five-image bundle reached 3,757,355,008 allocated bytes in the 4 GiB local control. An actual ENOSPC during metadata extraction removed temporary extraction, preserved the verified download and left destination writes at zero. The runbook records the reproduction and hosted measurement limits. Initial implementation: 75647bc586ee6340693965f97a6b4818591e80b1. Commit: e2a4e65a5873968fc18a0878c81d737533d85791.
 
 ## Deferred from: code review of spec-30-6-release-cutover-parity-and-rollback.md (2026-11-16)
 
@@ -5692,23 +5719,31 @@ archived: 2026-11-29
   summary: Prove the final 30.4-fix/30.5 release code live, with the D2 next-release identity snapshots and the additive-only comparison.
   evidence: Frozen D2 records that live proof of the final code is a recorded obligation, not passed evidence. The v4.0.0 rehearsal run `43432588932` ran pre-30.5 code. The exact commands and the tracked exact-byte evidence location are in `docs/dev/release-runbook.md` "Release Cutover Parity". Owner: Jérôme Piquot. Consequence: there is no final-code live publication credit. Reopen trigger: the next owner-authorized release dispatch, followed by `compare --expect additive` against its retained before-snapshot.
   status: open
+  note: 2026-11-29 — Skipped. The later successful Release run 46139617504 has no paired retained D2 before snapshot and additive comparison in available evidence.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-30-6-release-cutover-parity-and-rollback.md`
   summary: Prove current-set retained-byte recovery live. D2's additive check observes only a successful release and cannot exercise recovery.
   evidence: Code review 2026-11-16 (Historical Slice Guard F5). The parity-matrix Failure/Recovery rows rest on static source plus the offline qualifier artifacts `30-6-cutover/recovery.json` and `partial-publication.json`, which carry no live credit. Parity row: `live-recovery`. Owner: Jérôme Piquot. Consequence: there is no live recovery credit for the final 30.5 code. Reopen trigger: the first owner-authorized Recover Partial Release run.
   status: open
+  note: 2026-11-29 — Skipped. Read-only Actions history has only historical recovery runs. A successful current-set production recovery remains required.
 
 ## Deferred from: code review of spec-30-7-epic-30-retro-blockers.md (2026-11-16)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-7-epic-30-retro-blockers.md`
-  summary: Keep publication credentials out of the semantic-release prepareCmd build environment. This is the remaining half of Epic 30 retro F13, after `persist-credentials: false`.
-  evidence: Review finding 16 (medium, pre-existing). In `release.yml`, the "Run semantic-release" step passes `GITHUB_TOKEN`, `NUGET_API_KEY`, `HEXALITH_ZOT_USERNAME` and `HEXALITH_ZOT_API_KEY` to the whole semantic-release process tree. That tree includes prepareCmd's `pack-release.ps1` (`dotnet build`/`pack`), which runs MSBuild targets and analyzers from every restored package. Story 30.7 removed only the persisted `.git/config` token. Owner: Jérôme Piquot. Consequence: a compromised restored package or build target could read the one-hour NuGet key or the registry credentials during preparation. Reopen trigger: the next change to the release publication hooks (`.releaserc.json`, `publish-release.ps1` or `pack-release.ps1`), or the A4 "Release-path failure-handling residuals" story, whichever comes first. Settle by scoping each secret to the step or child process that needs it, for example by packing before credentials enter the environment.
-  status: open
+### DW-807: Keep publication credentials out of the semantic-release prepareCmd build environment. This is the remaining half of Epic 30 retro F13, after `persist-credentials: false`.
+
+origin: migrated from attended ledger ('Deferred from: code review of spec-30-7-epic-30-retro-blockers.md (2026-11-16)'), 2026-11-29
+location: tools/pack-release.ps1; tools/container-publication-contract.py; tests/tooling/publish_containers
+source_spec: `_bmad-output/implementation-artifacts/spec-30-7-epic-30-retro-blockers.md`
+severity: medium
+reason: Review finding 16 (medium, pre-existing). In `release.yml`, the "Run semantic-release" step passes `GITHUB_TOKEN`, `NUGET_API_KEY`, `HEXALITH_ZOT_USERNAME` and `HEXALITH_ZOT_API_KEY` to the whole semantic-release process tree. That tree includes prepareCmd's `pack-release.ps1` (`dotnet build`/`pack`), which runs MSBuild targets and analyzers from every restored package. Story 30.7 removed only the persisted `.git/config` token. Owner: Jérôme Piquot. Consequence: a compromised restored package or build target could read the one-hour NuGet key or the registry credentials during preparation. Reopen trigger: the next change to the release publication hooks (`.releaserc.json`, `publish-release.ps1` or `pack-release.ps1`), or the A4 "Release-path failure-handling residuals" story, whichever comes first. Settle by scoping each secret to the step or child process that needs it, for example by packing before credentials enter the environment.
+status: done 2026-11-29
+resolution: Real child-process fixtures verify that package and container SDK invocations exclude publication credentials, including on failure. Trusted verifier probes retain the GitHub and Zot credentials they require. Release orchestration passed 9 cases and the container publication contract passed 58. Runner-level isolation is tracked by DW-812. Commit: b56e9059c3650cf22f560eda0d86b0498dee3f0b.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-30-7-epic-30-retro-blockers.md`
   summary: Establish whether an unprivileged main-branch job can seed a `nuget-*` Actions cache entry that the pinned `prepare-domain-release` restores in the production release job (unverified medium).
   evidence: Review finding 17 (maybe-false). The pinned `Github/prepare-domain-release@ae77d5690a9411a2154fa4ed5231edc373942573` restores `~/.nuget/packages` through `actions/cache`, reportedly with a `nuget-` restore-key prefix. Unprivileged `ci.yml` jobs on `main` still run Builds `@main` and major-tag actions. If any of them saves a `nuget-*` key, a compromised moving action could plant package contents that the release job packs from. NuGet does not re-hash extracted packages in the global packages folder. Owner: Jérôme Piquot. Settle by reading the exact cache `key` and `restore-keys` in `prepare-domain-release` at the pinned SHA, and listing the cache keys that `main` push runs save (`gh cache list`). If it is real, isolate the release cache key, or disable restore-key fallback in the publishing job. Reopen trigger: the next Builds execution-pin change (A6), or any `ci.yml` cache change.
   status: open
+  note: 2026-11-29 — Skipped. The current pinned CI and release callers use matching NuGet cache paths and prefixes, and read-only cache inventory confirms main-scope nuget-* entries. A cache isolation or restore policy change requires the CI/CD owner.
 
 
 ## Deferred from: Story 30.8 integration lane restoration (2026-11-16)
@@ -6202,3 +6237,20 @@ severity: low
 reason: One tooling attempt rejected the retained packet in test_producer_exact_stream_limit_and_aggregate_occurrences_are_bounded with artifact-command-chronology. The first attempt and the final 40-case group on 1dd0c8be18bc4e52306179de39fc1b8c25682a54 passed. Capture the failing command intervals and host clock behavior on recurrence while preserving chronology validation.
 status: open
 note: 2026-11-29 — Skipped. The exact fixture and five monitored reruns passed. A controlled 2 microsecond overlap captured the command intervals and confirmed the chronology refusal. The historical cause remains unknown. Revisit when a fresh failure preserves its receipt intervals and host clock samples.
+
+### DW-812: Separate release preparation from the credentialed publisher runner.
+
+origin: bmad-build review of DW-807, 2026-11-29
+location: .github/workflows/release.yml; .releaserc.json
+source_spec: `_bmad-output/implementation-artifacts/spec-dw-807-release-prepare-credentials.md`
+severity: high
+reason: The package and container SDK children now exclude publication credentials from their environment. They still run under the same hosted identity and checkout as semantic-release. Separate preparation and publication execution needs a CI/CD-owned design that preserves the source proof and binds prepared artifacts before publication.
+status: open
+
+### DW-813: Diagnose removal of live AppHost containers during the integration suite.
+
+origin: deferred release batch full-suite verification, 2026-11-29
+location: tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixture.cs
+severity: medium
+reason: The initial unfiltered Release run lost its OpenBao, Redis and FalkorDB containers together while the DCP controller was still running. Docker events recorded the removals at 18:28:39 CET. OpenBao recovery and subsequent shared-fixture tests failed. A fresh five-case OpenBao run and the full suite rerun passed. Correlate DCP lifecycle and Docker removal events on recurrence so active fixture resources can be distinguished from abandoned ones.
+status: open
