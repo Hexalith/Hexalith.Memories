@@ -43,7 +43,20 @@ function Get-PackageFiles {
 }
 
 function New-RecoveryText {
-    return "See docs/dev/release-runbook.md. If the exact tag or any package exists, do not republish or delete NuGet packages; manually reconcile NuGet publication before container recovery."
+    if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'release-containers.json') -PathType Leaf)) {
+        return "See docs/dev/release-runbook.md. If the exact tag or any package exists, do not republish or delete NuGet packages; manually reconcile NuGet publication before container recovery."
+    }
+
+    $isReleaseRun = $env:GITHUB_ACTIONS -ceq 'true' -and
+        $env:GITHUB_WORKFLOW_REF -ceq "$($env:GITHUB_REPOSITORY)/.github/workflows/release.yml@refs/heads/main"
+    $runInput = if ($isReleaseRun -and $env:GITHUB_RUN_ID -cmatch '\A[1-9][0-9]*\z') {
+        "release-run-id $env:GITHUB_RUN_ID"
+    }
+    else {
+        'the failed Release run ID as release-run-id'
+    }
+
+    return "See docs/dev/release-runbook.md. If publication failed, preserve the failed Release run and its release-recovery-bundle. When the exact tag points to that run's commit and the retained bytes are available, dispatch Recover Partial Release from live main with version $Version and $runInput. Retained hash-bound recovery bytes and production approval are required. If recovery prerequisites are missing, contact the release owner. Never rerun the failed Release workflow or delete, overwrite, or republish existing packages."
 }
 
 function Write-PublishSummary {
@@ -85,10 +98,10 @@ function Write-PublishSummary {
     Write-Host "Failed: $(@($Failed).Count)"
     Write-Host "Not attempted: $(@($NotAttempted).Count)"
     Write-Host "Summary: $summaryPath"
-    Write-Host (New-RecoveryText)
+    Write-Host $summary.recovery
 
     if ($env:GITHUB_ACTIONS -eq "true" -and $Status -eq "partial-publish") {
-        $message = "Version $Version partially published. See publish-summary.json and docs/dev/release-runbook.md for manual NuGet reconciliation."
+        $message = "Version $Version partially published. Preserve publish-summary.json. $($summary.recovery)"
         $escapedMessage = $message.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
         Write-Host "::error title=PARTIAL PUBLISH - manual reconciliation required::$escapedMessage"
     }
@@ -103,7 +116,7 @@ function Write-PublishSummary {
             "- Pushed: $(@($Pushed).Count)",
             "- Failed: $(@($Failed).Count)",
             "- Not attempted: $(@($NotAttempted).Count)",
-            "- Recovery: see docs/dev/release-runbook.md for manual NuGet reconciliation of the existing tagged version.",
+            "- Recovery: $($summary.recovery)",
             ""
         )
         Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ($markdown -join [Environment]::NewLine)

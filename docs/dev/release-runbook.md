@@ -379,9 +379,10 @@ The evidence lives in
 The inventory remains ten packages and five images. The Release asset set grows from eleven
 to thirteen by adding the release-evidence archive and its receipt. Source/protection checks,
 pinned preparation, destination checks and current retained-byte recovery strengthen the old path.
-Duplicate-response success, external version-floor omission, terminal-tag recheck and incident
-eligibility remain shared gaps with named owners and `epic-30-retrospective` triggers in the matrix.
-The NuGet child-summary wording also remains an explicit hand-off. No release-path fix is implied.
+The matrix records the shared gaps at the Story 30.6 cutover. The follow-up fixes for DW-800 through
+DW-806 cover duplicate responses, the external version floor, the last tag check in preparation,
+image-copy readback, incident eligibility, and NuGet recovery guidance. The fixture results cover
+local behavior. See the deferred-work list for the exact commits and remaining owner actions.
 
 The owner selected dispatched v4.0.0 run
 [43432588932](https://github.com/Hexalith/Hexalith.Memories/actions/runs/43432588932)
@@ -924,6 +925,9 @@ tag read.
   release log includes a GitHub Actions error annotation titled
   `PARTIAL PUBLISH - manual reconciliation required`. The failed job also appends a concise
   Markdown summary to the GitHub Actions step summary when that output is available.
+  The NuGet child summary, console, annotation and step summary name the same current-set
+  recovery workflow, version and failed run ID. Recovery requires retained, hash-bound bytes
+  and production approval.
 - The release failure step opens an incident for a partial publish. If both publishers failed, it first
   verifies that the exact remote release tag points to the failed run's source. If both publishers
   succeeded, it checks the same tag and the published GitHub Release, including the exact expected
@@ -951,9 +955,10 @@ tag read.
   the summary path. Preserve the original release failure and all summary evidence, repair or
   regenerate the summary, then rerun the alert step. A failed alert does not reconcile a release
   or justify closing its incident.
-- Once a failed publish has created the exact version tag or published any member, dispatch
-  **Recover Partial Release** from live `main` with `version` (without `v`) and `release-run-id`
-  (the failed `release.yml` run). Preserve the incident and the `release-recovery-bundle` artifact.
+- When the exact tag points to the failed Release run's source and the retained bundle is available,
+  dispatch **Recover Partial Release** from live `main` with `version` (without `v`) and
+  `release-run-id` (the failed `release.yml` run). Preserve the incident and the
+  `release-recovery-bundle` artifact.
   Recovery never moves a tag or overwrites an occupied package, image or Release asset.
   Do not rerun the failed `release.yml` run: a rerun increments `run_attempt`, while the frozen
   bundle remains bound to its original attempt. An attempt mismatch refuses recovery; preserve

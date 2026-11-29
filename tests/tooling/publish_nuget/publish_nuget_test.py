@@ -233,6 +233,9 @@ def run_publish(
     github_actions: bool = True,
     api_key: str = "SECRET_NUGET_API_KEY_SHOULD_NOT_LEAK",
     destination_status: str = "absent",
+    release_run_id: str = "123456",
+    workflow_ref: str = "Hexalith/Hexalith.Memories/.github/workflows/release.yml@refs/heads/main",
+    publisher: Path = SCRIPT,
 ) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
     plan_path = package_directory.parent / "dotnet-plan.json"
     log_path = package_directory.parent / "dotnet-calls.jsonl"
@@ -246,9 +249,15 @@ def run_publish(
     env["FAKE_DOTNET_LOG"] = str(log_path)
     env["NUGET_API_KEY"] = api_key
     env["FAKE_DESTINATION_STATUS"] = destination_status
+    env["GITHUB_RUN_ID"] = release_run_id
+    env["GITHUB_REPOSITORY"] = "Hexalith/Hexalith.Memories"
+    env["GITHUB_WORKFLOW_REF"] = workflow_ref
     if github_actions:
         env["GITHUB_ACTIONS"] = "true"
         env["GITHUB_STEP_SUMMARY"] = str(summary_path)
+    else:
+        env.pop("GITHUB_ACTIONS", None)
+        env.pop("GITHUB_STEP_SUMMARY", None)
 
     result = subprocess.run(
         [
@@ -256,7 +265,7 @@ def run_publish(
             "-NoLogo",
             "-NoProfile",
             "-File",
-            str(SCRIPT),
+            str(publisher),
             "-Version",
             "1.2.3",
             "-PackageDirectory",
@@ -510,24 +519,77 @@ class PublishNuGetTests(unittest.TestCase):
             self.assertEqual("1.2.3", summary["version"])
             self.assertEqual([failed_package], [item["package"] for item in summary["failed"]])
             self.assertEqual(42, summary["failed"][0]["exitCode"])
-            self.assertIn("PARTIAL PUBLISH - manual reconciliation required", result.stdout)
-            self.assertIn("release-runbook.md", summary["recovery"])
+            guidance = summary["recovery"]
+            annotation_prefix = "::error title=PARTIAL PUBLISH - manual reconciliation required::"
+            annotation = next(line for line in result.stdout.splitlines() if line.startswith(annotation_prefix))
             step_summary = summary_path.read_text(encoding="utf-8")
-            self.assertIn("release-runbook.md", step_summary)
-            # A current ten-package partial publish cannot be finished by recovery or a rerun.
-            self.assertIn("manually reconcile NuGet publication", summary["recovery"])
-            self.assertIn("for manual NuGet reconciliation of the existing tagged version", step_summary)
-            self.assertIn("for manual NuGet reconciliation.", result.stdout)
-            for retired in ("Recover Partial Release", "rerun the Release workflow"):
-                self.assertNotIn(retired, summary["recovery"])
-                self.assertNotIn(retired, step_summary)
-                self.assertNotIn(retired, result.stdout)
+            for expected in (
+                "docs/dev/release-runbook.md",
+                "preserve the failed Release run and its release-recovery-bundle",
+                "the exact tag points to that run's commit and the retained bytes are available",
+                "Recover Partial Release from live main with version 1.2.3 and release-run-id 123456",
+                "Retained hash-bound recovery bytes and production approval are required",
+                "Never rerun the failed Release workflow or delete, overwrite, or republish existing packages",
+            ):
+                self.assertIn(expected, guidance)
+            self.assertIn(guidance, result.stdout.splitlines())
+            self.assertIn(guidance, annotation)
+            self.assertIn(f"- Recovery: {guidance}", step_summary.splitlines())
             self.assertNotIn("SECRET_NUGET_API_KEY_SHOULD_NOT_LEAK", result.stdout)
             self.assertNotIn("SECRET_NUGET_API_KEY_SHOULD_NOT_LEAK", result.stderr)
             self.assertNotIn(
                 "SECRET_NUGET_API_KEY_SHOULD_NOT_LEAK",
                 summary_file.read_text(encoding="utf-8"),
             )
+
+    def test_recovery_guidance_for_current_local_and_historical_publishers(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            historical_tools = root / "historical" / "tools"
+            historical_tools.mkdir(parents=True)
+            historical_publisher = shutil.copyfile(SCRIPT, historical_tools / SCRIPT.name)
+            (historical_tools / "validate-release-packages.ps1").write_text("exit 0\n", encoding="utf-8")
+
+            cases = (
+                ("local", SCRIPT, False, "123456", "", "the failed Release run ID as release-run-id"),
+                ("other-workflow", SCRIPT, True, "123456", "other", "the failed Release run ID as release-run-id"),
+                ("invalid-run-id", SCRIPT, True, "123456\n", "", "the failed Release run ID as release-run-id"),
+                ("historical", historical_publisher, True, "", "", "manually reconcile NuGet publication before container recovery"),
+            )
+            for name, publisher, github_actions, run_id, workflow_ref, expected in cases:
+                with self.subTest(source=name):
+                    package_directory = root / name / "staging" / "packages"
+                    package_directory.mkdir(parents=True)
+                    if name == "historical":
+                        packages = create_packages(package_directory)
+                        write_fake_dotnet(fake_bin)
+                        plan = {packages[0].name: {"exitCode": 42, "stderr": "controlled publish failure"}}
+                    else:
+                        plan = {}
+                    options = {"workflow_ref": workflow_ref} if workflow_ref else {}
+                    result, log_path, summary_path = run_publish(
+                        package_directory, fake_bin, plan, api_key="key" if plan else "",
+                        release_run_id=run_id, publisher=publisher, github_actions=github_actions, **options,
+                    )
+
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertEqual(bool(plan), log_path.exists())
+                    summary = json.loads((package_directory / "publish-summary.json").read_text(encoding="utf-8"))
+                    self.assertEqual("partial-publish" if plan else "publish-failed", summary["status"])
+                    guidance = summary["recovery"]
+                    self.assertIn(expected, guidance)
+                    self.assertIn(guidance, result.stdout.splitlines())
+                    self.assertEqual(github_actions, summary_path.exists())
+                    if github_actions:
+                        self.assertIn(f"- Recovery: {guidance}", summary_path.read_text(encoding="utf-8").splitlines())
+                    if name == "historical":
+                        self.assertNotIn("retained hash-bound", guidance.lower())
+                        annotation = next(line for line in result.stdout.splitlines() if line.startswith("::error"))
+                        self.assertIn(guidance, annotation)
+                    else:
+                        self.assertNotIn("release-run-id 123456", guidance)
 
     def test_prepush_validation_failure_writes_non_publish_summary_without_dotnet_push(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
