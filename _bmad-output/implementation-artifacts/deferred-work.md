@@ -5283,14 +5283,18 @@ archived: 2026-11-29
 
 ## Deferred from: Story 30.3 review — NuGet duplicate after absence probe (2026-11-02)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
-  summary: Reject a NuGet duplicate response that races the destination absence probe instead of recording it as a successful push.
-  evidence: Round 2 Blind 5 (high). The pre-existing `publish-nuget.ps1` calls `dotnet nuget push --skip-duplicate` and records zero exit as pushed. A package uploaded by another writer after the probe can therefore produce false complete-release evidence. Story 30.5 must reconcile occupied immutable destinations and package identity. Owner: Story 30.5 release maintainer. Consequence: a raced HTTP 409 can be misreported as a successful package push. Reopen trigger: Story 30.5 reconciles immutable NuGet identities and removes false-success handling.
-  status: open
-  handoff: Story 30.6 (owner decision D3, 2026-11-15). Release-path `publish-nuget.ps1 --skip-duplicate` remains open. Recovery independently compares retained ZIP entries, omits `--skip-duplicate`, and fails on HTTP 409 (`test_409_push_refuses_without_release_completion_or_success_credit`); that is no release-path false-success fix.
+### DW-800: Reject a NuGet duplicate response that races the destination absence probe instead of recording it as a successful push.
 
-  retarget: 2026-11-15 — Story 30.6 D4; target and reopen trigger are `epic-30-retrospective` (Jérôme Piquot), parity row `nuget-duplicate` in `30-6-cutover/parity-matrix.md`. This remains open as a shared gap; the prior 30.6 implementation trigger is superseded. No release-path fix was implemented.
+origin: migrated from attended ledger ("Deferred from: Story 30.3 review — NuGet duplicate after absence probe (2026-11-02)"), 2026-11-29
+location: tools/publish-nuget.ps1; tests/tooling/publish_nuget/publish_nuget_test.py
+source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
+severity: high
+reason: Round 2 Blind 5 (high). The pre-existing `publish-nuget.ps1` calls `dotnet nuget push --skip-duplicate` and records zero exit as pushed. A package uploaded by another writer after the probe can therefore produce false complete-release evidence. Story 30.5 must reconcile occupied immutable destinations and package identity. Owner: Story 30.5 release maintainer. Consequence: a raced HTTP 409 can be misreported as a successful package push. Reopen trigger: Story 30.5 reconciles immutable NuGet identities and removes false-success handling.
+status: done 2026-11-29
+resolution: HTTP 409 is recorded as an unsuccessful push, and the regression proves the remaining packages are still attempted. Commit: 7f103fef2ee0d8569e575991e4ef40826489a3cd.
+handoff: Story 30.6 (owner decision D3, 2026-11-15). Release-path `publish-nuget.ps1 --skip-duplicate` remains open. Recovery independently compares retained ZIP entries, omits `--skip-duplicate`, and fails on HTTP 409 (`test_409_push_refuses_without_release_completion_or_success_credit`); that is no release-path false-success fix.
 
+retarget: 2026-11-15 — Story 30.6 D4; target and reopen trigger are `epic-30-retrospective` (Jérôme Piquot), parity row `nuget-duplicate` in `30-6-cutover/parity-matrix.md`. This remains open as a shared gap; the prior 30.6 implementation trigger is superseded. No release-path fix was implemented.
 
 ## Deferred from: Story 30.3 review — Recovery publication approval (2026-11-02)
 
@@ -5341,7 +5345,8 @@ archived: 2026-11-29
 - source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
   summary: The pinned NuGet absence probe is eventually consistent, and `--skip-duplicate` records HTTP 409 as pushed; together they leave a window where an occupied version reads as absent and then as successfully published.
   evidence: Review findings BH17 and AA10b (pre-existing). The pinned helper probes `api.nuget.org/v3-flatcontainer`, which returns 404 while a pushed package is still validating, and `test_post_probe_duplicate_response_does_not_create_failure_summary` formalizes the existing 409-as-pushed behaviour. This extends the Round 2 Blind 5 entry above rather than duplicating it. Owner: Jérôme Piquot. Reopen trigger: Story 30.5 implements immutable partial-release reconciliation.
-  status: open
+  status: resolved 2026-11-29
+  resolution: Duplicate of the DW-800 release-path 409 handling. NuGet index visibility can still lag during validation. The publisher now records a duplicate response as failed.
   handoff: Story 30.6 (owner decision D3, 2026-11-15). Release-path `publish-nuget.ps1 --skip-duplicate` remains open. Recovery independently compares retained ZIP entries, omits `--skip-duplicate`, and fails on HTTP 409 (`test_409_push_refuses_without_release_completion_or_success_credit`); that is no release-path false-success fix.
 
   retarget: 2026-11-15 — Story 30.6 D4; target and reopen trigger are `epic-30-retrospective` (Jérôme Piquot), parity row `nuget-eventual-consistency` in `30-6-cutover/parity-matrix.md`. This remains open as a shared gap; the prior 30.6 implementation trigger is superseded. No release-path fix was implemented.
@@ -5349,12 +5354,17 @@ archived: 2026-11-29
 
 ## Deferred from: Story 30.3 final review — External version floor (2026-11-02)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
-  summary: Prove a proposed release version is newer than every stable version observed at the external package and image destinations.
-  evidence: Final Blind 4 (medium; pre-existing publisher gap). `check-release-destinations.py` invokes the pinned helper's exact-version `validate_destination_absence` but never calls its `validate_version_floor` or `read_external_version_observations`. An unoccupied candidate can therefore pass when an external destination holds a newer stable version; the prior publisher lacked this floor as well. Owner: Story 30.6 release maintainer. Consequence: a stale version may publish if Git tags lag an external destination. Reopen trigger: Story 30.6 cutover parity validates the floor with the complete current set.
+### DW-801: Prove a proposed release version is newer than every stable version observed at the external package and image destinations.
 
-  retarget: 2026-11-15 — Story 30.6 D4; target and reopen trigger are `epic-30-retrospective` (Jérôme Piquot), parity row `version-floor` in `30-6-cutover/parity-matrix.md`. This remains open as a shared gap; the prior 30.6 implementation trigger is superseded. No release-path fix was implemented.
+origin: migrated from attended ledger ("Deferred from: Story 30.3 final review — External version floor (2026-11-02)"), 2026-11-29
+location: tools/check-release-destinations.py; tools/release-preflight.ps1; tests/tooling/release_dispatch/release_dispatch_test.py
+source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
+severity: medium
+reason: Final Blind 4 (medium; pre-existing publisher gap). `check-release-destinations.py` invokes the pinned helper's exact-version `validate_destination_absence` but never calls its `validate_version_floor` or `read_external_version_observations`. An unoccupied candidate can therefore pass when an external destination holds a newer stable version; the prior publisher lacked this floor as well. Owner: Story 30.6 release maintainer. Consequence: a stale version may publish if Git tags lag an external destination. Reopen trigger: Story 30.6 cutover parity validates the floor with the complete current set.
+status: done 2026-11-29
+resolution: The pinned destination helper checks stable GitHub, NuGet and registry versions before all 15 exact absence probes. Commit: c16a7968188edc02da43025b618396aed8bd2608.
 
+retarget: 2026-11-15 — Story 30.6 D4; target and reopen trigger are `epic-30-retrospective` (Jérôme Piquot), parity row `version-floor` in `30-6-cutover/parity-matrix.md`. This remains open as a shared gap; the prior 30.6 implementation trigger is superseded. No release-path fix was implemented.
 
 ## Deferred from: code review of spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md (2026-11-03)
 
@@ -5372,12 +5382,17 @@ archived: 2026-11-29
   status: resolved 2026-11-15
   resolution: Story 30.5 — The historical workflow validates nine package IDs and a two/four-image tagged set before registry write-scope probes or `-Push`; precontract five/ten sets refuse. Current sets require a complete zero-refusal fifteen-member plan before any mutation. The unsupported-historical fixture and no-write recovery fixtures cover both boundaries. Offline fixtures provide no live NuGet or registry proof.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
-  summary: Recheck exact tag absence at the terminal preparation boundary or reconcile an identically bound concurrent tag explicitly.
-  evidence: Round 3 Blind 5 (medium; pre-existing). Initial local/remote tag checks precede packing in both baseline and current workflows. Installed semantic-release pushes tags without force before publication, rejecting different tag objects, but Git accepts a matching lightweight tag created concurrently on the same source commit. Owner: Story 30.6 cutover maintainer. Consequence: an initial tag-absence observation can age during preparation. Reopen trigger: Story 30.6 validates terminal tag collision or immutable-tag reconciliation semantics.
+### DW-802: Recheck exact tag absence at the terminal preparation boundary or reconcile an identically bound concurrent tag explicitly.
 
-  retarget: 2026-11-15 — Story 30.6 D4; target and reopen trigger are `epic-30-retrospective` (Jérôme Piquot), parity row `terminal-tag` in `30-6-cutover/parity-matrix.md`. This remains open as a shared gap; the prior 30.6 implementation trigger is superseded. No release-path fix was implemented.
+origin: migrated from attended ledger ("Deferred from: Story 30.3 resumed build review (2026-11-03)"), 2026-11-29
+location: tools/release-preflight.ps1; .releaserc.json; tests/tooling/release_preflight/release_preflight_test.py
+source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
+severity: medium
+reason: Round 3 Blind 5 (medium; pre-existing). Initial local/remote tag checks precede packing in both baseline and current workflows. Installed semantic-release pushes tags without force before publication, rejecting different tag objects, but Git accepts a matching lightweight tag created concurrently on the same source commit. Owner: Story 30.6 cutover maintainer. Consequence: an initial tag-absence observation can age during preparation. Reopen trigger: Story 30.6 validates terminal tag collision or immutable-tag reconciliation semantics.
+status: done 2026-11-29
+resolution: The last prepare command verifies exact local and advertised remote tag absence before semantic-release creates the tag. Commit: 363639f776c621bc7f2c736c13dd2ad03063ec60.
 
+retarget: 2026-11-15 — Story 30.6 D4; target and reopen trigger are `epic-30-retrospective` (Jérôme Piquot), parity row `terminal-tag` in `30-6-cutover/parity-matrix.md`. This remains open as a shared gap; the prior 30.6 implementation trigger is superseded. No release-path fix was implemented.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
   summary: Retain exact prepared package bytes after partial publication failures.
@@ -5385,14 +5400,18 @@ archived: 2026-11-29
   status: resolved 2026-11-15
   resolution: Story 30.5 — `pack-release.ps1` writes hash-bound `package-identity.json` before publication; release failure archives ten nupkgs and five OCI archives plus deployment/evidence into `release-recovery-bundle` (90 days requested, last recorded repository cap 30 days, compression 0; actual expiry is authoritative). Receipt/hash drift and missing-preparation fixtures pass; incomplete bundles record named unrecoverable reasons. Offline fixtures provide no live NuGet or registry proof.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
-  summary: Include failed GitHub Release and asset completion in aggregate partial-release incident handling.
-  evidence: Round 3 Blind 8 (medium; pre-existing). Both publisher families can succeed before the GitHub semantic-release plugin fails. The unchanged aggregate remains succeeded, and create-partial-publish-issue.ps1 skips statuses other than partial-publish. Owner: Story 30.5 recovery maintainer. Consequence: a release missing GitHub assets can fail without the expected partial-publish incident. Reopen trigger: Story 30.5 qualifies complete-unit publication and GitHub asset recovery.
-  status: open
-  handoff: Story 30.6 (owner decision D3, 2026-11-15). The publish-failed and GitHub-plugin incident alert remains open; Story 30.5 implements asset recovery but does not change alert eligibility.
+### DW-805: Include failed GitHub Release and asset completion in aggregate partial-release incident handling.
 
-  retarget: 2026-11-15 — Story 30.6 D4; target and reopen trigger are `epic-30-retrospective` (Jérôme Piquot), parity row `github-plugin-incident` in `30-6-cutover/parity-matrix.md`. This remains open as a shared gap; the prior 30.6 implementation trigger is superseded. No release-path fix was implemented.
+origin: migrated from attended ledger ("Deferred from: Story 30.3 resumed build review (2026-11-03)"), 2026-11-29
+location: tools/create-partial-publish-issue.ps1; tests/tooling/publish_nuget/publish_nuget_test.py
+source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
+severity: medium
+reason: Round 3 Blind 8 (medium; pre-existing). Both publisher families can succeed before the GitHub semantic-release plugin fails. The unchanged aggregate remains succeeded, and create-partial-publish-issue.ps1 skips statuses other than partial-publish. Owner: Story 30.5 recovery maintainer. Consequence: a release missing GitHub assets can fail without the expected partial-publish incident. Reopen trigger: Story 30.5 qualifies complete-unit publication and GitHub asset recovery.
+status: done 2026-11-29
+resolution: The existing failure alert recognizes a missing or incomplete GitHub Release after successful package and image publication and reuses incident deduplication. Commit: 8a54af2ddbf68b454763f3c9ab94b35aedbe0456.
+handoff: Story 30.6 (owner decision D3, 2026-11-15). The publish-failed and GitHub-plugin incident alert remains open; Story 30.5 implements asset recovery but does not change alert eligibility.
 
+retarget: 2026-11-15 — Story 30.6 D4; target and reopen trigger are `epic-30-retrospective` (Jérôme Piquot), parity row `github-plugin-incident` in `30-6-cutover/parity-matrix.md`. This remains open as a shared gap; the prior 30.6 implementation trigger is superseded. No release-path fix was implemented.
 
 ## Deferred from: code review of spec-30-4-five-image-publication-contract.md (2026-11-03)
 
@@ -5400,6 +5419,7 @@ archived: 2026-11-29
   summary: Verify server-side tag immutability for the current skopeo release transport before claiming race-free publication (unverified high impact).
   evidence: Review E5 identifies an absence-check/copy race if another writer can mutate a tag; actual deployed policy is unknown. Owner: Jérôme Piquot; consequence: no race-free registry credit; reopen trigger: authorized immutability-policy readback or an isolated competing-writer registry fixture. No registry setting or publication was changed.
   Follow-up 2026-11-10: authorized credentialed runs 42108808279 (v3.0.24) and 42134622308 (v3.0.25) published through skopeo with no immutability-policy readback and no competing writer, so this trigger has not fired. The entry stays open.
+  note: 2026-11-29 — Skipped. Server-side policy depends on the deployed Zot repository permissions. No authoritative deployed policy or equivalent owner-provided fixture was available.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
   summary: Reconcile the independently advanced dependency cohort with the approved CI qualification profile and source-build references.
@@ -5415,10 +5435,16 @@ archived: 2026-11-29
   status: resolved 2026-11-10
   resolution: The trigger's credentialed-run clause fired. Hardening commit 4dac7decfdd33b3d048de3c77e9cb1562bb95c6f is absent from v3.0.23, so authorized Release run 42108808279 (v3.0.24, source 859680b38a77f04cc8f81ab7a5fe7f40a617cc2a) is the first credentialed run of this contract, and 42134622308 (v3.0.25, source 246157a7ff8e2dcd8d356c833a77a02514490d2f) repeated it. Step timings come from the GitHub jobs API, job logs and packet member times. The `release` job took 14m35s and 16m50s against `timeout-minutes: 120`, at most 14% of the budget. "Run semantic-release" took 11m12s and 12m42s. The ten archive builds (five Docker, five two-RID OCI) took about 67 s and 68 s, from identity.json to build-summary.json. The five transports plus ten digest-bound health runs took 8m31s and 9m52s, and each linux/arm64 health run under QEMU took 70–89 s. "Run release preflight" took 8 s against its 20-minute step limit. Both runs used the `ubuntu-latest` image `ubuntu-26.04`, not the dry-run clause's ubuntu-24.04; the credentialed-run clause names no image. Neither run was cancelled. The `if: failure()` alert still does not run on cancellation, but the measured margin is about 86% of the budget. No job timeout changed. Review R3-B7 (2026-11-10), corrected in review round 4 (R4-B10): those timings do not bound a stalling dependency. Every `run()` call allows the 1800 s timeout: the ten archive publishes, the three shared preflight phases, the five `skopeo copy` calls and the five health runs, all sequential. The five copies alone can take 150 minutes, so a registry that stalls every copy can still outlast the 120-minute job. A timed-out copy now keeps its partial `transport.log` and refuses (R3-E3). The cancellation path stays as recorded in R2-B7: `artifacts/release/**` still uploads with `if: always()`, and the pre-existing `if: failure()` alert does not run on cancellation.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
-  summary: Establish whether skopeo can exit nonzero or time out after writing the release tag, which would leave an occupied tag recorded as `transported: false` (unverified medium).
-  evidence: Review R2-E4. `publish_archives` sets `transported` only after `run([skopeo, "copy", ...])` returns 0. If the index PUT lands before a nonzero exit or the 1800 s timeout, the summary understates registry side effects. Owner: Jérôme Piquot. Consequence: partial-publish evidence could omit an occupied tag. Reopen trigger: a registry fixture that fails skopeo after the manifest PUT, or a post-failure tag re-probe, settles it before Story 30.5 relies on transport outcomes.
-  Follow-up 2026-11-10: every skopeo copy in authorized runs 42108808279 and 42134622308 exited 0, and all ten transports recorded `transported: true`. Neither a post-failure tag re-probe nor a failing-registry fixture exists, so this trigger has not fired. The entry stays open. Follow-up 2026-11-15 (Story 30.5): `PartialReleaseRecoveryTests.test_copy_failure_after_manifest_put_is_reconciled_by_read_only_graph_on_rerun` now proves recovery re-probes every member instead of trusting `transported`; a landed index is skipped on the next run. The original release-path summary finding remains open; this fixture supplies no live interruption or registry-policy proof.
+### DW-803: Establish whether skopeo can exit nonzero or time out after writing the release tag, which would leave an occupied tag recorded as `transported: false` (unverified medium).
+
+origin: migrated from attended ledger ("Deferred from: code review of spec-30-4-five-image-publication-contract.md (2026-11-03)"), 2026-11-29
+location: tools/container-publication-contract.py; tests/tooling/publish_containers/publication_contract_test.py
+source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+severity: medium
+reason: Review R2-E4. `publish_archives` sets `transported` only after `run([skopeo, "copy", ...])` returns 0. If the index PUT lands before a nonzero exit or the 1800 s timeout, the summary understates registry side effects. Owner: Jérôme Piquot. Consequence: partial-publish evidence could omit an occupied tag. Reopen trigger: a registry fixture that fails skopeo after the manifest PUT, or a post-failure tag re-probe, settles it before Story 30.5 relies on transport outcomes.
+status: done 2026-11-29
+resolution: An authenticated exact-tag readback persists expected and observed OCI digests immediately after a failed copy. The run remains failed. Commit: 8ac2642f8a3011de5afc00e868a0e080f93d0237.
+Follow-up 2026-11-10: every skopeo copy in authorized runs 42108808279 and 42134622308 exited 0, and all ten transports recorded `transported: true`. Neither a post-failure tag re-probe nor a failing-registry fixture exists, so this trigger has not fired. The entry stays open. Follow-up 2026-11-15 (Story 30.5): `PartialReleaseRecoveryTests.test_copy_failure_after_manifest_put_is_reconciled_by_read_only_graph_on_rerun` now proves recovery re-probes every member instead of trusting `transported`; a landed index is skipped on the next run. The original release-path summary finding remains open; this fixture supplies no live interruption or registry-policy proof.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
   summary: Verify that a real multi-RID `PublishContainer` OCI archive carries the approved provenance labels on both children (unverified medium).
@@ -5439,7 +5465,7 @@ archived: 2026-11-29
   evidence: Review R3-B1, widened in review round 4 (R4-B1, R4-B3). SDK 10.0.403 multi-RID inner builds rebuild container environment variables with `Split(':')[1]`, so the Server's declared `PATH=/app:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` shipped as `PATH=/app`. Read-only `docker buildx imagetools inspect` reads on 2026-11-10 show that each of 3.0.20, 3.0.21, 3.0.22, 3.0.23, 3.0.24 and 3.0.25 holds all five two-platform image indexes, and `registry.hexalith.com/memories` returned `PATH=/app` for linux/amd64 and linux/arm64 of every one. The 3.0.20 and 3.0.21 Server children also keep the relative `dotnet` entrypoint, which `PATH=/app` cannot resolve, so they cannot start; 3.0.22 onward use the absolute `/usr/share/dotnet/dotnet`. 3.0.19 pushed no image. The Production overlay's `wget` exec startup, readiness and liveness probes exit 127 on every affected Server image and can never pass; R3-B1 recorded that the live cluster stays Ready only because it runs the older single-platform `71e49b6e` image. The tags stay deployable: the v3.0.23, v3.0.24 and v3.0.25 GitHub releases each carry a `hexalith-memories-production.yaml` asset rendered against their own images, v3.0.25 was then the repository's Latest release (superseded by corrected v3.0.26 on 2026-11-11), and v3.0.20–v3.0.22 have no GitHub release. Published tags are immutable, so nothing was retagged, overwritten or deleted, and no remote action was taken. The fix (`RebindMultiRidContainerEnvironmentVariables` in `Directory.Build.targets`) and a child-versus-deployment-archive runtime-config parity check before the publish preflight and any registry write shipped with the qualified v3.0.26 release from f807701e; its packet proves full PATH and parity on both children. This does not withdraw old assets. Owner action (Jérôme Piquot): mark the v3.0.23, v3.0.24 and v3.0.25 GitHub releases do-not-deploy, and make the Story 30.6 cutover refuse the v3.0.20–v3.0.25 tags. Owner: Jérôme Piquot. Consequence: no v3.0.20–v3.0.25 Server image may be deployed, and the historical affected releases still offer those assets; corrected v3.0.26 has independently qualified children. Reopen trigger: the owner marks the affected GitHub releases do-not-deploy and the Story 30.6 cutover refuses those tags; a later fixed release alone does not close this entry.
   status: open
   retarget: 2026-11-15 — D3 satisfies the tag-refusal half through the release rollback rule (v3.0.19–v3.0.25 refused). Remaining owner/reopen trigger: Jérôme Piquot marks the affected GitHub Releases do-not-deploy. No external release edit was performed; a fixed later release does not close this action. See parity row `do-not-deploy`.
-
+  note: 2026-11-29 — Skipped. The rollback refusal is already recorded. Marking the historical Releases do-not-deploy is an external release-owner action.
 
 ### DW-779: Align the pre-existing CI-ownership documentation with the current shared CI build timeout and eight-project coverage lane.
 
@@ -5576,14 +5602,18 @@ archived: 2026-11-29
 
 ## Deferred from: Story 30.5 owner scope decision D3 (2026-11-15)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-5-partial-release-recovery.md`
-  summary: Owner decision D3 hands release-path publish-failed incident eligibility to Story 30.6; GitHub-plugin failure is tracked by the existing Story 30.3 Round 3 Blind 8 entry.
-  status: open
-  target: Story 30.6 release cutover maintainer (Jérôme Piquot).
-  evidence: Owner decision D3 leaves publish-failed incident alerts out of Story 30.5. `create-partial-publish-issue.ps1` still skips statuses other than partial-publish; the existing all-fail fixture pins that behavior. Consequence: an all-fail post-tag publication may have no incident. Reopen trigger: Story 30.6 implements release-path incident parity. Do not duplicate the separately owned GitHub-plugin failure entry.
+### DW-804: Owner decision D3 hands release-path publish-failed incident eligibility to Story 30.6; GitHub-plugin failure is tracked by the existing Story 30.3 Round 3 Blind 8 entry.
 
-  retarget: 2026-11-15 — Story 30.6 D4; target and reopen trigger are `epic-30-retrospective` (Jérôme Piquot), parity row `publish-failed-incident` in `30-6-cutover/parity-matrix.md`. This remains open as a shared gap; the prior 30.6 implementation trigger is superseded. No release-path fix was implemented.
+origin: migrated from attended ledger ("Deferred from: Story 30.5 owner scope decision D3 (2026-11-15)"), 2026-11-29
+location: tools/create-partial-publish-issue.ps1; tests/tooling/publish_nuget/publish_nuget_test.py
+source_spec: `_bmad-output/implementation-artifacts/spec-30-5-partial-release-recovery.md`
+severity: medium
+reason: Owner decision D3 leaves publish-failed incident alerts out of Story 30.5. `create-partial-publish-issue.ps1` still skips statuses other than partial-publish; the existing all-fail fixture pins that behavior. Consequence: an all-fail post-tag publication may have no incident. Reopen trigger: Story 30.6 implements release-path incident parity. Do not duplicate the separately owned GitHub-plugin failure entry.
+status: done 2026-11-29
+resolution: All-fail aggregate publication opens an incident only after confirming the exact release tag points to the failed workflow's commit. Commit: a0c16b681f55b74c92853ce7fcb63564d53c3f88.
+target: Story 30.6 release cutover maintainer (Jérôme Piquot).
 
+retarget: 2026-11-15 — Story 30.6 D4; target and reopen trigger are `epic-30-retrospective` (Jérôme Piquot), parity row `publish-failed-incident` in `30-6-cutover/parity-matrix.md`. This remains open as a shared gap; the prior 30.6 implementation trigger is superseded. No release-path fix was implemented.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-30-5-partial-release-recovery.md`
   summary: Verify whether an interrupted GitHub CLI release create can leave only the generated recovery packet receipt, then qualify resume from retained recovery-run packet bytes if reachable (unverified medium).
@@ -5595,6 +5625,7 @@ archived: 2026-11-29
   summary: Require authoritative registry tag-immutability/race evidence for atomic protection against another writer between the terminal recovery probe and skopeo copy.
   status: open
   evidence: Review R2 EC1; Story 30.5 repeats the authenticated probe after archive materialization, but client-side absence checks cannot provide atomic exclusion. Owner: Jérôme Piquot. Consequence: no server-side race-free no-overwrite guarantee or live registry policy credit is claimed. Reopen trigger: authoritative registry tag-immutability policy readback or an isolated concurrent-writer registry fixture establishes atomic refusal. No settings or live publication are authorized by this story.
+  note: 2026-11-29 — Skipped. The recovery preflight cannot establish atomic exclusion without deployed-policy evidence. See the related ordinary publication immutability entry.
 
 ## Deferred from: code review of spec-30-5-partial-release-recovery.md (2026-11-15)
 
@@ -5605,13 +5636,17 @@ archived: 2026-11-29
   resolution: Story 30.6 — Dated F6 notes at Story 30.5 status, activation gate and owned paths record done, the approved 81c88b34/ae77d569 recovery identities and the delivered File Scope. Historical planning text and evidence remain intact.
 
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-5-partial-release-recovery.md`
-  summary: Align the `publish-nuget.ps1` child-summary, `::error` and step-summary guidance with the current Recover Partial Release path.
-  evidence: Code review 2026-11-15 (Verification Gap). `tools/publish-nuget.ps1:45-47`, `:91` and `:106` still say "manually reconcile NuGet publication", and `publish_nuget_test.py:472-482` pins that text and asserts "Recover Partial Release" is absent. Story 30.5 changed the aggregate (`publish-release.ps1:196`) and incident guidance, so a current partial publish now carries contradictory guidance in one aggregate summary. `publish-nuget.ps1` is outside the Story 30.5 File Scope. Owner: Jérôme Piquot (Story 30.6 release cutover maintainer). Consequence: operators read contradictory recovery instructions inside one release evidence summary. Reopen trigger: Story 30.6 edits `publish-nuget.ps1` for the D3 `--skip-duplicate` hand-off.
-  status: open
+### DW-806: Align the `publish-nuget.ps1` child-summary, `::error` and step-summary guidance with the current Recover Partial Release path.
 
-  retarget: 2026-11-15 — Story 30.6 D4; target and reopen trigger are `epic-30-retrospective` (Jérôme Piquot), parity row `nuget-child-guidance` in `30-6-cutover/parity-matrix.md`. This remains open as a shared gap; the prior 30.6 implementation trigger is superseded. No release-path fix was implemented.
+origin: migrated from attended ledger ("Deferred from: code review of spec-30-5-partial-release-recovery.md (2026-11-15)"), 2026-11-29
+location: tools/publish-nuget.ps1; tests/tooling/publish_nuget/publish_nuget_test.py; docs/dev/release-runbook.md
+source_spec: `_bmad-output/implementation-artifacts/spec-30-5-partial-release-recovery.md`
+severity: low
+reason: Code review 2026-11-15 (Verification Gap). `tools/publish-nuget.ps1:45-47`, `:91` and `:106` still say "manually reconcile NuGet publication", and `publish_nuget_test.py:472-482` pins that text and asserts "Recover Partial Release" is absent. Story 30.5 changed the aggregate (`publish-release.ps1:196`) and incident guidance, so a current partial publish now carries contradictory guidance in one aggregate summary. `publish-nuget.ps1` is outside the Story 30.5 File Scope. Owner: Jérôme Piquot (Story 30.6 release cutover maintainer). Consequence: operators read contradictory recovery instructions inside one release evidence summary. Reopen trigger: Story 30.6 edits `publish-nuget.ps1` for the D3 `--skip-duplicate` hand-off.
+status: done 2026-11-29
+resolution: NuGet outputs name the exact tagged-run and retained-bundle prerequisites, version, run ID and approval requirement, with historical guidance preserved. Commit: 8c5599200f8b6bc0d33fc301b16cc5b8f676f45a.
 
+retarget: 2026-11-15 — Story 30.6 D4; target and reopen trigger are `epic-30-retrospective` (Jérôme Piquot), parity row `nuget-child-guidance` in `30-6-cutover/parity-matrix.md`. This remains open as a shared gap; the prior 30.6 implementation trigger is superseded. No release-path fix was implemented.
 
 ## Deferred from: Story 30.5 remaining prerequisites and validation (2026-11-15)
 
