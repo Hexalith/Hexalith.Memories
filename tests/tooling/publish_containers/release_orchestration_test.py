@@ -14,6 +14,11 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 PUBLISH_SCRIPT = REPO_ROOT / "tools" / "publish-release.ps1"
 PACK_SCRIPT = REPO_ROOT / "tools" / "pack-release.ps1"
 VERSION = "1.2.3-test.1"
+PUBLICATION_CREDENTIALS = (
+    "GITHUB_TOKEN", "GH_TOKEN", "CR_PAT", "NUGET_API_KEY",
+    "HEXALITH_ZOT_USERNAME", "HEXALITH_ZOT_API_KEY",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL",
+)
 
 
 def write_executable(path: Path, content: str) -> None:
@@ -39,7 +44,9 @@ def write_fake_pwsh(directory: Path) -> None:
                 sys.exit(97)
 
             with open(os.environ["FAKE_ORCHESTRATION_LOG"], "a", encoding="utf-8") as log:
-                log.write(json.dumps({"command": "pwsh", "script": script_path, "args": args}) + "\\n")
+                credentials = [name for name in os.environ.get("FAKE_PUBLICATION_CREDENTIALS", "").split(",") if name in os.environ]
+                log.write(json.dumps({"command": "pwsh", "script": script_path, "args": args,
+                                      "credentials": credentials, "registry": os.environ.get("HEXALITH_ZOT_REGISTRY")}) + "\\n")
 
             def argument(name: str, default: str) -> str:
                 try:
@@ -140,7 +147,12 @@ def write_fake_dotnet(directory: Path) -> None:
                 real_dotnet = os.environ["REAL_DOTNET"]
                 os.execv(real_dotnet, [real_dotnet] + args)
             with open(os.environ["FAKE_ORCHESTRATION_LOG"], "a", encoding="utf-8") as log:
-                log.write(json.dumps({"command": "dotnet", "args": args}) + "\\n")
+                credentials = [name for name in os.environ.get("FAKE_PUBLICATION_CREDENTIALS", "").split(",") if name in os.environ]
+                log.write(json.dumps({"command": "dotnet", "args": args, "credentials": credentials}) + "\\n")
+            if args[0] == os.environ.get("FAKE_DOTNET_FAILURE"):
+                print(f"{args[0]} stdout diagnostic")
+                print(f"{args[0]} stderr diagnostic", file=sys.stderr)
+                sys.exit(42)
             if args[0] == "pack" and os.environ.get("FAKE_REAL_PACKAGE_IDENTITY"):
                 inventory = json.loads(Path("tools/release-packages.json").read_text())["packages"]
                 package = next(item for item in inventory if item["project"] == args[1])
@@ -324,6 +336,11 @@ class ReleaseOrchestrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             env, log_path = make_environment(root)
+            env.update({name: "synthetic-" + name for name in PUBLICATION_CREDENTIALS})
+            env.update(
+                FAKE_PUBLICATION_CREDENTIALS=",".join(PUBLICATION_CREDENTIALS),
+                HEXALITH_ZOT_REGISTRY="registry.test",
+            )
             # Execute the real producer and identity CLI in an isolated source root;
             # only SDK compilation/container generation are controlled boundaries.
             tools = root / "source/tools"
@@ -369,9 +386,18 @@ class ReleaseOrchestrationTests(unittest.TestCase):
                 (container_output / "production-deployment.yaml").read_text(encoding="utf-8"),
                 deployment_output.read_text(encoding="utf-8"),
             )
-            child_scripts = [entry["script"] for entry in read_log(log_path) if entry["command"] == "pwsh"]
+            entries = read_log(log_path)
+            build_calls = [entry for entry in entries if entry["command"] == "dotnet"]
+            self.assertEqual(["build"] + ["pack"] * 10, [entry["args"][0] for entry in build_calls])
+            for entry in build_calls:
+                self.assertEqual([], entry["credentials"])
+                self.assertIn("--disable-build-servers", entry["args"])
+            child_scripts = [entry["script"] for entry in entries if entry["command"] == "pwsh"]
             self.assertIn("publish-containers.ps1", child_scripts)
-            publish_call = next(entry for entry in read_log(log_path) if entry.get("script") == "publish-containers.ps1")
+            publish_call = next(entry for entry in entries if entry.get("script") == "publish-containers.ps1")
+            # The container orchestrator has a trusted source and destination verifier.
+            self.assertEqual(list(PUBLICATION_CREDENTIALS), publish_call["credentials"])
+            self.assertEqual("registry.test", publish_call["registry"])
             self.assertNotIn("-Push", publish_call["args"])
             # Release preparation always builds through the five-image publication contract.
             self.assertIn("-PublicationContract", publish_call["args"])
@@ -399,6 +425,47 @@ class ReleaseOrchestrationTests(unittest.TestCase):
             self.assertNotEqual(0, result.returncode)
             self.assertIn("Pre-publication package identity could not be recorded", result.stdout + result.stderr)
             self.assertFalse((root / "source/artifacts/release/package-identity.json").exists())
+
+    def test_pack_release_redirects_sdk_failure_diagnostics_and_restores_credentials(self) -> None:
+        for failure, expected_commands in (("build", ["build"]), ("pack", ["build", "pack"])):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                env, log_path = make_environment(root)
+                env.update({name: "synthetic-" + name for name in PUBLICATION_CREDENTIALS})
+                env.update(FAKE_DOTNET_FAILURE=failure, FAKE_PUBLICATION_CREDENTIALS=",".join(PUBLICATION_CREDENTIALS))
+                diagnostics = root / "build diagnostics.log"
+                wrapper = root / "invoke-pack.ps1"
+                wrapper.write_text(textwrap.dedent("""\
+                    param($PackScript, $Version, $PackageOutput, $Diagnostics)
+                    $credentials = $env:FAKE_PUBLICATION_CREDENTIALS.Split(',')
+                    try {
+                        & $PackScript -Version $Version -OutputDirectory $PackageOutput -PackageOnly `
+                            -PowerShellExecutable $env:FAKE_PWSH *> $Diagnostics
+                    }
+                    finally {
+                        foreach ($name in $credentials) {
+                            if ([Environment]::GetEnvironmentVariable($name) -cne "synthetic-$name") {
+                                throw "Publication credential was not restored: $name"
+                            }
+                        }
+                    }
+                    """), encoding="utf-8")
+                result = subprocess.run(
+                    [shutil.which("pwsh") or "pwsh", "-NoLogo", "-NoProfile", "-File", str(wrapper),
+                     str(PACK_SCRIPT), VERSION, str(root / "packages with spaces"), str(diagnostics)],
+                    cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False,
+                )
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn(f"dotnet {failure} failed for", result.stderr)
+                redirected = diagnostics.read_text(encoding="utf-8")
+                for stream in ("stdout", "stderr"):
+                    self.assertIn(f"{failure} {stream} diagnostic", redirected)
+                    self.assertNotIn(f"{failure} {stream} diagnostic", result.stdout + result.stderr)
+                entries = read_log(log_path)
+                self.assertEqual(["validate-release-packages.ps1"], [entry["script"] for entry in entries if entry["command"] == "pwsh"])
+                build_calls = [entry for entry in entries if entry["command"] == "dotnet"]
+                self.assertEqual(expected_commands, [entry["args"][0] for entry in build_calls])
+                self.assertTrue(all(not entry["credentials"] for entry in build_calls))
 
     def test_pack_release_package_only_stops_after_real_package_validation(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

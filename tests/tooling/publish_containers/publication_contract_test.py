@@ -211,7 +211,7 @@ class PublicationContractTests(unittest.TestCase):
         tar_bytes(legacy, {"manifest.json": bytes_json([{"Config": "config.json", "RepoTags": [f"registry.test/{image['repository']}:{VERSION}"], "Layers": []}]), "config.json": amd64_config})
         self.graphs[image["name"]] = CONTRACT.archive_graph(oci, self.validator, CONTRACT.labels_for(self.validator, identity))
 
-    def fake_run(self, arguments, log=None):
+    def fake_run(self, arguments, log=None, *, env=None):
         arguments = [str(value) for value in arguments]
         self.commands.append(arguments)
         if len(arguments) > 1 and arguments[1].endswith("verify-container-health.py"):
@@ -240,7 +240,8 @@ class PublicationContractTests(unittest.TestCase):
                 (self.output / (image["name"] + ".tar.gz")).write_bytes(b"pending SDK fixture")
         elif arguments[1].endswith("publication_preflight.py"):
             # Execute the unchanged approved preflight, controlling only its external reads.
-            with mock.patch.object(sys, "argv", arguments[1:]), mock.patch.object(self.preflight, "prove_current_green_source", return_value={"live_sha": SOURCE_SHA, "ci_run": {"head_sha": SOURCE_SHA, "id": 1}}), mock.patch.object(self.preflight, "read_external_version_observations", return_value=[{"kind": "fixture", "identity": "offline", "versions": []}]), mock.patch.object(self.preflight, "destination_probe", return_value=lambda *_: self.status):
+            environment = mock.patch.dict(os.environ, env, clear=True) if env is not None else nullcontext()
+            with environment, mock.patch.object(sys, "argv", arguments[1:]), mock.patch.object(self.preflight, "prove_current_green_source", return_value={"live_sha": SOURCE_SHA, "ci_run": {"head_sha": SOURCE_SHA, "id": 1}}), mock.patch.object(self.preflight, "read_external_version_observations", return_value=[{"kind": "fixture", "identity": "offline", "versions": []}]), mock.patch.object(self.preflight, "destination_probe", return_value=lambda *_: self.status):
                 parsed = self.preflight._parse_arguments()
                 self.preflight._validate_publication(parsed)
         elif arguments[0] == "skopeo":
@@ -311,6 +312,49 @@ class PublicationContractTests(unittest.TestCase):
     def prepare(self):
         with self.execution():
             CONTRACT.build_archives(self.root, self.output, self.evidence, self.shared, self.identity, self.validator)
+
+    def test_archive_sdk_builds_do_not_inherit_publication_credentials(self):
+        credentials = {
+            "GITHUB_TOKEN", "GH_TOKEN", "CR_PAT", "NUGET_API_KEY", "HEXALITH_ZOT_USERNAME", "HEXALITH_ZOT_API_KEY",
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL",
+        }
+        sdk = self.root / "bin/dotnet"
+        sdk.write_text(
+            f"#!{sys.executable}\nimport json, os, sys\n"
+            "print(json.dumps({'names': sorted(os.environ), 'args': sys.argv[1:]}))\n",
+            encoding="utf-8",
+        )
+        sdk.chmod(0o755)
+        native_run = CONTRACT.run
+        observed = []
+        verification_credentials = {"GITHUB_TOKEN", "HEXALITH_ZOT_USERNAME", "HEXALITH_ZOT_API_KEY"}
+
+        def run_fixture(arguments, log=None, **kwargs):
+            if arguments[0] == "dotnet":
+                observed.append(json.loads(native_run(arguments, **kwargs)))
+            elif str(arguments[1]).endswith("publication_preflight.py"):
+                self.assertTrue(credentials <= os.environ.keys())
+                verifier_environment = kwargs.get("env")
+                self.assertIsNotNone(verifier_environment)
+                self.assertEqual(verification_credentials, credentials.intersection(verifier_environment))
+                self.assertEqual(SOURCE_SHA, verifier_environment["GITHUB_SHA"])
+                for name in verification_credentials:
+                    self.assertEqual(os.environ[name], verifier_environment[name])
+            return self.fake_run(arguments, log, **kwargs)
+
+        environment = {name: ENVIRONMENT.get(name, "synthetic-" + name) for name in credentials}
+        environment["HEXALITH_ZOT_REGISTRY"] = "registry.test"
+        with (self.execution(), mock.patch.dict(os.environ, environment),
+              mock.patch.object(CONTRACT, "run", side_effect=run_fixture)):
+            CONTRACT.build_archives(self.root, self.output, self.evidence, self.shared, self.identity, self.validator)
+            self.assertTrue(credentials <= os.environ.keys())
+
+        self.assertEqual(10, len(observed))
+        for child in observed:
+            self.assertFalse(credentials.intersection(child["names"]))
+            self.assertIn("GITHUB_SHA", child["names"])
+            self.assertIn("HEXALITH_ZOT_REGISTRY", child["names"])
+            self.assertIn("--disable-build-servers", child["args"])
 
     def publish(self):
         with self.execution():

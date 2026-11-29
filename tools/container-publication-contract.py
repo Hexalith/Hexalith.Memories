@@ -64,6 +64,10 @@ def shared_files_for(sha):
 # Every OCI child must start exactly like the verified single-RID deployment archive.
 RUNTIME_CONFIG_FIELDS = ("Env", "Entrypoint", "Cmd", "WorkingDir", "User", "ExposedPorts")
 COMMAND_TIMEOUT_SECONDS = 1800
+PUBLICATION_CREDENTIALS = {
+    "GITHUB_TOKEN", "GH_TOKEN", "CR_PAT", "NUGET_API_KEY", "HEXALITH_ZOT_USERNAME", "HEXALITH_ZOT_API_KEY",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL",
+}
 # verify-container-registry.ps1 writes authorization.json here by default; authorize reads it.
 DEFAULT_EVIDENCE_DIRECTORY = Path("artifacts/release/container-evidence")
 
@@ -126,10 +130,10 @@ def captured_text(value):
     return value or ""
 
 
-def run(command, log=None, timeout=COMMAND_TIMEOUT_SECONDS):
+def run(command, log=None, timeout=COMMAND_TIMEOUT_SECONDS, *, env=None):
     name = Path(str(command[0])).name
     try:
-        result = subprocess.run([str(item) for item in command], capture_output=True, text=True, check=False, timeout=timeout)
+        result = subprocess.run([str(item) for item in command], capture_output=True, text=True, check=False, timeout=timeout, env=env)
     except subprocess.TimeoutExpired as expired:
         # Keep the partial output as diagnostic evidence instead of losing it with the process.
         output = redact(captured_text(expired.stdout) + captured_text(expired.stderr) + f"\n[timeout] {name} did not finish within {timeout} s.\n")
@@ -256,7 +260,15 @@ def shared_phase(shared, evidence, identity, phase):
                  "--contract-directory", shared, "--evidence-directory", evidence / "preflight"]
     for image in CANONICAL_IMAGES:
         arguments += ["--container-repository", f"{identity['registry']}/{image['repository']}"]
-    run(arguments, evidence / f"preflight-{phase}.log")
+    log = evidence / f"preflight-{phase}.log"
+    if phase == "verify":
+        # The read-only source and destination probes need GitHub and Zot credentials.
+        allowed = {"GITHUB_TOKEN", "HEXALITH_ZOT_USERNAME", "HEXALITH_ZOT_API_KEY"}
+        environment = {name: value for name, value in os.environ.items()
+                       if name in allowed or name.upper() not in PUBLICATION_CREDENTIALS}
+        run(arguments, log, env=environment)
+    else:
+        run(arguments, log)
 
 
 def archive_graph(path, validator, labels):
@@ -331,13 +343,14 @@ def mismatch_error(mismatches):
 
 def build_archives(root, output, evidence, shared, identity, validator):
     shared_phase(shared, evidence, identity, "verify")
+    build_environment = {name: value for name, value in os.environ.items() if name.upper() not in PUBLICATION_CREDENTIALS}
     compatibility = []
     failures = []
     outcomes = []
     for image in CANONICAL_IMAGES:
         member = evidence / image["name"]
         try:
-            common = ["dotnet", "publish", image["project"], "--configuration", "Release", "-t:PublishContainer",
+            common = ["dotnet", "publish", image["project"], "--configuration", "Release", "--disable-build-servers", "-t:PublishContainer",
                       "-p:UseHexalithProjectReferences=false", "-p:ContinuousIntegrationBuild=true",
                       f"-p:Version={identity['version']}", f"-p:PackageVersion={identity['version']}",
                       f"-p:ContainerRepository={image['repository']}", f"-p:ContainerRegistry={identity['registry']}",
@@ -349,9 +362,10 @@ def build_archives(root, output, evidence, shared, identity, validator):
             oci = output / (image["name"] + ".oci.tar.gz")
             if legacy.exists() or oci.exists():
                 raise ValueError("Build archive already exists; refuse stale release output.")
-            run(common + ["-p:RuntimeIdentifier=linux-musl-x64", "-p:ContainerImageFormat=Docker", f"-p:ContainerArchiveOutputPath={legacy}"], member / "build-deployment.log")
+            run(common + ["-p:RuntimeIdentifier=linux-musl-x64", "-p:ContainerImageFormat=Docker", f"-p:ContainerArchiveOutputPath={legacy}"],
+                member / "build-deployment.log", env=build_environment)
             run(common + ['-p:RuntimeIdentifiers="linux-musl-x64;linux-musl-arm64"', '-p:ContainerRuntimeIdentifiers="linux-musl-x64;linux-musl-arm64"',
-                          "-p:ContainerImageFormat=OCI", f"-p:ContainerArchiveOutputPath={oci}"], member / "build-oci.log")
+                          "-p:ContainerImageFormat=OCI", f"-p:ContainerArchiveOutputPath={oci}"], member / "build-oci.log", env=build_environment)
             graph = archive_graph(oci, validator, labels_for(validator, identity))
             validator.write_evidence(member / "local", f"{identity['registry']}/{image['repository']}:{identity['version']}", graph)
             # Stable deployment archives retain Docker format and the same provenance source.
