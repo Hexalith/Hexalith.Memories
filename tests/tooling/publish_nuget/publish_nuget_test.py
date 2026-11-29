@@ -141,14 +141,17 @@ def write_fake_gh(directory: Path) -> None:
             import os
             import sys
 
+            def operation_for(arguments):
+                return "api" if arguments[0] == "api" else arguments[1]
+
             args = sys.argv[1:]
             log_path = os.environ["FAKE_GH_LOG"]
-            operation = args[1]
+            operation = operation_for(args)
             previous_calls = []
             if os.path.exists(log_path):
                 with open(log_path, encoding="utf-8") as log:
                     previous_calls = [json.loads(line) for line in log]
-            attempt = sum(call["args"][1] == operation for call in previous_calls)
+            attempt = sum(operation_for(call["args"]) == operation for call in previous_calls)
             with open(os.environ["FAKE_GH_PLAN"], encoding="utf-8") as plan_file:
                 plan = json.load(plan_file)
             outcomes = plan.get(operation, [])
@@ -193,6 +196,8 @@ def write_fake_gh(directory: Path) -> None:
                     default_output = json.dumps({"comments": state["comments"]})
             elif operation in ("create", "comment", "reopen"):
                 default_output = "ok"
+            elif operation == "api":
+                default_output = ""
             else:
                 print(f"unexpected gh args: {args}", file=sys.stderr)
                 sys.exit(2)
@@ -323,6 +328,7 @@ def run_issue_helper(
     *,
     existing_title: str = "",
     gh_plan: dict[str, list[dict[str, object]]] | None = None,
+    source_sha: str = "",
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     log_path = summary_path.parent / "gh-calls.jsonl"
     plan_path = summary_path.parent / "gh-plan.json"
@@ -337,6 +343,7 @@ def run_issue_helper(
     env["GITHUB_REPOSITORY"] = "Hexalith/Hexalith.Memories"
     env["GITHUB_SERVER_URL"] = "https://github.com"
     env["GITHUB_RUN_ID"] = "123456"
+    env["GITHUB_SHA"] = source_sha
     env["FAKE_GH_SLEEP_LOG"] = str(summary_path.parent / "gh-sleeps.jsonl")
     driver = summary_path.parent / "issue-helper-driver.ps1"
     driver.write_text(
@@ -701,6 +708,82 @@ class IssueHelperReliabilityTests(unittest.TestCase):
     def reset_fake(self):
         for name in ("gh-calls.jsonl", "gh-state.json", "gh-sleeps.jsonl"):
             (self.root / name).unlink(missing_ok=True)
+
+    def write_failed_aggregate(self, source_sha=None):
+        write_publish_failed_summary(self.summary_path)
+        summary = json.loads(self.summary_path.read_text(encoding="utf-8"))
+        summary.update(artifactKind="release-artifacts", sourceSha=source_sha)
+        self.summary_path.write_text(json.dumps(summary), encoding="utf-8")
+
+    def test_failed_aggregate_alerts_on_matching_remote_tag_even_without_summary_source(self):
+        self.write_failed_aggregate()
+        source_sha = "a" * 40
+        remote_tag = {"ref": "refs/tags/v1.2.3", "object": {"type": "commit", "sha": source_sha}}
+
+        result, calls = self.run_helper(
+            source_sha=source_sha,
+            gh_plan={"api": [{"stdout": json.dumps(remote_tag)}]},
+        )
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(
+            ["api", "--method", "GET", "repos/Hexalith/Hexalith.Memories/git/ref/tags/v1.2.3"],
+            calls[0]["args"],
+        )
+        self.assertEqual(["list", "list", "create"], [call["args"][1] for call in calls[1:]])
+        self.assertIn("did not complete after GitHub created tag v1.2.3", calls[-1]["body"])
+        self.assertIn("release-run-id 123456", calls[-1]["body"])
+
+    def test_failed_aggregate_skips_absent_or_conflicting_remote_tag(self):
+        source_sha = "a" * 40
+        self.write_failed_aggregate(source_sha)
+        outcomes = (
+            {"exitCode": 1, "stderr": "gh: Not Found (HTTP 404)"},
+            {"stdout": json.dumps({
+                "ref": "refs/tags/v1.2.3", "object": {"type": "commit", "sha": "b" * 40},
+            })},
+        )
+        for outcome in outcomes:
+            with self.subTest(outcome=outcome):
+                self.reset_fake()
+                result, calls = self.run_helper(source_sha=source_sha, gh_plan={"api": [outcome]})
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(["api"], [call["args"][0] for call in calls])
+                self.assertIn("skipping partial-publish issue alert", result.stdout)
+
+    def test_failed_aggregate_refuses_invalid_remote_tag_response_or_read_error(self):
+        source_sha = "a" * 40
+        self.write_failed_aggregate(source_sha)
+        for outcome in (
+            {"stdout": "{}"},
+            {"stdout": json.dumps({
+                "ref": "refs/tags/v1.2.30", "object": {"type": "commit", "sha": source_sha},
+            })},
+            {"stdout": json.dumps([
+                {"ref": "refs/tags/v1.2.3", "object": {"type": "commit", "sha": source_sha}},
+            ])},
+            {"stdout": json.dumps({
+                "ref": "refs/tags/v1.2.3", "object": [{"type": "commit", "sha": source_sha}],
+            })},
+            {"stdout": json.dumps({
+                "ref": "refs/tags/v1.2.3", "object": {"type": ["commit"], "sha": source_sha},
+            })},
+            {"exitCode": 1, "stderr": "gh: Forbidden (HTTP 403)"},
+        ):
+            with self.subTest(outcome=outcome):
+                self.reset_fake()
+                result, calls = self.run_helper(source_sha=source_sha, gh_plan={"api": [outcome]})
+                self.assertNotEqual(0, result.returncode)
+                self.assertEqual(["api"], [call["args"][0] for call in calls])
+
+    def test_failed_aggregate_refuses_to_alert_for_another_workflow_source(self):
+        self.write_failed_aggregate("b" * 40)
+
+        result, calls = self.run_helper(source_sha="a" * 40)
+
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual([], calls)
+        self.assertIn("summary source differs", result.stderr)
 
     def test_lookup_uses_quoted_title_and_explicit_limit_and_exact_match(self):
         issues = [{"number": n, "title": f"{self.title} unrelated {n}", "state": "OPEN"} for n in range(1, 41)]

@@ -39,7 +39,9 @@ try {
 catch {
     throw "Cannot read publish summary '$SummaryPath' as a JSON summary object. Preserve the original publish failure and summary evidence; repair or regenerate the summary before rerunning the alert helper."
 }
-if ($summary.status -ne "partial-publish") {
+$failedAggregate = $summary.status -is [string] -and $summary.status -ceq 'publish-failed' -and
+    $summary.artifactKind -is [string] -and $summary.artifactKind -ceq 'release-artifacts'
+if ($summary.status -ne "partial-publish" -and !$failedAggregate) {
     Write-Host "Publish summary status is '$($summary.status)'; skipping partial-publish issue alert."
     return
 }
@@ -108,13 +110,17 @@ function Invoke-GitHubWithRetry {
     param(
         [string[]]$Arguments,
         [string]$Operation,
-        [scriptblock]$Reconcile
+        [scriptblock]$Reconcile,
+        [switch]$AllowNotFound
     )
 
     for ($attempt = 1; $attempt -le 3; $attempt++) {
         $result = Invoke-GitHubOnce -Arguments $Arguments
         if ($result.ExitCode -eq 0) {
             return $result.Output
+        }
+        if ($AllowNotFound -and $result.Error -match '(?im)^gh: [^\r\n]+ \(HTTP 404\)[ \t]*\r?$') {
+            return $null
         }
 
         $diagnostic = $result.Error + "`n" + $result.Output
@@ -153,6 +159,41 @@ function Invoke-GitHubWithRetry {
             Wait-GitHubRetry -Seconds $attempt -Operation $Operation -Diagnostic $safeDiagnostic
         }
     }
+}
+
+function Test-FailedReleaseTag {
+    $sourceSha = $env:GITHUB_SHA
+    if ($sourceSha -cnotmatch '\A[0-9a-f]{40}\z' -or $env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]*\z') {
+        throw 'Cannot verify the release tag without the GitHub workflow run ID and source commit.'
+    }
+    if ($null -ne $summary.sourceSha -and ($summary.sourceSha -isnot [string] -or $summary.sourceSha -cne $sourceSha)) {
+        throw 'The aggregate publish summary source differs from the GitHub workflow source.'
+    }
+    if ($summary.version -isnot [string] -or $summary.version -cnotmatch '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z') {
+        throw 'Cannot verify an exact release tag for an invalid stable version in the aggregate summary.'
+    }
+
+    $tag = "v$($summary.version)"
+    $tagJson = Invoke-GitHubWithRetry -Operation "verify release tag $tag" -AllowNotFound -Arguments @(
+        'api', '--method', 'GET', "repos/$Repository/git/ref/tags/$tag"
+    )
+    if ($null -eq $tagJson) {
+        return $false
+    }
+    try {
+        $reference = ConvertFrom-Json -InputObject $tagJson -NoEnumerate
+        if ($reference -is [array] -or $reference -isnot [pscustomobject] -or
+            $reference.ref -isnot [string] -or $reference.ref -cne "refs/tags/$tag" -or
+            $reference.object -is [array] -or $reference.object -isnot [pscustomobject] -or
+            $reference.object.type -isnot [string] -or $reference.object.type -cnotin @('commit', 'tag') -or
+            $reference.object.sha -isnot [string] -or $reference.object.sha -cnotmatch '\A[0-9a-f]{40}\z') {
+            throw 'Expected the exact tag ref and a Git object.'
+        }
+    }
+    catch {
+        throw "GitHub returned an invalid response for release tag $tag; no alert write will be attempted."
+    }
+    return $reference.object.type -ceq 'commit' -and $reference.object.sha -ceq $sourceSha
 }
 
 function Find-PartialPublishIssue {
@@ -295,8 +336,17 @@ function Format-ListSection {
     return ($lines -join [Environment]::NewLine)
 }
 
+$alertDescription = 'A release publish run partially succeeded and requires manual reconciliation.'
+if ($failedAggregate) {
+    if (-not (Test-FailedReleaseTag)) {
+        Write-Host "Release tag v$($summary.version) was not verified at the workflow source; skipping partial-publish issue alert."
+        return
+    }
+    $alertDescription = "Release publication did not complete after GitHub created tag v$($summary.version) at the workflow source."
+}
+
 $bodyParts = @(
-    "A release publish run partially succeeded and requires manual reconciliation.",
+    $alertDescription,
     "",
     "- Run: $RunUrl",
     "- Version: $($summary.version)",
