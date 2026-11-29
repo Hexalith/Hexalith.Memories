@@ -94,12 +94,9 @@ note: 2026-11-24 — Skipped. This is an imported schema rule with no standalone
 
 ### DW-12: Case activity stream append and summary-hash update should be made atomic if duplicate retry side effects become observable.
 
-origin: migrated from legacy ledger ("Story 24.5 Review Deferred Items (2026-07-06)"), 2026-09-01
-location: src/Hexalith.Memories.Server/Cases/CaseActivityService.cs
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-24-5-hot-path-write-amplification-cleanup.md` summary: Case activity stream append and summary-hash update should be made atomic if duplicate retry side effects become observable. evidence: Story 24.5 bounded the stream and added summary backfill for missing legacy summaries, but `XADD` and summary hash updates remain separate Redis operations, so a failure between them can leave a read-model summary temporarily stale until rebuild/backfill. - ID: 24.5-CASE-ACTIVITY-ATOMIC-SUMMARY - Status: open - Source story: 24-5-hot-path-write-amplification-cleanup - Target artifact: src/Hexalith.Memories.Server/Cases/CaseActivityService.cs - Re-open trigger: duplicate case activity appends, stale failed-count/last-activity summaries, or Redis partial-write telemetry are observed after Story 24.5 ships. - Evidence: Review pass found `RecordEventAsync` writes the stream and summary hash separately; Story 24.5 mitigated missing legacy summaries with backfill but did not introduce Lua/transactional atomicity for this projection summary.
 status: done 2026-11-28
-resolution: ccbe552b7aecd2f97816446bbe3a13b63b8b14fc — Case activity now appends and updates its event count and timestamp in one guarded Redis script. Both baseline ACL-fault cases reproduced a partial append. The fixed patch passed seven live Redis cases and 66 unit cases. A direct Redis probe also verified approximate trim with 300 appends. The guarantee applies to updated writers. Legacy backfill can reconstruct a prior summary independently of an attempted append.
-note: 2026-11-24 — Skipped. The recorded trigger requires observed duplicate appends or stale summaries, and no such incident is linked.
+origin: migrated from legacy ledger ("Story 24.5 Review Deferred Items (2026-07-06)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-13: `MEM-2-ASPIRATE` and `MEM-3-OPENAPI` target Story 19.2 unless the story
 
@@ -217,19 +214,15 @@ archived: 2026-11-23
 
 ### DW-31: The Epic 14 retrospective's "Preparation For The Next Work" note is stale
 
-origin: migrated from legacy ledger ("Epic 14 Retrospective Reconciliation"), 2026-09-01
-location: n/a
-reason: - The Epic 14 retrospective's "Preparation For The Next Work" note is stale because Epic 15 now exists. This rollup records the reconciliation instead of rewriting retrospective history.
 status: done 2026-11-24
-resolution: The Epic 14 retrospective now links to the later Epic 15 plan and the Story 15.5 ownership reconciliation.
+origin: migrated from legacy ledger ("Epic 14 Retrospective Reconciliation"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-32: 15.5-RV1: `git diff --check` validation claim is inaccurate. Story 15.5 Dev Agent Record states `git diff --check ... passed with only expected LF-to-CRLF working-copy warnings`, but actual `git diff --check 9042c17..c2e575c` reports trailing-whitespace errors on `_15-5-review-diff.patch`. Re-open trigger: any future story's validation block reuses the same tolerance wording without verifying `--check` output is genuinely error-free.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 15-5-deferred-register-triage-sweep (2026-05-15)"), 2026-09-01
-location: n/a
-reason: - **15.5-RV1 — `git diff --check` validation claim is inaccurate.** Story 15.5 Dev Agent Record states `git diff --check ... passed with only expected LF-to-CRLF working-copy warnings`, but actual `git diff --check 9042c17..c2e575c` reports trailing-whitespace errors on `_15-5-review-diff.patch`. Re-open trigger: any future story's validation block reuses the same tolerance wording without verifying `--check` output is genuinely error-free.
 status: done 2026-11-23
-resolution: Story 15.5 distinguishes the scoped check from the historical full-range failure and verifies the range after patch removal. See spec-ten-deferred-verification-references.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 15-5-deferred-register-triage-sweep (2026-05-15)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-33: 15.5-RV2: `sprint-status.yaml:last_updated` not advanced when post-implementation commit `c2e575c` landed. Cosmetic drift; the dev-story timestamp `2026-05-15T12:45:15+02:00` predates the 15:55 follow-on commit. Re-open trigger: a tool starts treating `last_updated` as a freshness proxy across all commits on a story.
 
@@ -241,19 +234,15 @@ note: 2026-11-24 — Skipped. The sprint timestamp is current. The missing times
 
 ### DW-34: 15.5-RV3: Task 3 prose "`13.1-RV6` and related provider work" is looser than the rollup's explicit 4-ID enumeration. `15-5-deferred-register-triage-sweep.md:79` lists one ID; `deferred-work.md:119` enumerates `13.1-RV6`, `13.1-RV10`, `13.1-RV11`, `13.3-RV8`. Rollup is accurate; task description was provisional. Re-open trigger: a future story re-reads Task 3 prose as a complete ownership list and misses one of the four IDs.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 15-5-deferred-register-triage-sweep (2026-05-15)"), 2026-09-01
-location: n/a
-reason: - **15.5-RV3 — Task 3 prose "`13.1-RV6` and related provider work" is looser than the rollup's explicit 4-ID enumeration.** `15-5-deferred-register-triage-sweep.md:79` lists one ID; `deferred-work.md:119` enumerates `13.1-RV6`, `13.1-RV10`, `13.1-RV11`, `13.3-RV8`. Rollup is accurate; task description was provisional. Re-open trigger: a future story re-reads Task 3 prose as a complete ownership list and misses one of the four IDs.
 status: done 2026-11-23
-resolution: Story 15.5 Task 3 names all four provider findings assigned to Story 15.2. See spec-ten-deferred-verification-references.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 15-5-deferred-register-triage-sweep (2026-05-15)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-35: 15.5-RV4: `Target artifact:` field uses `;`-joined multi-paths in `12.4-RV20` and `Story-9.3-ProjectionRegistryCrossCheck` blocks. `deferred-work.md:68,92` — the Story 14.5 schema describes `Target artifact:` as singular, but Story 15.4's `13.2-RV4` (line 178) and Story 15.2's HybridSearch entry (line 293) already use multi-path joined formats and the `CiTestInventoryTests` parser tolerates them (48/48 PASS). Pre-existing pattern; a Story-14.5-owned schema-cleanliness pass should either tighten the parser to require single-path values or formalize a multi-path separator. Re-open trigger: a parser regression where the joined string is treated as one literal path and a target-artifact filter misses a real consumer.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 15-5-deferred-register-triage-sweep (2026-05-15)"), 2026-09-01
-location: n/a
-reason: - **15.5-RV4 — `Target artifact:` field uses `;`-joined multi-paths in `12.4-RV20` and `Story-9.3-ProjectionRegistryCrossCheck` blocks.** `deferred-work.md:68,92` — the Story 14.5 schema describes `Target artifact:` as singular, but Story 15.4's `13.2-RV4` (line 178) and Story 15.2's HybridSearch entry (line 293) already use multi-path joined formats and the `CiTestInventoryTests` parser tolerates them (48/48 PASS). Pre-existing pattern; a Story-14.5-owned schema-cleanliness pass should either tighten the parser to require single-path values or formalize a multi-path separator. Re-open trigger: a parser regression where the joined string is treated as one literal path and a target-artifact filter misses a real consumer.
 status: done 2026-11-24
-resolution: Documented the semicolon-and-space separator for multiple paths and how it relates to legacy Target artifact values.
+origin: migrated from legacy ledger ("Deferred from: code review of 15-5-deferred-register-triage-sweep (2026-05-15)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-36: 15.4-RV1: Sanitization-message assertions are tautological. `OidcTokenProviderTests.cs:656-669` and `EmbeddingProviderDefaultsTests.cs:876-889` — the positive `ShouldContain("HTTPS")`/`("loopback")`/`("localhost")`/`("127.0.0.1")`/`("[::1]")` assertions in `AssertSanitizedTransportPolicyMessage` re-state the constant the implementation throws and provide zero discrimination beyond confirming the exception is reached. The actual non-leak safety is enforced by `ShouldNotContain(endpoint)` and the dedicated `Bearer`/`abc.def.ghi`/`client-secret-value` checks. Re-open trigger: any test-hardening sweep that strengthens negative-content assertions across the server test suite, or a regression where the implementation changes the user-facing exception text and the test misses the divergence.
 
@@ -295,11 +284,9 @@ archived: 2026-11-23
 
 ### DW-42: 13.1-RV10: accepted. Provider and model validation remains
 
-origin: migrated from legacy ledger ("Closed/Accepted by: Story 15.2 Provider Model Dimension Registry (2026-05-13)"), 2026-09-01
-location: src/Hexalith.Memories.Server/Ingestion/EmbeddingProviderDefaults.cs
-reason: - **13.1-RV10 - accepted.** Provider and model validation remains case-insensitive for compatibility, and caller-provided casing is preserved rather than normalized at validation time. - ID: 13.1-RV10 - Status: accepted - Source story: 15-2-provider-model-dimension-registry - Target artifact: src/Hexalith.Memories.Server/Ingestion/EmbeddingProviderDefaults.cs - Re-open trigger: A persisted mixed-case provider/model value causes runtime dispatch, reindex detection, search metadata, or migration state comparisons to diverge. - Rationale: Ollama model tags may be case-sensitive outside the committed `qwen3-embedding:4b` model, so Story 15.2 keeps validation case-insensitive while preserving original values. Evidence is pinned by `EmbeddingProviderDefaultsTests.Validate_MixedCaseProviderAndModel_ShouldUseCaseInsensitiveRegistryLookup`; compatibility consumers continue to use `OrdinalIgnoreCase` where provider/model equality matters.
 status: done 2026-11-23
-resolution: Case-insensitive registry validation and the actor casing-only update test verify that registered provider and model spelling survives storage and does not trigger a reindex. See spec-ten-deferred-embedding-configuration.md.
+origin: migrated from legacy ledger ("Closed/Accepted by: Story 15.2 Provider Model Dimension Registry (2026-05-13)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-43: 13.1-RV11: resolved. Provider/model/dimension validation now uses a
 
@@ -317,11 +304,9 @@ note: 2026-11-24 — Skipped. Existing parser and indexing tests protect legacy 
 
 ### DW-45: 15.2-RV1: accepted. AC5 contract-tier serialization test not updated.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 15-2-provider-model-dimension-registry (2026-05-14)"), 2026-09-01
-location: tests/Hexalith.Memories.Contracts.Tests/V1/TenantEmbeddingConfigSerializationTests.cs
-reason: - **15.2-RV1 - accepted.** AC5 contract-tier serialization test not updated. - ID: 15.2-RV1 - Status: accepted - Source story: 15-2-provider-model-dimension-registry - Target artifact: tests/Hexalith.Memories.Contracts.Tests/V1/TenantEmbeddingConfigSerializationTests.cs - Re-open trigger: A casing/canonicalization change at the contract boundary is later considered. - Rationale: Task 2 chose `accepted` for casing semantics, so contract-tier serialization is intentionally unchanged. Recorded for traceability against AC5's "contract/server tests cover ... deferred-work dispositions" wording. Story 19.4 (2026-06-30) re-reviewed the current contract serializer against live code and accepts this until the contract boundary changes: the contract tests still preserve JSON shape and value round-trip, and provider/model validation lives in server/provider paths, not the contract serializer, so no contract-tier change is warranted now. Natural future home: a contract casing/canonicalization story, only if the contract boundary changes. Owner: Contracts / Server maintainer.
 status: done 2026-11-23
-resolution: TenantEmbeddingConfigSerializationTests verifies the raw JSON values and round-trip spelling for mixed-case Google and tagged Ollama configurations. See spec-ten-deferred-embedding-configuration.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 15-2-provider-model-dimension-registry (2026-05-14)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-46: 15.2-RV2: accepted. Actor reindex tests lost same-Provider/different-Model isolation.
 
@@ -345,27 +330,21 @@ archived: 2026-11-23
 
 ### DW-49: 15.2-RV5: accepted. `GenerateEmbeddingActivity` may emit mixed-case provider in persisted identifier.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 15-2-provider-model-dimension-registry (2026-05-14)"), 2026-09-01
-location: src/Hexalith.Memories.Server/Activities/Ingestion/GenerateEmbeddingActivity.cs
-reason: - **15.2-RV5 - accepted.** `GenerateEmbeddingActivity` may emit mixed-case provider in persisted identifier. - ID: 15.2-RV5 - Status: accepted - Source story: 15-2-provider-model-dimension-registry - Target artifact: src/Hexalith.Memories.Server/Activities/Ingestion/GenerateEmbeddingActivity.cs - Re-open trigger: A tenant persists `Provider = "Google"` (mixed case, now accepted by Validate) and an equality comparison or migration state diverges from the lowercased parsed form. - Rationale: Tenant-persisted casing is preserved, but `ParseEmbeddingProviderIdentifier` lowercases the provider on read — write and read forms can diverge. Related to 15.2-RV4. Out of File Scope. Story 19.4 (2026-06-30) confirmed `GenerateEmbeddingActivity` writes the raw `$"{config.Provider}:{config.Model}"` form while the parser lowercases the provider, and the migration marker guard compares with `OrdinalIgnoreCase`, so this is accepted compatibility today, not a current defect. Accepted until a casing-sensitive equality or migration-state divergence is observed. Natural future home: a provider identifier canonicalization story covering write/read/migration equality (bundled with `15.2-RV4`/`15.2-RV6`). Owner: Server / ingestion maintainer.
 status: done 2026-11-24
-resolution: Single and chunked embedding activities lowercase the provider component of new identifiers and preserve the model spelling. All 104 focused activity and client tests passed.
+origin: migrated from legacy ledger ("Deferred from: code review of 15-2-provider-model-dimension-registry (2026-05-14)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-50: 15.2-RV6: accepted. Migration tool uses binary Google/Ollama coin-flip, not registry.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 15-2-provider-model-dimension-registry (2026-05-14)"), 2026-09-01
-location: src/Hexalith.Memories.Server/Migration/EmbeddingVectorMigrationService.cs
-reason: - **15.2-RV6 - accepted.** Migration tool uses binary Google/Ollama coin-flip, not registry. - ID: 15.2-RV6 - Status: accepted - Source story: 15-2-provider-model-dimension-registry - Target artifact: src/Hexalith.Memories.Server/Migration/EmbeddingVectorMigrationService.cs - Re-open trigger: Registry adds a third provider, OR a migration plan needs to target a new provider. - Rationale: `TargetProvider` defaults to `Ollama()` if not Google (lines 125-149). Related to 15.2-RV4. Out of File Scope. Story 19.4 (2026-06-30) confirmed `EmbeddingVectorMigrationService.TryBuildTargetConfig(...)` still chooses Google defaults for a Google target and Ollama defaults otherwise, then relies on `EmbeddingProviderDefaults.Validate(...)` to reject unsupported providers — safe for two providers but a binary defaulting path, accepted until a third provider or a new migration target lands. Natural future home: a migration target factory/registry story for a third provider (bundled with `15.2-RV4`/`15.2-RV5`). Owner: Server / migration maintainer.
 status: done 2026-11-23
-resolution: EmbeddingVectorMigrationService gets target defaults from the configuration registry. Dry-run tests cover omitted, mixed-case registered, and invalid providers. See spec-ten-deferred-embedding-configuration.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 15-2-provider-model-dimension-registry (2026-05-14)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-51: 15.2-RV7: accepted. Whitespace-prefixed provider not trimmed before registry lookup.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 15-2-provider-model-dimension-registry (2026-05-14)"), 2026-09-01
-location: src/Hexalith.Memories.Server/Ingestion/EmbeddingProviderDefaults.cs
-reason: - **15.2-RV7 - accepted.** Whitespace-prefixed provider not trimmed before registry lookup. - ID: 15.2-RV7 - Status: accepted - Source story: 15-2-provider-model-dimension-registry - Target artifact: src/Hexalith.Memories.Server/Ingestion/EmbeddingProviderDefaults.cs - Re-open trigger: Operator reports an unhelpful "Provider ' google' is not supported" error and the registry path needs to suggest the whitespace cause. - Rationale: `ArgumentException.ThrowIfNullOrWhiteSpace` accepts `" google"`, then `FindProvider` misses (no trim). Already family-deferred as `13.1-RV4`; surfaces again in the registry path. Story 19.4 (2026-06-30) accepts this until an operator UX issue justifies whitespace-specific diagnostics in `EmbeddingProviderDefaults.Validate(...)`. Natural future home: a provider validation UX cleanup if whitespace diagnostics become operator-visible. Owner: Server / ingestion maintainer.
 status: done 2026-11-23
-resolution: Provider validation gives a whitespace-specific Provider error for a padded registered name. Validator and dry-run migration tests pin the behavior. See spec-ten-deferred-embedding-configuration.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 15-2-provider-model-dimension-registry (2026-05-14)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-52: 15.2-RV8: accepted. Already-persisted invalid configs not surfaced on read.
 
@@ -460,19 +439,15 @@ archived: 2026-11-23
 
 ### DW-66: 15.1-RV10: accepted. Runbook release-day checklist renumbered to 17 items; other docs may reference old step numbers.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 15-1-release-edge-case-preflight-hardening (2026-05-13)"), 2026-09-01
-location: docs/dev/release-runbook.md
-reason: - **15.1-RV10 - accepted.** Runbook release-day checklist renumbered to 17 items; other docs may reference old step numbers. - ID: 15.1-RV10 - Status: accepted - Source story: 15-1-release-edge-case-preflight-hardening - Target artifact: docs/dev/release-runbook.md - Re-open trigger: A maintainer follows a stale "see step 7" cross-reference in CONTRIBUTING.md or another doc that no longer matches the renumbered checklist. - Rationale: A repo-wide `rg "step 7|step 8|step 9" docs/` sweep is warranted but out of scope for Story 15.1. Story 19.3 (2026-06-30) buckets this as accept-until-trigger (no current failure or trigger; the fix is a release-owner decision); natural future home: docs/governance hygiene sweep. Owner: release maintainer.
 status: done 2026-11-24
-resolution: The release runbook now links a named Release-Day Checklist for guarded dispatch and current assets. Reopen if maintained guidance points to retired step numbers. Evidence: `_bmad-output/implementation-artifacts/spec-ten-deferred-release-safeguards.md`.
+origin: migrated from legacy ledger ("Deferred from: code review of 15-1-release-edge-case-preflight-hardening (2026-05-13)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-67: 15.1-RV11: accepted. `S11-FC` re-open trigger names `tools/release-preflight.ps1` by path.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 15-1-release-edge-case-preflight-hardening (2026-05-13)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/deferred-work.md
-reason: - **15.1-RV11 - accepted.** `S11-FC` re-open trigger names `tools/release-preflight.ps1` by path. - ID: 15.1-RV11 - Status: accepted - Source story: 15-1-release-edge-case-preflight-hardening - Target artifact: _bmad-output/implementation-artifacts/deferred-work.md - Re-open trigger: The preflight script is renamed or relocated and the `S11-FC` re-open trigger silently fails to reference the right artifact. - Rationale: Use a more stable artifact phrasing like "the repository-owned release preflight script in `tools/`" if the script ever moves. Story 19.3 (2026-06-30) buckets this as accept-until-trigger (no current failure or trigger; the fix is a release-owner decision); natural future home: docs/governance hygiene sweep. Owner: release maintainer.
 status: done 2026-11-24
-resolution: The runbook Stale-Tag Preflight section gives S11-FC a path-independent trigger and names owner-approved collision handling. Reopen if the guarded release can publish after a collision or inconclusive tag read. Evidence: `_bmad-output/implementation-artifacts/spec-ten-deferred-release-safeguards.md`.
+origin: migrated from legacy ledger ("Deferred from: code review of 15-1-release-edge-case-preflight-hardening (2026-05-13)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-68: 15.1-RV12: accepted. `12.1-RV3` accepted-until 2026-08-13 has no automated reminder.
 
@@ -717,11 +692,9 @@ archived: 2026-11-23
 
 ### DW-107: 13.5-RV3: No Ollama-flavored Provider/Model/Dimensions breaking-change actor tests. `tests/Hexalith.Memories.Server.Tests/Actors/TenantConfigurationActorTests.cs:91-119` — existing Model/Dimensions breaking-change coverage uses `EmbeddingProviderDefaults.Google()` only; Ollama-specific `Validate(...)` ceilings (qwen3 dim lock at 2560, rate-limit ceiling 60_000) are exercised in `EmbeddingProviderDefaultsTests` separately. Re-open trigger: a second Ollama model lands and the dim/provider breaking-change matrix grows.
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-13.5 (2026-05-02)"), 2026-09-01
-location: tests/Hexalith.Memories.Server.Tests/Actors/TenantConfigurationActorTests.cs:91-119
-reason: - **13.5-RV3 — No Ollama-flavored Provider/Model/Dimensions breaking-change actor tests.** `tests/Hexalith.Memories.Server.Tests/Actors/TenantConfigurationActorTests.cs:91-119` — existing Model/Dimensions breaking-change coverage uses `EmbeddingProviderDefaults.Google()` only; Ollama-specific `Validate(...)` ceilings (qwen3 dim lock at 2560, rate-limit ceiling 60_000) are exercised in `EmbeddingProviderDefaultsTests` separately. Re-open trigger: a second Ollama model lands and the dim/provider breaking-change matrix grows.
 status: done 2026-11-24
-resolution: Actor tests now cover both Google/Ollama switch directions, exact conflict fields, no unforced write, and one forced write with the reindex flag. All 244 actor and registry tests passed.
+origin: migrated from legacy ledger ("Deferred from: code review of story-13.5 (2026-05-02)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-108: 13.5-RV4: Legacy `provider="ollama"` payload with missing OIDC fields not exercised. `tests/Hexalith.Memories.Server.Tests/Actors/TenantConfigurationActorTests.cs:480-496` (`DeserializeLegacyGoogleConfig`) — pre-13.4 actor state cannot legitimately be Ollama because the provider was added in Story 13.1, but a hypothetical injected legacy Ollama payload's deserialize-then-Validate fallback path is un-pinned. Re-open trigger: any operational incident where an actor state predates the current provider list.
 
@@ -755,11 +728,9 @@ archived: 2026-11-23
 
 ### DW-113: 13.3-RV8: Asymmetric provider/model casing in parser output. `src/Hexalith.Memories.Server/Ingestion/EmbeddingClient.cs:139-146` — Provider lowercased, model preserved verbatim. May be intentional (Ollama tags can be case-sensitive). Re-open trigger: Story 13.4 / 13.5 introduces a persisted-config consumer that needs round-trip equality.
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-13.3 (2026-05-02)"), 2026-09-01
-location: src/Hexalith.Memories.Server/Ingestion/EmbeddingClient.cs:139-146
-reason: - **13.3-RV8 — Asymmetric provider/model casing in parser output.** `src/Hexalith.Memories.Server/Ingestion/EmbeddingClient.cs:139-146` — Provider lowercased, model preserved verbatim. May be intentional (Ollama tags can be case-sensitive). Re-open trigger: Story 13.4 / 13.5 introduces a persisted-config consumer that needs round-trip equality.
 status: done 2026-11-23
-resolution: The identifier parser tests verify that the provider normalizes and the tagged model retains its spelling. IndexSemanticActivityTests verifies acceptance by the runtime migration marker guard and verifies the spelling of the written fields. See spec-ten-deferred-embedding-configuration.md.
+origin: migrated from legacy ledger ("Deferred from: code review of story-13.3 (2026-05-02)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-114: 13.3-RV9: No per-tenant circuit-breaker on persistent OIDC 401s. `src/Hexalith.Memories.Server/Ingestion/EmbeddingClient.cs:213-234` — AC5 mandates "exactly once" per request. Across many requests with a misconfigured client, each call still hits the IdP. Re-open trigger: a production incident where Keycloak traffic spikes correlate with embedding 401 storms.
 
@@ -807,19 +778,15 @@ archived: 2026-11-23
 
 ### DW-121: 13.4-RV1: `RateLimitPerMinute` boundary / arithmetic overflow concerns. `src/Hexalith.Memories.Server/Ingestion/EmbeddingProviderDefaults.cs:147-161` — Validator caps the value but downstream arithmetic on it is not audited. Pre-existing. Re-open trigger: any throughput refactor that multiplies rate by a window size or uses it in token-bucket math.
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-13.4 (2026-05-02)"), 2026-09-01
-location: src/Hexalith.Memories.Server/Ingestion/EmbeddingProviderDefaults.cs:147-161
-reason: - **13.4-RV1 — `RateLimitPerMinute` boundary / arithmetic overflow concerns.** `src/Hexalith.Memories.Server/Ingestion/EmbeddingProviderDefaults.cs:147-161` — Validator caps the value but downstream arithmetic on it is not audited. Pre-existing. Re-open trigger: any throughput refactor that multiplies rate by a window size or uses it in token-bucket math.
 status: done 2026-11-23
-resolution: The rate limiter uses a fixed one-minute window, a minimum clamp, and a single decrement. RateLimiterLogicTests exercises the validated 60,000 Ollama ceiling before and at refill. See spec-ten-deferred-embedding-configuration.md.
+origin: migrated from legacy ledger ("Deferred from: code review of story-13.4 (2026-05-02)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-122: 13.4-RV2: `OidcScope` whitespace-only not validated. `src/Hexalith.Memories.Server/Ingestion/EmbeddingProviderDefaults.cs:163-181` — Spec leaves `OidcScope` optional and unvalidated; a non-null whitespace-only value would silently flow into the token request and surface as `invalid_scope` from Keycloak. Out of story scope. Re-open trigger: Story 13.2 / 13.3 surfaces an IdP-side regression caused by malformed scope.
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-13.4 (2026-05-02)"), 2026-09-01
-location: src/Hexalith.Memories.Server/Ingestion/EmbeddingProviderDefaults.cs:163-181
-reason: - **13.4-RV2 — `OidcScope` whitespace-only not validated.** `src/Hexalith.Memories.Server/Ingestion/EmbeddingProviderDefaults.cs:163-181` — Spec leaves `OidcScope` optional and unvalidated; a non-null whitespace-only value would silently flow into the token request and surface as `invalid_scope` from Keycloak. Out of story scope. Re-open trigger: Story 13.2 / 13.3 surfaces an IdP-side regression caused by malformed scope.
 status: done 2026-11-23
-resolution: OidcTokenProviderTests verifies that a blank or omitted scope on the first request omits the form field and shares the unscoped cache entry. See spec-ten-deferred-embedding-configuration.md.
+origin: migrated from legacy ledger ("Deferred from: code review of story-13.4 (2026-05-02)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-123: 13.4-RV3: OIDC mode does not enforce `ApiSecretKeyName` distinctness/role. `src/Hexalith.Memories.Server/Ingestion/EmbeddingProviderDefaults.cs:163-181` — A tenant migrating from Google to OIDC Ollama could carry over a Google API-key secret name (`google-embedding-api-key`); validator only enforces the regex shape. Operator footgun. Re-open trigger: Story 13.5 surface change that exposes a tenant-config diff/mutation endpoint where naive carry-over is plausible.
 
@@ -877,19 +844,15 @@ archived: 2026-11-23
 
 ### DW-132: 13.2-RV7: Unbounded `_cache` and `_guards` growth + undisposed `SemaphoreSlim`. `OidcTokenProvider.cs:24-25` — singleton dictionary growth is bounded by unique `(endpoint, clientId, scope)` tuples but never evicted; semaphores in `_guards` are never `Dispose()`'d. Re-open trigger: a long-running tenant churn scenario or a leak diagnostic that traces growth to this provider.
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-13.2 (2026-05-02)"), 2026-09-01
-location: n/a
-reason: - **13.2-RV7 — Unbounded `_cache` and `_guards` growth + undisposed `SemaphoreSlim`.** `OidcTokenProvider.cs:24-25` — singleton dictionary growth is bounded by unique `(endpoint, clientId, scope)` tuples but never evicted; semaphores in `_guards` are never `Dispose()`'d. Re-open trigger: a long-running tenant churn scenario or a leak diagnostic that traces growth to this provider.
 status: done 2026-11-24
-resolution: The token cache is capped at 1,024 keys, evicts expired or nearest-to-expiry entries, and retains existing detached-fetch cleanup. All 68 focused cache tests passed.
+origin: migrated from legacy ledger ("Deferred from: code review of story-13.2 (2026-05-02)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-133: 13.2-RV8: `JsonDocument.Parse` materializes adversarial large bodies; `InvalidOperationException.Message` may pass provider-controlled text. `OidcTokenProvider.cs:188,217` — a 200 OK with an outsized body is read fully before parsing; provider-supplied `tokenType`/`propertyName` values appear inside the malformed-response reason string (then in the typed exception message). Modern HttpClient defaults bound the buffer at 2 MiB so practical risk is low. Re-open trigger: an SLA pass that wants explicit `MaxResponseContentBufferSize` or a sanitization audit on exception text.
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-13.2 (2026-05-02)"), 2026-09-01
-location: n/a
-reason: - **13.2-RV8 — `JsonDocument.Parse` materializes adversarial large bodies; `InvalidOperationException.Message` may pass provider-controlled text.** `OidcTokenProvider.cs:188,217` — a 200 OK with an outsized body is read fully before parsing; provider-supplied `tokenType`/`propertyName` values appear inside the malformed-response reason string (then in the typed exception message). Modern HttpClient defaults bound the buffer at 2 MiB so practical risk is low. Re-open trigger: an SLA pass that wants explicit `MaxResponseContentBufferSize` or a sanitization audit on exception text.
 status: done 2026-11-24
-resolution: Token responses buffer at most 64 KiB. Malformed successful responses use fixed diagnostics without raw bodies, and both declared and undeclared oversized bodies are rejected. All 146 focused provider and client tests passed.
+origin: migrated from legacy ledger ("Deferred from: code review of story-13.2 (2026-05-02)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-134: 13.2-RV9: `ScriptedTokenHandler.Requests` is a non-thread-safe `List<T>` mutated from concurrent `SendAsync`; `WaitForRequestsAsync` TCS is single-shot. `tests/Hexalith.Memories.Server.Tests/Ingestion/OidcTokenProviderTests.cs:404,406-412` — concurrency tests fire two parallel handler invocations; `List.Add` resizing under contention can throw or produce wrong `Count`. Tests pass on current schedulers. Re-open trigger: first observed flake in `GetAccessTokenAsync_ConcurrentDifferentKeys_DoNotBlockEachOther` or `GetAccessTokenAsync_ConcurrentSameKey_SendsSingleRequest`.
 
@@ -917,11 +880,9 @@ archived: 2026-11-23
 
 ### DW-138: 13.1-RV4: Provider whitespace UX gap. `Validate(... with { Provider = " ollama" })` throws `Provider ' ollama' is not supported. Supported providers: 'google', 'ollama'.` — technically correct but obscures the leading-whitespace root cause. No security risk. Trim before comparing or surface a "leading/trailing whitespace?" hint. (`src/Hexalith.Memories.Server/Ingestion/EmbeddingProviderDefaults.cs:99-104`)
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-13.1 (2026-05-02)"), 2026-09-01
-location: src/Hexalith.Memories.Server/Ingestion/EmbeddingProviderDefaults.cs:99-104
-reason: - **13.1-RV4 — Provider whitespace UX gap.** `Validate(... with { Provider = " ollama" })` throws `Provider ' ollama' is not supported. Supported providers: 'google', 'ollama'.` — technically correct but obscures the leading-whitespace root cause. No security risk. Trim before comparing or surface a "leading/trailing whitespace?" hint. (`src/Hexalith.Memories.Server/Ingestion/EmbeddingProviderDefaults.cs:99-104`)
 status: done 2026-11-23
-resolution: Registered provider names with leading or trailing whitespace now report the exact validation problem. EmbeddingProviderDefaultsTests covers both edges and both providers. See spec-ten-deferred-embedding-configuration.md.
+origin: migrated from legacy ledger ("Deferred from: code review of story-13.1 (2026-05-02)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-139: 13.1-RV5: Per-provider rate-limit ternary fragile for future providers. `int maxRateLimit = provider == ollama ? 60_000 : 3_000` silently uses Google's ceiling for any unknown provider added through `IsSupportedProvider`. Refactor to `IDictionary<string,int>` ceiling lookup at the same pass that introduces the per-model dim registry (Round 1 finding §2 / spec "When a third Ollama model is added"). (`src/Hexalith.Memories.Server/Ingestion/EmbeddingProviderDefaults.cs:140-145`)
 
@@ -949,19 +910,15 @@ archived: 2026-11-23
 
 ### DW-143: 13.1-RV9: Default Ollama RateLimit (6000) vs ceiling (60_000) divergence undocumented at call-site. Spec rationale exists but the constant doc on `OllamaMaxRateLimitPerMinute` only documents the ceiling. Add an inline XML comment at `Ollama()`'s `RateLimitPerMinute = 6000` line when 13.5 wires the actor surface. (`src/Hexalith.Memories.Server/Ingestion/EmbeddingProviderDefaults.cs:50-57`)
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-13.1 (2026-05-02)"), 2026-09-01
-location: src/Hexalith.Memories.Server/Ingestion/EmbeddingProviderDefaults.cs:50-57
-reason: - **13.1-RV9 — Default Ollama RateLimit (6000) vs ceiling (60_000) divergence undocumented at call-site.** Spec rationale exists but the constant doc on `OllamaMaxRateLimitPerMinute` only documents the ceiling. Add an inline XML comment at `Ollama()`'s `RateLimitPerMinute = 6000` line when 13.5 wires the actor surface. (`src/Hexalith.Memories.Server/Ingestion/EmbeddingProviderDefaults.cs:50-57`)
 status: done 2026-11-23
-resolution: The Ollama factory documents why its 6,000 requests-per-minute default is lower than the registry ceiling. See spec-ten-deferred-embedding-configuration.md.
+origin: migrated from legacy ledger ("Deferred from: code review of story-13.1 (2026-05-02)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-144: 13.1-RV10: Mixed-case provider/model strings persisted verbatim. `OrdinalIgnoreCase` matching but no normalization of stored values. A tenant config persisting `Provider="Ollama"` survives validation; a downstream comparator using ordinal equality (e.g., the `{provider}:{model}` parser owed by Story 13.3) would silently disagree. Story 13.3's `ParseProvider` contract test is the natural enforcement point. (`src/Hexalith.Memories.Server/Ingestion/EmbeddingProviderDefaults.cs:99-104`)
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-13.1 (2026-05-02)"), 2026-09-01
-location: src/Hexalith.Memories.Server/Ingestion/EmbeddingProviderDefaults.cs:99-104
-reason: - **13.1-RV10 — Mixed-case provider/model strings persisted verbatim.** `OrdinalIgnoreCase` matching but no normalization of stored values. A tenant config persisting `Provider="Ollama"` survives validation; a downstream comparator using ordinal equality (e.g., the `{provider}:{model}` parser owed by Story 13.3) would silently disagree. Story 13.3's `ParseProvider` contract test is the natural enforcement point. (`src/Hexalith.Memories.Server/Ingestion/EmbeddingProviderDefaults.cs:99-104`)
 status: done 2026-11-23
-resolution: TenantConfigurationActorTests verifies that a casing-only Ollama update preserves provider and model spelling and retains the durable reindex flag for both prior states. See spec-ten-deferred-embedding-configuration.md.
+origin: migrated from legacy ledger ("Deferred from: code review of story-13.1 (2026-05-02)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-145: 13.1-RV11: Tolerant defaults in `Validate(...)`: cross-pollinated configs slip through (HIGH, owner Story 13.4). The dim assertion is keyed on model name only (not provider+model), and `ModelNamePattern` (`^[A-Za-z0-9.:_-]+$`) requires no alphanumeric. Validator currently accepts: (a) `Provider="google", Model="qwen3-embedding:4b", Dimensions=2560`; (b) `Provider="ollama", Model="gemini-embedding-001", Dimensions=768`; (c) `Provider="ollama", Model="totally-fake", Dimensions=1`; (d) `Model=":::"` / `Model="-"`. Action when 13.4 lands: (1) introduce `provider→{model→dim-allowlist}` registry, (2) tighten regex to `^[A-Za-z0-9][A-Za-z0-9.:_-]*$`, (3) add cross-pollination negative tests. Re-open trigger if 13.4 ships without: any 13.2/13.3 test having to special-case a cross-provider config; any operational incident where config validates but embedding fails. Bundled per `feedback_tolerance_idioms.md`. (`src/Hexalith.Memories.Server/Ingestion/EmbeddingProviderDefaults.cs:117-145, 167`)
 
@@ -995,11 +952,9 @@ reopen_trigger: A release workflow or deferred-register format change escapes or
 
 ### DW-149: 12.6-RV4: Discoverability breadcrumb removed from `tools/test-release.ps1`. Along with the `$projectFilters` block went the only on-script reference to deferred-work bookkeeping. Consider a one-line trailing comment such as `# No per-project baseline waivers; if one becomes necessary, register it in _bmad-output/implementation-artifacts/deferred-work.md and pair it here.` so a future maintainer searching the script for "baseline" finds the policy. (`tools/test-release.ps1:25`)
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-12.6 (2026-05-02)"), 2026-09-01
-location: tools/test-release.ps1
-reason: - **12.6-RV4 — Discoverability breadcrumb removed from `tools/test-release.ps1`.** Along with the `$projectFilters` block went the only on-script reference to deferred-work bookkeeping. Consider a one-line trailing comment such as `# No per-project baseline waivers; if one becomes necessary, register it in _bmad-output/implementation-artifacts/deferred-work.md and pair it here.` so a future maintainer searching the script for "baseline" finds the policy. (`tools/test-release.ps1:25`)
 status: done 2026-11-24
-resolution: The current tools/test.ps1 header points to Release Test Baseline and the deferred-work ledger. Reopen if operators can no longer locate the baseline waiver records from the maintained runner. Evidence: `_bmad-output/implementation-artifacts/spec-ten-deferred-release-safeguards.md`.
+origin: migrated from legacy ledger ("Deferred from: code review of story-12.6 (2026-05-02)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-150: 12.6-RV5 [resolved 2026-05-19] — Underlying S11-FA test still used fixed tenant id `"t"` and a non-thread-safe capture list.
 
@@ -1055,13 +1010,9 @@ archived: 2026-11-23
 
 ### DW-158: 12.5-RV8: Closed-then-reopened partial-publish issue creates a duplicate. `tools/create-partial-publish-issue.ps1:92` filters `--state open` only. After a maintainer manually reconciles and closes the issue, a same-version rerun creates a new issue rather than reopening or commenting. Spec is silent; semantics may need refinement after first real reconciliation cycle.
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-12.5 (2026-05-02)"), 2026-09-01
-location: tools/create-partial-publish-issue.ps1:92
-reason: - **12.5-RV8 — Closed-then-reopened partial-publish issue creates a duplicate.** `tools/create-partial-publish-issue.ps1:92` filters `--state open` only. After a maintainer manually reconciles and closes the issue, a same-version rerun creates a new issue rather than reopening or commenting. Spec is silent; semantics may need refinement after first real reconciliation cycle.
 status: done 2026-11-24
-resolution: The alert helper reopens exact-title closed incidents and appends the current evidence. The fake-GitHub tests cover search lag, an existing open match, lost responses and verified reopen retries. Reopen if a same-version alert opens a duplicate instead of reusing an existing exact match. Evidence: `_bmad-output/implementation-artifacts/spec-ten-deferred-release-safeguards.md`.
-decision: 2026-09-01 Reopen and comment — Search open and closed exact-title matches, reopen the prior incident, append evidence, and test reruns.
-decision: 2026-09-01 Reopen and comment — Search open and closed exact-title matches, reopen the prior incident, append evidence, and test reruns.
+origin: migrated from legacy ledger ("Deferred from: code review of story-12.5 (2026-05-02)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-159: 12.3-RV1: CI duplicate runs on `pull_request` and `push`. Concurrency keys differ (`pull_request.number` vs `github.ref`) so neither cancels the other. Not regression-critical; revisit when CI minutes become a constraint or when divergent results from the two paths cause confusion.
 
@@ -1085,19 +1036,15 @@ archived: 2026-11-23
 
 ### DW-162: 12.3-RV4: Branch with no story key + no `Story:` trailer fails closed across all CI. No allowlist for automation branches (dependabot, renovate). Defer until automation PRs are configured for this repo.
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-12.3 (2026-05-01)"), 2026-09-01
-location: tools/check-story-file-scope.py:168-172
-reason: - **12.3-RV4 — Branch with no story key + no `Story:` trailer fails closed across all CI.** No allowlist for automation branches (dependabot, renovate). Defer until automation PRs are configured for this repo. [tools/check-story-file-scope.py:168-172]
 status: done 2026-11-24
-resolution: The shared validator explicitly treats a missing owner as a no-op. CONTRIBUTING.md records the current rule, and the dependency-automation fixture proves an absent owner passes while an invalid owner fails.
+origin: migrated from legacy ledger ("Deferred from: code review of story-12.3 (2026-05-01)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-163: 12.3-RV5: `commit-msg` re-reads index after pre-commit may have modified it. File set seen by the two hooks can differ in environments that auto-format during pre-commit. Low impact in this repo; reconsider if formatters are introduced.
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-12.3 (2026-05-01)"), 2026-09-01
-location: .githooks/commit-msg:12
-reason: - **12.3-RV5 — `commit-msg` re-reads index after pre-commit may have modified it.** File set seen by the two hooks can differ in environments that auto-format during pre-commit. Low impact in this repo; reconsider if formatters are introduced. [.githooks/commit-msg:12]
 status: done 2026-11-24
-resolution: Both hooks read the current index at their own phase. The real Git commit fixture stages a file during pre-commit and proves all three message checks receive the same refreshed snapshot.
+origin: migrated from legacy ledger ("Deferred from: code review of story-12.3 (2026-05-01)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-164: 12.3-RV6: `read_commit_message` raises `UnicodeDecodeError` on non-UTF-8 messages. Edge case; clean error wrapping is a follow-up nicety.
 
@@ -1113,11 +1060,9 @@ archived: 2026-11-23
 
 ### DW-166: 12.3-RV8: `collect_changed_files` silently drops paths normalizing to empty. Theoretical; `..`-only inputs are not produced by `git diff --name-only`.
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-12.3 (2026-05-01)"), 2026-09-01
-location: tools/check-story-file-scope.py:250
-reason: - **12.3-RV8 — `collect_changed_files` silently drops paths normalizing to empty.** Theoretical; `..`-only inputs are not produced by `git diff --name-only`. [tools/check-story-file-scope.py:250]
 status: done 2026-11-24
-resolution: The scope validator rejects a nonblank operand that normalizes to no path. The changed-file input fixture checks invalid entries, and verifies that a genuinely empty diff still passes.
+origin: migrated from legacy ledger ("Deferred from: code review of story-12.3 (2026-05-01)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-167: 12.3-RV9: Pre-commit fails closed during rebase / cherry-pick / detached-HEAD. `git branch --show-current` returns empty; with no other story-key source the validator blocks. Needs UX design before patching.
 
@@ -1127,19 +1072,15 @@ archived: 2026-11-23
 
 ### DW-168: 12.3-RV10: `python` fallback may land on Python 2 on legacy systems. Not a target environment today.
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-12.3 (2026-05-01)"), 2026-09-01
-location: .githooks/pre-commit:13-17
-reason: - **12.3-RV10 — `python` fallback may land on Python 2 on legacy systems.** Not a target environment today. [.githooks/pre-commit:13-17]
 status: done 2026-11-24
-resolution: Both hooks use the shared Python 3.9 or newer interpreter selection. The staged-path fixture checks recovery guidance with an incompatible interpreter and successful use of a compatible python fallback.
+origin: migrated from legacy ledger ("Deferred from: code review of story-12.3 (2026-05-01)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-169: 12.3-RV11: Hooks consume newline-separated `git diff --name-only` output. Filenames containing newlines (legal POSIX) mishandled. No such filenames in repo.
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-12.3 (2026-05-01)"), 2026-09-01
-location: .githooks/pre-commit:12
-reason: - **12.3-RV11 — Hooks consume newline-separated `git diff --name-only` output.** Filenames containing newlines (legal POSIX) mishandled. No such filenames in repo. [.githooks/pre-commit:12]
 status: done 2026-11-24
-resolution: Both hooks use NUL-delimited staged path records and preserve both rename endpoints. The real Git fixtures cover spaces, Unicode, newlines and the forbidden-path decision.
+origin: migrated from legacy ledger ("Deferred from: code review of story-12.3 (2026-05-01)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-170: 12.3-RV12: `is_vague` mixes raw `pattern` and post-normalized `normalized` for special-char check. Backslashes get normalized away before the test. Pair with override-vagueness rework P6.
 
@@ -1155,11 +1096,9 @@ archived: 2026-11-23
 
 ### DW-172: 12.3-RV14: `ALLOWED_LABELS` set has aliases (`Expected files to add or edit:`, `Allowed to modify:`) not in CONTRIBUTING.md. Either remove the aliases or document them in a follow-up.
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-12.3 (2026-05-01)"), 2026-09-01
-location: tools/check-story-file-scope.py:19-23
-reason: - **12.3-RV14 — `ALLOWED_LABELS` set has aliases (`Expected files to add or edit:`, `Allowed to modify:`) not in CONTRIBUTING.md.** Either remove the aliases or document them in a follow-up. [tools/check-story-file-scope.py:19-23]
 status: done 2026-11-24
-resolution: CONTRIBUTING.md documents both supported historical labels. The scope fixture verifies that each label still authorizes backticked paths and warns about bare entries.
+origin: migrated from legacy ledger ("Deferred from: code review of story-12.3 (2026-05-01)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-173: 12.3-RV15 [resolved in 14.1] — Multiple `Allowed files for this story:` blocks in one story merge silently.
 
@@ -1199,28 +1138,21 @@ archived: 2026-11-23
 
 ### DW-179: Story-10.x-McpTraceHopAspire (closes AC #12).
 
-origin: migrated from legacy ledger ("Deferred from: Story 10.2 Token-Budget Responses & Authentication (2026-04-25)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Mcp/McpServerIntegrationTests.Trace.cs; tests/Hexalith.Memories.IntegrationTests/Telemetry/Infrastructure/DaprTraceCapture.cs
-reason: - **Story-10.x-McpTraceHopAspire (closes AC #12).** `tests/Hexalith.Memories.IntegrationTests/Telemetry/AspireEndToEndTraceTests.cs::TraceHop_McpToServer_PreservesTraceparent` — assert MCP→Memories Server parent/child trace span relationship at Tier-3. Implementation requires a parallel breadcrumb path through the MCP Aspire process (the existing `AspireEndToEndTraceTests` uses an in-process collector for the CLI side and audit-log JSON breadcrumbs for the Server side; the MCP service emits ActivitySource spans into its own process and lacks an in-test exporter). 10.2 ships the prerequisite Tier-3 auth bearer-minting fixture (`AspireIngestionPipelineFixture.MintDevBearer`) so the trace-hop work can attach to it directly. Re-open trigger: nightly Tier-3 lane stabilizes against the new auth-required surface and an in-test exporter for the MCP process becomes affordable; or first observation of MCP→Server trace breakage in production OTel data.
 status: done 2026-11-28
-resolution: f2dfda9d22203496c43ca0c1d0dad80e2d58f8e2 (follow-up ef169af067a241dde1591f23edfc5d278660b107) — The authenticated tool call verified seven causal spans, including each configured Dapr exporter role. The review follow-up also requires the exact test in the fast evidence catalog.
-note: 2026-11-24 — Skipped. End-to-end parent-span evidence needs an exporter and correlation harness across Aspire processes.
+origin: migrated from legacy ledger ("Deferred from: Story 10.2 Token-Budget Responses & Authentication (2026-04-25)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-180: Story-10.x-McpAuthTier3ExtendedSuite. Additional Tier-3 cases beyond the four critical scenarios shipped in 10.2 (`PostMcp_NoAuthorizationHeader_ReturnsBearerChallenge`, `GetHealth_AllowsAnonymous`, `CallTool_ValidBearer_MatchingTenantClaim_Succeeds`, `CallTool_ValidBearer_CrossTenantClaim_ReturnsTenantForbidden`): expired-bearer test, clock-skew tolerance test (M3), cross-request alternating-tenants leak test (P2), tool-class lifetime convention test (P1). Tier-2 already covers expiry / clock-skew at unit level (`ConfigureJwtBearerOptionsTests`); cross-request leak is structurally prevented by `TenantClaimAuthorizationFilter`'s `InvalidOperationException` guard (P3). Re-open trigger: first nightly Tier-3 regression against the auth path, or first cross-request leakage report.
 
-origin: migrated from legacy ledger ("Deferred from: Story 10.2 Token-Budget Responses & Authentication (2026-04-25)"), 2026-09-01
-location: n/a
-reason: - **Story-10.x-McpAuthTier3ExtendedSuite.** Additional Tier-3 cases beyond the four critical scenarios shipped in 10.2 (`PostMcp_NoAuthorizationHeader_ReturnsBearerChallenge`, `GetHealth_AllowsAnonymous`, `CallTool_ValidBearer_MatchingTenantClaim_Succeeds`, `CallTool_ValidBearer_CrossTenantClaim_ReturnsTenantForbidden`): expired-bearer test, clock-skew tolerance test (M3), cross-request alternating-tenants leak test (P2), tool-class lifetime convention test (P1). Tier-2 already covers expiry / clock-skew at unit level (`ConfigureJwtBearerOptionsTests`); cross-request leak is structurally prevented by `TenantClaimAuthorizationFilter`'s `InvalidOperationException` guard (P3). Re-open trigger: first nightly Tier-3 regression against the auth path, or first cross-request leakage report.
 status: done 2026-11-24
-resolution: Added live JWT expiry/skew, alternating-tenant isolation and crossed-tenant denial tests plus a composition lifetime guard. All 7 live auth tests and 6 composition tests passed.
+origin: migrated from legacy ledger ("Deferred from: Story 10.2 Token-Budget Responses & Authentication (2026-04-25)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-181: Story-10.x-McpStatelessTripwireTest (W3). `McpServerStatelessTransportGuardTests.Stateless_IsTrue_AndChangeRequiresAdrUpdate` — assert `WithHttpTransport(o => o.Stateless).Should().BeTrue()`. Requires an MCP-builder introspection surface that the SDK does not currently expose. Re-open trigger: SDK exposes a public reader for `WithHttpTransport` configuration, or any follow-up story discusses OAuth-PKCE / sampling / elicitation.
 
-origin: migrated from legacy ledger ("Deferred from: Story 10.2 Token-Budget Responses & Authentication (2026-04-25)"), 2026-09-01
-location: n/a
-reason: - **Story-10.x-McpStatelessTripwireTest (W3).** `McpServerStatelessTransportGuardTests.Stateless_IsTrue_AndChangeRequiresAdrUpdate` — assert `WithHttpTransport(o => o.Stateless).Should().BeTrue()`. Requires an MCP-builder introspection surface that the SDK does not currently expose. Re-open trigger: SDK exposes a public reader for `WithHttpTransport` configuration, or any follow-up story discusses OAuth-PKCE / sampling / elicitation.
 status: done 2026-11-24
-resolution: The composition test seeds a stateful value and asserts the registered MCP HTTP options override it to stateless, guarding against SDK default masking. All 7 composition tests passed.
+origin: migrated from legacy ledger ("Deferred from: Story 10.2 Token-Budget Responses & Authentication (2026-04-25)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-182: Story-10.x-McpAuthAnonymousDevBindAddress (A2). Bind-address invariant for the anonymous-dev gate — refuse to run when `Authentication:JwtBearer:Authority` AND `SigningKey` are both unset and the process binds a non-loopback address. The 10.2 wiring requires `Authority` OR `SigningKey` at startup (validator hard-fails otherwise), so the anonymous-dev path no longer exists; this defense-in-depth check is N/A unless the anonymous-dev path is reintroduced. Re-open trigger: any future story re-introducing an anonymous mode for development.
 
@@ -1512,12 +1444,9 @@ archived: 2026-11-23
 
 ### DW-219: byte[] mutable on immutable record
 
-origin: migrated from legacy ledger ("Deferred from: code review of 1-3-content-extraction-via-kreuzberg (2026-03-28)"), 2026-09-01
-location: n/a
-reason: - **byte[] mutable on immutable record** — ExtractionInput uses byte[] which is mutable, breaking record immutability semantics and reference-based equality. No practical alternative exists in .NET for JSON-serializable binary data (ImmutableArray/ReadOnlyMemory don't serialize well).
 status: done 2026-11-28
-resolution: 0caf7ca59f1af21477701409d70ae777b0087819 — ExtractionInput snapshots constructor and init bytes, and returns defensive copies through its public surface. Dapr and source-generated JSON preserve retained base64, missing and null payloads. Markdown reads the owned span. All 127 focused cases passed. Independently created records compare their separate snapshots by reference.
-note: 2026-11-24 — Skipped. Changing the binary workflow record needs a wire-compatibility and allocation review for retained workflow payloads.
+origin: migrated from legacy ledger ("Deferred from: code review of 1-3-content-extraction-via-kreuzberg (2026-03-28)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-220: End-to-end embedding flow is not wired into orchestration
 
@@ -1598,13 +1527,9 @@ archived: 2026-11-23
 
 ### DW-230: Return `offset` and `maxResults` pagination metadata in search response envelopes
 
-origin: migrated from legacy ledger ("Deferred from: code review of 2-6-explain-mode-and-confidence-scores (2026-04-02)"), 2026-09-01
-location: n/a
-reason: - **Return `offset` and `maxResults` pagination metadata in search response envelopes** — AC 3 still calls for `offset`, `maxResults`, and `totalCount` in paginated responses, but the response contracts still expose only `TotalCount`. This appears to predate the explain-mode change and would require a broader response-contract update across `SearchResult` and `HybridSearchResult`.
 status: done 2026-11-24
-resolution: Both HTTP search envelopes report the effective page window, including clamped and empty pages. REST callers can set the hybrid offset. Endpoint and client tests verify the window and legacy JSON compatibility. See spec-ten-deferred-search-response-reliability.md.
-decision: 2026-09-01 Add pagination metadata — Add fields to paginated envelopes, populate them consistently, update consumers, and test compatibility.
-decision: 2026-09-01 Add pagination metadata — Add fields to paginated envelopes, populate them consistently, update consumers, and test compatibility.
+origin: migrated from legacy ledger ("Deferred from: code review of 2-6-explain-mode-and-confidence-scores (2026-04-02)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-231: InternalsVisibleTo in packable library without strong-name key
 
@@ -1653,6 +1578,7 @@ reason: - **Ingestion workflow must check `CaseStatus.Deleting`** — Story 3.5 
 status: open
 note: 2026-11-24 — Skipped. A single status check cannot close the ingestion/deletion race; the lifecycle needs a shared admission boundary.
 note: 2026-11-28 — Skipped. The deletion path snapshots FalkorDB membership before marking the case as deleting. Ingestion only holds tenant-wide write authority and can create a node after the snapshot. Closure needs a durable case-scoped admission fence shared by both operations.
+note: 2026-11-29 — Skipped. The case deletion workflow still takes its graph membership snapshot before marking the case as deleting, and graph indexing holds only tenant-wide write authority. Revisit when deletion and all case writers share a durable case-scoped close-and-drain fence.
 
 ### DW-238: Story 3.6 must extend `DeleteMemoryUnitAsync` for annotation cascade
 
@@ -1670,11 +1596,9 @@ note: 2026-11-24 — Skipped. The metadata filter is free text and has no agreed
 
 ### DW-240: cancellationToken not propagated in ResolveNamesAsync
 
-origin: migrated from legacy ledger ("Deferred from: code review of 3-4-case-scoped-and-cross-case-search (2026-04-12)"), 2026-09-01
-location: n/a
-reason: - **cancellationToken not propagated in ResolveNamesAsync** — `CaseService.ResolveNamesAsync` accepts a CancellationToken but never passes it to Redis batch operations or Task.WhenAll. StackExchange.Redis batch ops have limited cancellation support; pre-existing pattern in other batch methods. [CaseService.cs:321]
 status: done 2026-11-24
-resolution: Case-name resolution checks cancellation before dispatch and stops waiting when the caller cancels an in-flight Redis batch. All 43 CaseService tests passed.
+origin: migrated from legacy ledger ("Deferred from: code review of 3-4-case-scoped-and-cross-case-search (2026-04-12)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-241: No input validation on caseId format before Redis key construction
 
@@ -1684,11 +1608,9 @@ archived: 2026-11-23
 
 ### DW-242: No error handling for Redis failure in case name enrichment
 
-origin: migrated from legacy ledger ("Deferred from: code review of 3-4-case-scoped-and-cross-case-search (2026-04-12)"), 2026-09-01
-location: n/a
-reason: - **No error handling for Redis failure in case name enrichment** — If Redis fails during the optional `ResolveNamesAsync` call, the entire search request returns 500 even though core search results are already available. Should degrade gracefully by returning results without case names. [Program.cs:988]
 status: done 2026-11-24
-resolution: Search preserves hits and case-ID groups during Redis case-name timeout or disconnect. Per-hit names are omitted; command errors still propagate. All 76 focused service and endpoint tests passed.
+origin: migrated from legacy ledger ("Deferred from: code review of 3-4-case-scoped-and-cross-case-search (2026-04-12)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-243: Keep actor-proxy fallback for tenant summaries instead of forcing the Task 1.6 state-store bypass
 
@@ -1698,11 +1620,9 @@ archived: 2026-11-23
 
 ### DW-244: Breaking-change conflict response still returns the wrong error contract
 
-origin: migrated from legacy ledger ("Deferred from: code review of 5-5-tenant-configuration-and-listing (2026-04-14)"), 2026-09-01
-location: src/Hexalith.Memories.Server/Program.cs:1888
-reason: - **Breaking-change conflict response still returns the wrong error contract** — `CreateEmbeddingConfigConflictResponse` still emits `error = "EmbeddingConfigChangeRequired"` instead of the pinned `EMBEDDING_CONFIG_BREAKING_CHANGE` response contract. This predates Story 5.5 and was not introduced by the current diff, so it remains deferred here. [src/Hexalith.Memories.Server/Program.cs:1888]
 status: done 2026-11-24
-resolution: The embedding configuration PUT conflict returns EMBEDDING_CONFIG_BREAKING_CHANGE with both configurations and affected fields. The serialization tests exercise the production formatter and the integration assertion checks the HTTP contract.
+origin: migrated from legacy ledger ("Deferred from: code review of 5-5-tenant-configuration-and-listing (2026-04-14)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-245: Per-run Docker named volumes are never torn down
 
@@ -1712,27 +1632,21 @@ archived: 2026-11-23
 
 ### DW-246: `_logProvider` in the fixture accumulates entries across restart lifetimes
 
-origin: migrated from legacy ledger ("Deferred from: code review of 6-4-pipeline-state-persistence-and-zero-data-loss (2026-04-16)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixture.cs
-reason: - **`_logProvider` in the fixture accumulates entries across restart lifetimes** — `RestartTopologyAsync` does not reset the shared log provider, so any future test code that captures a pre-restart index and inspects post-restart entries will see mixed lifetimes. Latent trap rather than a current bug. [tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixture.cs]
 status: done 2026-11-24
-resolution: Each full topology start registers a fresh capture provider and carries forward the cursor. Fixture tests cover late writes to the previous provider and the live restart test verifies that public snapshots contain only current logs.
+origin: migrated from legacy ledger ("Deferred from: code review of 6-4-pipeline-state-persistence-and-zero-data-loss (2026-04-16)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-247: `[DataMember]` attributes omit explicit `Name`
 
-origin: migrated from legacy ledger ("Deferred from: code review of 6-4-pipeline-state-persistence-and-zero-data-loss (2026-04-16)"), 2026-09-01
-location: src/Hexalith.Memories.Server/Actors/CorpusStatistics.cs, RateLimitState.cs; src/Hexalith.Memories.Contracts/V1/CaseIngestionCounts.cs
-reason: - **`[DataMember]` attributes omit explicit `Name`** — Property renames on `CorpusStatistics`, `RateLimitState`, and `CaseIngestionCounts` will silently break wire format for existing persisted actor state. Set `[DataMember(Name = "...")]` explicitly before the next rename. [src/Hexalith.Memories.Server/Actors/CorpusStatistics.cs, RateLimitState.cs; src/Hexalith.Memories.Contracts/V1/CaseIngestionCounts.cs]
 status: done 2026-11-24
-resolution: The affected DataContract and actor JSON members explicitly use their established wire names. Tests check DataMember metadata and round-trip legacy JSON for persisted state and the counts response.
+origin: migrated from legacy ledger ("Deferred from: code review of 6-4-pipeline-state-persistence-and-zero-data-loss (2026-04-16)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-248: `BuildDedupKey` duplicates server-side hash logic in the test
 
-origin: migrated from legacy ledger ("Deferred from: code review of 6-4-pipeline-state-persistence-and-zero-data-loss (2026-04-16)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Ingestion/PipelinePersistenceIntegrationTests.cs:770-774
-reason: - **`BuildDedupKey` duplicates server-side hash logic in the test** — `PipelinePersistenceIntegrationTests.BuildDedupKey` recomputes `SHA256(sourceUri)` exactly the way the server does today. Any future change to URI normalization on the server will be invisible to the test. Replace with a server-side dedup-inspection query or an exposed helper. [tests/Hexalith.Memories.IntegrationTests/Ingestion/PipelinePersistenceIntegrationTests.cs:770-774]
 status: done 2026-11-24
-resolution: The restart durability test uses DedupKeyBuilder.BuildKey and continues to verify the persisted dedup entry, syntactic and semantic keys, and indexed unit.
+origin: migrated from legacy ledger ("Deferred from: code review of 6-4-pipeline-state-persistence-and-zero-data-loss (2026-04-16)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-249: AppHost token propagation uses process-env side effects
 
@@ -1744,19 +1658,15 @@ note: 2026-11-24 — Skipped. The pinned toolkit can scope sidecar annotations, 
 
 ### DW-250: Dictionary iteration order in `AxisDetails` / `Metadata` is not sorted
 
-origin: migrated from legacy ledger ("Deferred from: code review of 7-2-output-formats-and-explain-display (2026-04-16)"), 2026-09-01
-location: src/Hexalith.Memories.Cli/Output/Formatters/HybridSearchResultHumanFormatter.cs, SearchResultHumanFormatter.cs, MemoryUnitHumanFormatter.cs, MemoryUnitTableFormatter.cs
-reason: - **Dictionary iteration order in `AxisDetails` / `Metadata` is not sorted** — `SearchExplanation.AxisDetails` and `MemoryUnit.Metadata` formatters enumerate the underlying `Dictionary<,>` in server-insertion order. Test-fragility for golden snapshots if the server ever reorders its JSON payload; no AC broken today. Sort keys at emit time when that becomes load-bearing. [src/Hexalith.Memories.Cli/Output/Formatters/HybridSearchResultHumanFormatter.cs, SearchResultHumanFormatter.cs, MemoryUnitHumanFormatter.cs, MemoryUnitTableFormatter.cs]
 status: done 2026-11-24
-resolution: Human explanation and human/table metadata formatters sort dictionary keys with StringComparer.Ordinal. Mixed-case keys inserted in reverse order verify the output order. See spec-ten-deferred-search-response-reliability.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 7-2-output-formats-and-explain-display (2026-04-16)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-251: `NaN` / `Infinity` confidence or composite scores poison the JSON envelope
 
-origin: migrated from legacy ledger ("Deferred from: code review of 7-2-output-formats-and-explain-display (2026-04-16)"), 2026-09-01
-location: src/Hexalith.Memories.Cli/Output/Formatters/HybridSearchResultHumanFormatter.cs, MemoryUnitHumanFormatter.cs
-reason: - **`NaN` / `Infinity` confidence or composite scores poison the JSON envelope** — If the server ever emits non-finite floats, human/table prints `NaN`/`Infinity` and the JSON envelope emits bare `NaN` tokens that strict parsers (jq, `JSON.parse`, Python `allow_nan=False`) reject. Contracts don't currently enable `AllowNamedFloatingPointLiterals`; treat as contract-boundary work if non-finite scores ever become legitimate. [src/Hexalith.Memories.Cli/Output/Formatters/HybridSearchResultHumanFormatter.cs, MemoryUnitHumanFormatter.cs]
 status: done 2026-11-24
-resolution: REST decoding returns INVALID_RESPONSE for non-finite search scores, explanation weights, or memory metadata confidence. Overflow regressions cover the REST reader and the CLI human, table, and JSON command paths. See spec-ten-deferred-search-response-reliability.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 7-2-output-formats-and-explain-display (2026-04-16)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-252: `IOutputFormatter<T>.Write` signature has no `CancellationToken`
 
@@ -1766,27 +1676,21 @@ archived: 2026-11-23
 
 ### DW-253: `Uri.EscapeDataString` on path-segment IDs produces `%2F` for embedded slashes
 
-origin: migrated from legacy ledger ("Deferred from: code review of 7-2-output-formats-and-explain-display (2026-04-16)"), 2026-09-01
-location: src/Hexalith.Memories.Client.Rest/MemoriesClient.cs:810
-reason: - **`Uri.EscapeDataString` on path-segment IDs produces `%2F` for embedded slashes** — ASP.NET Core rejects `%2F` in path segments by default (404 Not Found), surfacing as an opaque "not found" error to the user. IDs containing `/` are unusual; the clean fix is CLI-side rejection or server-side `AllowEncodedSlashes`. Server concern. [src/Hexalith.Memories.Client.Rest/MemoriesClient.cs:810]
 status: done 2026-11-24
-resolution: Compatibility CLI commands reject slash-bearing path identifiers with INVALID_INPUT before dispatch. CLI command tests cover the affected routes and lookup tests preserve source URIs in query parameters.
+origin: migrated from legacy ledger ("Deferred from: code review of 7-2-output-formats-and-explain-display (2026-04-16)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-254: `BuildSearchPath` drops subpath when `--endpoint` has one
 
-origin: migrated from legacy ledger ("Deferred from: code review of 7-2-output-formats-and-explain-display (2026-04-16)"), 2026-09-01
-location: src/Hexalith.Memories.Client.Rest/MemoriesClient.cs BuildSearchPath
-reason: - **`BuildSearchPath` drops subpath when `--endpoint` has one** — Constructing `"api/search?..."` as a relative URI against an `HttpClient.BaseAddress` like `http://host:5000/v1` drops `/v1` per `Uri` resolution rules. No 7.2 AC exercises subpath endpoints; Story 7.1 owns endpoint normalization. [src/Hexalith.Memories.Client.Rest/MemoriesClient.cs BuildSearchPath]
 status: done 2026-11-24
-resolution: Both REST search methods keep the configured endpoint path prefix. Client tests cover slash-terminated, unterminated, and percent-escaped prefixes. See spec-ten-deferred-search-response-reliability.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 7-2-output-formats-and-explain-display (2026-04-16)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-255: `--max-results abc` exits via System.CommandLine default error
 
-origin: migrated from legacy ledger ("Deferred from: code review of 7-2-output-formats-and-explain-display (2026-04-16)"), 2026-09-01
-location: src/Hexalith.Memories.Cli/Commands/SearchQueryCommand.cs Options
-reason: - **`--max-results abc` exits via System.CommandLine default error** — Non-integer input bypasses the 7.2 "plumbing = 2" exit-code contract because System.CommandLine's built-in parser emits its own error format. Parser-level concern consistent with the Story 7.1 baseline; neither story tests this edge. [src/Hexalith.Memories.Cli/Commands/SearchQueryCommand.cs Options]
 status: done 2026-11-24
-resolution: CLI search validates the integer in its command action, returning INVALID_INPUT and plumbing exit code 2 for a nonnumeric or overflowing value. JSON command tests pin the envelope. See spec-ten-deferred-search-response-reliability.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 7-2-output-formats-and-explain-display (2026-04-16)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-256: `IngestAsync` returns `Task<string>` (workflow id) not `Task<MemoryUnit>` and takes `byte[]` + `contentType` + `ingestedBy`
 
@@ -1796,43 +1700,33 @@ archived: 2026-11-23
 
 ### DW-257: Port availability check binds `IPAddress.Loopback` only; IPv6-only services missed, and bind-success is TOCTOU-advisory on Windows port reservations
 
-origin: migrated from legacy ledger ("Deferred from: code review of 7-4-quickstart-and-documentation (2026-04-17)"), 2026-09-01
-location: src/Hexalith.Memories.Cli/Quickstart/PrerequisiteChecks.cs:182
-reason: - **Port availability check binds `IPAddress.Loopback` only; IPv6-only services missed, and bind-success is TOCTOU-advisory on Windows port reservations** — platform-specific caveat is already acknowledged in spec Task 2.4; upgrade to dual-stack check and/or `IpGlobalProperties.GetActiveTcpListeners` lookup when touched next. [src/Hexalith.Memories.Cli/Quickstart/PrerequisiteChecks.cs:182]
 status: done 2026-11-24
-resolution: The advisory check binds both loopback addresses when available. Tests cover an occupied IPv6-only port and the quickstart guide records the platform reservation caveat.
+origin: migrated from legacy ledger ("Deferred from: code review of 7-4-quickstart-and-documentation (2026-04-17)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-258: `EnsureSampleCaseAsync` picks first match of `DefaultCaseName` without stable ordering
 
-origin: migrated from legacy ledger ("Deferred from: code review of 7-4-quickstart-and-documentation (2026-04-17)"), 2026-09-01
-location: src/Hexalith.Memories.Cli/Quickstart/QuickstartSampleFlow.cs:276-283
-reason: - **`EnsureSampleCaseAsync` picks first match of `DefaultCaseName` without stable ordering** — only manifests after repeated failed runs leave duplicate cases in the tenant. Low likelihood; will be neutralized if `CreateCaseAsync` is removed per the open decision. [src/Hexalith.Memories.Cli/Quickstart/QuickstartSampleFlow.cs:276-283]
 status: done 2026-11-24
-resolution: The server sorts cases by newest creation time and ordinal ID before applying the limit. Quickstart uses the same order for identically named sample cases regardless of response order.
+origin: migrated from legacy ledger ("Deferred from: code review of 7-4-quickstart-and-documentation (2026-04-17)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-259: `NegativeCanaryQuery` is a literal constant — any future fixture copying the token into a sample body silently breaks the canary invariant
 
-origin: migrated from legacy ledger ("Deferred from: code review of 7-4-quickstart-and-documentation (2026-04-17)"), 2026-09-01
-location: src/Hexalith.Memories.Cli/Quickstart/QuickstartSampleFlow.cs:31
-reason: - **`NegativeCanaryQuery` is a literal constant — any future fixture copying the token into a sample body silently breaks the canary invariant** — add a startup self-check (assert `SampleDocumentText` does not contain the canary token) when touched next. [src/Hexalith.Memories.Cli/Quickstart/QuickstartSampleFlow.cs:31]
 status: done 2026-11-24
-resolution: Quickstart verifies at startup that the negative canary is absent from the embedded document. Tests verify both submitted sample bodies exclude the token.
+origin: migrated from legacy ledger ("Deferred from: code review of 7-4-quickstart-and-documentation (2026-04-17)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-260: `HealthStep` failure suggestion interpolates `result.LastError` raw
 
-origin: migrated from legacy ledger ("Deferred from: code review of 7-4-quickstart-and-documentation (2026-04-17)"), 2026-09-01
-location: src/Hexalith.Memories.Cli/Commands/QuickstartCommand.cs:349-354
-reason: - **`HealthStep` failure suggestion interpolates `result.LastError` raw** — may surface exception messages with proxy URLs or paths in CI logs. Low sensitivity for a dev wizard; sanitize when the wizard grows a non-local-dev use case. [src/Hexalith.Memories.Cli/Commands/QuickstartCommand.cs:349-354]
 status: done 2026-11-24
-resolution: The health probe returns a fixed diagnostic after an exception. The regression test injects a credential-bearing proxy URL and pins the safe diagnostic.
+origin: migrated from legacy ledger ("Deferred from: code review of 7-4-quickstart-and-documentation (2026-04-17)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-261: `DurationMs` uses `checked((int)Math.Round(...))` — overflows at ~24.85 days and would throw mid-serialization
 
-origin: migrated from legacy ledger ("Deferred from: code review of 7-4-quickstart-and-documentation (2026-04-17)"), 2026-09-01
-location: src/Hexalith.Memories.Cli/Quickstart/QuickstartStepResult.cs:89
-reason: - **`DurationMs` uses `checked((int)Math.Round(...))` — overflows at ~24.85 days and would throw mid-serialization** — real-world risk negligible given the wizard's bounded 60s probe + 30s provisioning. Switch to `long` or clamp if the wizard ever grows unbounded polls. [src/Hexalith.Memories.Cli/Quickstart/QuickstartStepResult.cs:89]
 status: done 2026-11-24
-resolution: Quickstart durations preserve away-from-zero rounding and clamp to the existing Int32 JSON range. Serialization tests cover both bounds and ordinary rounding.
+origin: migrated from legacy ledger ("Deferred from: code review of 7-4-quickstart-and-documentation (2026-04-17)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-262: `CreateCaseAsync` exceeds spec-authorized HXL001 surface (Story 7.4 TL;DR items 4-5)
 
@@ -1842,11 +1736,9 @@ archived: 2026-11-23
 
 ### DW-263: `PrerequisiteCheckResult.IsSkipped` is a 7.4 refinement beyond the spec-pinned 3-field signature
 
-origin: migrated from legacy ledger ("Deferred from: code review of 7-4-quickstart-and-documentation (2026-04-17)"), 2026-09-01
-location: src/Hexalith.Memories.Cli/Quickstart/PrerequisiteCheckResult.cs:18
-reason: - **`PrerequisiteCheckResult.IsSkipped` is a 7.4 refinement beyond the spec-pinned 3-field signature** — provides clearer "advisory pass" UX (SKIP vs. OK-with-advisory). Spec Task 2.1 should be amended to acknowledge the 4-field record and the "SKIP for soft-fail" rendering convention. [src/Hexalith.Memories.Cli/Quickstart/PrerequisiteCheckResult.cs:18]
 status: done 2026-11-24
-resolution: Story 7.4 documents IsSkipped and the optional Dapr sub-check rendering. Quickstart tests cover both a missing and an installed Dapr CLI.
+origin: migrated from legacy ledger ("Deferred from: code review of 7-4-quickstart-and-documentation (2026-04-17)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-264: `CreateTenantAsync` returns `Task<string>` and `IngestAsync` returns `Task<string>`, diverging from spec TL;DR items 4 and 5
 
@@ -1856,11 +1748,9 @@ archived: 2026-11-23
 
 ### DW-265: `IngestAsync` has no client-side content-size guard
 
-origin: migrated from legacy ledger ("Deferred from: code review of 7-4-quickstart-and-documentation — Group 2 (MemoriesClient) (2026-04-17)"), 2026-09-01
-location: src/Hexalith.Memories.Client.Rest/MemoriesClient.cs:401
-reason: - **`IngestAsync` has no client-side content-size guard** — server rejects >1 MiB via `IngestionInputValidator` (returns `INVALID_INPUT`) and >2 MiB via `RequestSizeLimitAttribute` (returns 413 with no `ErrorResponse` body, so `ErrorResponseDecoder.DecodeAsync` yields a terse diagnostic). UX polish, not correctness — the quickstart sample is well under 1 MiB. Revisit if `IngestAsync` grows beyond quickstart scope. [src/Hexalith.Memories.Client.Rest/MemoriesClient.cs:401]
 status: done 2026-11-24
-resolution: The REST ingest and refresh paths share the server-side 1 MiB limit and reject oversized content before sending HTTP. The retained MCP tool preserves INVALID_INPUT for oversized UTF-8 data. Boundary and error-mapping tests passed.
+origin: migrated from legacy ledger ("Deferred from: code review of 7-4-quickstart-and-documentation — Group 2 (MemoriesClient) (2026-04-17)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-266: Semantic re-index remains intentionally unsupported in `SemanticIndexer`
 
@@ -1894,27 +1784,21 @@ archived: 2026-11-23
 
 ### DW-270: Activity / HttpResponseMessage using-scope pattern inconsistency in retry test
 
-origin: migrated from legacy ledger ("Deferred from: code review of 8-4-end-to-end-telemetry-integration-tests (2026-04-22)"), 2026-09-01
-location: n/a
-reason: - **Activity / HttpResponseMessage using-scope pattern inconsistency in retry test** — `SearchOperation_RetrySequence_EmitsDistinctAuditEventsPerStatus` uses mixed `using` statement vs `using` statement scopes for `Activity retryRoot` vs `Activity secondAttempt`; the pattern is correct, just inconsistent. Pre-existing style nit, not caused by 8.4 scope boundary.
 status: done 2026-11-24
-resolution: The nightly audit retry test now scopes both HTTP responses and attempt spans to matching sibling blocks. The live Dapr/Aspire test passed.
+origin: migrated from legacy ledger ("Deferred from: code review of 8-4-end-to-end-telemetry-integration-tests (2026-04-22)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-271: `OpenTelemetry.Instrumentation.StackExchangeRedis` prerelease pin — upgrade-on-GA trigger.
 
-origin: migrated from legacy ledger ("Deferred from: 8-5-redis-otel-instrumentation (2026-04-23)"), 2026-09-01
-location: Directory.Packages.props, NuGet.config, docs/dev/telemetry.md ADR-8.5-001
-reason: - **`OpenTelemetry.Instrumentation.StackExchangeRedis` prerelease pin — upgrade-on-GA trigger.** Package pinned at `1.15.1-beta.1` in `Directory.Packages.props` per ADR-8.5-001 (b). Revisit this pin within **14 days of `1.15.0`** (non-prerelease) shipping on nuget.org, **OR by 2026-09-30**, whichever comes first. Owner: Memories release-manager rotation. Review-by: **2026-09-30**. On review, either (a) bump to the GA version and remove the `-beta.N` tag from `Directory.Packages.props` + update `packageSourceMapping` comment, or (b) file a new deferred-work entry with a fresh review-by if GA is still not shipped. Tracking: ADR-8.5-001 (g). [Directory.Packages.props, NuGet.config, docs/dev/telemetry.md ADR-8.5-001]
 status: done 2026-11-24
-resolution: NuGet still lists only prerelease versions and the imported Hexalith.Builds catalog pins 1.21.0-beta.1. ADR-8.5-001 documents the review and tracks the next review in DW-739.
+origin: migrated from legacy ledger ("Deferred from: 8-5-redis-otel-instrumentation (2026-04-23)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-272: Malformed or truncated Redis breadcrumbs are still silently dropped by `ServerActivityStreamReader`.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 8-5-redis-otel-instrumentation (2026-04-23)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Telemetry/Infrastructure/ServerActivityStreamReader.cs
-reason: - **Malformed or truncated Redis breadcrumbs are still silently dropped by `ServerActivityStreamReader`.** `TryParse(...)` catches `JsonException` and returns `null`, so the Story 8.5 hard Redis-span assertion can report a missing span when the real failure is capture corruption / truncation. Deferred as pre-existing review debt in the existing stderr-breadcrumb reader path. [tests/Hexalith.Memories.IntegrationTests/Telemetry/Infrastructure/ServerActivityStreamReader.cs]
 status: done 2026-11-24
-resolution: The trace reader identifies malformed Memories-server activity breadcrumbs with a sanitized capture position. Seven parser cases cover truncation, malformed fields, and ordinary log messages that mention the marker.
+origin: migrated from legacy ledger ("Deferred from: code review of 8-5-redis-otel-instrumentation (2026-04-23)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-273: Task 8.7 — `RateLimiterSizingValidator` (Winston promoted, Improvement AB).
 
@@ -1934,11 +1818,9 @@ note: 2026-11-24 — Skipped. The new command would extend the frozen proprietar
 
 ### DW-275: Task 9.1 — `DualEmbeddingRoundTripTests` (Tier 2/3).
 
-origin: migrated from legacy ledger ("Deferred from: 9-2-dual-embedding-and-causal-chain-indexing (2026-04-24)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Ingestion/
-reason: - **Task 9.1 — `DualEmbeddingRoundTripTests` (Tier 2/3).** Publishes a test CloudEvent via `DaprClient.PublishEventAsync` and polls both raw + NL hashes for dual indexing within 7s. Requires Aspire `DistributedApplicationTestingBuilder` + DAPR slim + Redis + FalkorDB + `conversation.echo` component. Follow-up: add under `tests/Hexalith.Memories.IntegrationTests/Ingestion/`.
 status: done 2026-11-24
-resolution: The live nightly test publishes one CloudEvent through Dapr and checks both persisted vectors, their tenant and case, the AI description, the resolved graph node, and the completed Indexed workflow result within seven seconds.
+origin: migrated from legacy ledger ("Deferred from: 9-2-dual-embedding-and-causal-chain-indexing (2026-04-24)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-276: Task 9.2 — `OutOfOrderEventTests` (Tier 2/3).
 
@@ -2010,35 +1892,27 @@ note: 2026-11-24 — Skipped. The risk bundle includes replay of a pre-9.2 activ
 
 ### DW-285: Risk #3 coverage gap at unit level
 
-origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing (2026-04-24)"), 2026-09-01
-location: n/a
-reason: - **Risk #3 coverage gap at unit level** — `IndexGraphActivityTests.MultipleEventsSameCorrelationId_NoFanOut` and `GraphTraversalServiceTests.CorrelatedWith_InboundDirection_ReturnsCorrelatedSiblings` — the fan-out-prevention and inbound-traversal tests name-listed in Risk #3 that go beyond the two shipped tests. Tied to Task 9.4 `CorrelationRootEdgeTests`.
 status: done 2026-11-24
-resolution: The traversal regression decodes the FalkorDB compact edge-map response for a correlated sibling and verifies the scoped CorrelatedWith query. The existing indexing test covers the no-fan-out producer behavior.
+origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing (2026-04-24)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-286: Risk #4 gap-marker unit tests
 
-origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing (2026-04-24)"), 2026-09-01
-location: n/a
-reason: - **Risk #4 gap-marker unit tests** — `GraphTraversalServiceTests.ExplicitIsStubTrue_IdentifiesGapMarker` + `.ExplicitIsStubFalse_IncludedInTraversal` + `.ContentAbsentHeuristicFallback_ForLegacyNodes`. Tied to Task 9.2 `OutOfOrderEventTests`.
 status: done 2026-11-24
-resolution: The traversal test proves explicit stubs and legacy content-absent nodes are gap markers, while an explicitly non-stub node remains a normal result.
+origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing (2026-04-24)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-287: Risk #6 unit tests
 
-origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing (2026-04-24)"), 2026-09-01
-location: n/a
-reason: - **Risk #6 unit tests** — `GenerateEmbeddingActivityTests.ContentKind_PropagatesToTelemetryTag` + `EmbeddingRateLimiterActorTests.BothContentKinds_ConsumeSameBudget`. Tied to Task 8.7 `RateLimiterSizingValidator` deferral (Risk #6 guard + follow-up).
 status: done 2026-11-24
-resolution: Both embedding kinds consume the same real tenant rate-limit actor state and the exhausted budget prevents another provider call. The existing telemetry theory verifies both content_kind values.
+origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing (2026-04-24)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-288: Risk #9 follow-up tests
 
-origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing (2026-04-24)"), 2026-09-01
-location: n/a
-reason: - **Risk #9 follow-up tests** — `MultipleTenantsWithBacklog_FairlyDequeuesAcrossTenants`, `RestartMidIteration_DoesNotDoubleScheduleSameRecord`, `NaturalLanguageEmbeddingRetryWorkflowTests.Idempotency_DuplicateScheduling_DoesNotDoubleIndex`. Tied to Task 9.3 `DegradedNaturalLanguageEmbeddingTests`.
 status: done 2026-11-24
-resolution: The retry worker test verifies fair batch progress across 100 tenants. Live Redis and Dapr tests cover interruption after dequeue, restart with an accepted schedule whose acknowledgement was lost, and a repeated retry while one workflow owns the same record. Only the original attempt generates and publishes the vector.
+origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing (2026-04-24)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-289: Orphan stub operator surface
 
@@ -2056,11 +1930,9 @@ archived: 2026-11-23
 
 ### DW-291: Task 1.9 Improvement AD dynamic-compilation `ProjectCompilationTests`
 
-origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing (2026-04-24)"), 2026-09-01
-location: n/a
-reason: - **Task 1.9 Improvement AD dynamic-compilation `ProjectCompilationTests`** — diff ships the weaker file-content-string form (`File.ReadAllText` + regex assertions). The stronger dynamic-compilation variant that builds a throwaway project and asserts zero `DAPR_CONVERSATION` diagnostics is deferred; current form still catches the regression the Improvement AD cared about.
 status: done 2026-11-24
-resolution: ProjectCompilationTests compiles the pinned Dapr API with the evaluated Server and Contracts MSBuild suppression settings. Server emits successfully while the control fails with DAPR_CONVERSATION. A source-project check covers direct suppression elsewhere.
+origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing (2026-04-24)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-292: D1: Logprobs-based confidence extraction in `GenerateNaturalLanguageDescriptionActivity`. Dapr.AI 1.17.6 `ConversationResultChoice` exposes only `FinishReason`, `Index`, and `Message` (verified against `C:/Users/.nuget/packages/dapr.ai/1.17.6/lib/net9.0/Dapr.AI.xml`). The SDK does not surface per-token `logprobs` from the underlying provider response, so the spec-documented `exp(avg(logprob))` computation has no upstream to pull from. Task 2.5 permanently documents `ConfidenceSource = Constant` + `EstimatedConfidence = null` as the MVP behavior. Re-open triggers: (a) Dapr.AI exposes logprobs on `ConversationResultChoice` or an extension surface, OR (b) a follow-up story ships a direct-provider client path (bypassing DAPR) that exposes logprobs — only relevant if operator UX research confirms users want measured confidence numbers. Evidence in comments at `src/Hexalith.Memories.Server/Activities/Ingestion/GenerateNaturalLanguageDescriptionActivity.cs:~206`.
 
@@ -2080,43 +1952,33 @@ note: 2026-11-24 — Skipped. The embedding rate limiter exposes no utilization 
 
 ### DW-294: S6-F1. Comparer-rebuild guard test/analyzer for `new Dictionary<string, MetadataField>(...)` without explicit comparer.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing Session 6 (2026-04-25)"), 2026-09-01
-location: n/a
-reason: - **S6-F1. Comparer-rebuild guard test/analyzer for `new Dictionary<string, MetadataField>(...)` without explicit comparer.** D6 normalizes Ordinal at the contract boundary (`IngestionInput.Metadata` / `IndexInput.Metadata` `init` accessors), but intermediate copies that build a fresh `Dictionary` without passing the comparer escape the safety net. Follow-up: add a unit test that scans the server project sources for `new Dictionary<string, MetadataField>` calls and asserts each one passes a comparer, OR introduce a Roslyn analyzer.
 status: done 2026-11-24
-resolution: The Roslyn guard binds explicit, aliased and target-typed metadata dictionary constructors. Case annotation metadata and directory ingestion copies now pass StringComparer.Ordinal. All 58 focused guard and service tests passed.
+origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing Session 6 (2026-04-25)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-295: S6-F2. Replace `LogGateFailedOpen` side-comment contract with explicit outer-caller log on null return.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing Session 6 (2026-04-25)"), 2026-09-01
-location: n/a
-reason: - **S6-F2. Replace `LogGateFailedOpen` side-comment contract with explicit outer-caller log on null return.** `WorkflowReplaySafetyHostedService.cs:75-77` currently relies on a code comment that "TryCountInFlightAsync already logged" — fragile to inner-method refactors. Follow-up: add an outer "gate-bypassed" Critical log whenever the count is null, regardless of inner-method logging.
 status: done 2026-11-24
-resolution: StartingAsync emits a single Critical 9173 at the fail-open decision, carrying the count failure reason and exception. A registry-failure regression checks the logged fields and absence of further sidecar enumeration.
+origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing Session 6 (2026-04-25)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-296: S6-F3. Replace reflection-on-private-static in `BuildIndexMetadata_*` test with `internal` + `InternalsVisibleTo`.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing Session 6 (2026-04-25)"), 2026-09-01
-location: n/a
-reason: - **S6-F3. Replace reflection-on-private-static in `BuildIndexMetadata_*` test with `internal` + `InternalsVisibleTo`.** Test currently uses `BindingFlags.NonPublic | BindingFlags.Static` to reach `IngestionWorkflow.BuildIndexMetadata`. Follow-up: mark the method `internal`, add `InternalsVisibleTo` to `Hexalith.Memories.Server.Tests`, and rewrite the test to call directly.
 status: done 2026-11-24
-resolution: The Server test assembly calls internal IngestionWorkflow.BuildIndexMetadata directly using the existing friend assembly declaration. The workflow tests verify ordinal, case-sensitive lookup across the copy.
+origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing Session 6 (2026-04-25)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-297: S6-F4. Split `LogDiscrepancyDetected` emission for note-only vs. true-discrepancy cases.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing Session 6 (2026-04-25)"), 2026-09-01
-location: n/a
-reason: - **S6-F4. Split `LogDiscrepancyDetected` emission for note-only vs. true-discrepancy cases.** Notes now flow through the same Warning logger event as discrepancies, inflating volume for healthy tenants during NL rollout. Follow-up: split into `LogDiscrepancyDetected` (Warn) + `LogConsistencyNoteObserved` (Info/Debug).
 status: done 2026-11-24
-resolution: Consistency verification emits Warning 8201 for repair findings and Information 8212 for note-only observations. The structured fields and historic recovery guidance are documented. The mixed and over-cap tests verify both streams.
+origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing Session 6 (2026-04-25)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-298: S6-F5. Tighten OCE `when` filter at `WorkflowReplaySafetyHostedService.cs:177-181` to log per-call timeouts even during host shutdown.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing Session 6 (2026-04-25)"), 2026-09-01
-location: n/a
-reason: - **S6-F5. Tighten OCE `when` filter at `WorkflowReplaySafetyHostedService.cs:177-181` to log per-call timeouts even during host shutdown.** Currently `when (!cancellationToken.IsCancellationRequested)` swallows the per-call timeout when outer cancellation is concurrent. Follow-up: track the per-call CTS source explicitly and log if it was the cause regardless of outer state.
 status: done 2026-11-24
-resolution: Each Dapr query uses its own timeout source linked to startup cancellation. Fake-clock tests cover an isolated timeout, a timeout concurrent with shutdown, and shutdown alone. The first two retain the Critical sidecar-query-timeout reason.
+origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing Session 6 (2026-04-25)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-299: S6-F6. Move `MetadataField = typeof(WorkflowState).GetField(...)` from static cctor to `Lazy<FieldInfo?>` with try/catch + 9173 emission.
 
@@ -2134,11 +1996,9 @@ note: 2026-11-24 — Skipped. The published hosted-test SDK profile uses a Contr
 
 ### DW-301: S6-F8. Add inner-loop deadline check to `WorkflowReplaySafetyHostedService.TryCountInFlightAsync`.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing Session 6 (2026-04-25)"), 2026-09-01
-location: n/a
-reason: - **S6-F8. Add inner-loop deadline check to `WorkflowReplaySafetyHostedService.TryCountInFlightAsync`.** With 100-instance pages and 10s per-query timeout, hundreds of active instances can outlive the documented 5-min `TotalTimeout`. Follow-up: thread the outer deadline through the inner enumeration.
 status: done 2026-11-24
-resolution: One startup deadline now bounds registry operations, tracked state reads, fallback pages and polling delays. Fake-clock coverage runs a slow batch on each path, observes 9172 within the budget, and proves there are no later calls.
+origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing Session 6 (2026-04-25)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-302: S6-F9. Add `BatchSize=1` accumulator test for the notes/discrepancies routing across batch boundaries.
 
@@ -2172,11 +2032,9 @@ archived: 2026-11-23
 
 ### DW-307: S6-FE. Normalize the `ConsistencyVerificationResultHumanFormatter` "notes: none" / "Notes:" header layout across the discrepancy-empty / discrepancy-populated branches.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing Session 6 (2026-04-25)"), 2026-09-01
-location: n/a
-reason: - **S6-FE. Normalize the `ConsistencyVerificationResultHumanFormatter` "notes: none" / "Notes:" header layout across the discrepancy-empty / discrepancy-populated branches.** Cosmetic; minimal operator impact.
 status: done 2026-11-24
-resolution: Human verification output always uses the Notes heading, with an indented none line when empty. Four CLI invocation cases check the exact layout with and without notes and discrepancies.
+origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing Session 6 (2026-04-25)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-308: S6-FF. Strengthen the CLI table-formatter tests with `Shouldly.Case.Sensitive` + numeric-value assertions for the `notes`/`discrepancies` columns.
 
@@ -2198,19 +2056,15 @@ archived: 2026-11-23
 
 ### DW-311: W3. `tools/test.sh` Python heredoc has no error path if `python3` is missing.
 
-origin: migrated from legacy ledger ("Deferred from: code review of stories 11-1 + 11-2 (2026-04-26)"), 2026-09-01
-location: tools/test.sh
-reason: - **W3. `tools/test.sh` Python heredoc has no error path if `python3` is missing.** Linux/macOS runners always have it; Windows uses `test.ps1`. Add `command -v python3` guard with a clear error if Linux/macOS distros are added later that omit it. (`tools/test.sh:134`)
 status: done 2026-11-23
-resolution: 2026-11-23 — spec-five-deferred-integration-tooling.md. The Bash wrapper checks that python3 can run and import the report parser before replacing the results directory or running dotnet. Isolated PATH regressions prove that existing reports survive when Python is missing or broken and that runs without a results directory still work.
+origin: migrated from legacy ledger ("Deferred from: code review of stories 11-1 + 11-2 (2026-04-26)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-312: W4. Python `{*}Counters` namespace XPath requires Python ≥ 3.8.
 
-origin: migrated from legacy ledger ("Deferred from: code review of stories 11-1 + 11-2 (2026-04-26)"), 2026-09-01
-location: tools/test.sh:140
-reason: - **W4. Python `{*}Counters` namespace XPath requires Python ≥ 3.8.** Current ubuntu-latest ships 3.10+; document as a runner-version floor or hardcode the TRX namespace `http://microsoft.com/schemas/VisualStudio/TeamTest/2010`. (`tools/test.sh:140`, `tools/verify-integration-fast-coverage.py:54`)
 status: done 2026-11-23
-resolution: 2026-11-23 — spec-five-deferred-integration-tooling.md. The Bash runner and integration-fast verifier qualify element names from the TRX root namespace, avoiding wildcard XPath. The focused suite exercises standard namespaced and namespace-free reports through both entry points.
+origin: migrated from legacy ledger ("Deferred from: code review of stories 11-1 + 11-2 (2026-04-26)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-313: W5. `if-no-files-found: error` + `if: always()` upgrades a build failure to two red checks.
 
@@ -2229,19 +2083,15 @@ archived: 2026-11-23
 
 ### DW-315: W7. `Substitute.For<WorkflowActivityContext>()` may fail if Dapr.Workflow seals the type in a future SDK.
 
-origin: migrated from legacy ledger ("Deferred from: code review of stories 11-1 + 11-2 (2026-04-26)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Telemetry/AspireEndToEndTraceTests.cs:330
-reason: - **W7. `Substitute.For<WorkflowActivityContext>()` may fail if Dapr.Workflow seals the type in a future SDK.** Works against 1.17.6; failure mode is loud (NSubstitute throws at instantiation). (`tests/Hexalith.Memories.IntegrationTests/Telemetry/AspireEndToEndTraceTests.cs:330`)
 status: done 2026-11-24
-resolution: The nightly Aspire trace seeds Redis using the canonical syntactic projection and tenant key builder without constructing a WorkflowActivityContext proxy. The trace test requires the CLI to return the seeded unit.
+origin: migrated from legacy ledger ("Deferred from: code review of stories 11-1 + 11-2 (2026-04-26)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-316: W9. CONTRIBUTING.md skip wording (`Requires Docker - see CONTRIBUTING.md`) is documented but not wired into any test SkipAttribute.
 
-origin: migrated from legacy ledger ("Deferred from: code review of stories 11-1 + 11-2 (2026-04-26)"), 2026-09-01
-location: n/a
-reason: - **W9. CONTRIBUTING.md skip wording (`Requires Docker - see CONTRIBUTING.md`) is documented but not wired into any test SkipAttribute.** Spec text is aspirational, not enforced as a contract. Wire it via a custom SkipAttribute when Docker-required local skips are needed. (`CONTRIBUTING.md:76-81`)
 status: done 2026-11-23
-resolution: 2026-11-23 — spec-five-deferred-integration-tooling.md. CONTRIBUTING.md now points contributors without Docker to the unit and contract lane and describes a running engine as a prerequisite for integration and benchmarks. The guide no longer promises a skip diagnostic.
+origin: migrated from legacy ledger ("Deferred from: code review of stories 11-1 + 11-2 (2026-04-26)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-317: W11. `branch-protection.md` is a manual checklist with no automation.
 
@@ -2277,19 +2127,15 @@ archived: 2026-11-23
 
 ### DW-322: W16 [partially resolved in 14.2]. `Where-Object {-notlike *.snupkg}` masks regression risk.
 
-origin: migrated from legacy ledger ("Deferred from: code review of stories 11-1 + 11-2 (2026-04-26)"), 2026-09-01
-location: tools/validate-release-packages.ps1
-reason: - **W16 [partially resolved in 14.2]. `Where-Object {-notlike *.snupkg}` masks regression risk.** `tools/validate-release-packages.ps1` now uses `Where-Object { $_.Extension -ieq '.nupkg' }` for explicit extension matching. The mirror in `tools/publish-nuget.ps1:40-42` is intentionally not touched in 14.2 because the story's file scope only permits a `publish-nuget.ps1` edit when there is a concrete partial-publish gap; cosmetic alignment alone does not meet that bar. Re-open trigger: a partial-publish recovery story that already touches `publish-nuget.ps1`, or first .snupkg-symbol introduction.
 status: done 2026-11-24
-resolution: The package validator and publisher both require regular files with the exact .nupkg extension. The successful publish fixture excludes symbols, directories and links. Reopen if the two selectors accept different staged files. Evidence: `_bmad-output/implementation-artifacts/spec-ten-deferred-release-safeguards.md`.
+origin: migrated from legacy ledger ("Deferred from: code review of stories 11-1 + 11-2 (2026-04-26)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-323: W17. `verify-integration-fast-coverage.py` exit codes don't distinguish "missing surface" from "tool error".
 
-origin: migrated from legacy ledger ("Deferred from: code review of stories 11-1 + 11-2 (2026-04-26)"), 2026-09-01
-location: tools/verify-integration-fast-coverage.py
-reason: - **W17. `verify-integration-fast-coverage.py` exit codes don't distinguish "missing surface" from "tool error".** Both yield exit 1; use distinct codes (e.g., 2 for parse error, 3 for empty results, 1 for missing surfaces). (`tools/verify-integration-fast-coverage.py`)
 status: done 2026-11-23
-resolution: 2026-11-23 — spec-five-deferred-integration-tooling.md. The integration-fast verifier distinguishes covered surfaces (0), missing surfaces (1), invalid input (2) and unusable evidence (3). Focused subprocess tests cover the exit codes and input diagnostics.
+origin: migrated from legacy ledger ("Deferred from: code review of stories 11-1 + 11-2 (2026-04-26)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-324: W18. CI `runs-on: ubuntu-latest` is unpinned.
 
@@ -2316,11 +2162,9 @@ note: 2026-11-24 — Skipped. The cited release pipeline predates the shared Bui
 
 ### DW-327: W21. `tools/test.sh` Slow/Integration arms collapsed via `|`.
 
-origin: migrated from legacy ledger ("Deferred from: code review of stories 11-1 + 11-2 (2026-04-26)"), 2026-09-01
-location: tools/test.sh
-reason: - **W21. `tools/test.sh` Slow/Integration arms collapsed via `|`.** Functionally correct today (same project list); diverges from `test.ps1`. Resync if Slow ever gets its own list. (`tools/test.sh:79`)
 status: done 2026-11-23
-resolution: 2026-11-23 — spec-five-deferred-integration-tooling.md. The separated fast and slow inventories already route correctly in Bash and PowerShell. Added executable regressions for both wrappers covering project selection and trait arguments for the all-integration, fast, slow and performance selectors.
+origin: migrated from legacy ledger ("Deferred from: code review of stories 11-1 + 11-2 (2026-04-26)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-328: W22. `PublicContractSerializationCoverageTests` uses name-suffix filter (`Validator`/`Defaults`/`Taxonomy`).
 
@@ -2350,11 +2194,9 @@ reopen_trigger: A release workflow or deferred-register format change escapes or
 
 ### DW-331: S11-FB. Compile-time symbol verification for `tools/integration-fast-required-surfaces.txt` (review patch P9).
 
-origin: migrated from legacy ledger ("Deferred from: code review of stories 11-1 + 11-2 (2026-04-26)"), 2026-09-01
-location: tools/integration-fast-required-surfaces.txt
-reason: - **S11-FB. Compile-time symbol verification for `tools/integration-fast-required-surfaces.txt` (review patch P9).** Currently the verifier surfaces missing classes only after CI runs the lane. Promoting the check to compile-time requires either (a) a `ProjectReference` to `Hexalith.Memories.IntegrationTests` from a Docker-free test project (pulls integration deps), (b) a refactor of the surfaces file into a typed C# inventory consumed by both the verifier (after build) and a unit test, or (c) a `dotnet test --list-tests` step in CI before the test run. Re-open trigger: first surface drift incident, or the next time the surfaces list grows past ~10 entries.
 status: done 2026-11-24
-resolution: The fast integration build generates nameof references from the 21 registered class and method entries before CoreCompile. A disposable inventory containing a missing class and method failed compilation with CS0234 and CS0117.
+origin: migrated from legacy ledger ("Deferred from: code review of stories 11-1 + 11-2 (2026-04-26)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-332: S11-FC. Pre-flight stale-tag detection on release.yml (review patch P16).
 
@@ -2460,19 +2302,15 @@ archived: 2026-11-23
 
 ### DW-349: 12.4-RV10. `extract_backtick_path` silently drops bare-token bullets without an author-facing diagnostic.
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-12.4 (2026-05-01)"), 2026-09-01
-location: tools/check-story-file-scope.py:204-212
-reason: - **12.4-RV10. `extract_backtick_path` silently drops bare-token bullets without an author-facing diagnostic.** `tools/check-story-file-scope.py:204-212` — author who forgets backticks gets no warning. Story 12.3 author UX.
 status: done 2026-11-24
-resolution: The current parser emits a file-and-line warning for an unbackticked allowed-scope bullet. The scope fixture proves the warning and the subsequent refusal if the bare path is changed.
+origin: migrated from legacy ledger ("Deferred from: code review of story-12.4 (2026-05-01)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-350: 12.4-RV11. `to_posix(path)` embeds Windows drive letter in diagnostic header.
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-12.4 (2026-05-01)"), 2026-09-01
-location: tools/check-story-file-scope.py:347-348
-reason: - **12.4-RV11. `to_posix(path)` embeds Windows drive letter in diagnostic header.** `tools/check-story-file-scope.py:347-348` — emit `story_path.relative_to(REPO_ROOT).as_posix()` instead. Story 12.3 territory; cosmetic.
 status: done 2026-11-24
-resolution: The current display_path helper omits Windows drive and UNC anchors. The diagnostics fixture covers same-drive, cross-drive and UNC paths with Windows path semantics.
+origin: migrated from legacy ledger ("Deferred from: code review of story-12.4 (2026-05-01)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-351: 12.4-RV12 [resolved in 14.1]. Code-fence toggle mis-parses fences of length > 3 with nested 3-backtick content.
 
@@ -2634,19 +2472,15 @@ archived: 2026-11-23
 
 ### DW-377: 12.4-RV10: the existing `Out-of-scope files:` diagnostic surfaces dropped bare-token bullets
 
-origin: migrated from legacy ledger ("Closed by: Story 14.1 CI Story-Scope Enforcement Hardening (2026-05-04)"), 2026-09-01
-location: n/a
-reason: - **12.4-RV10** — the existing `Out-of-scope files:` diagnostic surfaces dropped bare-token bullets whenever a contributor's changed-file landing references one. A separate parse-time stderr warning would help story authors before any commit, but adding it was not part of 14.1's ACs and risks noisy false positives on legitimate non-bullet prose. Re-open trigger: an author-confusion incident or a story template redesign that needs pre-commit author warnings.
 status: done 2026-11-24
-resolution: The current parser issues a parse-time warning for a bare bullet even when that file is absent from the changed set. The scope fixture checks both the warning and the later scope refusal.
+origin: migrated from legacy ledger ("Closed by: Story 14.1 CI Story-Scope Enforcement Hardening (2026-05-04)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-378: 12.4-RV11: cosmetic only. CI uses a repo-relative `_bmad-output/implementation-artifacts`
 
-origin: migrated from legacy ledger ("Closed by: Story 14.1 CI Story-Scope Enforcement Hardening (2026-05-04)"), 2026-09-01
-location: _bmad-output/implementation-artifacts
-reason: - **12.4-RV11** — cosmetic only. CI uses a repo-relative `_bmad-output/implementation-artifacts` artifacts root, so production diagnostics never embed a drive letter; the issue surfaces only in local Windows runs. Re-open trigger: a maintainer-visible diagnostic that exposes a local Windows path in a maintainer-facing channel.
 status: done 2026-11-24
-resolution: The Windows diagnostics fixture verifies repo-relative same-drive paths and drive-free external diagnostics. CONTRIBUTING.md documents both forms.
+origin: migrated from legacy ledger ("Closed by: Story 14.1 CI Story-Scope Enforcement Hardening (2026-05-04)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-379: 12.4-RV19: out of 14.1 scope (deferred-work parser brittleness in `CiTestInventoryTests`).
 
@@ -2720,19 +2554,15 @@ note: 2026-11-24 — Skipped. This is an umbrella pointer for the 11-1/11-2 revi
 
 ### DW-390: W16: partially closed. Cleaned up in `tools/validate-release-packages.ps1`. The mirror in
 
-origin: migrated from legacy ledger ("Closed by: Story 14.2 Release Pipeline Audit Hardening (2026-05-04)"), 2026-09-01
-location: tools/validate-release-packages.ps1
-reason: - **W16 — partially closed.** Cleaned up in `tools/validate-release-packages.ps1`. The mirror in `tools/publish-nuget.ps1` is intentionally not touched in 14.2 because the story's file scope only permits a `publish-nuget.ps1` edit when there is a concrete partial-publish gap; cosmetic alignment alone does not meet that bar.
 status: done 2026-11-24
-resolution: The publish-nuget.ps1 half of W16 now matches validation by exact .nupkg extension and regular file type. Reopen if the actual upload list includes staged symbols, directories or links. Evidence: `_bmad-output/implementation-artifacts/spec-ten-deferred-release-safeguards.md`.
+origin: migrated from legacy ledger ("Closed by: Story 14.2 Release Pipeline Audit Hardening (2026-05-04)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-391: S11-FB: out of 14.2 scope (compile-time symbol verification for integration-fast surfaces).
 
-origin: migrated from legacy ledger ("Closed by: Story 14.2 Release Pipeline Audit Hardening (2026-05-04)"), 2026-09-01
-location: n/a
-reason: - **S11-FB** — out of 14.2 scope (compile-time symbol verification for integration-fast surfaces).
 status: done 2026-11-24
-resolution: Already resolved. S11-FB is the item completed as DW-331 in 7bbfe9d075c47d3563ed3613cc45a39e0808c2ff: the fast integration build generates compile-time references for every registered surface. Closed as a duplicate during the spec-seven-ordered-deferred-items.md triage.
+origin: migrated from legacy ledger ("Closed by: Story 14.2 Release Pipeline Audit Hardening (2026-05-04)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-392: S11-FC: carried forward with fresh defer-by 2026-08-04. Stale-tag preflight still requires
 
@@ -2742,19 +2572,15 @@ archived: 2026-11-23
 
 ### DW-393: 13.7-RV1. End-to-end uses Redis `KEYS` in 3-minute polling loop.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 13-7-integration-tests-aspire-fixtures-and-operator-deployment-guide (2026-05-03)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Ingestion/OllamaEmbeddingEndToEndTests.cs:192
-reason: - **13.7-RV1. End-to-end uses Redis `KEYS` in 3-minute polling loop.** `tests/Hexalith.Memories.IntegrationTests/Ingestion/OllamaEmbeddingEndToEndTests.cs:192` — `KEYS` is O(n) and prod-banned but acceptable in tests with bounded data and a non-parallel collection; the 3-min budget masks slow CI. Re-open trigger: any flake report attributing to this wait, or a need to scale the integration suite.
 status: done 2026-11-24
-resolution: Already resolved. Since d251022615d6fd331ec90fae4baa726750d88f4f (Story 14.4) the Ollama end-to-end wait reads the targeted semantic and chunk hashes built by IndexSchemaDefinitions and never enumerates the keyspace with KEYS. The three-minute ceiling remains only as the wait budget. Verified during the spec-seven-ordered-deferred-items.md triage.
+origin: migrated from legacy ledger ("Deferred from: code review of 13-7-integration-tests-aspire-fixtures-and-operator-deployment-guide (2026-05-03)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-394: 13.7-RV2. URL-escape `tenantId`/`canary` in search query interpolation.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 13-7-integration-tests-aspire-fixtures-and-operator-deployment-guide (2026-05-03)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Ingestion/OllamaEmbeddingEndToEndTests.cs:107
-reason: - **13.7-RV2. URL-escape `tenantId`/`canary` in search query interpolation.** `tests/Hexalith.Memories.IntegrationTests/Ingestion/OllamaEmbeddingEndToEndTests.cs:107` — defensive only; both values are `Guid.NewGuid().ToString("N")` hex without URL-reserved characters. Re-open trigger: generator change that introduces non-hex chars.
 status: done 2026-11-24
-resolution: Already resolved. Since d251022615d6fd331ec90fae4baa726750d88f4f (Story 14.4) the search request escapes tenantId and canary with Uri.EscapeDataString. Verified during the spec-seven-ordered-deferred-items.md triage.
+origin: migrated from legacy ledger ("Deferred from: code review of 13-7-integration-tests-aspire-fixtures-and-operator-deployment-guide (2026-05-03)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-395: 13.7-RV3. Clean up parent temp directory in `DeleteTempDaprConfig`.
 
@@ -2788,11 +2614,9 @@ archived: 2026-11-23
 
 ### DW-400: 15.3-RV6. `GenerateEmbeddingActivity._redis is not null` silent no-op when keyed Redis service is missing.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 15-3-live-migration-coordination-policy (2026-05-14)"), 2026-09-01
-location: src/Hexalith.Memories.Server/Activities/Ingestion/GenerateEmbeddingActivity.cs:81-91
-reason: - **15.3-RV6. `GenerateEmbeddingActivity._redis is not null` silent no-op when keyed Redis service is missing.** `src/Hexalith.Memories.Server/Activities/Ingestion/GenerateEmbeddingActivity.cs:81-91` — File Scope L88 wording "if the runtime marker reader can be injected cleanly" treats this guard as intentionally optional; the mandatory correctness gate is at both indexing activities. Follow-up: either make `IConnectionMultiplexer` required at this site or emit a startup warning when the keyed registration is absent. Re-open trigger: any production deployment where DI omits the `"redis"` keyed `IConnectionMultiplexer` registration but the indexing activities also become optional, or a missed-write incident attributed to this site.
 status: done 2026-11-24
-resolution: GenerateEmbeddingActivity and GenerateChunkEmbeddingsActivity now require the keyed "redis" connection and always read the active migration marker before calling the provider. A host without that registration cannot create either activity. Focused tests cover null construction, ActivatorUtilities creation with and without the keyed registration, and a chunked write blocked by a marker for another target. See spec-seven-ordered-deferred-items.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 15-3-live-migration-coordination-policy (2026-05-14)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-401: 15.3-RV8. `WaitAsync(ct)` cancels the await but not the underlying Redis command.
 
@@ -2880,35 +2704,27 @@ note: 2026-11-24 — Skipped. Duplicates DW-249 (process-environment token propa
 
 ### DW-413: 1.1-RR2. `DAPR_API_TOKEN_MODE` default silently disables token authentication.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 1-1-project-scaffolding-and-single-command-boot (2026-05-16)"), 2026-09-01
-location: src/Hexalith.Memories.AppHost/Program.cs
-reason: - **1.1-RR2. `DAPR_API_TOKEN_MODE` default silently disables token authentication.** A missing or typo'd `DAPR_API_TOKEN_MODE` value yields `(null, null)` from `ResolveDaprApiTokens` and skips both sidecar and application token wiring with no log entry. - ID: 1.1-RR2 - Status: accepted - Source story: 1-1-project-scaffolding-and-single-command-boot - Target artifact: src/Hexalith.Memories.AppHost/Program.cs - Re-open trigger: A production incident traces a missing-token deployment back to a `DAPR_API_TOKEN_MODE` typo or omission. - Rationale: Default-disabled is the intentional posture for local dev and the Aspire integration-test fixture; production runs ship `DAPR_API_TOKEN_MODE=enabled` via secret manifest and never go through this branch silently.
 status: done 2026-11-24
-resolution: DaprApiTokenConfiguration now accepts only enabled, disabled, blank or unset DAPR_API_TOKEN_MODE values in the AppHost. Any other value stops startup without echoing the value, so a typo cannot start the sidecars without token authentication. DaprApiTokenConfigurationTests cover the accepted modes, missing tokens, typos and the non-echo rule. See spec-seven-ordered-deferred-items.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 1-1-project-scaffolding-and-single-command-boot (2026-05-16)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-414: 1.1-RR3. Obsolete `WithReference` (CS0618) suppression hides upstream Aspire migration.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 1-1-project-scaffolding-and-single-command-boot (2026-05-16)"), 2026-09-01
-location: src/Hexalith.Memories.AppHost/Program.cs; Directory.Packages.props
-reason: - **1.1-RR3. Obsolete `WithReference` (CS0618) suppression hides upstream Aspire migration.** `#pragma warning disable CS0618` wraps the project-level component references; Aspire 14.x will remove the API. - ID: 1.1-RR3 - Status: carried-forward - Source story: 1-1-project-scaffolding-and-single-command-boot - Target artifact: src/Hexalith.Memories.AppHost/Program.cs; Directory.Packages.props - Re-open trigger: Aspire 14.x package bump turns the warning into an error, or CommunityToolkit.Aspire.Hosting.Dapr releases a non-obsolete component-binding API. - Rationale: CommunityToolkit.Aspire.Hosting.Dapr 9.7 still reads project-level component references; removing the suppression now would break sidecar wiring with no upstream replacement. Owner: the AppHost/release maintainer carries the CS0618 suppression and removes it when the trigger fires (the Aspire 14.x bump, or a non-obsolete CommunityToolkit.Aspire.Hosting.Dapr component-binding API). Re-confirmed carried-forward by Story 19.1 (2026-06-30).
 status: done 2026-11-24
-resolution: The pinned CommunityToolkit.Aspire.Hosting.Dapr lifecycle hook reads component references only from sidecar resources, and every project already had identical sidecar references. The obsolete project-level references and their CS0618 pragmas are removed. The AppHost-wide CS0618 NoWarn is replaced by pragmas around the four AddProject calls, so new obsolete APIs surface again. AppHostDaprComponentReferenceTests verifies each sidecar component set and that no project carries a reference. AppHostComponentFileOrderingTests started the real topology. See spec-seven-ordered-deferred-items.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 1-1-project-scaffolding-and-single-command-boot (2026-05-16)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-415: 1.1-RR4. `RepositoryRootLocator.Resolve()` failure is unhandled in AppHost helpers.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 1-1-project-scaffolding-and-single-command-boot (2026-05-16)"), 2026-09-01
-location: src/Hexalith.Memories.AppHost/Program.cs
-reason: - **1.1-RR4. `RepositoryRootLocator.Resolve()` failure is unhandled in AppHost helpers.** `EnsureTestDataRoot`, `EnsureSecretsFile`, `ResolveDaprConfigPath`, and `ResolveRedisConfigPath` propagate raw `InvalidOperationException` if the AppHost runs from outside a recognizable repo layout. - ID: 1.1-RR4 - Status: accepted - Source story: 1-1-project-scaffolding-and-single-command-boot - Target artifact: src/Hexalith.Memories.AppHost/Program.cs - Re-open trigger: A user runs the AppHost from a packaged distribution or detached workspace and files an issue about the cryptic "repository root not found" error. - Rationale: AppHost is dev/CI-side only and always launched from within the repo today; the locator's own exception message names the lookup keys and is debuggable.
 status: done 2026-11-24
-resolution: Already resolved. Since acfdf2114d5f649397f9dfbe58a5253ccba86484 RepositoryRootLocator reports the marker file, both searched directories and the remedy instead of a bare not-found error, and RepositoryRootLocator_MissingMarker_Throws covers the message. Verified during the spec-seven-ordered-deferred-items.md triage.
+origin: migrated from legacy ledger ("Deferred from: code review of 1-1-project-scaffolding-and-single-command-boot (2026-05-16)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-416: 1.1-RR5. `test-data/README.md` write race between parallel AppHosts.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 1-1-project-scaffolding-and-single-command-boot (2026-05-16)"), 2026-09-01
-location: src/Hexalith.Memories.AppHost/Program.cs
-reason: - **1.1-RR5. `test-data/README.md` write race between parallel AppHosts.** `EnsureTestDataRoot` uses non-atomic `File.Exists` then `File.WriteAllText`; two simultaneous AppHost runs can collide on the README. - ID: 1.1-RR5 - Status: accepted - Source story: 1-1-project-scaffolding-and-single-command-boot - Target artifact: src/Hexalith.Memories.AppHost/Program.cs - Re-open trigger: A developer reports a transient `IOException: file in use` on AppHost startup, or CI begins running multiple parallel AppHosts in a single sandbox. - Rationale: The README is created once per workspace lifetime; subsequent AppHost runs short-circuit on `File.Exists`. Collision window is sub-millisecond and only on the first ever run.
 status: done 2026-11-24
-resolution: TestDataRoot stages the first-run README in a unique temporary file and installs it with a non-overwriting move. Concurrent AppHosts therefore neither collide on an open file nor truncate an existing README. TestDataRootTests cover creation, preservation of an existing README, and 32 concurrent first runs that leave one complete README and no temporary files. See spec-seven-ordered-deferred-items.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 1-1-project-scaffolding-and-single-command-boot (2026-05-16)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-417: 1.1-RR6. `AddJsonConsole` plus OTEL logger create dual log sinks.
 
@@ -2920,19 +2736,15 @@ note: 2026-11-24 — Skipped. The JSON console and OTLP sinks are the intended d
 
 ### DW-418: 1.1-RR7. `ResolveAllocatedEndpoint` `Single()` failure lacks context.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 1-1-project-scaffolding-and-single-command-boot (2026-05-16)"), 2026-09-01
-location: src/Hexalith.Memories.AppHost/Program.cs
-reason: - **1.1-RR7. `ResolveAllocatedEndpoint` `Single()` failure lacks context.** A missing or duplicated endpoint name surfaces as a bare `InvalidOperationException` with no message naming the resource or endpoint. - ID: 1.1-RR7 - Status: accepted - Source story: 1-1-project-scaffolding-and-single-command-boot - Target artifact: src/Hexalith.Memories.AppHost/Program.cs - Re-open trigger: An Aspire upgrade renames endpoint keys and the unmatched lookup produces a triage ticket that costs more than the wrapping cost would have saved. - Rationale: AppHost-internal helper used for two known endpoint names (`redis`, `falkordb`); the surrounding `OnResourceReady`/`BeforeResourceStartedEvent` callbacks would themselves fail in a debuggable way if the endpoint contract drifts.
 status: done 2026-11-24
-resolution: AllocatedEndpointResolver replaces the Single() lookup for the Redis and OpenBao endpoints. A missing name reports the resource, the endpoint and the available endpoint names, and a duplicate name reports the resource, endpoint and count. AllocatedEndpointResolverTests cover host normalization, missing, duplicate and unallocated endpoints, and a resource without endpoints. See spec-seven-ordered-deferred-items.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 1-1-project-scaffolding-and-single-command-boot (2026-05-16)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-419: 15.6-CR1. Tight Redis PING reconnect loop without exponential backoff.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 15-6-scaffolding-hardening-sweep (2026-05-18)"), 2026-09-01
-location: src/Hexalith.Memories.AppHost/Program.cs
-reason: - **15.6-CR1. Tight Redis PING reconnect loop without exponential backoff.** `WaitForRedisPingAsync` reconnects every 500 ms for up to 2 minutes against a Redis that may already be struggling; no backoff, no jitter. - ID: 15.6-CR1 - Status: accepted - Source story: 15-6-scaffolding-hardening-sweep - Target artifact: src/Hexalith.Memories.AppHost/Program.cs - Re-open trigger: A developer reports AppHost log spam or a Redis backpressure incident traces back to the readiness probe loop. - Rationale: Cosmetic vs functional under current single-developer / CI load profile; the 500 ms cadence is below SE.Redis's own retry intervals and never has more than one in-flight connection.
 status: done 2026-11-24
-resolution: The AppHost Redis readiness probe now waits between failed attempts using RedisReadinessBackoff: 1 s doubling to a 4 s cap, with equal jitter, so no wait is shorter than the former fixed 500 ms cadence and none runs past the probe deadline. RedisReadinessBackoffTests cover growth, the cap, jitter bounds, the 500 ms floor, deadline clamping and argument validation. See spec-seven-ordered-deferred-items.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 15-6-scaffolding-hardening-sweep (2026-05-18)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-420: 15.6-CR2. Submodule guard `.git`-existence check does not detect partially-cloned submodules.
 
@@ -2945,11 +2757,9 @@ note: 2026-11-28 — Skipped. No partially populated checkout has reproduced the
 
 ### DW-421: 15.6-CR3. `File.WriteAllText` on DAPR component files is not atomic.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 15-6-scaffolding-hardening-sweep (2026-05-18)"), 2026-09-01
-location: src/Hexalith.Memories.AppHost/Program.cs
-reason: - **15.6-CR3. `File.WriteAllText` on DAPR component files is not atomic.** AppHost writes component YAMLs via `File.WriteAllText` which truncates-then-writes; a hot-reload watcher could read a partial file. - ID: 15.6-CR3 - Status: accepted - Source story: 15-6-scaffolding-hardening-sweep - Target artifact: src/Hexalith.Memories.AppHost/Program.cs - Re-open trigger: `DAPR_COMPONENT_RELOAD_INTERVAL` gets enabled for local dev, or a developer reports a transient "invalid YAML" sidecar error during AppHost restart. - Rationale: Per-PID directory isolation means no other daprd process watches the same path; the local daprd does not have hot-reload enabled by default. Switching to write-temp-then-rename is a standalone hardening, not a Story 15.6 regression.
 status: done 2026-11-24
-resolution: DaprRedisComponentFiles now installs the state store, pub/sub, access-telemetry store and configuration components through OpenBaoProtectedFileSystem.WriteAllTextAtomically, and the llm component uses the same helper. Each file is staged and moved into place, so a reader never sees a truncated document. DaprRedisComponentFilesTests prove an open reader keeps the complete earlier document after a rewrite, leave no temporary files and check owner-only modes. AppHostComponentFileOrderingTests started the real topology. See spec-seven-ordered-deferred-items.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 15-6-scaffolding-hardening-sweep (2026-05-18)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-422: 15.6-CR4: resolved. `ResolveAllocatedEndpoint` is no longer called before awaiting the rewrite TCS in `BeforeResourceStartedEvent`. The endpoint lookup now occurs after `WaitForRedisComponentRewriteAsync`, so an early sidecar-start event gives Redis allocation and component-file rewrite a chance to complete before the lookup runs.
 
@@ -2989,39 +2799,27 @@ archived: 2026-11-23
 
 ### DW-428: 2.7-CR6. MCP error path uses `UnknownScope()` for known-tenant errors.
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-05-20)"), 2026-09-01
-location: n/a
-reason: - **2.7-CR6. MCP error path uses `UnknownScope()` for known-tenant errors.** `McpErrorMapper.cs:61, 86, 105, 132` — only the forbidden branch passes real scope. Rationale: requires plumbing `requestedTenantId`/`@case` through `Map`/`MapGeneric`/`MapValidation` from `SearchMemoryTool`; touches every MCP tool that hits the error mapper.
 status: done 2026-11-24
-resolution: MCP search diagnostics keep the well-formed tenant and case request context with unknown isolation. Missing or malformed identifiers are suppressed, and search tool tests cover validation and remote errors. See spec-ten-deferred-search-response-reliability.md.
+origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-429: 2.7-CR7. `MapOmittedReason` falls to default `None` for future enum values
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-05-20)"), 2026-09-01
-location: n/a
-reason: - **2.7-CR7. `MapOmittedReason` falls to default `None` for future enum values** (Density, Redaction, Policy, Authorization, TrueAbsence). Rationale: lower-level `OmittedReason` enum doesn't expose those today; reopens when the server starts emitting them.
 status: done 2026-11-24
-resolution: The mapper explicitly handles all current omission reasons and refuses unknown values with a fixed diagnostic. SearchPackets_RejectUnrecognizedOmissionReasons covers single-axis and degraded hybrid input. See spec-ten-deferred-evidence-packet-mapping.md.
+origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-430: 2.7-CR8. SHA-256 expansion handle truncated to 16 hex (64 bits) + `|`-delimited material allows injection collisions.
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-05-20)"), 2026-09-01
-location: n/a
-reason: - **2.7-CR8. SHA-256 expansion handle truncated to 16 hex (64 bits) + `|`-delimited material allows injection collisions.** `EvidencePacketMapper.cs:508-513`. Rationale: needs handle-format decision (length, delimiter, length-prefix vs delimiter).
 status: done 2026-11-24
-resolution: The mapper emits v2 handles with four length-prefixed fields and 128 bits of SHA-256. The golden vector and v1 JSON round trip are covered in the mapper and serialization suites. See spec-ten-deferred-evidence-packet-mapping.md.
-decision: 2026-09-01 Versioned length-prefixed handle — Emit a v2 length-prefixed handle with at least 128 hash bits and accept v1 during migration.
-decision: 2026-09-01 Versioned length-prefixed handle — Emit a v2 length-prefixed handle with at least 128 hash bits and accept v1 during migration.
+origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-431: 2.7-CR9. `source.CaseId` copied verbatim from upstream with no scope-consistency check
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-05-20)"), 2026-09-01
-location: n/a
-reason: - **2.7-CR9. `source.CaseId` copied verbatim from upstream with no scope-consistency check** (decision-needed). Rationale: needs design call between trust-upstream / overwrite / skip / throw.
 status: done 2026-11-24
-resolution: Single-axis and hybrid mapping reject a source that explicitly names a different case. Contracts, CLI and MCP tests confirm the refusal and verify that the failed surface response carries no source results. See spec-ten-deferred-evidence-packet-mapping.md.
-decision: 2026-09-06 Reject mismatch — Validate CaseId consistency and return a stable fail-closed error.
-decision: 2026-09-06 Reject mismatch — Validate CaseId consistency and return a stable fail-closed error.
+origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-432: 2.7-CR10. CLI does not emit `EvidencePacket` on error responses
 
@@ -3049,11 +2847,9 @@ archived: 2026-11-23
 
 ### DW-436: 2.7-CR14. Inconsistent `permissionsContext` values across surfaces
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-05-20)"), 2026-09-01
-location: n/a
-reason: - **2.7-CR14. Inconsistent `permissionsContext` values across surfaces** (`tenant`/`tenant-case`/`mcp-auth`/`mcp-error`). Rationale: needs a single source-of-truth constant list.
 status: done 2026-11-24
-resolution: EvidencePacketPermissionsContext defines the existing scope vocabulary used by CLI, MCP and the mapper. The contract guide records when each wire value is used. See spec-ten-deferred-search-response-reliability.md.
+origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-437: 2.7-CR15. State precedence does not model `Redaction`/`Policy` states
 
@@ -3065,21 +2861,15 @@ note: 2026-11-25 — Skipped. The search producer has no Redaction or Policy omi
 
 ### DW-438: 2.7-CR16. `Combined` omission reason on degraded result strips token-budget hint from recovery.
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-05-20)"), 2026-09-01
-location: n/a
-reason: - **2.7-CR16. `Combined` omission reason on degraded result strips token-budget hint from recovery.** Rationale: paired with 2.7-CR11/CR12 precedence redesign.
 status: done 2026-11-24
-resolution: Combined backend and budget omissions keep retry and backend health guidance first, followed by IncreaseTokenBudget. The mapper and CLI JSON tests pin the order. See spec-ten-deferred-evidence-packet-mapping.md.
-decision: 2026-09-01 Emit additive recoveries — Keep backend recovery primary and add deterministic IncreaseTokenBudget when Combined includes budget omission.
-decision: 2026-09-01 Emit additive recoveries — Keep backend recovery primary and add deterministic IncreaseTokenBudget when Combined includes budget omission.
+origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-439: 2.7-CR17. `McpErrorPayload` not registered in source-gen `MemoriesJsonContext`
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-05-20)"), 2026-09-01
-location: n/a
-reason: - **2.7-CR17. `McpErrorPayload` not registered in source-gen `MemoriesJsonContext`** (AOT-only risk; works today via reflection fallback). Rationale: needs Mcp-side source-gen context.
 status: done 2026-11-24
-resolution: McpErrorJsonContext generates the structured error envelope and packet metadata. MCP mapper and tool tests verify the existing camel-case fields and optional case behavior. See spec-ten-deferred-search-response-reliability.md.
+origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-440: 2.7-CR18. No single-axis MCP packet test, no default-caveat-fallback CLI test, no `AxisEvidence` determinism-ordering test, no CLI-stable-property-names story-assertion.
 
@@ -3095,19 +2885,15 @@ archived: 2026-11-23
 
 ### DW-442: 2.7-CR20. `EvidencePacketResultSummary.Query` echoes raw caller query verbatim
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-05-20)"), 2026-09-01
-location: n/a
-reason: - **2.7-CR20. `EvidencePacketResultSummary.Query` echoes raw caller query verbatim** (defense-in-depth length cap / sanitize). Rationale: caller-supplied, not a leak.
 status: done 2026-11-24
-resolution: Search and diagnostic packets suppress queries matching the shared sensitive-text filter and limit query display to 1,024 UTF-16 code units. The mapper test covers a surrogate boundary, a sensitive suffix, and distinct handles for identical display text. See spec-ten-deferred-evidence-packet-mapping.md.
+origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-443: 2.7-CR21. Whitespace-only `caseId` inconsistency
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-05-20)"), 2026-09-01
-location: n/a
-reason: - **2.7-CR21. Whitespace-only `caseId` inconsistency** (`permissionsContext: "tenant"` while `scope.caseId: " "`). Rationale: input-validation polish.
 status: done 2026-11-24
-resolution: Search and diagnostic mapping normalize blank case IDs to tenant scope. SearchAndErrorPackets_NormalizeWhitespaceOnlyCaseScope also checks the expansion handle scope. See spec-ten-deferred-evidence-packet-mapping.md.
+origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-444: 2.7-CR22. `ExpansionHandle.CaseId` JSON-ignored when null, `TenantId` always present (asymmetry).
 
@@ -3117,27 +2903,21 @@ archived: 2026-11-23
 
 ### DW-445: 2.7-CR23. `HybridSearchResult.Results` not null-guarded in mapper.
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-05-20)"), 2026-09-01
-location: n/a
-reason: - **2.7-CR23. `HybridSearchResult.Results` not null-guarded in mapper.** Rationale: contract guarantees non-null via `required`; defensive-only.
 status: done 2026-11-24
-resolution: Both mappers reject a null results collection with a fixed diagnostic. SearchPackets_RejectMissingResultsCollections covers single-axis and hybrid results. See spec-ten-deferred-evidence-packet-mapping.md.
+origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-446: 2.7-CR24. `FromSearchResult` passes `null` for `AllEnabledAxesUnavailable` vs hybrid passing actual value.
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-05-20)"), 2026-09-01
-location: n/a
-reason: - **2.7-CR24. `FromSearchResult` passes `null` for `AllEnabledAxesUnavailable` vs hybrid passing actual value.** Rationale: cosmetic; semantically correct since single-axis has no multi-axis concept.
 status: done 2026-11-24
-resolution: The all-axes availability signal is intentionally hybrid-only. The mapping guide and single-axis null regression pin this contract alongside the existing hybrid-degradation test. See spec-ten-deferred-evidence-packet-mapping.md.
+origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-447: 2.7-CR25. `McpErrorMapper.MapAuthorization` forbidden message echoes `requestedTenantId`.
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-05-20)"), 2026-09-01
-location: n/a
-reason: - **2.7-CR25. `McpErrorMapper.MapAuthorization` forbidden message echoes `requestedTenantId`.** Rationale: caller-supplied input echoed back, not a confirmation of alternate tenant existence.
 status: done 2026-11-24
-resolution: Forbidden MCP prose and its message use fixed wording. MapAuthorization_Mismatch_ReturnsTenantForbidden checks both messages and the validated requested scope. See spec-ten-deferred-evidence-packet-mapping.md.
+origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-448: 2.7-CR26. CLI test substring match for `"evidencePacket"` and serialization-test camelCase spot-check are brittle.
 
@@ -3153,67 +2933,51 @@ archived: 2026-11-23
 
 ### DW-450: 16.1-CR1. Whitespace-only entry in `SupportedEventTypePatterns` silently promoted to wildcard `*`
 
-origin: migrated from legacy ledger ("Deferred from: code review of 16-1-projection-registry-cross-check-design (2026-05-20)"), 2026-09-01
-location: src/Hexalith.Memories.Server/Handlers/ProjectionBindingMatcher.cs:137-140
-reason: - **16.1-CR1. Whitespace-only entry in `SupportedEventTypePatterns` silently promoted to wildcard `*`** (`src/Hexalith.Memories.Server/Handlers/ProjectionBindingMatcher.cs:137-140`). Rationale: operator-error edge; promote to wildcard is consistent with empty-string semantics documented in `ProjectionBinding.SupportedEventTypePatterns` XML doc. Sweep later if any host reports surprise.
 status: done 2026-11-24
-resolution: Whitespace-only pattern entries grant no coverage. See _bmad-output/implementation-artifacts/spec-ten-deferred-projection-registry.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 16-1-projection-registry-cross-check-design (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-451: 16.1-CR2. Trailing `.` or `/` in event names/source prefixes not trimmed before terminal-segment split
 
-origin: migrated from legacy ledger ("Deferred from: code review of 16-1-projection-registry-cross-check-design (2026-05-20)"), 2026-09-01
-location: n/a
-reason: - **16.1-CR2. Trailing `.` or `/` in event names/source prefixes not trimmed before terminal-segment split** (`ProjectionBindingMatcher.cs:155-159, 183-187`). Rationale: not produced by current callers; defensive normalization deferred to a normalization sweep.
 status: done 2026-11-24
-resolution: Trim trailing separators before extracting route and event terminal segments. See _bmad-output/implementation-artifacts/spec-ten-deferred-projection-registry.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 16-1-projection-registry-cross-check-design (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-452: 16.1-CR3. Embedded `\` in event names not normalized to `.` or `/`
 
-origin: migrated from legacy ledger ("Deferred from: code review of 16-1-projection-registry-cross-check-design (2026-05-20)"), 2026-09-01
-location: n/a
-reason: - **16.1-CR3. Embedded `\` in event names not normalized to `.` or `/`** (`ProjectionBindingMatcher.cs:135`). Rationale: serializers in this stack emit `.`-separated event types; backslash variant is theoretical.
 status: done 2026-11-24
-resolution: Normalize backslash-separated event names to their terminal segment. See _bmad-output/implementation-artifacts/spec-ten-deferred-projection-registry.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 16-1-projection-registry-cross-check-design (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-453: 16.1-CR4. Turkish-I / Unicode invariant casing produces non-byte-equal forms across tenants/routes
 
-origin: migrated from legacy ledger ("Deferred from: code review of 16-1-projection-registry-cross-check-design (2026-05-20)"), 2026-09-01
-location: n/a
-reason: - **16.1-CR4. Turkish-I / Unicode invariant casing produces non-byte-equal forms across tenants/routes** (`ProjectionBindingMatcher.cs:132, 167`). Rationale: current tenants/aggregates are ASCII; revisit when non-ASCII tenant ids are introduced.
 status: done 2026-11-24
-resolution: Normalize comparison tokens with NFC and invariant casing, with ordinal tenant identity checks. See _bmad-output/implementation-artifacts/spec-ten-deferred-projection-registry.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 16-1-projection-registry-cross-check-design (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-454: 16.1-CR5. Bare `V2` input yields empty event key → `tenant/source//` double-slash comparison key
 
-origin: migrated from legacy ledger ("Deferred from: code review of 16-1-projection-registry-cross-check-design (2026-05-20)"), 2026-09-01
-location: tenant/source//
-reason: - **16.1-CR5. Bare `V2` input yields empty event key → `tenant/source//` double-slash comparison key** (`ProjectionBindingMatcher.cs:161`). Rationale: cosmetic — comparison key is internal, only surfaces in Subject if a bare `V2` event reaches the detector; unlikely.
 status: done 2026-11-24
-resolution: Keep a nonempty key for event names that consist only of a version token. See _bmad-output/implementation-artifacts/spec-ten-deferred-projection-registry.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 16-1-projection-registry-cross-check-design (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-455: 16.1-CR6. Tenant-leakage assertion absent on structured log/telemetry payload
 
-origin: migrated from legacy ledger ("Deferred from: code review of 16-1-projection-registry-cross-check-design (2026-05-20)"), 2026-09-01
-location: tests/Hexalith.Memories.Server.Tests/Handlers/HandlerMismatchDetectorTests.cs
-reason: - **16.1-CR6. Tenant-leakage assertion absent on structured log/telemetry payload** (`tests/Hexalith.Memories.Server.Tests/Handlers/HandlerMismatchDetectorTests.cs`). Rationale: currently no foreign-tenant fields are emitted on the warning; defensive assertion to add when telemetry shape expands.
 status: done 2026-11-24
-resolution: Assert requested tenant and route on structured mismatch logs and meter tags. See _bmad-output/implementation-artifacts/spec-ten-deferred-projection-registry.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 16-1-projection-registry-cross-check-design (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-456: 16.1-CR7. Multi-slash collapse (`while (... "//")`) has no direct test
 
-origin: migrated from legacy ledger ("Deferred from: code review of 16-1-projection-registry-cross-check-design (2026-05-20)"), 2026-09-01
-location: n/a
-reason: - **16.1-CR7. Multi-slash collapse (`while (... "//")`) has no direct test** (`ProjectionBindingMatcher.cs:127-130`). Rationale: covered transitively by slash-normalization tests; explicit regression test is low priority.
 status: done 2026-11-24
-resolution: Verify repeated source slashes collapse and duplicate route expectations coalesce. See _bmad-output/implementation-artifacts/spec-ten-deferred-projection-registry.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 16-1-projection-registry-cross-check-design (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-457: 16.1-CR8. Wildcard suffix matching test depth — current tests pass via exact-match coincidence, not via `*` honoring
 
-origin: migrated from legacy ledger ("Deferred from: code review of 16-1-projection-registry-cross-check-design (2026-05-20)"), 2026-09-01
-location: n/a
-reason: - **16.1-CR8. Wildcard suffix matching test depth — current tests pass via exact-match coincidence, not via `*` honoring** (`ProjectionBindingMatcher.cs:108-111`). Rationale: add a targeted test when wildcard semantics is widened.
 status: done 2026-11-24
-resolution: Verify a nonexact suffix-wildcard prefix matches and an unrelated prefix fails. See _bmad-output/implementation-artifacts/spec-ten-deferred-projection-registry.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 16-1-projection-registry-cross-check-design (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-458: 17.1-CR1. `EvidenceDisplay.Label` is locale-insensitive humanization that bypasses FrontComposer's `IStringLocalizer<FcShellResources>` pattern
 
@@ -3223,11 +2987,9 @@ archived: 2026-11-23
 
 ### DW-459: 17.1-CR2. `EvidencePacketScope.PermissionsContext` not surfaced anywhere in `MemoriesScopeHeader` or mapping
 
-origin: migrated from legacy ledger ("Deferred from: code review of 17-1-evidence-cockpit-and-trust-components (2026-05-20)"), 2026-09-01
-location: src/Hexalith.Memories.Web/Components/Evidence/MemoriesScopeHeader.razor
-reason: - **17.1-CR2. `EvidencePacketScope.PermissionsContext` not surfaced anywhere in `MemoriesScopeHeader` or mapping** (`src/Hexalith.Memories.Web/Components/Evidence/MemoriesScopeHeader.razor`, `EvidencePacketViewMapping.cs`). Rationale: needs a UX call on where/how to display the machine-readable permission context (chip? expandable detail?); not blocking AC1.
 status: done 2026-11-25
-resolution: The scope header displays localized, allowlisted permission context labels with an unavailable fallback. MemoriesScopeHeader_PermissionsContext_ShouldRenderOnlyKnownLabels covers tenant, case and MCP contexts and rejects unknown input.
+origin: migrated from legacy ledger ("Deferred from: code review of 17-1-evidence-cockpit-and-trust-components (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-460: 17.1-CR3. `EvidencePacketOmittedDetails` body fields (`OmittedCount/FieldNames/DetailGroups/ExpansionHandles`) silently dropped beyond the binary token-budget indicator
 
@@ -3239,35 +3001,27 @@ note: 2026-11-25 — Skipped. The recovery panel already shows safe omissions an
 
 ### DW-461: 17.1-CR4. `EvidencePacketSource.AnnotationsCount/CaseId/CaseName` not rendered in Source Citation Stack
 
-origin: migrated from legacy ledger ("Deferred from: code review of 17-1-evidence-cockpit-and-trust-components (2026-05-20)"), 2026-09-01
-location: EvidencePacketSource.AnnotationsCount/CaseId/CaseName
-reason: - **17.1-CR4. `EvidencePacketSource.AnnotationsCount/CaseId/CaseName` not rendered in Source Citation Stack** (`MemoriesSourceCitationStack.razor`). Rationale: deemed not load-bearing for AC3 inspection workflow; revisit when annotations or cross-case visibility surfaces are designed.
 status: done 2026-11-25
-resolution: Citations display localized case identifiers, case names and annotation counts from authorized packets. Component tests verify optional fields, safe text, case mismatch and restrictive scopes.
+origin: migrated from legacy ledger ("Deferred from: code review of 17-1-evidence-cockpit-and-trust-components (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-462: 17.1-CR5. `EvidencePacketResultSummary.TotalCount/ReturnedCount/HasIndexedMemoryUnits` not surfaced
 
-origin: migrated from legacy ledger ("Deferred from: code review of 17-1-evidence-cockpit-and-trust-components (2026-05-20)"), 2026-09-01
-location: EvidencePacketResultSummary.TotalCount/ReturnedCount/HasIndexedMemoryUnits
-reason: - **17.1-CR5. `EvidencePacketResultSummary.TotalCount/ReturnedCount/HasIndexedMemoryUnits` not surfaced** (`MemoriesEvidenceCockpit.razor:20-31`). Rationale: distinguishes empty-tenant from empty-result, but not strictly required by AC1; adds value when an Empty fixture lands.
 status: done 2026-11-25
-resolution: The authorized result section distinguishes returned and reported match counts, missing retrieval counts, and the three indexed-memory states. Component tests verify large counts, degraded diagnostics and authorization suppression.
+origin: migrated from legacy ledger ("Deferred from: code review of 17-1-evidence-cockpit-and-trust-components (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-463: 17.1-CR6. `EvidencePacketEvidence.Degraded` / `AllEnabledAxesUnavailable` flags not fed into Trust Strip
 
-origin: migrated from legacy ledger ("Deferred from: code review of 17-1-evidence-cockpit-and-trust-components (2026-05-20)"), 2026-09-01
-location: n/a
-reason: - **17.1-CR6. `EvidencePacketEvidence.Degraded` / `AllEnabledAxesUnavailable` flags not fed into Trust Strip** (`MemoriesTrustStrip.razor`). Rationale: overlapping signal with `State`; defer until the precedence ladder is implemented and these flags can layer cleanly.
 status: done 2026-11-25
-resolution: The trust-strip health badge applies authorization and isolation before either backend degradation flag, then uses the packet state. Component tests verify both flags, scope precedence and the ordinary complete state.
+origin: migrated from legacy ledger ("Deferred from: code review of 17-1-evidence-cockpit-and-trust-components (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-464: 17.1-CR7. Task 6 accessibility checkboxes marked `[x]` despite no automated forced-colors / focus-return / touch-target / no-text-overlap check
 
-origin: migrated from legacy ledger ("Deferred from: code review of 17-1-evidence-cockpit-and-trust-components (2026-05-20)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/17-1-evidence-cockpit-and-trust-components.md:90-95
-reason: - **17.1-CR7. Task 6 accessibility checkboxes marked `[x]` despite no automated forced-colors / focus-return / touch-target / no-text-overlap check** (`_bmad-output/implementation-artifacts/17-1-evidence-cockpit-and-trust-components.md:90-95`). Rationale: Completion Notes correctly call out Playwright/axe deferred because no runnable web host was added in this RCL-only slice; refile a hardening story when a host (e.g., 17.5) lands.
 status: done 2026-11-25
-resolution: Story 17.1 now identifies the component checks it ran and links the later Story 17.7 Chromium specimen evidence. Outstanding product-route and assistive-technology validation stays tracked in DW-482.
+origin: migrated from legacy ledger ("Deferred from: code review of 17-1-evidence-cockpit-and-trust-components (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-465: 17.1-CR8. `aria-label="Inspect source N"` exposes raw Rank including 0
 
@@ -3297,19 +3051,15 @@ note: 2026-11-25 — Skipped. The current cockpit has named sections inside its 
 
 ### DW-469: 17.1-CR12. Source citation order test asserts `data-source-rank` attribute values rather than DOM iteration order
 
-origin: migrated from legacy ledger ("Deferred from: code review of 17-1-evidence-cockpit-and-trust-components (2026-05-20)"), 2026-09-01
-location: n/a
-reason: - **17.1-CR12. Source citation order test asserts `data-source-rank` attribute values rather than DOM iteration order** (`EvidenceCockpitTests.cs:104-106`). Rationale: acceptable proxy with the current rank-stable contract; tighten when contract permits rank duplication or absent ranks.
 status: done 2026-11-25
-resolution: The bUnit test reverses the source identities, uses nonconsecutive ranks, and checks the rendered citation text in DOM order alongside the order-basis message.
+origin: migrated from legacy ledger ("Deferred from: code review of 17-1-evidence-cockpit-and-trust-components (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-470: 17.1-CR13. `SourceCountLabel` does not handle negative or `int.MaxValue` counts
 
-origin: migrated from legacy ledger ("Deferred from: code review of 17-1-evidence-cockpit-and-trust-components (2026-05-20)"), 2026-09-01
-location: n/a
-reason: - **17.1-CR13. `SourceCountLabel` does not handle negative or `int.MaxValue` counts** (`EvidenceDisplay.cs:14-15`). Rationale: contract precludes negative counts; defensive-only.
 status: done 2026-11-25
-resolution: Both source count formatters use the unavailable label for negative or unavailable counts and display the full int.MaxValue value. Boundary tests cover both overloads and both locale catalogs.
+origin: migrated from legacy ledger ("Deferred from: code review of 17-1-evidence-cockpit-and-trust-components (2026-05-20)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-471: 17.1-CR14. `EvidencePacketSource.SourceType` and `axis.Axis` not wrapped in `SafeText`
 
@@ -3353,11 +3103,9 @@ archived: 2026-11-23
 
 ### DW-477: ID: 17.1-CR2
 
-origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
-location: _bmad-output/planning-artifacts/epics.md` (future web story: Evidence Metadata and Trust Semantics Surfacing); `src/Hexalith.Memories.Web/Components/Evidence/MemoriesScopeHeader.razor`; `src/Hexalith.Memories.Web/Components/Evidence/EvidencePacketViewMapping.cs
-reason: - ID: 17.1-CR2 - Status: carried-forward - Source story: 17-1-evidence-cockpit-and-trust-components - Target artifact: `_bmad-output/planning-artifacts/epics.md` (future web story: Evidence Metadata and Trust Semantics Surfacing); `src/Hexalith.Memories.Web/Components/Evidence/MemoriesScopeHeader.razor`; `src/Hexalith.Memories.Web/Components/Evidence/EvidencePacketViewMapping.cs` - Re-open trigger: before the web surface claims to render the full Evidence Packet scope contract or adds a permissions-context chip/detail surface. - Rationale: `permissionsContext` placement is a UX information-architecture decision. It should be implemented with the other metadata surfacing work so scope, permission, and isolation signals stay coherent.
 status: done 2026-11-25
-resolution: Duplicate of DW-459. Covered by the scope header, field mapping and localization tests.
+origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-478: ID: 17.1-CR3
 
@@ -3369,27 +3117,21 @@ note: 2026-11-25 — Skipped. Duplicate of DW-460. The web recovery panel has sa
 
 ### DW-479: ID: 17.1-CR4
 
-origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
-location: _bmad-output/planning-artifacts/epics.md` (future web story: Evidence Metadata and Trust Semantics Surfacing); `src/Hexalith.Memories.Web/Components/Evidence/MemoriesSourceCitationStack.razor
-reason: - ID: 17.1-CR4 - Status: carried-forward - Source story: 17-1-evidence-cockpit-and-trust-components - Target artifact: `_bmad-output/planning-artifacts/epics.md` (future web story: Evidence Metadata and Trust Semantics Surfacing); `src/Hexalith.Memories.Web/Components/Evidence/MemoriesSourceCitationStack.razor` - Re-open trigger: when annotations, cross-case source visibility, or case-name inspection becomes part of a selected web workflow. - Rationale: Source annotation and case metadata are valuable only when their placement is designed with trust marks and cross-case visibility; keep them in the metadata surfacing story rather than broadening Story 25.7.
 status: done 2026-11-25
-resolution: Duplicate of DW-461. Covered by the source citation metadata and scope tests.
+origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-480: ID: 17.1-CR5
 
-origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
-location: _bmad-output/planning-artifacts/epics.md` (future web story: Evidence Metadata and Trust Semantics Surfacing); `src/Hexalith.Memories.Web/Components/Evidence/MemoriesEvidenceCockpit.razor
-reason: - ID: 17.1-CR5 - Status: carried-forward - Source story: 17-1-evidence-cockpit-and-trust-components - Target artifact: `_bmad-output/planning-artifacts/epics.md` (future web story: Evidence Metadata and Trust Semantics Surfacing); `src/Hexalith.Memories.Web/Components/Evidence/MemoriesEvidenceCockpit.razor` - Re-open trigger: before the web surface ships an empty-tenant, empty-result, or indexed-memory-unit distinction to users. - Rationale: Result-summary counts affect user interpretation of empty and partial states. They belong with the metadata surfacing story so empty-result language, counts, and indexed-unit signals are tested together.
 status: done 2026-11-25
-resolution: Duplicate of DW-462. Covered by the cockpit result metadata and authorization tests.
+origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-481: ID: 17.1-CR6
 
-origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
-location: _bmad-output/planning-artifacts/epics.md` (future web story: Evidence Metadata and Trust Semantics Surfacing); `src/Hexalith.Memories.Web/Components/Evidence/MemoriesTrustStrip.razor
-reason: - ID: 17.1-CR6 - Status: carried-forward - Source story: 17-1-evidence-cockpit-and-trust-components - Target artifact: `_bmad-output/planning-artifacts/epics.md` (future web story: Evidence Metadata and Trust Semantics Surfacing); `src/Hexalith.Memories.Web/Components/Evidence/MemoriesTrustStrip.razor` - Re-open trigger: before the Trust Strip adds a precedence ladder for `Degraded` or `AllEnabledAxesUnavailable`, or any new surface claims all-axis availability status. - Rationale: These flags overlap with `State` and recovery semantics. They should be layered only after UX approves precedence and display rules.
 status: done 2026-11-25
-resolution: Duplicate of DW-463. Covered by the trust-strip health and precedence tests.
+origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-482: ID: 17.1-CR7
 
@@ -3401,27 +3143,21 @@ note: 2026-11-25 — Skipped. Story 17.7 supplied Chromium specimen evidence. Li
 
 ### DW-483: ID: 17.1-CR8
 
-origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
-location: _bmad-output/planning-artifacts/epics.md` (future web story: Command Surface Scope and Redaction Safety); `src/Hexalith.Memories.Web/Components/Evidence/MemoriesSourceCitationStack.razor
-reason: - ID: 17.1-CR8 - Status: carried-forward - Source story: 17-1-evidence-cockpit-and-trust-components - Target artifact: `_bmad-output/planning-artifacts/epics.md` (future web story: Command Surface Scope and Redaction Safety); `src/Hexalith.Memories.Web/Components/Evidence/MemoriesSourceCitationStack.razor` - Re-open trigger: before an Inspect Source command/button is reintroduced or wired to command-palette activation. - Rationale: The dead-button removal closed the immediate path, but command wiring can reintroduce rank-label leakage. Keep the fix coupled to the command-surface story.
 status: done 2026-11-25
-resolution: Inspect Source resolves the selected row to its scoped memory-unit ID and suppresses invalid targets and rank labels. All 13 command surface tests passed.
+origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-484: ID: 17.1-CR9
 
-origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
-location: _bmad-output/planning-artifacts/epics.md` (future web story: Command Surface Scope and Redaction Safety); `tests/Hexalith.Memories.Web.Tests/Components/Evidence/EvidenceCockpitTests.cs
-reason: - ID: 17.1-CR9 - Status: carried-forward - Source story: 17-1-evidence-cockpit-and-trust-components - Target artifact: `_bmad-output/planning-artifacts/epics.md` (future web story: Command Surface Scope and Redaction Safety); `tests/Hexalith.Memories.Web.Tests/Components/Evidence/EvidenceCockpitTests.cs` - Re-open trigger: before copy, export, or MCP-inspect commands are exposed from the web cockpit or command palette. - Rationale: Redaction parity tests are vacuous until the relevant command primitives exist. They become mandatory acceptance evidence for the command-surface story.
 status: done 2026-11-25
-resolution: Authorization omissions suppress evidence in the Agent Packet preview and copy payload and disable export and MCP inspection callbacks. All 21 focused command and lens tests passed.
+origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-485: ID: 17.1-CR10
 
-origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
-location: _bmad-output/planning-artifacts/epics.md` (Story 17.7 Runnable Web Specimen and Browser/AT Accessibility Gap Closure); `tests/Hexalith.Memories.Web.Tests/Components/Evidence/EvidenceCockpitTests.cs
-reason: - ID: 17.1-CR10 - Status: carried-forward - Source story: 17-1-evidence-cockpit-and-trust-components - Target artifact: `_bmad-output/planning-artifacts/epics.md` (Story 17.7 Runnable Web Specimen and Browser/AT Accessibility Gap Closure); `tests/Hexalith.Memories.Web.Tests/Components/Evidence/EvidenceCockpitTests.cs` - Re-open trigger: when a runnable host/specimen app exists or web actions introduce real loading-to-complete, complete-to-degraded, or recovery transition paths. - Rationale: Transition-state accessibility is meaningful only when state changes happen in a running interaction surface; current isolated fixture rendering does not exercise those paths.
 status: done 2026-11-25
-resolution: The interactive Chromium specimen now verifies keyboard-driven loading, completion, degradation and recovery, including the status live region and the recovery callback.
+origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-486: ID: 17.1-CR11
 
@@ -3433,19 +3169,15 @@ note: 2026-11-25 — Skipped. Duplicate of DW-468. Story 17.7 used a checklist a
 
 ### DW-487: ID: 17.1-CR12
 
-origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
-location: tests/Hexalith.Memories.Web.Tests/Components/Evidence/EvidenceCockpitTests.cs
-reason: - ID: 17.1-CR12 - Status: accepted - Source story: 17-1-evidence-cockpit-and-trust-components - Target artifact: `tests/Hexalith.Memories.Web.Tests/Components/Evidence/EvidenceCockpitTests.cs` - Re-open trigger: the Evidence Packet source-ranking contract allows duplicate ranks, absent ranks, or a separate user-visible order that can diverge from `data-source-rank`. - Rationale: The current rank-stable contract makes the attribute assertion an adequate proxy. Tightening to DOM-iteration assertions is defensive polish until the ordering contract changes.
 status: done 2026-11-25
-resolution: Duplicate of DW-469. The packet-order test now verifies the sequence of visible source identities.
+origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-488: ID: 17.1-CR13
 
-origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
-location: src/Hexalith.Memories.Web/Components/Evidence/EvidenceDisplay.cs
-reason: - ID: 17.1-CR13 - Status: accepted - Source story: 17-1-evidence-cockpit-and-trust-components - Target artifact: `src/Hexalith.Memories.Web/Components/Evidence/EvidenceDisplay.cs` - Re-open trigger: source counts become externally supplied, nullable, unbounded, or otherwise no longer contract-controlled non-negative integers. - Rationale: The contract precludes negative source counts. Adding defensive negative or `int.MaxValue` labels now would spend scope on an unreachable state.
 status: done 2026-11-25
-resolution: Duplicate of DW-470. The shared source count formatter now handles invalid and maximum integer counts.
+origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-489: ID: 17.1-CR14
 
@@ -3485,11 +3217,9 @@ note: 2026-11-25 — Skipped. Duplicates DW-475. The semantic description list r
 
 ### DW-494: Non-cockpit grid and lens callers still consume locale-insensitive `EvidenceDisplay` overloads.
 
-origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-25-7-evidence-cockpit-ux-conformance.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-25-7-evidence-cockpit-ux-conformance.md` summary: Non-cockpit grid and lens callers still consume locale-insensitive `EvidenceDisplay` overloads. evidence: The reviewed cockpit and its Evidence child components use localized overloads, but `Components/Grid` and `Components/Lenses` retain pre-existing calls to the invariant enum, timestamp, freshness, and score formatters; localizing those mapper-driven surfaces requires a separate cross-RCL design rather than widening Story 25.7.
 status: done 2026-11-25
-resolution: Grid and lens components now use the evidence localizer for score, timestamp, freshness, and enum presentation. French rendering tests and all 551 Web.Tests passed.
+origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-495: ID: 17-WEB-AD1-COMMAND-PALETTE-SCOPE
 
@@ -3583,21 +3313,15 @@ archived: 2026-11-23
 
 ### DW-508: `HasIndexedMemoryUnits` captured but never consulted
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-06-30)"), 2026-09-01
-location: src/Hexalith.Memories.Contracts/V1/EvidencePacketMapper.cs:61
-reason: - **`HasIndexedMemoryUnits` captured but never consulted** [src/Hexalith.Memories.Contracts/V1/EvidencePacketMapper.cs:61] — true-empty (no index for the tenant) is not distinguished from query-empty; both yield `state: empty` + `broadenScope`, which is misleading for an unindexed tenant. Needs a recovery/state design choice (e.g. an "ingest first" recovery when `HasIndexedMemoryUnits==false`).
 status: done 2026-11-25
-resolution: Authorized empty search with no indexed units now gives ingest-first retry guidance. All 50 mapper tests passed, and a real tenant moved from an empty index to a persisted, searchable unit through the URL ingestion workflow.
-decision: 2026-09-06 Build ingest-first proof — Create an unindexed tenant through ingestion and prove its first index.
-decision: 2026-09-06 Build ingest-first proof — Create an unindexed tenant through ingestion and prove its first index.
+origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-06-30)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-509: `state: empty` emitted when `returnedCount==0` but `totalCount>0` and nothing omitted
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-06-30)"), 2026-09-01
-location: src/Hexalith.Memories.Contracts/V1/EvidencePacketMapper.cs:224
-reason: - **`state: empty` emitted when `returnedCount==0` but `totalCount>0` and nothing omitted** [src/Hexalith.Memories.Contracts/V1/EvidencePacketMapper.cs:224] — the `returnedCount==0` short-circuit ignores `totalCount`, producing a self-contradictory empty packet. Low likelihood (requires upstream to report a contradictory result).
 status: done 2026-11-24
-resolution: A healthy zero-row page with a positive total now maps to partial with preserved counts and retry guidance. SearchPackets_ReportEmptyPageWithMatchesAsPartial covers both mappers. See spec-ten-deferred-evidence-packet-mapping.md.
+origin: migrated from legacy ledger ("Deferred from: code review of story-2.7-evidence-packet-contract-mapping (2026-06-30)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-510: Graph summary hardcoded `Available=false`/empty even when a `graph` axisEvidence entry has a real `GraphScore`
 
@@ -3647,37 +3371,27 @@ archived: 2026-11-23
 
 ### DW-517: 24.2-RV1: One tenant's enrichment exception fails the entire `GET /api/tenants` page. `TenantEndpointHandlers.cs:73` — `Task.WhenAll` rethrows the first fault and discards all other already-computed summaries, so there is no per-tenant isolation. Mitigated because `BuildTenantSummaryCoreAsync` catches embedding-config exceptions and `TenantMetricsService` is designed not to throw (returns null/degraded); triggering it needs an unexpected exception such as `ObjectDisposedException` on multiplexer teardown. Re-open trigger: any change that lets `BuildTenantSummaryCoreAsync` throw for a single tenant, or a report of `GET /api/tenants` returning 500 in a multi-tenant deployment.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 24-2-read-path-caching-and-tenant-list-bounding (2026-07-05)"), 2026-09-01
-location: n/a
-reason: - **24.2-RV1 — One tenant's enrichment exception fails the entire `GET /api/tenants` page.** `TenantEndpointHandlers.cs:73` — `Task.WhenAll` rethrows the first fault and discards all other already-computed summaries, so there is no per-tenant isolation. Mitigated because `BuildTenantSummaryCoreAsync` catches embedding-config exceptions and `TenantMetricsService` is designed not to throw (returns null/degraded); triggering it needs an unexpected exception such as `ObjectDisposedException` on multiplexer teardown. Re-open trigger: any change that lets `BuildTenantSummaryCoreAsync` throw for a single tenant, or a report of `GET /api/tenants` returning 500 in a multi-tenant deployment.
 status: done 2026-11-25
-resolution: An unexpected tenant enrichment failure returns an identity-only summary with unknown metrics while healthy tenant metrics remain in order. The paging and tenant configuration checks passed.
+origin: migrated from legacy ledger ("Deferred from: code review of 24-2-read-path-caching-and-tenant-list-bounding (2026-07-05)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-518: 24.2-RV2: Degraded/null metric snapshots are cached for the full summary TTL. `TenantEndpointHandlers.cs:82` + `TenantSummaryCache.cs:49` — a summary composed during a transient backend outage (null counts / Unknown / Degraded health) is cached wholesale for the full summary TTL (default 15s), so the degraded view persists after backend recovery. AC6 letter is met (nulls preserved, not false zeros); bounded by the short default TTL. Re-open trigger: summary TTL raised toward its 120s clamp, or operators reporting stale degraded tenant health after a backend recovers.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 24-2-read-path-caching-and-tenant-list-bounding (2026-07-05)"), 2026-09-01
-location: n/a
-reason: - **24.2-RV2 — Degraded/null metric snapshots are cached for the full summary TTL.** `TenantEndpointHandlers.cs:82` + `TenantSummaryCache.cs:49` — a summary composed during a transient backend outage (null counts / Unknown / Degraded health) is cached wholesale for the full summary TTL (default 15s), so the degraded view persists after backend recovery. AC6 letter is met (nulls preserved, not false zeros); bounded by the short default TTL. Re-open trigger: summary TTL raised toward its 120s clamp, or operators reporting stale degraded tenant health after a backend recovers.
 status: done 2026-11-25
-resolution: Transiently incomplete summaries are returned without caching. Available empty or missing indexes remain cacheable, and a tenant refresh preserves the neighboring cache entry. All 41 metric, enrichment and cache tests passed.
+origin: migrated from legacy ledger ("Deferred from: code review of 24-2-read-path-caching-and-tenant-list-bounding (2026-07-05)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-519: Tune explicit histogram bucket boundaries for the search-duration and natural-language-description latency instruments so the committed p95 dashboard panels are accurate at seconds scale.
 
-origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-24-4-metric-naming-and-committed-dashboards (2026-07-05)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-24-4-metric-naming-and-committed-dashboards.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-24-4-metric-naming-and-committed-dashboards.md` summary: Tune explicit histogram bucket boundaries for the search-duration and natural-language-description latency instruments so the committed p95 dashboard panels are accurate at seconds scale. evidence: Neither `memories.search.duration` nor `memories.natural.language.description.duration` configures bucket boundaries (no `AddView` in the metrics pipeline), so both use the SDK default buckets (...1000, 2500, 5000, 7500, 10000 ms). Natural-language description latency is documented at ~1-3s p95, so `histogram_quantile(0.95, ...)` over those coarse buckets can misreport a true 2.6s p95 by seconds. Pre-existing emission config surfaced by the new p95 panels; Story 24.4's "Never" boundary forbids changing emission behavior, so bucket tuning is separate work.
 status: done 2026-11-25
-resolution: The OpenTelemetry pipeline exports explicit millisecond buckets for search and natural-language description latency, with 250 ms steps in the 1–3 second range. Runtime exporter tests cover both instruments.
+origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-24-4-metric-naming-and-committed-dashboards (2026-07-05)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-520: Decide whether historical BMAD implementation-artifact records (stories 9.2/9.3/20.5) should be forward-referenced or updated so they stop citing pre-rename metric names.
 
-origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-24-4-metric-naming-and-committed-dashboards (2026-07-05)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-24-4-metric-naming-and-committed-dashboards.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-24-4-metric-naming-and-committed-dashboards.md` summary: Decide whether historical BMAD implementation-artifact records (stories 9.2/9.3/20.5) should be forward-referenced or updated so they stop citing pre-rename metric names. evidence: Story 24.4 renamed instruments (e.g. `memories_conversation_cache_hit_total` -> `memories.conversation.cache.hits`, `memories.rate_limit.rejections` -> `memories.rate.limit.rejections`), but `_bmad-output/implementation-artifacts/9-2-*.md`, `20-5-*.md`, and `7-5-*.md` still name the old instruments. These are point-in-time story records outside the spec's "source, tests, or docs" scope, so whether to rewrite history or add forward-reference notes is a judgment call the orchestrator owns.
 status: done 2026-11-25
-resolution: Dated links in Stories 7.5, 9.2, 9.3 and 20.5 point to the current telemetry catalog and preserve the original evidence.
-decision: 2026-09-01 Add forward references — Add concise dated pointers to current architecture without rewriting historical assertions.
-decision: 2026-09-01 Add forward references — Add concise dated pointers to current architecture without rewriting historical assertions.
+origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-24-4-metric-naming-and-committed-dashboards (2026-07-05)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-521: 24.2-RV3: Pre-existing: two `DeleteMemoryUnitProjectionActivityTests` fail at HEAD (unrelated to Story 24.2). `RunAsync_HappyPath_ShouldDeleteAnnotationsBeforeTargetAndSyntacticHashLast` and `RunAsync_VectorDeleteFails_ShouldKeepSyntacticHashForRetry` fail on the full server slice (2 of 2441). Verified pre-existing by stashing the 24.2 review patches and re-running the class (still 2/3 failing), so NOT introduced by read-path caching — the delete-projection Redis hash/vector ordering area, likely from a later commit (24.3/24.4/CI). Flagged during the 24.2 code review for separate triage. Re-open trigger: whoever owns the delete-projection area investigates the NSubstitute in-order sequence assertion on annotation/target/syntactic-hash deletion.
 
@@ -3687,11 +3401,9 @@ archived: 2026-11-23
 
 ### DW-522: Case activity legacy `failedCount` one-time backfill is pre-empted by the write-path `HashIncrement`, so a legacy case whose first post-24.5 event is `IngestionFailed` permanently undercounts its pre-existing stream failures.
 
-origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-24-5-hot-path-write-amplification-cleanup (2026-07-06)"), 2026-09-01
-location: src/Hexalith.Memories.Server/Cases/CaseActivityService.cs
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-24-5-hot-path-write-amplification-cleanup.md` summary: Case activity legacy `failedCount` one-time backfill is pre-empted by the write-path `HashIncrement`, so a legacy case whose first post-24.5 event is `IngestionFailed` permanently undercounts its pre-existing stream failures. evidence: `GetFailedCountAsync` (src/Hexalith.Memories.Server/Cases/CaseActivityService.cs:141-147) backfills from the stream only when the `failedCount` summary field is absent, but `UpdateSummaryAsync` (:260-265) calls `HashIncrementAsync(failedCount)` on every `IngestionFailed`, creating the field at 1. A legacy case (no summary hash yet) whose first post-deploy event is a failure therefore reports `1` forever and never reconciles the older stream failures. A naive backfill-then-increment would double-count the just-appended event, so the fix needs an explicit "summary initialized" marker or a backfill-before-append restructuring. Related: `BackfillSummaryFromStreamAsync` (:185-232) also undercounts when a case exceeded `StreamMaxLength` and older failed entries were trimmed. - ID: 24.5-CASE-ACTIVITY-BACKFILL-PREEMPTED - Status: open - Source story: 24-5-hot-path-write-amplification-cleanup - Target artifact: `src/Hexalith.Memories.Server/Cases/CaseActivityService.cs` - Evidence: `GetFailedCountAsync` only backfills while the `failedCount` field is absent, but `UpdateSummaryAsync` creates that field with `HashIncrementAsync` on the first post-deploy failure; legacy stream failures can therefore remain unreconciled. - Re-open trigger: an operator or dashboard reports a case `failedCount` lower than the observed `IngestionFailed` events, or the summary/stream reconciliation is redesigned.
 status: done 2026-11-25
-resolution: Reconciles the retained case activity stream before the first failure append. An optimistic summary transaction repairs missing, malformed, or undercounted fields while preserving larger lifetime counts. Redis tests cover concurrent readers and failure writers.
+origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-24-5-hot-path-write-amplification-cleanup (2026-07-06)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-523: NL retry `EnqueueAsync` writes tenant backlog-set membership, payload hash, and sorted-set member as three non-atomic Redis ops, and the tenant set is pruned by a check-then-`SREM`; the resulting TOCTOU can strand a tenant's live retry entries and can orphan payload-hash fields on a crash.
 
@@ -3704,19 +3416,15 @@ note: 2026-11-28 — Skipped. Already resolved by 7b0c8b56 and 22b792cf. The nat
 
 ### DW-524: NL retry legacy-tenant discovery runs only when the new tenant-set is entirely empty, so pre-24.5 legacy tenant queues are never surfaced once any new enqueue populates the set.
 
-origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-24-5-hot-path-write-amplification-cleanup (2026-07-06)"), 2026-09-01
-location: src/Hexalith.Memories.Server/NaturalLanguage/FailedNaturalLanguageEmbeddingRegistry.cs
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-24-5-hot-path-write-amplification-cleanup.md` summary: NL retry legacy-tenant discovery runs only when the new tenant-set is entirely empty, so pre-24.5 legacy tenant queues are never surfaced once any new enqueue populates the set. evidence: `ListTenantsWithBacklogAsync` (src/Hexalith.Memories.Server/NaturalLanguage/FailedNaturalLanguageEmbeddingRegistry.cs:259-268) calls `ListLegacyTenantsWithBacklogAsync` only inside `if (tenantIds.Length == 0)`. During a 24.5 rollout, the first new failure for any tenant populates `nl-embedding-retry-tenants`, after which legacy tenants (queues with no tenant-set entry) are never discovered and their retries stall until each receives a fresh failure. Running the legacy KEYS scan unconditionally each poll is barred by the story's "no key scans on hot paths" boundary, so the fix needs a one-time startup migration sweep. - ID: 24.5-NL-RETRY-LEGACY-TENANT-DISCOVERY - Status: open - Source story: 24-5-hot-path-write-amplification-cleanup - Target artifact: `src/Hexalith.Memories.Server/NaturalLanguage/FailedNaturalLanguageEmbeddingRegistry.cs` - Evidence: `ListTenantsWithBacklogAsync` calls the legacy tenant discovery path only when the new tenant set is empty, so any new enqueue can hide existing legacy queues until each legacy tenant receives fresh work. - Re-open trigger: legacy NL retry work remains unprocessed after a 24.5 deployment that also enqueued new failures.
 status: done 2026-11-25
-resolution: The first backlog poll reconciles legacy queues even when the tenant index is populated. Redis registers only nonempty unfenced queues, and indexed queues stay available after a failed discovery attempt.
+origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-24-5-hot-path-write-amplification-cleanup (2026-07-06)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-525: NL retry `CompleteAsync`/`IncrementAttemptsAsync` skip their optimistic condition when the current payload-hash field is null (legacy JSON member or already-deleted), so an unconditional remove can silently clobber a concurrent fresh re-enqueue for the same memory unit.
 
-origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-24-5-hot-path-write-amplification-cleanup (2026-07-06)"), 2026-09-01
-location: src/Hexalith.Memories.Server/NaturalLanguage/FailedNaturalLanguageEmbeddingRegistry.cs
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-24-5-hot-path-write-amplification-cleanup.md` summary: NL retry `CompleteAsync`/`IncrementAttemptsAsync` skip their optimistic condition when the current payload-hash field is null (legacy JSON member or already-deleted), so an unconditional remove can silently clobber a concurrent fresh re-enqueue for the same memory unit. evidence: In `CompleteAsync` (src/Hexalith.Memories.Server/NaturalLanguage/FailedNaturalLanguageEmbeddingRegistry.cs:123-136) and `IncrementAttemptsAsync` (:168-176) the `Condition.HashEqual` guard is added only when `currentPayload.HasValue`; when it is null the transaction commits unconditionally and `SortedSetRemove(memoryUnitId)` + `HashDelete` run, so a fresh enqueue that wrote a payload + member for the same `MemoryUnitId` between the null `HashGet` and the transaction is deleted and the new failure is lost. Adding a `Condition.HashNotExists(payloadKey, memoryUnitId)` on the null branch would abort the transaction if a fresh payload appeared while still removing genuine legacy members; needs a regression test proving the concurrent-enqueue case. - ID: 24.5-NL-RETRY-NULL-PAYLOAD-CLOBBER - Status: open - Source story: 24-5-hot-path-write-amplification-cleanup - Target artifact: `src/Hexalith.Memories.Server/NaturalLanguage/FailedNaturalLanguageEmbeddingRegistry.cs` - Evidence: `CompleteAsync` and `IncrementAttemptsAsync` add the optimistic `HashEqual` condition only when the current payload exists; the null-payload branch can remove a concurrently re-enqueued payload/member for the same memory unit. - Re-open trigger: a freshly enqueued NL retry disappears during legacy-format migration, or the null-payload transaction path is hardened.
 status: done 2026-11-25
-resolution: Complete, requeue and dead-letter compare the originally observed retry hash presence and bytes inside the mutation. Redis regression tests cover byte-identical concurrent enqueues and successful legacy mutations.
+origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-24-5-hot-path-write-amplification-cleanup (2026-07-06)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-526: The ingestion in-flight registry has no TTL or size cap and is pruned only by status polls or the startup gate, so un-polled fire-and-forget ingestions accumulate terminal entries unboundedly and inflate the next startup drain.
 
@@ -3726,30 +3434,25 @@ reason: - source_spec: `_bmad-output/implementation-artifacts/spec-24-5-hot-path
 status: open
 note: 2026-11-25 — Skipped. The replay registry deliberately retains unchecked active and suspended workflows. A hard cap or TTL requires an overflow or admission policy that preserves their visibility. Terminal cleanup and bounded startup queries can be designed with that policy.
 note: 2026-11-28 — Skipped. Existing cleanup removes by workflow instance ID alone, which Dapr can reuse for a newer execution. The registry becomes authoritative after the legacy drain marker. A safe size or age bound needs a generation-fenced cleanup and an admission/overflow policy that keeps unresolved executions visible. All 37 existing gate/reader cases passed.
+note: 2026-11-29 — Skipped. All 47 focused Release registry, replay gate, and status reader tests passed. A hard cap needs admission or overflow behavior that keeps unresolved workflows visible, and terminal cleanup must distinguish generations when Dapr reuses an instance ID.
 
 ### DW-527: The replay-safety in-flight registry marks itself initialized on the first `TrackAsync` against shared Redis, so a multi-replica rolling upgrade can disable the one-time enumeration fallback for a sibling replica that still has untracked pre-24.5 in-flight workflows.
 
-origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-24-5-hot-path-write-amplification-cleanup (2026-07-06)"), 2026-09-01
-location: src/Hexalith.Memories.Server/Ingestion/RedisIngestionWorkflowInFlightRegistry.cs
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-24-5-hot-path-write-amplification-cleanup.md` summary: The replay-safety in-flight registry marks itself initialized on the first `TrackAsync` against shared Redis, so a multi-replica rolling upgrade can disable the one-time enumeration fallback for a sibling replica that still has untracked pre-24.5 in-flight workflows. evidence: `TrackAsync` (src/Hexalith.Memories.Server/Ingestion/RedisIngestionWorkflowInFlightRegistry.cs:45) unconditionally sets `InitializedKey`, and `WorkflowReplaySafetyHostedService.TryCountInFlightAsync` (src/Hexalith.Memories.Server/Hosting/WorkflowReplaySafetyHostedService.cs:122-132) runs the enumeration fallback only while the registry is empty AND uninitialized. In a rolling upgrade sharing one Redis, if the first upgraded replica proceeds past the 5-minute drain timeout (`event 9172`, already a Critical degraded state) with old pre-24.5 workflows still active and then schedules new work, `TrackAsync` sets the marker; a sibling replica starting afterward sees `IsInitialized=true`, skips enumeration, checks only tracked ids, and never observes the still-active untracked old workflows — the version-mismatch replay the gate exists to prevent. Marking initialized only after a confirmed zero-drain (not on track), or a rollout-scoped initialization signal, would close it. - ID: 24.5-REPLAY-GATE-ROLLOUT-MARKER - Status: open - Source story: 24-5-hot-path-write-amplification-cleanup - Target artifact: `src/Hexalith.Memories.Server/Ingestion/RedisIngestionWorkflowInFlightRegistry.cs` - Evidence: `TrackAsync` sets the shared initialized marker before the startup gate has proven a zero-drain state, so another replica can skip enumeration fallback during a rolling upgrade. - Re-open trigger: a multi-replica rollout replays a pre-registry in-flight ingestion workflow after another replica passed the gate.
 status: done 2026-11-25
-resolution: The new Redis marker records only a complete zero-drain check. Tracking no longer initializes the registry, and terminal tracked entries cannot prevent legacy enumeration. Tests cover the obsolete key and two replicas sharing the drain confirmation.
+origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-24-5-hot-path-write-amplification-cleanup (2026-07-06)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-528: Ingestion endpoints dereference null JSON request bodies while setting telemetry before reaching the existing structured validation response.
 
-origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-25-1-program-cs-decomposition (2026-07-06)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-25-1-program-cs-decomposition.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-25-1-program-cs-decomposition.md` summary: Ingestion endpoints dereference null JSON request bodies while setting telemetry before reaching the existing structured validation response. evidence: The review traced `POST /api/ingest`, `/api/ingest/url`, and `/api/ingest/directory`; each path reads `input.TenantId` or `request.TenantId` before the existing `Validate*Request` helper can return `INVALID_INPUT`. This behavior existed in the original inline `Program.cs` handlers and was preserved by the decomposition.
 status: done 2026-11-26
-resolution: File, URL, and directory ingestion return an audited INVALID_INPUT for omitted or JSON-null bodies before accessing tenant storage or scheduling.
+origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-25-1-program-cs-decomposition (2026-07-06)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-529: Search source-type validation accepts numeric enum values that do not correspond to defined `SourceType` members.
 
-origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-25-1-program-cs-decomposition (2026-07-06)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-25-1-program-cs-decomposition.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-25-1-program-cs-decomposition.md` summary: Search source-type validation accepts numeric enum values that do not correspond to defined `SourceType` members. evidence: The review traced `/api/search` validation and found `Enum.TryParse<SourceType>(sourceType, ignoreCase: true, out _)` without `Enum.IsDefined`; numeric values can parse and flow into search filters. This behavior existed before endpoint extraction and is outside the mechanical decomposition scope.
 status: done 2026-11-24
-resolution: The endpoint rejects undefined enum values and comma lists with INVALID_SOURCE_TYPE before case lookup or retrieval. Endpoint tests cover rejected inputs and canonicalized defined values. See spec-ten-deferred-search-response-reliability.md.
+origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-25-1-program-cs-decomposition (2026-07-06)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-530: Graph traversal treats comma-only `edgeTypes` input as an empty explicit edge-type filter instead of defaulting or rejecting.
 
@@ -3759,43 +3462,33 @@ archived: 2026-11-23
 
 ### DW-531: Edge-confidence promotion does not reject undefined `EdgeType` enum values after deserialization.
 
-origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-25-1-program-cs-decomposition (2026-07-06)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-25-1-program-cs-decomposition.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-25-1-program-cs-decomposition.md` summary: Edge-confidence promotion does not reject undefined `EdgeType` enum values after deserialization. evidence: The review traced `/api/tenants/{tenantId}/edges/confidence`; the payload is deserialized into `ConfidencePromotionRequest` and field presence is validated, but `Enum.IsDefined(request.EdgeType)` is not checked before the graph update. This behavior existed before endpoint extraction.
 status: done 2026-11-26
-resolution: Edge confidence promotion rejects undefined and combined edge types before graph access, including mixed-case duplicate properties.
+origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-25-1-program-cs-decomposition (2026-07-06)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-532: Tenant provision/deletion status endpoints do not translate Dapr sidecar outages into structured `DAPR_UNAVAILABLE` responses.
 
-origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-25-1-program-cs-decomposition (2026-07-06)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-25-1-program-cs-decomposition.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-25-1-program-cs-decomposition.md` summary: Tenant provision/deletion status endpoints do not translate Dapr sidecar outages into structured `DAPR_UNAVAILABLE` responses. evidence: The review traced `GET /api/tenants/{tenantId}/provision-status/{instanceId}` and `GET /api/tenants/{tenantId}/deletion-status/{instanceId}`; `GetWorkflowStateAsync` exceptions flow to the generic unhandled-exception path. This behavior existed before endpoint extraction.
 status: done 2026-11-26
-resolution: Provisioning and deletion status reads return DAPR_UNAVAILABLE for sidecar unavailability and timeouts. Status routes keep deletion inbox retries and reject workflow IDs issued for neighboring tenants.
+origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-25-1-program-cs-decomposition (2026-07-06)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-533: Tenant deletion Dapr-unavailable rollback catches only `InvalidOperationException`, so other rollback failures can replace the intended 503 response.
 
-origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-25-1-program-cs-decomposition (2026-07-06)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-25-1-program-cs-decomposition.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-25-1-program-cs-decomposition.md` summary: Tenant deletion Dapr-unavailable rollback catches only `InvalidOperationException`, so other rollback failures can replace the intended 503 response. evidence: The review traced the Dapr-unavailable branch in `DELETE /api/tenants/{tenantId}`; rollback errors other than `InvalidOperationException` are not swallowed or logged. This behavior existed before endpoint extraction and can leave a tenant in deleting state while returning an unexpected 500.
 status: done 2026-11-26
-resolution: Deletion preserves the structured 503 when rollback fails and logs a sanitized diagnostic. The registry’s ownership check prevents stale rollback, and a lost gRPC response preserves the claim.
+origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-25-1-program-cs-decomposition (2026-07-06)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-534: Large extracted endpoint and service-registration files remain candidates for further focused decomposition.
 
-origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-25-1-program-cs-decomposition (2026-07-06)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-25-1-program-cs-decomposition.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-25-1-program-cs-decomposition.md` summary: Large extracted endpoint and service-registration files remain candidates for further focused decomposition. evidence: The review noted that behavior was moved into per-resource files, but `SearchEndpoints`, `CasesEndpoints`, `TenantLifecycleEndpoints`, and `MemoriesServerServiceCollectionExtensions` remain large. Story 25.1 intentionally stopped at per-resource mechanical extraction to preserve behavior; finer-grained slices should be a follow-up once the route surface is stable.
 status: done 2026-11-26
-resolution: Case membership, tenant diagnostics, search result enrichment, and workflow registration are now separate units. Runtime tests verify the moved route templates, verbs, and authorization metadata.
+origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-25-1-program-cs-decomposition (2026-07-06)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-535: The existing benchmark comparator happy-state progress indicator needs source-owned browser accessibility remediation before that state can be claimed axe-clean.
 
-origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-17-7-runnable-web-specimen-and-browser-at-accessibility-gap-closure (2026-07-06)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-17-7-runnable-web-specimen-and-browser-at-accessibility-gap-closure.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-17-7-runnable-web-specimen-and-browser-at-accessibility-gap-closure.md` summary: The existing benchmark comparator happy-state progress indicator needs source-owned browser accessibility remediation before that state can be claimed axe-clean. evidence: The Story 17.7 Playwright axe lane initially exposed an `aria-prohibited-attr` issue on the benchmark comparator progress indicator when rendered with the happy packet fixture. Story 17.7 source ownership is specimen/test-only, so the browser specimen uses the existing empty-state fixture and keeps the happy-state remediation deferred.
 status: done 2026-11-26
-resolution: The populated comparator exposes the exact score as text and hides the redundant Fluent bar from assistive technology. The Chromium fixture renders scored axes and passes its axe scan with zero violations and zero incomplete checks.
+origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-17-7-runnable-web-specimen-and-browser-at-accessibility-gap-closure (2026-07-06)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-536: The existing benchmark comparator happy-state progress indicator remains source-owned browser accessibility follow-up work.
 
@@ -3814,21 +3507,15 @@ archived: 2026-11-23
 
 ### DW-538: Generic MCP tool failures direct operators to inspect server logs, but the current tool/executor path does not log the original exception.
 
-origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto follow-up review of spec-17-7-runnable-web-specimen-and-browser-at-accessibility-gap-closure (2026-07-06)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-25-6-mcp-tool-executor.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-25-6-mcp-tool-executor.md` summary: Generic MCP tool failures direct operators to inspect server logs, but the current tool/executor path does not log the original exception. evidence: `McpErrorMapper.MapGeneric` emits a sanitized suggestion to inspect MCP server logs, while the pre-existing tool catch blocks and the new shared executor map the exception without an `ILogger` emission; adding redacted source-generated diagnostics requires focused logging and telemetry ownership beyond this behavior-preserving refactor.
 status: done 2026-11-24
-resolution: The MCP executor records the tool name, exception type, and HRESULT through source-generated logging. Tests exercise sanitized validation and operation failures and the HTTP timeout mapping. See spec-ten-deferred-search-response-reliability.md.
+origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto follow-up review of spec-17-7-runnable-web-specimen-and-browser-at-accessibility-gap-closure (2026-07-06)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-539: The trust strip still renders the packet's confidence (evidence strength) and freshness for an unauthorized or unknown-isolation packet, even though the source-count badge is now fail-closed to "sources unavailable"; the residual confidence/freshness badges leak a coarse "strong evidence exists" inference past the authorization wall.
 
-origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto follow-up review of spec-25-7-evidence-cockpit-ux-conformance (2026-07-11)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-25-7-evidence-cockpit-ux-conformance.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-25-7-evidence-cockpit-ux-conformance.md` summary: The trust strip still renders the packet's confidence (evidence strength) and freshness for an unauthorized or unknown-isolation packet, even though the source-count badge is now fail-closed to "sources unavailable"; the residual confidence/freshness badges leak a coarse "strong evidence exists" inference past the authorization wall. evidence: `MemoriesTrustStrip.razor` gates the source-count badge on `Packet.State == Unauthorized || IsRestrictiveScope(Packet.Scope.IsolationStatus)` but gates `ConfidenceLabel`, `FreshnessText`, and `TokenBudgetText` only on `ShowPacketValues` (Packet mode), so a restrictive packet carrying real `EvidenceStrength`/`Freshness` still shows "Confidence: Strong" and the actual freshness while the count is suppressed. The exposure is pre-existing — the trust strip has always rendered confidence/freshness in Packet mode — and was surfaced incidentally because Story 25.7 hardened only the source-count badge. The intent scopes fail-closed suppression to source/axis/graph detail and explicitly forbids introducing new trust semantics, so tightening the trust-summary badges is out of scope for this story and needs a focused fail-closed trust-surface decision.
 status: done 2026-11-26
-decision: 2026-09-06 Suppress all metadata — Suppress all trust metadata for unauthorized callers.
-decision: 2026-09-06 Suppress all metadata — Suppress all trust metadata for unauthorized callers.
-resolution: The trust strip withholds confidence, freshness, source counts, and token-budget details for unauthorized and unverified packets. Component tests cover each restrictive signal and preserve authorized rendering.
+origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto follow-up review of spec-25-7-evidence-cockpit-ux-conformance (2026-07-11)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-540: Release preflight does not recognize semantic-release's alternate first-release version message when no prior tag exists.
 
@@ -3852,21 +3539,15 @@ note: 2026-11-26 — Skipped. The published scope deviation is recorded in Story
 
 ### DW-543: NonDisposingRateLimiter has no disposed-state guard; a host-shutdown ordering race can call a disposed inner limiter and throw ObjectDisposedException on an in-flight request.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-25-4-contract-persistence-separation-and-route-versioning (2026-07-12)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-25-4-contract-persistence-separation-and-route-versioning.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-25-4-contract-persistence-separation-and-route-versioning.md` summary: NonDisposingRateLimiter has no disposed-state guard; a host-shutdown ordering race can call a disposed inner limiter and throw ObjectDisposedException on an in-flight request. evidence: `src/Hexalith.Memories.Server/RateLimiting/NonDisposingRateLimiter.cs:24` delegates `AcquireAsyncCore`/`AttemptAcquireCore` blindly to `_inner`; `InboundRequestRateLimiter.DisposeAsync` (`src/Hexalith.Memories.Server/RateLimiting/InboundRequestRateLimiter.cs:56`) disposes every shared inner `FixedWindowRateLimiter` while the ASP.NET partitioned limiter may still hold the `NonDisposingRateLimiter` wrappers. Low-impact (shutdown only) and the fix (disposed-state guard or shutdown-ordering) is a design choice, so deferred rather than patched. The wrapper correctly solves the framework idle-eviction disposal it was written for; only the shutdown corner is unguarded.
 status: done 2026-11-26
-decision: 2026-09-06 Add lifecycle guard — Add a shutdown-state guard and concurrency tests.
-decision: 2026-09-06 Add lifecycle guard — Add a shutdown-state guard and concurrency tests.
-resolution: The host owns and disposes the shared limiter. Shutdown denies queued, existing-partition, and late-partition requests while framework partition eviction leaves the owner usable.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-25-4-contract-persistence-separation-and-route-versioning (2026-07-12)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-544: The array element values of `deletedBackends`/`compensatedBackends` changed vocabulary (RediSearch→syntactic, RedisVector→semantic, FalkorDB→graph, RedisDataKeys→state); the JSON keys are pinned but no test pins the workflow-emitted values.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-25-4-contract-persistence-separation-and-route-versioning (2026-07-12)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-25-4-contract-persistence-separation-and-route-versioning.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-25-4-contract-persistence-separation-and-route-versioning.md` summary: The array element values of `deletedBackends`/`compensatedBackends` changed vocabulary (RediSearch→syntactic, RedisVector→semantic, FalkorDB→graph, RedisDataKeys→state); the JSON keys are pinned but no test pins the workflow-emitted values. evidence: `[JsonPropertyName]` preserves the keys, but `TenantDeletionWorkflow.cs`/`TenantProvisioningWorkflow.cs` now emit axis names in the arrays. `TenantProvisioningResultSerializationTests` uses arbitrary sample values (e.g. `["RediSearch","RedisVector"]`) that no longer reflect production output, so a regression in the emitted vocabulary would not be caught. Intended part of the retrieval-axis migration; deferred as a minor test-pin gap. Any downstream ACL/runbook that string-matches the old element values would break silently — relates to the "release as breaking" decision recorded in the story's Review Findings.
 status: done 2026-11-26
-resolution: Workflow tests serialize the actual deletion and compensation results and pin the ordered values under deletedBackends and compensatedBackends.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-25-4-contract-persistence-separation-and-route-versioning (2026-07-12)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-545: [Decision resolved — document & accept] Commits `94eb4c8` and `376096d` bumped the `references/Hexalith.EventStore` and `references/Hexalith.FrontComposer` submodule gitlinks despite the story's "Never edit submodules" constraint.
 
@@ -3892,11 +3573,9 @@ archived: 2026-11-23
 
 ### DW-548: [MEDIUM — hardening beyond AC] Redis Stack and FalkorDB containers run as root (only `allowPrivilegeEscalation:false` + `drop:[ALL]` + seccomp; no `runAsNonRoot`/`runAsUser`).
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-26-1-production-deployment-artifacts (2026-07-12)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-26-1-production-deployment-artifacts.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-26-1-production-deployment-artifacts.md` summary: [MEDIUM — hardening beyond AC] Redis Stack and FalkorDB containers run as root (only `allowPrivilegeEscalation:false` + `drop:[ALL]` + seccomp; no `runAsNonRoot`/`runAsUser`). evidence: `deploy/kubernetes/base/{redis,falkordb}-statefulset.yaml`. AC-1 mandates non-root only for Server/MCP (both UID 1654, satisfied). Making the data stores non-root needs `fsGroup`/PVC-permission handling for `/data`. Re-open trigger: a security-hardening pass on the deployment topology, or a Pod Security Standards enforcement decision.
 status: done 2026-11-26
-resolution: Redis Stack and FalkorDB run as UID/GID 1654 with fsGroup-based PVC access. A disposable kind rollout preserved root-owned AOF data, accepted new writes, and reopened both stores after a second restart.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-26-1-production-deployment-artifacts (2026-07-12)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-549: [MEDIUM — hardening beyond AC] No NetworkPolicies or Pod Security Standards in the production deployment.
 
@@ -3908,11 +3587,9 @@ note: 2026-11-26 — Skipped. Access telemetry already has dedicated policies. A
 
 ### DW-550: [LOW — drift seam] The cross-tenant cache-safety guard validates a container-bundled copy of the Conversation component, not the deployed one.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-26-1-production-deployment-artifacts (2026-07-12)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-26-1-production-deployment-artifacts.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-26-1-production-deployment-artifacts.md` summary: [LOW — drift seam] The cross-tenant cache-safety guard validates a container-bundled copy of the Conversation component, not the deployed one. evidence: `NaturalLanguageDescriptionOptionsValidator` reads `deploy/dapr/components/conversation-llm.yaml` (baked into the Server image); DAPR loads `deploy/kubernetes/base/dapr/conversation-openai.yaml`. Both `responseCacheTTL: 0s` today and the Production no-TTL branch (event 9165) closes the missing-material hole, but a nonzero TTL set on the deployed component is invisible to the guard. Near-best-achievable (an app cannot read a control-plane component). Re-open trigger: any change to `responseCacheTTL` handling or the component material path.
 status: done 2026-11-26
-resolution: Kubernetes startup reads the applied Dapr Component through a namespaced, resource-bound service account grant. Startup fails closed when the cache setting cannot be resolved. Tests cover live TTL changes, ambiguity, API denial, and the production and qualification renders.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-26-1-production-deployment-artifacts (2026-07-12)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-551: [LOW — cleanup] Two divergent DAPR config sources, plus an orphaned in-namespace `eventstore` identity.
 
@@ -3946,21 +3623,15 @@ archived: 2026-11-23
 
 ### DW-555: [LOW] Unknown edge `origin` is silently coerced to `Inferred` on restore.
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-26.2 (2026-07-13)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/26-2-backup-and-restore.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/26-2-backup-and-restore.md` summary: [LOW] Unknown edge `origin` is silently coerced to `Inferred` on restore. evidence: `RestoreDataPlaneActivity.RestoreEdgeAsync` (`:232-235`) rewrites an unrecognized/future `origin` to `EdgeOrigin.Inferred` rather than preserving or rejecting it — a fidelity change on an audit field the story claims to round-trip exactly. Only fires on corrupt/foreign export data. Re-open trigger: an export produced by a newer edge-origin schema.
 status: done 2026-11-26
-resolution: Restore skips unsupported edge origins before graph writes, counts them in skippedRecords, and continues restoring valid records. The export contract and restore runbook name the supported origin values.
+origin: migrated from legacy ledger ("Deferred from: code review of story-26.2 (2026-07-13)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-556: [LOW] No operation-level idempotency token — concurrent/duplicate import POSTs run duplicate full re-embeds.
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-26.2 (2026-07-13)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/26-2-backup-and-restore.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/26-2-backup-and-restore.md` summary: [LOW] No operation-level idempotency token — concurrent/duplicate import POSTs run duplicate full re-embeds. evidence: `ImportEndpoints.HandleImportAsync` (`:147,164`) mints a fresh GUID instance id per request and unconditionally schedules a new `RestoreWorkflow`. End state converges (HSET overwrite + graph MERGE) so AC5's idempotency clause holds; the impact is doubled embedding-provider cost/load and interleaved writes on a retry/double-submit. Re-open trigger: an operator restore-cost incident, or a decision to reject a second in-flight restore per tenant.
 status: done 2026-11-26
-resolution: Atomically reserve or read the tenant lease, return the existing workflow only after Dapr confirms it, and release staging on pre-scheduling cancellation. API retry and live Redis contention tests cover conflicts and tenant isolation.
-decision: 2026-09-06 Build idempotency — Add tenant-scoped idempotency and in-flight suppression.
-decision: 2026-09-06 Build idempotency — Add tenant-scoped idempotency and in-flight suppression.
+origin: migrated from legacy ledger ("Deferred from: code review of story-26.2 (2026-07-13)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-557: [LOW] Re-index treats a missing syntactic hash as success; `RestoredMemoryUnits` counts the data-plane total.
 
@@ -3978,19 +3649,15 @@ note: 2026-11-26 — Skipped. This records historical line-ending churn and a ru
 
 ### DW-559: 26.3-PRIVATE-HOST-FIXTURE: accepted. The shared Aspire ingestion fixture sets `Ingestion__UrlFetcher__AllowPrivateHosts=true` before AppHost startup and cannot vary that startup-only option per test.
 
-origin: migrated from legacy ledger ("Story 26.3 Explicit Integration Deferrals (2026-07-13)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Ingestion/UrlIngestionIntegrationTests.cs
-reason: - **26.3-PRIVATE-HOST-FIXTURE - accepted.** The shared Aspire ingestion fixture sets `Ingestion__UrlFetcher__AllowPrivateHosts=true` before AppHost startup and cannot vary that startup-only option per test. - ID: 26.3-PRIVATE-HOST-FIXTURE - Status: accepted - Source story: 26-3-integration-stub-closure - Target artifact: tests/Hexalith.Memories.IntegrationTests/Ingestion/UrlIngestionIntegrationTests.cs - Re-open trigger: add an isolated `AllowPrivateHosts=false` AppHost fixture variant that proves rejection creates neither workflow nor Redis/DAPR state. - Rationale: The production validation path is unit/API covered, but the current shared topology is intentionally private-host-enabled for scripted loopback ingestion. Owner: integration test maintainer.
 status: done 2026-11-26
-resolution: The isolated Aspire topology disables private hosts. A loopback canary is denied before fetching or scheduling, and Redis, source inventory, and case actor state remain unchanged. The normal fixture retains its positive URL coverage.
+origin: migrated from legacy ledger ("Story 26.3 Explicit Integration Deferrals (2026-07-13)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-560: 26.3-BULK-REINGEST-HICCUP: accepted. The five-way bulk re-ingestion scenario needs deterministic per-unit missing, claimed, and Redis-write-failure control in one request.
 
-origin: migrated from legacy ledger ("Story 26.3 Explicit Integration Deferrals (2026-07-13)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Ingestion/RetryFailureIntegrationTests.cs
-reason: - **26.3-BULK-REINGEST-HICCUP - accepted.** The five-way bulk re-ingestion scenario needs deterministic per-unit missing, claimed, and Redis-write-failure control in one request. - ID: 26.3-BULK-REINGEST-HICCUP - Status: accepted - Source story: 26-3-integration-stub-closure - Target artifact: tests/Hexalith.Memories.IntegrationTests/Ingestion/RetryFailureIntegrationTests.cs - Re-open trigger: provide a fixture-scoped claim/hiccup seam that can assign Scheduled, NotFound, Conflicted, and Errored outcomes without process-global mutation. - Rationale: Existing topology controls cannot inject one scoped Redis failure while preserving the four sibling outcomes and shared state store. Owner: ingestion reliability maintainer.
 status: done 2026-11-26
-resolution: The bulk API emits five ordered outcomes under a live scoped Redis fault with two completed retry workflows. Hosted route coverage controls a competing claim and claim write failure. Real Redis rejects a claim write without losing its record, and only one retry wins after repair.
+origin: migrated from legacy ledger ("Story 26.3 Explicit Integration Deferrals (2026-07-13)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-561: 26.3-COUNTER-STAGE-BARRIER: accepted. Exact simultaneous queued/extracting/embedding counts require deterministic workflow stage barriers.
 
@@ -4018,69 +3685,51 @@ note: 2026-11-26 — Skipped. The 500-file starvation claim requires the same is
 
 ### DW-564: 26.3-SEMANTIC-CAPABILITY-FAULT: accepted. Semantic search shares the single `memories-vectors` Redis Stack resource with syntactic search, DAPR state, actors, workflows, and pub/sub.
 
-origin: migrated from legacy ledger ("Story 26.3 Explicit Integration Deferrals (2026-07-13)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Search/DegradationIntegrationTests.cs
-reason: - **26.3-SEMANTIC-CAPABILITY-FAULT - accepted.** Semantic search shares the single `memories-vectors` Redis Stack resource with syntactic search, DAPR state, actors, workflows, and pub/sub. - ID: 26.3-SEMANTIC-CAPABILITY-FAULT - Status: accepted - Source story: 26-3-integration-stub-closure - Target artifact: tests/Hexalith.Memories.IntegrationTests/Search/DegradationIntegrationTests.cs - Re-open trigger: add a Development-only, request-scoped semantic capability fault that leaves RediSearch and DAPR state available and matches production exception behavior. - Rationale: Stopping `memories-vectors` cannot truthfully represent a semantic-only outage. Owner: search reliability maintainer.
 status: done 2026-11-26
-resolution: A test-owned provider injects one failure for the exact query in the live Aspire topology. Only semantic search degrades, both surviving axes contribute, persisted state is preserved, and healthy control/retry requests recover all axes.
+origin: migrated from legacy ledger ("Story 26.3 Explicit Integration Deferrals (2026-07-13)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-565: 26.3-ALL-BACKENDS-STATESTORE: accepted. Stopping Redis Stack and FalkorDB also removes workflow, actor, pub/sub, and state-store availability.
 
-origin: migrated from legacy ledger ("Story 26.3 Explicit Integration Deferrals (2026-07-13)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Search/DegradationIntegrationTests.cs
-reason: - **26.3-ALL-BACKENDS-STATESTORE - accepted.** Stopping Redis Stack and FalkorDB also removes workflow, actor, pub/sub, and state-store availability. - ID: 26.3-ALL-BACKENDS-STATESTORE - Status: accepted - Source story: 26-3-integration-stub-closure - Target artifact: tests/Hexalith.Memories.IntegrationTests/Search/DegradationIntegrationTests.cs - Re-open trigger: define and implement the supported API contract for total Redis-backed control-plane collapse, then add bounded recovery assertions against that real dependency graph. - Rationale: The legacy `ALL_BACKENDS_UNAVAILABLE` comment assumes independent retrieval containers that the AppHost does not have. Owner: platform reliability maintainer.
 status: done 2026-11-26
-resolution: Search fails closed with bounded 503 DAPR_UNAVAILABLE and Retry-After when tenant or case state cannot be verified. The nightly test stops both storage backends, verifies refusal, and checks persisted state and all three search scores after recovery.
-decision: 2026-09-01 Define fail-closed 503 — Define a bounded unavailable response and recovery contract, then add integration evidence.
-decision: 2026-09-01 Define fail-closed 503 — Define a bounded unavailable response and recovery contract, then add integration evidence.
+origin: migrated from legacy ledger ("Story 26.3 Explicit Integration Deferrals (2026-07-13)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-566: 26.3-SINGLE-AXIS-REDIS-COLLAPSE: accepted. A Redis resource stop is not a syntactic-only outage and can prevent the service from reading authorization, tenant, workflow, and actor state.
 
-origin: migrated from legacy ledger ("Story 26.3 Explicit Integration Deferrals (2026-07-13)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Search/DegradationIntegrationTests.cs
-reason: - **26.3-SINGLE-AXIS-REDIS-COLLAPSE - accepted.** A Redis resource stop is not a syntactic-only outage and can prevent the service from reading authorization, tenant, workflow, and actor state. - ID: 26.3-SINGLE-AXIS-REDIS-COLLAPSE - Status: accepted - Source story: 26-3-integration-stub-closure - Target artifact: tests/Hexalith.Memories.IntegrationTests/Search/DegradationIntegrationTests.cs - Re-open trigger: add a request-scoped RediSearch capability fault or publish a truthful state-store-collapse contract for the single-axis endpoint. - Rationale: A resource stop would overclaim `BACKEND_UNAVAILABLE` syntactic-only semantics. Owner: search reliability maintainer.
 status: done 2026-11-26
-resolution: The nightly single-axis scenario stops shared Redis, observes the explicit control-plane 503 while direct graph reads still succeed, then verifies syntactic retrieval and its original persisted hash after restart.
+origin: migrated from legacy ledger ("Story 26.3 Explicit Integration Deferrals (2026-07-13)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-567: Distinguish a confirmed missing remote manifest from registry authentication, availability, and malformed-response failures before authorizing a container push.
 
-origin: migrated from legacy ledger ("Story 26.3 Explicit Integration Deferrals (2026-07-13)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-fix-container-publication-and-rollout-verification.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-fix-container-publication-and-rollout-verification.md` summary: Distinguish a confirmed missing remote manifest from registry authentication, availability, and malformed-response failures before authorizing a container push. evidence: The pre-existing publisher treats every nonzero `docker manifest inspect` exit as tag absence and pushes immediately, so an outage or authorization error can enter the blind retry path.
 status: done 2026-11-24
-resolution: Historical publication requires authenticated HTTP 404 and the structured MANIFEST_UNKNOWN code before copying the exact manifest tag. Local TLS and publisher fixtures distinguish absence from outage, denial and malformed responses. Reopen if an uncertain read can authorize copying. Evidence: `_bmad-output/implementation-artifacts/spec-ten-deferred-release-safeguards.md`.
+origin: migrated from legacy ledger ("Story 26.3 Explicit Integration Deferrals (2026-07-13)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-568: [MEDIUM] Add representative boundary coverage for the documented 512 MiB / approximately 100K-unit restore contract.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 26-2-backup-and-restore (2026-07-15)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/26-2-backup-and-restore.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/26-2-backup-and-restore.md` summary: [MEDIUM] Add representative boundary coverage for the documented 512 MiB / approximately 100K-unit restore contract. evidence: The current fidelity integration restores three small units and `RedisChunkReadStreamTests` reads five mocked bytes; neither observes the endpoint ceiling, real multi-chunk staging, retention renewal, or high-cardinality workflow paging. Re-open trigger: restore-size/staging hardening or the first supported large-tenant recovery rehearsal.
 status: done 2026-11-26
-resolution: Both HTTP import routes pin 512 MiB and map limit rejection to 413. Live Redis verifies byte-exact staging and all key TTLs at the ceiling, cleanup and one-byte-over rejection. Workflow tests cover 1,001 pages, including the 3-ID tail and cleanup ordering.
+origin: migrated from legacy ledger ("Deferred from: code review of 26-2-backup-and-restore (2026-07-15)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-569: Distinguish "manifest unknown" from transient errors in remote registry inspect so a transient failure cannot bypass the digest-conflict fail-closed guard before push.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 26-2-backup-and-restore (2026-07-15)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-fix-release-container-push-unauthorized.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-fix-release-container-push-unauthorized.md` summary: Distinguish "manifest unknown" from transient errors in remote registry inspect so a transient failure cannot bypass the digest-conflict fail-closed guard before push. evidence: publish-containers.ps1 treats any nonzero skopeo/docker remote inspect as "tag absent" and proceeds to push; behavior predates this story and was preserved as explicit spec parity, flagged by two independent review layers.
 status: done 2026-11-24
-resolution: The historical immutable-tag guard rejects ambiguous reads and malformed digest objects, and retains matching-tag skip and conflicting-tag refusal. PublishContainersTests covers absent, matching, conflicting and uncertain tags. Reopen if a failed inspect can bypass the digest check and authorize a copy. Evidence: `_bmad-output/implementation-artifacts/spec-ten-deferred-release-safeguards.md`.
+origin: migrated from legacy ledger ("Deferred from: code review of 26-2-backup-and-restore (2026-07-15)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-570: Probe skopeo availability in release-preflight so a missing runner binary fails before NuGet publish and tag creation instead of causing a partial release.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 26-2-backup-and-restore (2026-07-15)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-fix-release-container-push-unauthorized.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-fix-release-container-push-unauthorized.md` summary: Probe skopeo availability in release-preflight so a missing runner binary fails before NuGet publish and tag creation instead of causing a partial release. evidence: Container publish now hard-depends on the runner-preinstalled skopeo; the publish-time tooling-missing check fires only after NuGet packages and the release tag exist. The story spec froze "no touching preflight", so this hardening was out of scope.
 status: done 2026-11-24
-resolution: The current release step requires Skopeo availability and version output before destination preflight, NuGet OIDC and tag creation. Executing the step with a failing Skopeo stopped at exit 42. Reopen if the first tooling check moves after a publication side effect. Evidence: `_bmad-output/implementation-artifacts/spec-ten-deferred-release-safeguards.md`.
+origin: migrated from legacy ledger ("Deferred from: code review of 26-2-backup-and-restore (2026-07-15)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-571: Make independent-process benchmark reproducibility a permanent fail-closed CI comparison.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 26-2-backup-and-restore (2026-07-15)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-epic-26-benchmark-quality-gate.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-epic-26-benchmark-quality-gate.md` summary: Make independent-process benchmark reproducibility a permanent fail-closed CI comparison. evidence: Story 26.8 retained and compared two independent benchmark processes, but the nightly lane launches one process and its in-process reproducibility check cannot detect process-initialized drift. A future lane should normalize and compare two independently generated result payloads without weakening the existing gate.
 status: done 2026-11-26
-resolution: The nightly benchmark command runs the full quality gate and a fresh benchmark process, compares complete JSON results after removing only runTimestamp, and fails on drift, missing output, or invalid payloads. The live runs matched, and comparator fixtures exercise rejection.
+origin: migrated from legacy ledger ("Deferred from: code review of 26-2-backup-and-restore (2026-07-15)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-572: Reconcile the access-telemetry retention deferred-entry schema, accepted-debt validation, and proposal wording before using that evidence to close A41.
 
@@ -4102,19 +3751,15 @@ archived: 2026-11-23
 
 ### DW-575: Generalize positive route discovery beyond Program.cs and top-level `Endpoints/*Endpoints.cs` files so nested endpoint files, controllers, and differently named registration files cannot evade the route-surface guard.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 26-2-backup-and-restore (2026-07-15)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-contract-doc-drift-guard-hardening.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-contract-doc-drift-guard-hardening.md` summary: Generalize positive route discovery beyond Program.cs and top-level `Endpoints/*Endpoints.cs` files so nested endpoint files, controllers, and differently named registration files cannot evade the route-surface guard. evidence: Review confirmed the approved hardening preserves the pre-existing route-source scope; a future endpoint outside that scope would not enter the source-derived route count or exact-row tie.
 status: done 2026-11-26
-resolution: The contract uses the real Server EndpointDataSource, including route groups, arbitrary registration files and controllers, to pin each registered application method/template and the exact documentation count. A grouped multi-method fixture verifies the discovery.
+origin: migrated from legacy ledger ("Deferred from: code review of 26-2-backup-and-restore (2026-07-15)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-576: Generalize the `/process` negative route scan across every production host and controller source so an unexpected route cannot evade the refutation guard by appearing outside the currently enumerated files.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 26-2-backup-and-restore (2026-07-15)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-contract-doc-drift-guard-hardening.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-contract-doc-drift-guard-hardening.md` summary: Generalize the `/process` negative route scan across every production host and controller source so an unexpected route cannot evade the refutation guard by appearing outside the currently enumerated files. evidence: Review confirmed the existing negative check reads Server Program/decomposed endpoint sources plus EventIngestionController only; broader production-source discovery predates and exceeds this contract-document hardening change.
 status: done 2026-11-26
-resolution: The guard scans C# and Razor route declarations across production projects, resolves constant composition and aliases, and checks actual native Server endpoints. Dedicated EventStore SDK POST /process remains explicitly documented.
+origin: migrated from legacy ledger ("Deferred from: code review of 26-2-backup-and-restore (2026-07-15)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-577: Align the repository's OpenTelemetry core packages with the versions imported by the current Hexalith.Builds pointer so the exact working tree restores and builds again.
 
@@ -4124,13 +3769,9 @@ archived: 2026-11-23
 
 ### DW-578: Reconcile raw privacy-sensitive state on the preserved JSON-console and optional OTLP routes with the bounded lifecycle target.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 27-1-access-telemetry-retention-ownership-decision (2026-07-17)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/27-1-access-telemetry-retention-ownership-decision.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/27-1-access-telemetry-retention-ownership-decision.md` summary: Reconcile raw privacy-sensitive state on the preserved JSON-console and optional OTLP routes with the bounded lifecycle target. evidence: Search and source-URI events can already expose raw query, subject, or source URI values through the existing logging routes. Story 27.1 documents that pre-existing deviation and sanitizes only the accepted Dapr lifecycle path; a later scope decision must choose sanitization before provider fan-out or explicit category exclusion from durable external routes.
 status: done 2026-11-26
-resolution: All access-audit emitters apply the lifecycle request-parameter projection ahead of logger providers. Provider captures prove private query, subject, URI and unit values are excluded, and lifecycle tests verify all operation families including tenant deletion. Console correlation fields follow the existing audit contract.
-decision: 2026-09-01 Sanitize before fan-out — Apply the lifecycle sanitizer before every provider and add privacy-negative tests.
-decision: 2026-09-01 Sanitize before fan-out — Apply the lifecycle sanitizer before every provider and add privacy-negative tests.
+origin: migrated from legacy ledger ("Deferred from: code review of 27-1-access-telemetry-retention-ownership-decision (2026-07-17)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-579: Restate or intentionally retire the `docs/operations/rate-limiting.md` documentation obligation dropped from the `20.5-A41-ACCESS-TELEMETRY-RETENTION` target-artifact list.
 
@@ -4156,19 +3797,15 @@ note: 2026-11-26 — Skipped. The public Redis port constants still require the 
 
 ### DW-582: Reconcile the canonical project context's stale Aspire AppHost SDK version with the repository pin.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 27-3-retention-verification-operations-runbook-and-a41-close-out (2026-07-18)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/27-3-retention-verification-operations-runbook-and-a41-close-out.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/27-3-retention-verification-operations-runbook-and-a41-close-out.md` summary: Reconcile the canonical project context's stale Aspire AppHost SDK version with the repository pin. evidence: `_bmad-output/project-context.md` still names `Aspire.AppHost.Sdk/13.3.3`, while `src/Hexalith.Memories.AppHost/Hexalith.Memories.AppHost.csproj` and the reviewed story use the actual `13.4.6` SDK pin. The context drift predates Story 27.3; current source remains authoritative until its owning documentation lane repairs the canonical context.
 status: done 2026-11-23
-resolution: The canonical project context records Aspire AppHost SDK and Aspire.Hosting.Testing 17.0.0 and identifies the Builds Dapr version property. See spec-ten-deferred-verification-references.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 27-3-retention-verification-operations-runbook-and-a41-close-out (2026-07-18)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-583: Sibling helper `ContractDocumentGuard.cs`'s private `NormalizeLineEndings` has the same repeated-CR mishandling bug just fixed in `MarkdownContractDocument.cs`.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-run-tests-and-fix-failures (2026-07-18)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-run-tests-and-fix-failures.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-run-tests-and-fix-failures.md` summary: Sibling helper `ContractDocumentGuard.cs`'s private `NormalizeLineEndings` has the same repeated-CR mishandling bug just fixed in `MarkdownContractDocument.cs`. evidence: `tests/Hexalith.Memories.TestHelpers/Documentation/ContractDocumentGuard.cs:250-251` still uses the old `markdown.Replace("\r\n", "\n", ...).Replace('\r', '\n')` pattern (used by `FindLeakedToolCallMarkup`), which turns a doubled `\r` (e.g. `"\r\r\n"`) into an extra blank line instead of collapsing to one `\n` — the exact defect just fixed in the sibling file. Out of this spec's Code Map scope (which named only `MarkdownContractDocument.cs`); worth the same fix if the `\r\r\n` corruption risk is judged real for this file's consumers too.
 status: done 2026-11-26
-resolution: The document parser and markup guard share one normalizer. Regression coverage confirms repeated CR line endings preserve multiline code spans and the reported line number.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-run-tests-and-fix-failures (2026-07-18)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-584: Reconcile the `20.5-A41-ACCESS-TELEMETRY-RETENTION` entry's now-partially-resolved non-canonical labels with the earlier tracking entry that named them.
 
@@ -4180,19 +3817,15 @@ note: 2026-11-27 — Skipped. DW-572 already reconciles the canonical labels, va
 
 ### DW-585: The `[Collection(...)]` convention preventing cross-test pollution of `AccessTelemetryLifecycleMetrics`'s static counter is enforced only by an XML doc comment, not by tooling.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-run-tests-and-fix-failures (2026-07-18)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-run-tests-and-fix-failures.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-run-tests-and-fix-failures.md` summary: The `[Collection(...)]` convention preventing cross-test pollution of `AccessTelemetryLifecycleMetrics`'s static counter is enforced only by an XML doc comment, not by tooling. evidence: `AccessTelemetryLifecycleMetricsTestCollection`'s doc comment states every test class touching the static `Records` counter via `MeterListener` "MUST be annotated" with the collection attribute, but nothing (analyzer or reflection-based guard test) verifies this. A third class added later that records to or listens on the counter without the attribute would silently reintroduce the exact flake this spec fixed, surfacing only as an intermittent CI failure. The same gap pre-exists for `Hexalith.Memories.Server.Tests`'s `TelemetryTestCollection`, suggesting a repo-wide guard test (e.g. reflection over `MeterListener` usages cross-checked against `[Collection]` attributes) would be the durable fix.
 status: done 2026-11-27
-resolution: A Server architecture guard checks both test projects for shared listener and lifecycle instrument use, verifies nonparallel collection definitions, and covers accepted and rejected annotations. Affected tests now use nonparallel collections.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-run-tests-and-fix-failures (2026-07-18)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-586: `MinimumDotnetSdkVersion` and its "10.0.302" user-facing message strings are duplicated as separate literals across multiple call sites instead of derived from one source of truth.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-run-tests-and-fix-failures (2026-07-18)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-run-tests-and-fix-failures.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-run-tests-and-fix-failures.md` summary: `MinimumDotnetSdkVersion` and its "10.0.302" user-facing message strings are duplicated as separate literals across multiple call sites instead of derived from one source of truth. evidence: `src/Hexalith.Memories.Cli/Quickstart/PrerequisiteChecks.cs:27`'s `MinimumDotnetSdkVersion` constant and `src/Hexalith.Memories.Cli/Errors/ErrorMessageCatalog.cs:148`'s `"Install .NET SDK 10.0.302 or newer and retry."` string (plus other CLI message sites) each hardcode the version independently. This is the exact duplication pattern that caused the drift bug this spec fixed (the constant fell behind when messaging was bumped); deriving all user-facing strings from `MinimumDotnetSdkVersion.ToString()` would prevent recurrence, but is a refactor beyond this bugfix spec's scope.
 status: done 2026-11-27
-resolution: Quickstart comparisons, recovery guidance, and the error catalog share one SDK floor. Tests cover missing, failed, empty, and too-old SDK listings plus runtime recovery guidance.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-run-tests-and-fix-failures (2026-07-18)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-587: Concurrency safety of the Dapr access-telemetry state store under actor-failover split-brain.
 
@@ -4264,11 +3897,9 @@ note: 2026-11-27 — Skipped. Platform Operations must qualify the image, metric
 
 ### DW-597: Docs: release-runbook four-image expansion belongs with DW 27.3-CR5; ADR byte-bucket boundary overlap and `edgeTypeCount>16` ambiguity; verify ADR `Story 27.2 C1 mapping` block attribution.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile chunk 2 (2026-07-21)"), 2026-09-01
-location: docs/dev/adr-27.1-001-access-telemetry-lifecycle.md
-reason: - Docs: release-runbook four-image expansion belongs with DW 27.3-CR5; ADR byte-bucket boundary overlap and `edgeTypeCount>16` ambiguity; verify ADR `Story 27.2 C1 mapping` block attribution. [docs/dev/release-runbook.md; docs/dev/adr-27.1-001-access-telemetry-lifecycle.md] - ID: 27.3-CR21 - Status: open (release-runbook arm transferred to Story 30.1 on 2026-07-26 and reassigned to Story 30.3 on 2026-07-27 by the approved Sprint Change Proposal 2026-07-27, which owns the four-image expansion of `docs/dev/release-runbook.md`; Story 30.5 owns its cutover and rollback sections. The ADR arms remain Story 27.3's) - Source story: 27-3-production-adapter-and-deployment-profile (code review, chunk 2/3) - Target artifact: docs/dev/adr-27.1-001-access-telemetry-lifecycle.md - Re-open trigger: before Story 27.3 advances to done; the ADR byte-bucket boundary overlap and the `edgeTypeCount>16` clamp-vs-reject ambiguity must be resolved. - Rationale: Two documentation defects in the ADR that no code reads today: adjacent byte-bucket labels overlap at their 64KiB/1MiB/10MiB boundaries, so a value exactly on a boundary has two valid labels, and the behaviour for `edgeTypeCount > 16` is unspecified between clamping and rejecting. The `Story 27.2 C1 mapping` block's attribution also needs confirmation. Owner: ADR owner. Consequence: an implementer reading the ADR can pick either reading; no shipped code depends on the ambiguity yet. The release-runbook arm of this entry transferred to Story 30.1 on 2026-07-26.
 status: done 2026-11-27
-resolution: The ADR links the Story 27.2 mapping decision and specifies byte intervals, sanitizer saturation, and canonical record validation. The release runbook already records the image inventory. Boundary tests exercise the existing V1 mapping.
+origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile chunk 2 (2026-07-21)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-598: 27.3-CR23: chunk 3b unreviewed; fail-closed for `done`. (Renumbered 2026-07-26 by code review, chunk 3b: this entry was minted as `27.3-CR7`, colliding with the existing `DW 27.3-CR7` create-story-verifier entry. Both were open and both were cited as `done` blockers, so the ID resolved to two unrelated obligations. Resolved 2026-07-26: chunk 3b has now been reviewed; this entry is closed by that review. Renumbered again 2026-07-27 by code review, chunk 3: a later, unrelated entry — the AC6/C2 production-deployment-verification red-run record — was independently minted as `27.3-CR17`, recreating the identical collision this entry was renumbered once already to escape. This entry, being resolved and historical, is renumbered to `27.3-CR18` rather than the active, currently-cited `27.3-CR17`. Renumbered a third time 2026-07-27 by dev-story: `27.3-CR18` was itself already taken by the resolved chunk-2 fail-closed-blockers entry above, so that renumber recreated the very collision it was performing. This entry moves to `27.3-CR23`, the first free ID; the pre-existing `27.3-CR18` above keeps the ID it held first. The recurrence is now bound by `CiTestInventoryTests.DeferredWorkRegister_RealRepo_DeclaresEachIdExactlyOnce`, which failed RED on this exact duplicate.) The eight governance/planning record
 
@@ -4278,11 +3909,9 @@ archived: 2026-11-23
 
 ### DW-599: 27.3-CR8: test-double state store ships in the product container assembly.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-26)"), 2026-09-01
-location: src/Hexalith.Memories.AccessTelemetry/Lifecycle/InMemoryAccessTelemetryStateStore.cs
-reason: - **27.3-CR8 - test-double state store ships in the product container assembly.** - ID: 27.3-CR8 - Status: open - Source story: 27-3-production-adapter-and-deployment-profile (code review, chunk 3a/3) - Target artifact: src/Hexalith.Memories.AccessTelemetry/Lifecycle/InMemoryAccessTelemetryStateStore.cs - Re-open trigger: when the Story 27.2-origin structural move to a shared test-support project is scheduled. - Rationale: The class documents itself as a test double the runtime host does not register, yet it ships inside a project with `EnableContainer=true` and `ContainerRepository memories-access-telemetry`, reachable only through `InternalsVisibleTo`. A DI misregistration would satisfy `IAccessTelemetryStateStore` with no durability. Moving it to a shared test-support project is a Story 27.2-origin structural change. Owner: AccessTelemetry adapter owner. Consequence: a test double is present in the released image's assembly surface. Partially mitigated 2026-07-26 by dev-story: the adapter now validates `ttlInSeconds`, models the anti-resurrection conflict, prunes drained expiry minutes, and performs the same strong post-delete verification as the Dapr adapter, so a misregistration no longer silently discards expiry - but the structural placement is unchanged. `src/Hexalith.Memories.AccessTelemetry/Lifecycle/InMemoryAccessTelemetryStateStore.cs` documents itself as a deterministic adapter for lifecycle tests that the runtime host does not register, yet it lives in a project with `EnableContainer=true` and `ContainerRepository` `memories-access-telemetry`, reachable only via `InternalsVisibleTo` from the two test assemblies. It is non-durable, non-transactional, and discards `ttlInSeconds`, so a DI misregistration would satisfy `IAccessTelemetryStateStore` with no durability and no expiry. Owner: AccessTelemetry adapter owner. Consequence: a test double is present in the released image's assembly surface. Reopen trigger: move it to a shared test-support project, or add a guard asserting the runtime composition root never registers it. Pre-existing: introduced by Story 27.2, not by this chunk.
 status: done 2026-11-27
-resolution: Moved the in-memory lifecycle store to a non-packable test-support assembly used by both test projects. Tests and a Release publish verify the product assembly and output exclude the test double.
+origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-26)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-600: 27.3-CR9: commit `358bef35` bypasses the Conventional Commits contract. Its subject carries
 
@@ -4488,11 +4117,9 @@ archived: 2026-11-23
 
 ### DW-627: Contributor coverage guidance still describes six projects although the authoritative Docker-free inventory contains seven.
 
-origin: migrated from legacy ledger ("DW 27.3-CR24 - the deferred-work status verifier is wired to nothing"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-gh-30423676094-access-telemetry-coverage-collector.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-gh-30423676094-access-telemetry-coverage-collector.md` summary: Contributor coverage guidance still describes six projects although the authoritative Docker-free inventory contains seven. evidence: The mismatch predates this fix; `tests/README.md` and `CONTRIBUTING.md` omit AccessTelemetry while `tools/test-projects.unit-contract.txt` and `requiredReportProjects` include it.
 status: done 2026-11-23
-resolution: The contributor guide, coverage inventory and required report projects agree on nine projects, including AccessTelemetry. The test README links to both machine-readable sources. See spec-ten-deferred-verification-references.md.
+origin: migrated from legacy ledger ("DW 27.3-CR24 - the deferred-work status verifier is wired to nothing"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-628: Chunked review is incomplete. Chunk 3 (governance/planning records) of the 2026-07-29 three-chunk review has not started, and 15 chunk-1 findings remain unchecked (2 `[Review][Decision]`, 13 `[Review][Patch]`). Already tracked as `DW 27.3-CR28` with the reopen trigger "before Story 27.3 leaves `in-progress`"; recorded here because `story-phase-ledger.md` makes it a fail-closed blocker — an intermediate chunk cannot finalize the ledger or set `done`. Owner: Story 27.3 review owner.
 
@@ -4508,29 +4135,21 @@ archived: 2026-11-23
 
 ### DW-630: The C6 evidence-row gate can be satisfied by deleting rows rather than proving them. The 2026-07-30 correction moved the C1 umbrella row from `pending` to `complete` and deleted twelve `pending` child-gate rows, clearing thirteen mechanical C6 blockers by record edit alone; the gate now sees one evidence table where the story carried two. Not a defect of this story — the transfer is Administrator-approved and `epics.md` now carries a stronger 25-row table with a consequence-and-reopen-trigger column the deleted table lacked, so the record was moved, not erased. Owner: story-gate tooling. Re-open trigger: when `check-story-review-readiness.py` is next revised, make a `complete` completion state distinguishable from an administrative scope transfer that proved nothing.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-30)"), 2026-09-01
-location: n/a
-reason: - The C6 evidence-row gate can be satisfied by deleting rows rather than proving them. The 2026-07-30 correction moved the C1 umbrella row from `pending` to `complete` and deleted twelve `pending` child-gate rows, clearing thirteen mechanical C6 blockers by record edit alone; the gate now sees one evidence table where the story carried two. Not a defect of this story — the transfer is Administrator-approved and `epics.md` now carries a stronger 25-row table with a consequence-and-reopen-trigger column the deleted table lacked, so the record was moved, not erased. Owner: story-gate tooling. Re-open trigger: when `check-story-review-readiness.py` is next revised, make a `complete` completion state distinguishable from an administrative scope transfer that proved nothing.
 status: done 2026-11-27
-resolution: The C6 checker retains previously committed checkpoint labels and recognizes an approved transfer as a dated disposition with a destination and accountability. Git-backed regressions cover deletion, renaming, misclassification, and incomplete records.
+origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-30)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-631: Reconcile the documented approximately five-minute `integration-fast` budget with observed 15–20 minute executions.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-gh-30655137033-fix-ci-cd-issues.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-gh-30655137033-fix-ci-cd-issues.md` summary: Reconcile the documented approximately five-minute `integration-fast` budget with observed 15–20 minute executions. evidence: The final exact selector passed in 15m38s and earlier unchanged broad runs took 19–20 minutes, while `tests/README.md` still defines this lane as an approximately five-minute budget; the discrepancy predates and is not caused by the OpenBao/MCP stabilization patch.
 status: done 2026-11-27
-resolution: Dated hosted measurements replace the five-minute estimate. The guide distinguishes test-step and job runtime, cites slower historical runs, and confirms the existing 35-minute required job and 30-minute manual job accommodate setup and measured execution.
-decision: 2026-09-01 Adopt measured budget — Benchmark current runs and update docs, workflow timeouts, and naming to the measured budget.
-decision: 2026-09-01 Adopt measured budget — Benchmark current runs and update docs, workflow timeouts, and naming to the measured budget.
+origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-632: Make the normal story-readiness gate require an executed C0 receipt and reviewer-owned command evidence before accepting review or done.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-27-2-lifecycle-checkpoint-gaps-cr42-cr46.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-27-2-lifecycle-checkpoint-gaps-cr42-cr46.md` summary: Make the normal story-readiness gate require an executed C0 receipt and reviewer-owned command evidence before accepting review or done. evidence: The current readiness gate can accept a story whose C0 remains blocked because it validates declared paths, status vocabulary, sprint-status agreement, and evidence-table row state, but does not mechanically require this receipt row or prove that its recorded commands executed; independent review remains the fail-closed control.
 status: done 2026-11-27
-resolution: The story-readiness checker requires the reviewed current C0 handoff and successful independent clean, build, discovery and canonical run records. CLI tests cover missing, blocked, reopened and invalid evidence.
+origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-633: Fix integration-fast Dapr actor Connection refused failures from CI run 30990821240 (rate limiting + tenant configuration tests against 127.0.0.1:35131).
 
@@ -4540,11 +4159,9 @@ archived: 2026-11-23
 
 ### DW-634: Refresh historical governance docs that still cite `_bmad/custom/bmad-generate-project-context.toml` after the skill rename.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-gh-30990821240-bmad-customization-fixtures.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-gh-30990821240-bmad-customization-fixtures.md` summary: Refresh historical governance docs that still cite `_bmad/custom/bmad-generate-project-context.toml` after the skill rename. evidence: Cross-tenant carry-forward and related process notes still document the deleted generate custom path and generate-skill verification commands; this fixture fix deleted that path without updating those historical references.
 status: done 2026-11-23
-resolution: The carry-forward spec links the current bmad-project-context override and gives rerun commands for both agent surfaces. See spec-ten-deferred-verification-references.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-635: Historical container rebuilds are not bit-identical, so re-running Recover Partial Release after a successful image push hits immutable digest conflicts with no release-only workflow path.
 
@@ -4556,11 +4173,9 @@ note: 2026-11-27 — Skipped. The historical-only recovery path requires a Hexal
 
 ### DW-636: Workflow 2-or-4 Server/MCP evidence gates are only source-text pinned in CiTestInventoryTests, not executed as PowerShell.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-gh-29354084222-fix-ci-cd-issues.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-gh-29354084222-fix-ci-cd-issues.md` summary: Workflow 2-or-4 Server/MCP evidence gates are only source-text pinned in CiTestInventoryTests, not executed as PowerShell. evidence: Verification-gap review showed deleting the hasServer/hasMcp throw while leaving pinned substrings would keep CiTestInventoryTests green.
 status: done 2026-11-24
-resolution: The historical inventory fixture executes the staged PowerShell publisher, asserts the GITHUB_OUTPUT selection for two and four images, and rejects two-row sets missing Server or MCP before any command or output. Reopen if the active recovery gate loses executable negative coverage. Evidence: `_bmad-output/implementation-artifacts/spec-ten-deferred-release-safeguards.md`.
+origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-637: PARTIAL PUBLISH incidents for 2.6.0-2.6.7 were already closed before evidence-backed recovery completed.
 
@@ -4590,91 +4205,63 @@ archived: 2026-11-23
 
 ### DW-641: Add a retrospective addendum or reopen note when epic-24 returns to in-progress after epic-24-retrospective is done for Stories 24.6-24.9.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-epic-24-verifier-residual-backlog-2026-08-04.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-epic-24-verifier-residual-backlog-2026-08-04.md` summary: Add a retrospective addendum or reopen note when epic-24 returns to in-progress after epic-24-retrospective is done for Stories 24.6-24.9. evidence: sprint-status.yaml reopens epic-24 while leaving epic-24-retrospective done with no addendum covering the residual backlog registration.
 status: done 2026-11-23
-resolution: A dated Epic 24 retrospective addendum documents the residual backlog registration and current sprint state. See spec-ten-deferred-verification-references.md.
-decision: 2026-09-01 Append dated addendum — Add a dated correction with links to the governing artifacts and preserve the original record.
-decision: 2026-09-01 Append dated addendum — Add a dated correction with links to the governing artifacts and preserve the original record.
+origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-642: Align Story 24.6 accepted-blocker schema so “proof boundary” is required consistently across proposal and registered story/epics text.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-epic-24-verifier-residual-backlog-2026-08-04.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-epic-24-verifier-residual-backlog-2026-08-04.md` summary: Align Story 24.6 accepted-blocker schema so “proof boundary” is required consistently across proposal and registered story/epics text. evidence: Registered AC4 requires a proof boundary field while the matching proposal AC omits it.
 status: done 2026-11-23
-resolution: The 2026-08-04 proposal requires a proof boundary. Its V7 check validates the three criteria and the existing Story 24.6 blocker. See spec-ten-deferred-verification-references.md.
-decision: 2026-09-01 Require proof boundary — Add the field to the proposal schema, migrate the entry, and guard it in validation.
-decision: 2026-09-01 Require proof boundary — Add the field to the proposal schema, migrate the entry, and guard it in validation.
+origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-643: Name the concrete RedisEmbeddingMigrationStoreTests method required by Story 24.8 Cross-Tenant Negative Evidence.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-epic-24-verifier-residual-backlog-2026-08-04.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-epic-24-verifier-residual-backlog-2026-08-04.md` summary: Name the concrete RedisEmbeddingMigrationStoreTests method required by Story 24.8 Cross-Tenant Negative Evidence. evidence: Planned Verification commands the migration store tests without a named assertion contract in the evidence table.
 status: done 2026-11-23
-resolution: Story 24.8 names and provides the exact runner command for StagingSemanticWrites_UseCanonicalMarkerlessShapesWithoutLifecycleMutation. See spec-ten-deferred-verification-references.md.
-decision: 2026-09-01 Name exact method — Record the exact RedisEmbeddingMigrationStoreTests method and verify the command selects it.
-decision: 2026-09-01 Name exact method — Record the exact RedisEmbeddingMigrationStoreTests method and verify the command selects it.
+origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-644: Add a reciprocal pointer from docs/operations/route-surface.md to the new directory-ingestion authoritative contract.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-epic-23-documentation-verification.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-epic-23-documentation-verification.md` summary: Add a reciprocal pointer from docs/operations/route-surface.md to the new directory-ingestion authoritative contract. evidence: Directory guidance links to route-surface as the prior route home, but route-surface is outside this story File Scope and gained no back-link.
 status: done 2026-11-23
-resolution: The REST route contract links to Directory Ingestion Operations for the directory submission and status routes. See spec-ten-deferred-verification-references.md.
+origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-645: Reconcile AccessTelemetry C1 ownership guard text with Story 27.21 C1.15 registration and the frozen Never/test File Scope carve-out.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-epic-23-documentation-verification.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-epic-23-documentation-verification.md` summary: Reconcile AccessTelemetry C1 ownership guard text with Story 27.21 C1.15 registration and the frozen Never/test File Scope carve-out. evidence: This story co-shipped AccessTelemetryRetentionDecisionTests pinning unowned C1 text; later 27.21 registration and planning copies partially supersede that pin without updating the guard.
 status: done 2026-11-27
-resolution: The Security Architecture and its section-scoped test recognize the limited C1.15 and C1.16 owners and the 23 unregistered gates. The frozen Epic 23 scope record was preserved. All 12 AccessTelemetryRetentionDecisionTests passed.
-decision: 2026-09-01 Update the guard — Recognize Story 27.21 and C1.15 ownership while preserving the frozen-artifact carve-out.
-decision: 2026-09-01 Update the guard — Recognize Story 27.21 and C1.15 ownership while preserving the frozen-artifact carve-out.
+origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-646: OpenBao root/unseal/scoped tokens and KV field values still ride kubectl exec / bao argv during disposable bootstrap.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-gh-29804293613-fix-production-deployment-verification.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-gh-29804293613-fix-production-deployment-verification.md` summary: OpenBao root/unseal/scoped tokens and KV field values still ride kubectl exec / bao argv during disposable bootstrap. evidence: Review found BAO_TOKEN= and key=value on process argv; Protect-EvidenceText redacts evidence output but cannot hide argv from node process lists or kubectl audit trails without redesigning away from bao CLI over kubectl exec.
 status: done 2026-11-27
-resolution: The disposable bootstrap sends root and scoped tokens, unseal JSON, KV JSON and policies through kubectl stdin. Executable argv and payload tests cover the transport through the container shell.
+origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-647: Disposable OpenBao namespace objects and unseal material are not retired by OpenBao helper code beyond local work-dir deletion.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-gh-29804293613-fix-production-deployment-verification.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-gh-29804293613-fix-production-deployment-verification.md` summary: Disposable OpenBao namespace objects and unseal material are not retired by OpenBao helper code beyond local work-dir deletion. evidence: Review noted only the local TLS/work directory is deleted; cluster-scoped OpenBao Deployment/Secrets/ConfigMaps and unseal keys rely on kind cluster teardown rather than an explicit OpenBao cleanup stage.
 status: done 2026-11-27
-resolution: The verifier deletes its own bootstrap Secrets and OpenBao namespace after capturing diagnostics, including on partial failure and in retained kind clusters. Cleanup tests cover context refusal, partial ownership and retry.
+origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-648: Protect-EvidenceText token regex can redact ordinary s./b./r. substrings in diagnostics.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-gh-29804293613-fix-production-deployment-verification.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-gh-29804293613-fix-production-deployment-verification.md` summary: Protect-EvidenceText token regex can redact ordinary s./b./r. substrings in diagnostics. evidence: Blind-hunter noted `\b(?:hvs|hvb|hvr|s|b|r)\.[A-Za-z0-9_-]{16,}\b` is broader than OpenBao/Vault token shapes and can over-redact unrelated diagnostics.
 status: done 2026-11-27
-resolution: Fallback redaction uses the documented token length and token-family alphabets. Executable tests prove diagnostics survive and registered, legacy and Base64URL tokens remain redacted.
+origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-649: Disposable OpenBao container still runs with readOnlyRootFilesystem false despite emptyDir data volume.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-gh-29804293613-fix-production-deployment-verification.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-gh-29804293613-fix-production-deployment-verification.md` summary: Disposable OpenBao container still runs with readOnlyRootFilesystem false despite emptyDir data volume. evidence: Edge/hardening review; securityContext is otherwise hardened but root filesystem writability remains a residual disposable-verifier hardening gap.
 status: done 2026-11-27
-resolution: The pinned disposable OpenBao container uses a read-only root and retains its writable emptyDir data volume. The executed manifest test checks both properties.
+origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-650: Full stubbed-kubectl execution suite for OpenBao init/unseal/KV/policy/seed/token paths is not unit-tested beyond source pins and kind e2e.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-gh-29804293613-fix-production-deployment-verification.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-gh-29804293613-fix-production-deployment-verification.md` summary: Full stubbed-kubectl execution suite for OpenBao init/unseal/KV/policy/seed/token paths is not unit-tested beyond source pins and kind e2e. evidence: Verification-gap review; kind verification exercised the live path, but Confirm/Get-HealthResponse-style stub execution coverage was not added for every OpenBao helper function.
 status: done 2026-11-27
-resolution: Executed the real bootstrap through a native kubectl stub. Two success variants and 16 failure variants verify stage order, scoped policies and credentials, root revocation, retained evidence, and cleanup.
+origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-651: Remove unreferenced `RedisPlaceholder` port-constant compat surface on the next owned breaking major once no external consumer depends on it (F9).
 
@@ -4686,27 +4273,21 @@ note: 2026-11-27 — Skipped. Removal still needs an owned breaking release or a
 
 ### DW-652: Runbook proof text is duplicated across two operator documents.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-12)"), 2026-09-01
-location: docs/operations/route-surface.md
-reason: - **Runbook proof text is duplicated across two operator documents.** - ID: 24.6-CR-W1 - Status: carried-forward - Source story: spec-24-6-graph-content-level-tenant-isolation-evidence - Target artifact: docs/operations/route-surface.md - Rationale: Roughly 30 lines of build, port-discovery, and proof-invocation text remain duplicated here and in companion `docs/operations/tenant-onboarding-offboarding.md`. `OperationalRunbookSetTests.GraphIsolationEvidenceBoundary_SeparatesStructuralAndContentProof` asserts that each section contains the required tokens; it does not compare the sections to each other, and the sections are not identical. Extracting shared documentation is outside the bounded proof closure. - Re-open trigger: Either operator document drops a required token, a later change treats the two sections as byte-identical, or the documentation build gains a supported shared-snippet mechanism.
 status: done 2026-11-24
-resolution: The route contract links to the tenant runbook for one canonical graph proof procedure. The runbook guard verifies the link, proof identity, and commands. See spec-ten-deferred-tenant-isolation-evidence.md.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-12)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-653: Collision fixtures remain in the shared real-backend topology.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-12)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Tenants/TenantIsolationIntegrationTests.cs
-reason: - **Collision fixtures remain in the shared real-backend topology.** - ID: 24.6-CR-W2 - Status: carried-forward - Source story: spec-24-6-graph-content-level-tenant-isolation-evidence - Target artifact: tests/Hexalith.Memories.IntegrationTests/Tenants/TenantIsolationIntegrationTests.cs - Rationale: The proof seeds collision nodes, edges, and two provisioned tenants without teardown; unique tenant identifiers prevent cross-test identity conflicts, while shared-topology cleanup is a wider fixture-lifecycle concern. - Re-open trigger: A later test observes these records, integration storage growth becomes material, or the shared fixture adds a safe tenant teardown API.
 status: done 2026-11-27
-resolution: The two graph collision proofs now attempt lifecycle cleanup for both owned tenants even after partial setup or proof failure. Both live proofs verify registry removal and absence of the physical graph and Redis indexes.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-12)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-654: The collision proof assumes newly provisioned graphs contain no relationships.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-12)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Tenants/TenantIsolationIntegrationTests.cs
-reason: - **The collision proof assumes newly provisioned graphs contain no relationships.** - ID: 24.6-CR-W3 - Status: carried-forward - Source story: spec-24-6-graph-content-level-tenant-isolation-evidence - Target artifact: tests/Hexalith.Memories.IntegrationTests/Tenants/TenantIsolationIntegrationTests.cs - Rationale: A pre-existing relationship would report a failed collision precondition rather than a dedicated fixture-precondition assertion; unique tenant provisioning makes that condition unlikely and diagnostic refinement is outside the closure. - Re-open trigger: The collision precondition fails on a non-empty newly provisioned graph or fixture provisioning begins seeding relationships.
 status: done 2026-11-23
-resolution: The collision and planted-marker integration fixtures now assert zero existing relationships before seeding each tenant graph. See spec-ten-deferred-isolation-verification.md.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-12)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-655: Graph proof coverage is one bounded edge/origin/source/depth shape.
 
@@ -4736,11 +4317,9 @@ archived: 2026-11-23
 
 ### DW-659: Production graph write-path tenant selection lacks a direct negative control.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-12)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Ingestion/IngestionPipelineTests.cs
-reason: - **Production graph write-path tenant selection lacks a direct negative control.** - ID: 24.6-CR-W8 - Status: carried-forward - Source story: spec-24-6-graph-content-level-tenant-isolation-evidence - Target artifact: tests/Hexalith.Memories.IntegrationTests/Ingestion/IngestionPipelineTests.cs - Rationale: The collision proof writes directly through `falkor.SelectGraph(tenantId)` and proves authenticated read-path routing and content locality; production `IndexGraphActivity` tenant scoping is only pinned indirectly by post-ingestion node counts and requires a distinct ingestion-owned negative scenario. - Re-open trigger: An ingestion story changes graph selection or claims direct write-path cross-tenant proof, or a tenant A ingestion is observed in tenant B's graph.
 status: done 2026-11-27
-resolution: The live REST ingestion test provisions a second tenant and, after the source exists in the first tenant graph, asserts that the same source URI is absent from the second tenant’s existing FalkorDB graph.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-12)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-660: The story embeds the Epic 23 checklist-preservation shell loop.
 
@@ -4752,11 +4331,9 @@ note: 2026-11-27 — Skipped. Ran the embedded checklist command against the tra
 
 ### DW-661: Some traversal response assertions do not prove JSON wire presence.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-12)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Tenants/TenantIsolationIntegrationTests.cs
-reason: - **Some traversal response assertions do not prove JSON wire presence.** - ID: 24.6-CR-W10 - Status: carried-forward - Source story: spec-24-6-graph-content-level-tenant-isolation-evidence - Target artifact: tests/Hexalith.Memories.IntegrationTests/Tenants/TenantIsolationIntegrationTests.cs - Rationale: `Degraded`, `OmittedCount`, `UnavailableAxes`, and `PrimaryPathIntact` are asserted after deserialization, so omitted default-valued members could pass; the required node, edge, marker, completeness, and topology assertions still fail closed for the accepted content-isolation fixture. - Re-open trigger: The API serializer or response contract changes default-member emission, or these fields become part of the content-isolation acceptance claim.
 status: done 2026-11-23
-resolution: The live collision test checks traversal arrays directly on the JSON wire and verifies omission of the four healthy default members. See spec-ten-deferred-isolation-verification.md.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-12)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-662: Verifier unit mocks no longer rely on unconfigured graph-query defaults.
 
@@ -4766,11 +4343,9 @@ archived: 2026-11-23
 
 ### DW-663: Verifier source guard still lives in a runbook test class.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-13)"), 2026-09-01
-location: tests/Hexalith.Memories.Server.Tests/Deployment/OperationalRunbookSetTests.cs
-reason: - **Verifier source guard still lives in a runbook test class.** - ID: 24.6-F5-W1 - Status: carried-forward - Source story: 24-6-graph-content-level-tenant-isolation-evidence - Target artifact: tests/Hexalith.Memories.Server.Tests/Deployment/OperationalRunbookSetTests.cs - Rationale: The first-pass patch read "strengthen **and relocate** the source-text guard". N5 strengthened it on 2026-08-13, but the assertion about `TenantIsolationVerifier.cs` source still sits in the runbook/deployment doc-contract class, so a verifier regression is reported by a test named for runbooks. Relocation is cosmetic to behaviour and was not attempted while the guard is green. - Re-open trigger: The guard fails and the failure is misattributed to runbook content, or another verifier source assertion is added to the same class.
 status: done 2026-11-23
-resolution: The partial-class graph command source guard now runs in TenantIsolationVerifierTests. The runbook test retains the documentation checks. See spec-ten-deferred-isolation-verification.md.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-13)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-664: `ReconnectPrimaryDaprClients` disposes before installing replacements.
 
@@ -4789,75 +4364,57 @@ note: 2026-11-28 — Skipped. Already covered. The in-place OpenBao rotation reb
 
 ### DW-666: Traversal assertions dereference without null guards.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-13)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Tenants/TenantIsolationIntegrationTests.cs
-reason: - **Traversal assertions dereference without null guards.** - ID: 24.6-F5-W4 - Status: carried-forward - Source story: 24-6-graph-content-level-tenant-isolation-evidence - Target artifact: tests/Hexalith.Memories.IntegrationTests/Tenants/TenantIsolationIntegrationTests.cs - Rationale: `AssertTraversalIsFixtureLocal` dereferences `Nodes`, per-node `Edges`, and `GapMarkers` without null checks, so a response that omits or nulls one of them raises a `NullReferenceException` instead of an assertion naming the field that lost its marker. Diagnostic quality only; the assertions still fail closed. - Re-open trigger: A traversal failure is reported as a `NullReferenceException`, or the traversal contract makes any of those members nullable.
 status: done 2026-11-23
-resolution: Traversal assertions identify missing or null Nodes, per-node Edges and GapMarkers by field. See spec-ten-deferred-isolation-verification.md.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-13)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-667: No cancellation coverage on `VerifyAsync`.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-13)"), 2026-09-01
-location: tests/Hexalith.Memories.Server.Tests/Tenants/TenantIsolationVerifierTests.cs
-reason: - **No cancellation coverage on `VerifyAsync`.** - ID: 24.6-F5-W5 - Status: carried-forward - Source story: 24-6-graph-content-level-tenant-isolation-evidence - Target artifact: tests/Hexalith.Memories.Server.Tests/Tenants/TenantIsolationVerifierTests.cs - Rationale: No test invokes `VerifyAsync` with an already-cancelled token, so the graph check's cancellation behaviour is unpinned and a regression would pass unnoticed. Outside AC3's structural-only scope. - Re-open trigger: Cancellation handling in `TenantIsolationVerifier` is changed, or a cancellation defect is observed in the verify endpoint.
 status: done 2026-11-23
-resolution: The existing VerifyAsync_AlreadyCancelled_DoesNotDispatchBackendReads regression passed in the focused verifier run. See spec-ten-deferred-isolation-verification.md.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-13)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-668: No `/traverse` denial rows for invalid or out-of-range `depth`.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-13)"), 2026-09-01
-location: tests/Hexalith.Memories.Server.Tests/Authentication/ServerEndpointAuthorizationTests.cs
-reason: - **No `/traverse` denial rows for invalid or out-of-range `depth`.** - ID: 24.6-F5-W6 - Status: carried-forward - Source story: 24-6-graph-content-level-tenant-isolation-evidence - Target artifact: tests/Hexalith.Memories.Server.Tests/Authentication/ServerEndpointAuthorizationTests.cs - Rationale: The Story 20.2 denial-before-dependency rows cover missing and blank `startNodeId` but not a malformed or out-of-range `depth`, where a 400 could pre-empt the 403 and reveal that the handler was reached. Beyond AC1's stated boundary. - Re-open trigger: `depth` validation moves relative to the tenant authorization filter, or a new query parameter is added to the traverse route.
 status: done 2026-11-24
-resolution: The endpoint authorization theory covers malformed depth and both bounds. All cases return TENANT_FORBIDDEN before backend reads. See spec-ten-deferred-tenant-isolation-evidence.md.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-13)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-669: Restart regression dereferences an actor config without a null guard.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-13)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Fixtures/OpenBaoTopologyIntegrationTests.cs
-reason: - **Restart regression dereferences an actor config without a null guard.** - ID: 24.6-F5-W7 - Status: carried-forward - Source story: 24-6-graph-content-level-tenant-isolation-evidence - Target artifact: tests/Hexalith.Memories.IntegrationTests/Fixtures/OpenBaoTopologyIntegrationTests.cs - Rationale: The post-rotation actor call dereferences its result without a null guard and silently depends on the `OpenBaoRecoveryTenantId` tenant carrying a seeded embedding configuration, so a fixture-data gap surfaces as a `NullReferenceException` rather than a named assertion. - Re-open trigger: The regression fails with a `NullReferenceException`, or `OpenBaoRecoveryTenantId` seeding changes.
 status: done 2026-11-23
-resolution: The live OpenBao restart test checks the recovered actor configuration before accessing Dimensions and names the recovery tenant on failure. See spec-ten-deferred-isolation-verification.md.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-13)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-670: The HTTP-visible AC3 citation is hard-coded where the unit guards are manifest-bound.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — sixth pass (2026-08-13)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Tenants/TenantIsolationIntegrationTests.cs
-reason: - **The HTTP-visible AC3 citation is hard-coded where the unit guards are manifest-bound.** - ID: 24.6-F6-W1 - Status: carried-forward - Source story: 24-6-graph-content-level-tenant-isolation-evidence - Target artifact: tests/Hexalith.Memories.IntegrationTests/Tenants/TenantIsolationIntegrationTests.cs - Rationale: F5-P8 bound the operator proof citation to `tools/integration-fast-required-surfaces.txt` through `OperationalRunbookSetTests.GraphContentProofCitation`, and both Server.Tests guards now derive it. The real-backend assertion cannot reach that `internal` member from a different assembly, so it keeps the literal `TenantIsolationIntegrationTests.VerifyTenant_IdenticalGraphStructures_ZeroCrossTenantNodes`. The binding is fail-closed — a manifest-driven rename reds the unit lane — so this is maintenance duplication in three places, not an escape hatch, and the fix would mean duplicating the manifest reader into the integration assembly. - Re-open trigger: The graph-content proof method is renamed or re-keyed in the manifest, or a shared test-support assembly becomes available to both test projects.
 status: done 2026-11-23
-resolution: The runbook, verifier and HTTP tests derive one exact proof identity from the graph-content-isolation inventory row. The HTTP test checks the compiled identity. See spec-ten-deferred-isolation-verification.md.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — sixth pass (2026-08-13)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-671: The restored verifier class-level summary has no test pinning either wording.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — sixth pass (2026-08-13)"), 2026-09-01
-location: src/Hexalith.Memories.Server/Tenants/TenantIsolationVerifier.cs
-reason: - **The restored verifier class-level summary has no test pinning either wording.** - ID: 24.6-F6-W2 - Status: carried-forward - Source story: 24-6-graph-content-level-tenant-isolation-evidence - Target artifact: src/Hexalith.Memories.Server/Tenants/TenantIsolationVerifier.cs - Rationale: `24.6-CR-W5` was closed on the strength of fifth-pass Decision F5-D2 restoring the broad architectural-isolation XML summary and keeping the structural-only hedge local to `CheckGraphIsolationAsync`. The original finding's second half — "no test pins either wording" — was not addressed, so the entry's own re-open trigger ("a future change again applies the graph-specific structural-only limitation to the verifier's class-wide responsibilities") has no detector and would have to be caught by review. The reverted wording is net-zero against baseline `0ecdffed`, so nothing regressed; only the guard is missing. - Re-open trigger: The class-level summary is edited again in either direction, or a Story 24.7-24.9 slice re-scopes the verifier's Redis marker responsibilities.
 status: done 2026-11-23
-resolution: The executed verifier source guard pins the class-wide architectural summary and the graph method's narrower structural scope. See spec-ten-deferred-isolation-verification.md.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — sixth pass (2026-08-13)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-672: The graph-check lookup throws an undiagnosable exception when the check is absent.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — sixth pass (2026-08-13)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Tenants/TenantIsolationIntegrationTests.cs
-reason: - **The graph-check lookup throws an undiagnosable exception when the check is absent.** - ID: 24.6-F6-W3 - Status: carried-forward - Source story: 24-6-graph-content-level-tenant-isolation-evidence - Target artifact: tests/Hexalith.Memories.IntegrationTests/Tenants/TenantIsolationIntegrationTests.cs - Rationale: The new HTTP-observable AC3 block resolves the check with `result.Checks.Single(check => check.CheckName == "GraphIsolation")`. If the verifier stops emitting `GraphIsolation`, or emits it twice, the test fails with a bare `InvalidOperationException` naming neither the check nor the contract, instead of a Shouldly assertion. The surrounding `AssertCoreIsolationChecksPassed(result)` already fails closed on a missing check, so the diagnosis cost is the only impact. - Re-open trigger: The test fails with `InvalidOperationException`, or the verifier begins emitting per-backend `GraphIsolation` results.
 status: done 2026-11-23
-resolution: HTTP verifier tests use a named uniqueness assertion for core checks and the checks in the planted-data controls. See spec-ten-deferred-isolation-verification.md.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — sixth pass (2026-08-13)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-673: Node-marker assertions lack a mutation-sensitivity control.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — sixth pass (2026-08-13)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Tenants/TenantIsolationIntegrationTests.cs
-reason: - **Node-marker assertions lack a mutation-sensitivity control.** - ID: 24.6-F6-W4 - Status: carried-forward - Source story: 24-6-graph-content-level-tenant-isolation-evidence - Target artifact: tests/Hexalith.Memories.IntegrationTests/Tenants/TenantIsolationIntegrationTests.cs - Rationale: The positive real-backend fixture proves tenant-local node and edge markers, while the planted-marker mutation control exercises only the edge-marker assertion. The Administrator ratified C1's completed boundary as edge-only for mutation sensitivity; a node-marker control remains useful hardening but is outside that boundary. - Re-open trigger: A node-marker assertion is weakened or removed, a foreign-node regression appears, or Story 24.6's ratified C1 mutation-sensitivity boundary is reopened.
 status: done 2026-11-24
-resolution: The live collision proof swaps each node marker field independently with the corresponding foreign node value and verifies that its locality assertion rejects the swap. See spec-ten-deferred-tenant-isolation-evidence.md.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — sixth pass (2026-08-13)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-674: Graph-isolation verification does not convert a FalkorDB `RedisTimeoutException` into a failed backend check.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — sixth pass (2026-08-13)"), 2026-09-01
-location: src/Hexalith.Memories.Server/Tenants/TenantIsolationVerifier.cs
-reason: - **Graph-isolation verification does not convert a FalkorDB `RedisTimeoutException` into a failed backend check.** - ID: 24.6-F6-W5 - Status: carried-forward - Source story: 24-6-graph-content-level-tenant-isolation-evidence - Target artifact: src/Hexalith.Memories.Server/Tenants/TenantIsolationVerifier.cs - Rationale: `CheckGraphIsolationAsync` catches `RedisConnectionException` and `RedisServerException` but not `RedisTimeoutException`, so a timeout can escape the verifier instead of preserving the existing graceful backend-unavailable result shape. - Re-open trigger: A FalkorDB timeout escapes `VerifyAsync` as an unhandled exception, or a later story converts `RedisTimeoutException` into a failed `GraphIsolation` check.
 status: done 2026-11-23
-resolution: The existing VerifyAsync_CommandTimeouts_ReportEveryAffectedCheckWithoutDriverDetails theory passed, including the FalkorDB timeout row. See spec-ten-deferred-isolation-verification.md.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — sixth pass (2026-08-13)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-675: Hexalith.Builds still has an uncommitted Props/Directory.Packages.props change after the 2026-08-09 envelope closed.
 
@@ -4901,11 +4458,9 @@ archived: 2026-11-23
 
 ### DW-681: Make the concrete tenant embedding configuration provider stop its actor read when caller cancellation wins.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-7-tenant-configured-vector-dimension-verification (2026-08-13)"), 2026-09-01
-location: src/Hexalith.Memories.Server/Ingestion/TenantEmbeddingConfigProvider.cs
-reason: - **Make the concrete tenant embedding configuration provider stop its actor read when caller cancellation wins.** - ID: 24.7-PROVIDER-CANCELLATION-IGNORED - Status: carried-forward - Source story: 24-7-tenant-configured-vector-dimension-verification - Target artifact: src/Hexalith.Memories.Server/Ingestion/TenantEmbeddingConfigProvider.cs - Re-open trigger: A provider-focused change to `TenantEmbeddingConfigProvider`, or evidence that a cancelled verification populates the cache with a result the caller never observed. - Rationale: `TenantEmbeddingConfigProvider.GetAsync` accepts a cancellation token but awaits `GetEmbeddingConfigAsync()` without applying it, so `TenantIsolationVerifier` can stop waiting through `WaitAsync` while the actor call continues and may populate the cache after the verification request is cancelled. Pre-existing behavior outside Story 24.7's mapped file scope.
 status: done 2026-11-27
-resolution: The provider passes caller cancellation through the typed Dapr transport and actor state read and checks cancellation before caching. Tests cover transport cancellation and a late actor result; all nine live configuration tests passed.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-7-tenant-configured-vector-dimension-verification (2026-08-13)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-682: Bound semantic-isolation mismatch evidence returned for large tenant key sets.
 
@@ -4921,35 +4476,27 @@ archived: 2026-11-23
 
 ### DW-684: The allocation-failure cleanup path in `ReconnectPrimaryDaprClients` has no test in any lane.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixture.cs
-reason: - **The allocation-failure cleanup path in `ReconnectPrimaryDaprClients` has no test in any lane.** - ID: 24.6-F8-W2 - Status: carried-forward - Source story: 24-6-graph-content-level-tenant-isolation-evidence - Target artifact: tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixture.cs - Rationale: The seventh pass added a `try`/`catch` that disposes the partially constructed `HttpClientHandler` and state client on construction failure and rethrows. The ledger records that phase as `+0 test cases / +0 test methods`, and the path is not reachable from any existing test because it requires a client construction failure mid-rotation. Forcing it would mean injecting a fault into fixture startup, which the current fixture design does not expose. - Re-open trigger: The fixture gains a fault-injection seam, or a rotation failure is observed in CI leaving a leaked handler.
 status: done 2026-11-27
-resolution: Two fault-injection tests exercise failure both before and after actor transport allocation. Each disposes the allocated candidates and confirms the existing generation and both clients still work.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-685: The planted-marker negative control leaves its mutation in a provisioned tenant graph and is now a required CI surface.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Tenants/TenantIsolationIntegrationTests.cs
-reason: - **The planted-marker negative control leaves its mutation in a provisioned tenant graph and is now a required CI surface.** - ID: 24.6-F8-W3 - Status: carried-forward - Source story: 24-6-graph-content-level-tenant-isolation-evidence - Target artifact: tests/Hexalith.Memories.IntegrationTests/Tenants/TenantIsolationIntegrationTests.cs - Rationale: `VerifyTenant_PlantedForeignGraphEdgeMarker_CollisionAssertionsDetectLeakage` writes a foreign edge marker into tenant A's real graph with no teardown, and this range pinned it as a required `integration-fast` method surface. Each run provisions fresh GUID-suffixed tenants, so the corruption does not cross runs; the residual concern is that pinning a deliberately data-corrupting method into the required lane widens exactly the fixture-cleanup risk `24.6-CR-W2` already describes, without either entry recording the change. - Re-open trigger: A test outside this method observes a foreign marker on a shared fixture tenant, or the fixture moves to reused rather than per-run tenant identifiers.
 status: done 2026-11-24
-resolution: The planted-edge control restores the fixture marker and previous-confidence state in finally and verifies the restored traversal and persisted state. See spec-ten-deferred-tenant-isolation-evidence.md.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-686: The new assertions lack defensive guards that would name the failing field instead of throwing.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Tenants/TenantIsolationIntegrationTests.cs
-reason: - **The new assertions lack defensive guards that would name the failing field instead of throwing.** - ID: 24.6-F8-W4 - Status: carried-forward - Source story: 24-6-graph-content-level-tenant-isolation-evidence - Target artifact: tests/Hexalith.Memories.IntegrationTests/Tenants/TenantIsolationIntegrationTests.cs - Rationale: Six hardening gaps were identified across the new assertions: no null guards on `traversal.Nodes`, `traversal.GapMarkers`, or per-node `Edges`; no already-cancelled `CancellationToken` case for `VerifyAsync`; no empty or null `GRAPH.LIST` case pinning `ParseGraphList`; `Single()` rather than `ShouldHaveSingleItem` for the graph-check lookup; no linked cancellation token on the seed query, so a command abandoned by `WaitAsync` is not actually cancelled; and no null guard on the OpenBao recovery tenant's embedding configuration. Each degrades diagnosis quality on failure rather than weakening the proof — the assertions themselves fail closed — so they are hardening, not correctness defects. `24.6-F6-W3` already covers the `Single()` case alone. - Re-open trigger: Any of these sites fails with a bare `NullReferenceException` or `InvalidOperationException` in CI, or the seed query is observed duplicating relationships.
 status: done 2026-11-24
-resolution: The earlier null, lookup, and cancellation guards remain covered. New empty/null GRAPH.LIST cases fail closed, and collision seeding awaits each bounded graph mutation before honoring cancellation. See spec-ten-deferred-tenant-isolation-evidence.md.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-687: Older Story 27.2 and `spec-gh-30838751196` still describe a standalone Access Telemetry AppHost for the routed Dapr proof.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-gh-31871199175-fix-ci-cd.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-gh-31871199175-fix-ci-cd.md` summary: Older Story 27.2 and `spec-gh-30838751196` still describe a standalone Access Telemetry AppHost for the routed Dapr proof. evidence: This change joined that proof to `AspireIngestionPipeline`; those artifacts were outside file scope and still document a second AppHost.
 status: done 2026-11-23
-resolution: Story 27.2 and the historical CI spec direct current routed Dapr reruns to the shared AspireIngestionPipeline fixture. See spec-ten-deferred-verification-references.md.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-688: Backfill unavailable historical command-level validation and pruning logs for the five completed pushall synchronization specs.
 
@@ -4961,19 +4508,15 @@ note: 2026-11-27 — Skipped. The landed commits remain verifiable, but the cont
 
 ### DW-689: Make first creation of the aggregate-to-case mapping index concurrency-safe.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-publish-approved-module-baselines-2026-08-01.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-publish-approved-module-baselines-2026-08-01.md` summary: Make first creation of the aggregate-to-case mapping index concurrency-safe. evidence: `DaprAggregateCaseMappingStore.EnsureIndexedAsync` creates an absent index without `FirstWrite`, so concurrent first mappings can both save from an empty ETag and lose one aggregate type.
 status: done 2026-11-27
-resolution: Empty-ETag index creation uses Dapr FirstWrite. Deterministic tests verify both conflict forms, lost replies after commit, and bounded rollback after cancellation. Persisted membership separates a committed index from an unindexed partial write.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-690: Make case-mapping deletion recoverable when map-key deletion fails after index removal.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-publish-approved-module-baselines-2026-08-01.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-publish-approved-module-baselines-2026-08-01.md` summary: Make case-mapping deletion recoverable when map-key deletion fails after index removal. evidence: `DeleteByCaseAsync` commits aggregate-type removal from the index before deleting map keys, so a later delete failure leaves unindexed state that retries cannot enumerate.
 status: done 2026-11-27
-resolution: Case cleanup conditionally deletes matching map keys before pruning the index. Tenant purge preserves discovery until its map and lock deletes acknowledge. A completed replacement advances the index revision so purge retries its snapshot. The upgrade runbook documents scoped recovery for older unindexed rows.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-691: Coordinate aggregate-to-case writers with tenant purge completion.
 
@@ -4985,19 +4528,15 @@ note: 2026-11-27 — Skipped. The Dapr 1.19.1 Redis transaction can write throug
 
 ### DW-692: Rebuild missing observed-event discovery indexes when membership markers survive index expiry.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-publish-approved-module-baselines-2026-08-01.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-publish-approved-module-baselines-2026-08-01.md` summary: Rebuild missing observed-event discovery indexes when membership markers survive index expiry. evidence: `UpdateDiscoveryIndexAsync` treats an existing membership marker as sufficient and `RefreshIndexTtlAsync` returns on a missing index, allowing stored observations to disappear from discovery indefinitely.
 status: done 2026-11-24
-resolution: Rebuild missing discovery from surviving membership markers with batched reads. See _bmad-output/implementation-artifacts/spec-ten-deferred-projection-registry.md.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-693: Handle failed TTL refresh writes for observed-event indexes.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-publish-approved-module-baselines-2026-08-01.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-publish-approved-module-baselines-2026-08-01.md` summary: Handle failed TTL refresh writes for observed-event indexes. evidence: Written and discovery index refresh paths discard false `TrySaveStateAsync` results while returning success, so indexes can expire before the observation keys they enumerate.
 status: done 2026-11-24
-resolution: Retry and report rejected TTL writes for indexes and membership markers. See _bmad-output/implementation-artifacts/spec-ten-deferred-projection-registry.md.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-694: Coordinate observed-event writers with tenant deletion.
 
@@ -5025,19 +4564,15 @@ note: 2026-11-28 — Skipped. Hexalith.CiCd owns scheduled fast-integration work
 
 ### DW-697: Restrict filesystem permissions on temporary OpenBao bootstrap credentials.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-publish-approved-module-baselines-2026-08-01.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-publish-approved-module-baselines-2026-08-01.md` summary: Restrict filesystem permissions on temporary OpenBao bootstrap credentials. evidence: `Publish-OpenBaoBootstrapSecrets` writes live runtime and access tokens to a normal temporary directory without explicitly enforcing owner-only directory and file permissions on Unix hosts.
 status: done 2026-11-27
-resolution: Temporary Unix bootstrap directories and files enforce owner-only permissions, and kubectl-path tests verify their modes and cleanup.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-698: Make the fake Dapr state store copy mutable values and enforce state options.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-publish-approved-module-baselines-2026-08-01.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-publish-approved-module-baselines-2026-08-01.md` summary: Make the fake Dapr state store copy mutable values and enforce state options. evidence: `FakeDaprStateStore` returns backing lists and dictionaries directly and ignores `StateOptions`, so failed-save and FirstWrite/TTL tests can mutate fake persistence in place or prove weaker semantics than production.
 status: done 2026-11-27
-resolution: The test Dapr state store detaches mutable values and exercises conditional writes and expiration using deterministic state-store tests.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-699: Convert Redis command timeouts across tenant-isolation checks into structured backend-unavailable evidence.
 
@@ -5059,11 +4594,9 @@ archived: 2026-11-23
 
 ### DW-702: Optimize ScanSemanticHashPrefixForTenantEvidenceAsync to single Redis command round-trip per key.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
-location: src/Hexalith.Memories.Server/Tenants/TenantIsolationVerifier.cs
-reason: - **Optimize ScanSemanticHashPrefixForTenantEvidenceAsync to single Redis command round-trip per key.** - ID: 24.6-F8-W7 - Status: carried-forward - Source story: 24-6-graph-content-level-tenant-isolation-evidence - Target artifact: src/Hexalith.Memories.Server/Tenants/TenantIsolationVerifier.cs - Re-open trigger: Story 24.8 optimizes semantic hash prefix scanning performance. - Rationale: For every scanned key, `ScanSemanticHashPrefixForTenantEvidenceAsync` executes separate `HashGetAsync` and `HashExistsAsync` calls; retrieving `naturalLanguageDescription` in the discriminator batch avoids redundant round-trips. Pre-existing behavior owned by Story 24.8.
 status: done 2026-11-24
-resolution: One read-only Redis script on the primary reads the discriminator fields and reports description presence without returning its text. Tests cover exact calls, empty descriptions, cancellation, wrong value types, and duplicate discovery. See spec-ten-deferred-tenant-isolation-evidence.md.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-703: Broaden IsEmbeddingConfigurationUnavailable exception filters in TenantIsolationVerifier.
 
@@ -5109,11 +4642,9 @@ archived: 2026-11-23
 
 ### DW-710: The two-round-trip discriminator read was not folded into one batched call.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-8-semantic-isolation-key-family-classification (2026-08-31)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-24-8-semantic-isolation-key-family-classification.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-24-8-semantic-isolation-key-family-classification.md` summary: The two-round-trip discriminator read was not folded into one batched call. evidence: `ScanSemanticHashPrefixForTenantEvidenceAsync` still issues a separate `HashGetAsync` (5 fields) and `HashExistsAsync` (`naturalLanguageDescription`) per scanned key. This is the same unresolved gap as carried-forward ledger item `24.6-F8-W7`, which already named Story 24.8 as its natural closure point; this diff did not close it.
 status: done 2026-11-24
-resolution: Same underlying read as DW-702. HMGET and HEXISTS run inside one Redis script with no separate client request. See spec-ten-deferred-tenant-isolation-evidence.md.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-8-semantic-isolation-key-family-classification (2026-08-31)"), 2026-09-01
+archived: 2026-11-29
 
 ### DW-711: `references/Hexalith.Tenants/src/Hexalith.Tenants.AppHost/Program.cs` still calls `AddHexalithMemoriesSearchIndexServer` with the retired `string secretStoreComponentPath` positional argument and will fail to build once it references an updated `Hexalith.Memories.Aspire` package.
 
@@ -5186,13 +4717,9 @@ archived: 2026-11-23
 
 ### DW-721: A `correct-course` pass is needed to amend AC6's binding text (this story `:39` and its `epics.md` copy) to match the current staged-OpenBao verification design instead of the superseded vault-Component-substitution workaround it still literally describes.
 
-origin: migrated from legacy ledger (""), 2026-09-01
-location: _bmad-output/implementation-artifacts/27-3-production-adapter-and-deployment-profile.md:39; _bmad-output/planning-artifacts/epics.md
-reason: Commit `8a5fa3c6` (2026-08-08, landed under `spec-gh-29804293613-fix-production-deployment-verification`, outside Story 27.3) redesigned the lane to stage a real disposable OpenBao before scale-up; qualifying run `33400812038` (job `99516369413`, artifact `9761351293`) reports `secret-store-substitution.json` with `substitutionPerformed: false` and `substitutionVerified: true`, both Components still typed `secretstores.hashicorp.vault`, and a confirmed `200` health packet showing `dapr-statestore: Healthy`. This demonstrates the real OpenBao secret-resolution path that AC6 still calls unproven while making AC6's literal "the patch, the post-patch readback" clause structurally unreachable under the improved design; the 2026-09-01 review closed checkpoint C2 on this evidence, but the binding text still needs human-approved correction in both governed copies. Source story: 27-3-production-adapter-and-deployment-profile. Re-open trigger: an approved `correct-course` proposal rewrites AC6's patch/post-patch-readback clause and OpenBao-path disclosure in both governed copies.
 status: done 2026-11-27
-resolution: Both binding AC6 copies now match the staged OpenBao verification and anchor the qualifying evidence for retained vault Components.
-decision: 2026-09-06 Correct the criterion — Run a focused correct-course update and reconcile evidence anchors.
-decision: 2026-09-06 Correct the criterion — Run a focused correct-course update and reconcile evidence anchors.
+origin: migrated from legacy ledger (""), 2026-09-01
+archived: 2026-11-29
 
 ### DW-722: The REST /api/v1/ingest DuplicateInFlight branch — the loser receiving the winner's instance id instead of scheduling a second workflow — has no test at any level.
 origin: spec-deferred 5cecf9383b7b
@@ -5215,13 +4742,12 @@ note: 2026-11-27 — Skipped. Already implemented by f11ce839. The reservation a
 note: 2026-11-28 — Skipped. Already resolved by f11ce839. Current code and the cancellation regression preserve the owner and compensate a late successful reservation.
 
 ### DW-724: Follow-up review still recommended for dw-redis-ingest-race-proof after the damping cap was spent
+
+status: done 2026-11-27
 origin: review-budget-followup
-location: n/a
 source_spec: `spec-dw-18-redis-ingest-race-proof.md`
 severity: low
-reason: The follow-up-review damping cap (limits.max_followup_reviews = 1) was spent with the story finalized (status: done, verify green) while the review pass still recommended an independent follow-up. The work was committed by bmad-loop run 20260901-065621-43db; this entry preserves the lingering recommendation for a deliberate later review.
-status: done 2026-11-27
-resolution: The independent follow-up found that failed scheduling could delete a successor reservation. Release now compares the workflow owner atomically, and the original proof spec records the focused verification.
+archived: 2026-11-29
 
 ### DW-725: ID: 27.3-CR17 — production-deployment-verification lane never proved green against the reviewed Story 27.3 source; the entry recording its discharge was never written to this register.
 origin: code review of 27-3-production-adapter-and-deployment-profile (2026-09-02), reconstructing a discharge the story file had cited at this ID since 2026-09-01 without a corresponding register entry
@@ -5267,23 +4793,19 @@ archived: 2026-11-23
 
 ### DW-729: `deployment-seal-external` NetworkPolicy `.spec` was not captured, so it is unknown whether it widens port 8200 while `hexalith-keys` still matches.
 
+status: done 2026-11-28
 origin: Deferred from: code review of 31-1-openbao-platform-hardening-and-documentation.md (2026-09-07)
-location: _bmad-output/implementation-artifacts/tests/31-1-openbao-platform-evidence.md:831
 source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation.md`
 severity: medium (unverified)
-reason: Evidence §8.8 names NetworkPolicy `deployment-seal-external` with no `.spec`. The `hexalith-keys` policy was captured and matched the 2026-07-28 table; this extra policy was not, so a second ingress source on 8200 would be invisible while the bound NetworkPolicy probe still reads as unchanged. Pre-existing relative to this continuation’s frozen probe list (nodes, replicas, HA, `hexalith-keys` NetworkPolicy, automount, secret names/types). - ID: 31.1-CR-NP-SPEC - Status: open - Source story: 31-1-openbao-platform-hardening-and-documentation - Target artifact: `_bmad-output/implementation-artifacts/tests/31-1-openbao-platform-evidence.md` - Re-open trigger: `kubectl -n openbao get networkpolicy deployment-seal-external -o jsonpath='{.spec}'` against `jpiquot@local` shows whether the policy admits extra 8200 sources.
-status: done 2026-11-28
-note: 2026-11-28 (Epic 31 retro A5) — Closed. Story 31.1 evidence section 9.2 (2026-11-16) captured the additive `deployment-seal-external` NetworkPolicy `.spec` (admitting `traefik` pods and `192.168.1.30/32` on TCP/8200) and documented it in `docs/operations/openbao.md:362`; a 2026-11-27 read-only check confirmed the same rules.
+archived: 2026-11-29
 
 ### DW-756: Telemetry, consistency, and MCP WebAppFactory hosts omit `Hexalith:Dapr:ApplicationTokenOverride`, so leaked `APP_API_TOKEN` can 401 those in-memory hosts.
 
+status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from: code review of 31-1-openbao-platform-hardening-and-documentation.md (2026-09-07)"), 2026-11-27
-location: tests/Hexalith.Memories.Server.Tests/Telemetry/Infrastructure/TelemetryWebAppFactory.cs; tests/Hexalith.Memories.Server.Tests/Endpoints/ConsistencyEndpointTests.cs; tests/Hexalith.Memories.Mcp.Tests/Authentication/McpEndpointAllowAnonymousPathsTests.cs; tests/Hexalith.Memories.Mcp.Tests/Authentication/McpEndpointChallengeBodyTests.cs
 source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
 severity: medium
-reason: Concurrent Dapr-token overlay in this worktree, not Story 31.1. Settled by applying the EventStore/HealthCheck empty overlay to `TelemetryWebAppFactory`, `ConsistencyEndpointFactory`, and both `McpWebAppFactory` classes.
-status: done 2026-11-27
-resolution: 8761278acccc0190a11ff92d84ed41f16a6e71a8 (follow-up b81c111e167bb9d0968b69df6e99de2c52aa14f3) — The four fixtures isolate the inherited token in their default Development environment. All 42 server and six MCP cases passed with an inherited token. The derived-host test preserved Qualification and Production authentication and proved both missing-token refusals.
+archived: 2026-11-29
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
   summary: Empty `Hexalith:Dapr:ApplicationTokenOverride` skips Dapr app-token checks in every environment, including Production.
@@ -5292,23 +4814,19 @@ resolution: 8761278acccc0190a11ff92d84ed41f16a6e71a8 (follow-up b81c111e167bb9d0
 
 ### DW-770: `DaprTokenEnvironmentCollection` comment and duplicate `UseSetting` paths disagree with the overlay design.
 
+status: done 2026-11-28
 origin: migrated from attended ledger ('Deferred from: code review of 31-1-openbao-platform-hardening-and-documentation.md (2026-09-07)'), 2026-11-28
-location: tests/Hexalith.Memories.Server.Tests/Authentication/DaprTokenEnvironmentCollection.cs; tests/Hexalith.Memories.Server.Tests/EventStoreIntegration/EventStoreWebAppFactory.cs; tests/Hexalith.Memories.Server.Tests/Telemetry/AccessTelemetryLifecycle/AccessTelemetryDaprHttpClientFactoryTests.cs; tests/Hexalith.Memories.Server.Tests/Telemetry/AccessTelemetryLifecycle/AccessTelemetryQualificationWorkloadTests.cs
 source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
 severity: low
-reason: Concurrent Dapr test-host work. Align the comment, use the collection name constant, and keep a single configuration path.
-status: done 2026-11-28
-resolution: b5ffa821ab2d058db06d0ff52122126e0a3e6e1e — The EventStore test factory uses one Development-only token override and token-mutating telemetry tests reference the shared collection name. A source Debug build and 92 focused tests passed with inherited synthetic app and sidecar tokens. Review fixes bdba7a74 passed focused checks.
+archived: 2026-11-29
 
 ### DW-753: `tools/init-dapr-runtime.sh` starts placement/scheduler without waiting for ports 50005/50006.
 
+status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from: code review of 31-1-openbao-platform-hardening-and-documentation.md (2026-09-07)"), 2026-11-27
-location: tools/init-dapr-runtime.sh; tests/tooling/integration_fast_coverage/dapr_runtime_test.py
 source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
 severity: medium
-reason: Concurrent CI work. Wait for the ports (or container health) before integration tests, and do not `dapr uninstall --all` on a slim-init failure.
-status: done 2026-11-27
-resolution: 7f69c64822bab06592b8dc437f21ba77e0c54e31 (follow-up 10ba1d0764265f8c2af8cba9110951803e149e60) — The initializer retries slim installation without global uninstall and requires gRPC responses from both IPv4 listeners within one 30-second budget. The focused fixtures passed, both owned Dapr services responded, and a TCP-only listener was refused at the deadline.
+archived: 2026-11-29
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
   summary: `addendum.md` still treats launch/release dates as assistant assumptions after Jerome confirmed 2027-01-01 / 2026-12-01.
@@ -5324,14 +4842,11 @@ resolution: 7f69c64822bab06592b8dc437f21ba77e0c54e31 (follow-up 10ba1d0764265f8c
 
 ### DW-757: After Dapr reconnect, `AspireIngestionPipelineFixture` waits for HTTP listen and does not call the OpenBao sidecar matrix wait.
 
+status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from: code review of 31-1-openbao-platform-hardening-and-documentation.md (2026-09-07)"), 2026-11-27
-location: tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixture.cs; tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixtureTests.cs; tests/Hexalith.Memories.IntegrationTests/Fixtures/OpenBaoTopologyIntegrationTests.Fast.cs
 source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
 severity: medium
-reason: Concurrent integration-test work. Reuse `WaitForOpenBaoSidecarMatrixReadinessAsync` on that path.
-status: done 2026-11-27
-resolution: 99cbcc8d96726d068d236dac0931e6c648801b77 (follow-up ce0f21bd21a24a99c5e017fbf4971a21b017c8ce) — In-place OpenBao recovery now waits for fresh auxiliary listener observations and permitted secret reads after primary Dapr reconnect. All 67 fixture cases and both live OpenBao cases passed. Controlled and live restart checks verified fresh evidence across reused or superseded listeners and rejected incorrect fields and fingerprints.
-
+archived: 2026-11-29
 
 ### DW-730: Production access-telemetry lifecycle qualification (parked full campaign) — reopens only when a Production deployment path enables lifecycle writes.
 
@@ -5407,19 +4922,11 @@ note: 2026-11-28 — Skipped. Production lifecycle writes remain parked and the 
 
 ### DW-767: Reject singleton-array Dapr scalar identity values before PowerShell comparison casts.
 
+status: done 2026-11-28
 origin: migrated from attended ledger ('Deferred from: Story 27.21 final framed review (2026-10-04)'), 2026-11-28
-location: tools/verify-access-telemetry-c1.ps1; tests/tooling/access_telemetry_c1/runtime_control_plane_identity_test.py
 source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-plane-identity-6.md`
 severity: medium
-reason: Root independently reproduced id and runtimeVersion singleton arrays returning an observed packet on both baseline 905e6628 and current source. The casts are pre-existing; this is separate from Pod raw-type follow-up 27.21-C1.15-RAW-IDENTITY-TYPES. Current real Dapr values were independently observed as strings. Exact synthetic results: `/tmp/c1-15-review3-root-finding-verification.log`.
-status: done 2026-11-28
-resolution: 188e3a455d441d5cc7c6fd3e1e1f403e958000df — Legacy C1.15 requires string id and runtimeVersion values before comparison and hashing. Ten malformed identity cases and a valid fixture passed, and three focused PG2 tests confirmed the existing version pin and diagnostics.
-legacy-id: 27.21-C1.15-DAPR-SCALAR-TYPES
-source-story: 27-21-runtime-and-control-plane-identity
-previous-location: tools/verify-access-telemetry-c1.ps1; tests/tooling/access_telemetry_c1/runtime_control_plane_identity_test.py
-owner: Deployment Adapter Developer
-re-open-trigger: the next Dapr metadata raw-type maintenance change.
-acceptance-criteria: require actual JSON strings for metadata id/runtimeVersion before casting; negative regressions reject singleton arrays and other scalar/root types without exposing secrets, hashing rejected metadata or continuing the alpha probe.
+archived: 2026-11-29
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-plane-identity-6.md`
   ID: 27.21-C1.15-CONTAINER-INSTANCE-DRIFT
@@ -5522,22 +5029,18 @@ acceptance-criteria: require actual JSON strings for metadata id/runtimeVersion 
 
 ### DW-793: Load repository verification policies in both BMAD Build workflows
 
-origin: migrated from the Story 27.4 review of 2026-10-06
-location: _bmad/custom/bmad-build.toml; _bmad/custom/bmad-build-auto.toml; _bmad/custom/tests/test_build_policy_wiring.py
-source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md`
-reason: bmad-build, the official implementation route, has no `_bmad/custom/bmad-build*.toml`, so `story-scope-guard.md`, `story-phase-ledger.md`, `epic-ac-verification.md` and `remediation-runtime-checklist.md` never load when it authors or implements a spec. Every Story 27.4 spec (four, since 2026-09-02) lacks a Change Log, File List, Historical Context Classification, Slice Proof, checkpoint table and Epic AC Verification section; `tools/check-story-slice-scope.py --require-record` exits 1 on the reviewed change set. Fix edits customization files and the resolver fixture (`tests/tooling/bmad_customization/bmad_customization_test.py`), so it is out of review scope. Owner: BMAD process maintainer. Reopen trigger: wire the four policies into bmad-build (and bmad-build-auto) the same way the story-authoring routes are wired, then extend the fixture.
 status: done 2026-11-28
-resolution: 38ff7b386394f5ea24f19556697fc41f0c27be1e — Both Build routes load and carry the four repository policies for applicable work. The local regression verifies all installed Build routes and detects either missing team override.
+origin: migrated from the Story 27.4 review of 2026-10-06
+source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md`
+archived: 2026-11-29
 
 ### DW-768: `tools/check-story-review-readiness.py:771` resolves a sprint story key only to `<key>.md` or `spec-<key>.md`, so numbered follow-up specs (`spec-<key>-2.md` and later) are never selected by story key and the gate no-ops green on the original spec.
 
+status: done 2026-11-28
 origin: migrated from attended ledger ('Deferred from: code review of spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md (2026-10-06)'), 2026-11-28
-location: tools/check-story-review-readiness.py; tests/tooling/story_review_readiness/story_artifact_resolution_test.py
 source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md`
 severity: medium
-reason: 2026-10-06: `--story-key 27-4-retention-verification-operations-runbook-and-a41-close-out` selected the 2026-09-02 spec and printed `Artifact carries no ledger, File List, or evidence table; check is a no-op.` (exit 0). Pre-existing tooling limitation. Owner: BMAD process maintainer. Reopen trigger: the gate selects the latest active numbered spec for a key (or fails closed on ambiguity), with tests under `tests/tooling/`.
-status: done 2026-11-28
-resolution: 6392ab48e5ae668db0e87edd7c537c6a7f535290 — Explicit sprint story keys select the latest active numbered specification, with same-revision ambiguity refused and exact pins preserved. Five focused and 22 adjacent tests passed. Historical Story 27.4 reran C1 against active revision 4 and rejected an out-of-scope change the baseline missed.
+archived: 2026-11-29
 
 ## Deferred from: second-pass review patch application of spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md (2026-10-06)
 
@@ -5552,13 +5055,11 @@ resolution: 6392ab48e5ae668db0e87edd7c537c6a7f535290 — Explicit sprint story k
   evidence: `git diff ed4528d5 -- _bmad-output/implementation-artifacts/epic-27-context.md` shows each removed line. `docs/dev/adr-27.1-001-access-telemetry-lifecycle.md` still carries the decisions (for example `:133`, `:166`, `:235`). bmad-build step-01 loads a valid epic context instead of the raw planning docs, so agents lose them. This is an agent-context file, so the fix is deferred. Settle it by recompiling or diffing against the ADR and architecture spine together with the earlier Technical Decisions deferral.
 ### DW-769: `tools/check-story-review-readiness.py:83` `VALID_STATUSES` lacks bmad-build's `in-review` status, so a bmad-build spec under review fails C3 and skips the C1 File List comparison.
 
+status: done 2026-11-28
 origin: migrated from attended ledger ('Deferred from: patch-application review of spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md (2026-10-06)'), 2026-11-28
-location: tools/check-story-review-readiness.py; tests/tooling/story_review_readiness/story_artifact_resolution_test.py; CONTRIBUTING.md
 source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md`
 severity: medium
-reason: 2026-10-06: the `--story-key spec-27-4-…-close-out-4 --changed-files-file <21 paths>` run exited 1 with `C3: status 'in-review' is not one of backlog, ready-for-dev, in-progress, review, done.` and `C1: status 'in-review' is outside {in-progress, review}; cumulative-diff comparison skipped.` The same bytes with `in-progress` pass. This is a pre-existing vocabulary mismatch between bmad-build (draft/ready-for-dev/in-progress/in-review/done) and the gate. Owner: BMAD process maintainer.
-status: done 2026-11-28
-resolution: 5ca990742d4920e06fd520838da5fcb8d6804827 — BMAD in-review runs the same File List, phase ledger and evidence gates as review and agrees with the canonical sprint status. Five new CLI cases and the complete 10-test readiness suite passed. Review fixes 408a2064 passed focused checks.
+archived: 2026-11-29
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md`
   summary: The Story 27.22 deferred-work entries added in `f5beeed5`/`8b9d87ab`/`b969cf32` are missing spaces, with run-together tokens such as "Story27.4", "Story27.22", "exit0" and "identity20/20". A search for "Story 27.4" therefore misses their no-credit disclaimers.
@@ -5572,23 +5073,19 @@ resolution: 5ca990742d4920e06fd520838da5fcb8d6804827 — BMAD in-review runs the
 
 ### DW-754: Deployment Adapter Developer owns binding the disposable SQL-contract lane to its authorized local Docker endpoint before resource creation.
 
+status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from: offline resumption review of spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md (2026-10-07)"), 2026-11-27
-location: tests/tooling/access_telemetry_c1_sql_contract/linkage_sql_contract_test.py; docs/operations/access-telemetry-adapter-production.md
 source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md`
 severity: medium
-reason: B4: tests/tooling/access_telemetry_c1_sql_contract/linkage_sql_contract_test.py:383 checks daemon OS/architecture but invokes ambient Docker context/environment without an endpoint binding, so remote DOCKER_HOST/context can receive the lane's owned resources. This pre-existing Story 27.22 harness issue was reviewed read-only; no remote daemon was contacted. Reopen with an explicitly authorized endpoint contract, refusal before creation for another endpoint, and owned-resource cleanup regressions.
-status: done 2026-11-27
-resolution: d5f92c8a78123f39134c27a1f4b268d8a5a77309 — The SQL lane refuses nonlocal Docker selections before daemon calls and pins setup, the generated observer and cleanup to the approved Unix socket. All 21 cases passed. The receipt verified each bound Docker command and removal of every owned resource.
+archived: 2026-11-29
 
 ### DW-758: Deployment Adapter Developer owns asserting deployment image identity in the real SQL-contract lane's manifest contract.
 
+status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from: offline resumption review of spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md (2026-10-07)"), 2026-11-27
-location: tests/tooling/access_telemetry_c1_sql_contract/linkage_sql_contract_test.py
 source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md`
 severity: medium
-reason: B5: an isolated temporary manifest changed to postgres:18.7 with an unapproved digest still passed assert_manifest_contract, while actual SQL execution uses the hardcoded approved 18.6 child. This pre-existing Story 27.22 test contract can validate a changed deployment against the old image. Reopen with exact approved deployment/index/child identity checks and executed image-drift refusal cases; no tracked deployment bytes changed.
-status: done 2026-11-27
-resolution: eac9d4aa3c9218e60ca8c1e6a8450be788791346 (follow-up 98cd0d5998c624fc4c14c05adafead50a665cc21) — The lane requires the approved tag and immutable index of the named StatefulSet container, resolves its approved Linux amd64 child and verifies the image IDs of both running containers. All 25 SQL-contract cases passed and the receipt bound the deployment and executed PostgreSQL 18.6 identities.
+archived: 2026-11-29
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md`
   summary: Deployment Adapter Developer owns enrolling the existing real PostgreSQL SQL-contract assertions in an automated verification lane with their pinned prerequisites.
@@ -5598,13 +5095,11 @@ resolution: eac9d4aa3c9218e60ca8c1e6a8450be788791346 (follow-up 98cd0d5998c624fc
 
 ### DW-765: Deployment Adapter Developer owns a regression proving C1.16 source drift after target observation blocks positive publication.
 
+status: done 2026-11-28
 origin: migrated from attended ledger ('Deferred from: offline resumption review of spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md (2026-10-07)'), 2026-11-28
-location: tests/tooling/access_telemetry_c1/linkage_test.py
 source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md`
 severity: medium
-reason: V2: linkage_test.py's existing drift fixtures change sources before contact, while the SQL-contract lane imports selected functions and never runs the final collector publication path. Removing the final Assert-LinkageSourcesStable call at tools/verify-access-telemetry-c1-linkage.ps1:885 is not caught by those tests. This predates the Story 27.4 resumption. Reopen with a copied-input mutation after an observed target call that asserts the drift blocker, null observations and neutral gate fields.
-status: done 2026-11-28
-resolution: 2f518bbf2db3ed8414000b209b14354182fe2729 — A copied configuration mutation after the backend pod recheck blocks positive publication and retains the exact allowed source hashes with neutral fields. All 27 linkage tests passed, and the focused regression failed against a copy with the final stability guard removed.
+archived: 2026-11-29
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-5.md`
   summary: Verify Memories gateway composition adopts the workload issuer client credentials required by the already committed EventStore dependency advance.
@@ -5644,13 +5139,11 @@ resolution: 2f518bbf2db3ed8414000b209b14354182fe2729 — A copied configuration 
 
 ### DW-749: Add live non-health-route denial checks for absent and wrong APP_API_TOKEN values.
 
+status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from: offline resumption review of spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md (2026-10-07)"), 2026-11-27
-location: tests/Hexalith.Memories.IntegrationTests/Tenants/TenantContextEnforcementIntegrationTests.cs
 source_spec: `_bmad-output/implementation-artifacts/spec-5-4-tenant-context-requalification.md`
 severity: medium
-reason: Review B5 (medium, pre-existing). The fixture now sets the valid token on direct clients in token mode, while only middleware unit tests cover invalid app tokens. Reopen with an enabled-mode direct application request that proves denial before protected endpoint work.
-status: done 2026-11-27
-resolution: 9c62f9d87bbb79a473135c8c89a78f3be2407834 — The protected read refused missing and incorrect app tokens and returned the persisted memory with the matching token. The default bearer-only case also passed.
+archived: 2026-11-29
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-5-4-tenant-context-requalification.md`
   summary: Enroll the enabled Dapr sidecar token test in a routine verification lane.
@@ -5660,13 +5153,11 @@ resolution: 9c62f9d87bbb79a473135c8c89a78f3be2407834 — The protected read refu
 
 ### DW-750: Make direct MCP integration transports usable and verifiable with APP_API_TOKEN enabled.
 
+status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from: offline resumption review of spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md (2026-10-07)"), 2026-11-27
-location: tests/Hexalith.Memories.IntegrationTests/Mcp/McpServerIntegrationTests.cs
 source_spec: `_bmad-output/implementation-artifacts/spec-5-4-tenant-context-requalification.md`
 severity: medium
-reason: Review V3 (medium, pre-existing). McpServerIntegrationTests and McpAuthenticationIntegrationTests construct independent HttpClientTransport headers with bearer authorization but no dapr-api-token. In token mode their requests can receive app-token 401 before bearer or tool assertions. Reopen with header propagation and one enabled-mode MCP request.
-status: done 2026-11-27
-resolution: 81a5008fcc701b4bec09ef7378729c67128b4a0f — The transport now uses the fixture-owned client, including its optional app token. All nine live MCP cases passed in each token mode.
+archived: 2026-11-29
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-5-4-live-tenant-isolation-evidence.md`
   summary: Verify that the routine integration lane supplies the test JWT settings needed for Aspire fixture startup.
@@ -5676,12 +5167,10 @@ resolution: 81a5008fcc701b4bec09ef7378729c67128b4a0f — The transport now uses 
 
 ### DW-736: Add live authenticated HTTP proof that tenant A's bearer cannot traverse tenant B's graph route.
 
-origin: migrated from legacy ledger on 2026-11-24
-location: tests/Hexalith.Memories.IntegrationTests/Tenants/TenantIsolationIntegrationTests.cs
-source_spec: _bmad-output/implementation-artifacts/spec-5-4-live-tenant-isolation-evidence.md
-reason: Blind review B2 (medium, pre-existing). The executed two-tenant graph method mints a bearer matching each route, while the focused in-memory endpoint theory proves A-to-B denial before graph dependencies but does not exercise the live Aspire transport. Owner: tenant authorization integration tests. Reopen with an A-bearer-to-B-route request that returns 403 `TENANT_FORBIDDEN` and no foreign response data.
 status: done 2026-11-24
-resolution: The live two-tenant collision proof obtains both graphs with their own tokens, then sends tenant A’s bearer to the tenant B route and asserts 403 TENANT_FORBIDDEN without either foreign graph marker. See spec-ten-deferred-tenant-isolation-evidence.md.
+origin: migrated from legacy ledger on 2026-11-24
+source_spec: _bmad-output/implementation-artifacts/spec-5-4-live-tenant-isolation-evidence.md
+archived: 2026-11-29
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-five-deferred-story-scope.md`
   summary: Support Setext parent and sibling scope boundaries with correct Markdown block context if that authoring syntax is adopted.
@@ -5697,13 +5186,11 @@ resolution: The live two-tenant collision proof obtains both graphs with their o
 
 ### DW-776: Validate release versions consistently against the complete SemVer grammar in direct input and both semantic-release terminal marker forms.
 
+status: done 2026-11-28
 origin: migrated from attended ledger ('Deferred from: review of spec-five-deferred-release-preflight.md (2026-10-28)'), 2026-11-28
-location: tools/release-preflight.ps1; tests/tooling/release_preflight/release_preflight_test.py
 source_spec: `_bmad-output/implementation-artifacts/spec-five-deferred-release-preflight.md`
 severity: medium
-reason: Independent disposable-repository execution confirms the grammar predates this change: baseline 46692dd0f6c7cd780608ce74fd827d81c481ae6d and changed tools/release-preflight.ps1 both exit 0 for invalid 01.0.0 and exit 1 for valid 1.0.0-beta.1+build.1 through ordinary next-version records and direct -NextVersion. The alternate first-release marker inherits the same grammar. Owner: release maintainer. Consequence: malformed version tags can pass preflight and valid prerelease-plus-build versions are refused. Reopen trigger: a version-parser hardening change or a release using these boundary forms.
-status: done 2026-11-28
-resolution: 067b8fac4f9d82f84f4b072e8d2b6f4f55c8c576 — One SemVer validator covers direct input and both release records. All 45 matrix cases and the 54-test preflight suite passed.
+archived: 2026-11-29
 
 ## Deferred from: review of spec-five-deferred-preflight-harness.md (2026-10-28)
 
@@ -5956,13 +5443,11 @@ resolution: 067b8fac4f9d82f84f4b072e8d2b6f4f55c8c576 — One SemVer validator co
 
 ### DW-779: Align the pre-existing CI-ownership documentation with the current shared CI build timeout and eight-project coverage lane.
 
+status: done 2026-11-28
 origin: migrated from attended ledger ('Deferred from: code review of spec-30-4-five-image-publication-contract.md round 3 (2026-11-10)'), 2026-11-28
-location: CONTRIBUTING.md; docs/dev/release-runbook.md
 source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
 severity: low
-reason: Review R3-B6 (low; pre-existing), corrected in review round 4 (R4-B13). `docs/dev/release-runbook.md:45` still says "Seven Coverlet project reports" and `:50` says "a 20-minute build timeout". `CONTRIBUTING.md:506-507` says `shared-ci` calls `Hexalith/Hexalith.Builds/.github/workflows/domain-ci.yml` at `81c88b34d09d34260b92d7f0928dbbc1c7446baa` with "a 20-minute budget", while `.github/workflows/ci.yml:171` uses `6e7011fc754e74ac2a8864da1ce0b6d8f7178a48`. Those lines date from aa097b52 (Story 30.1). External commits 3d6e4662 (shared build timeout), 73510013 and 7e2e87e8 (which moved the `ci.yml` pin off 81c88b34 and then to 6e7011fc) and 246157a7 (eighth coverage project, DomainService.Tests) made them stale. Owner: Jérôme Piquot. Consequence: contributors read the wrong timeout, Builds workflow pin and coverage inventory. Reopen trigger: the next edit to the CI-ownership table or the CONTRIBUTING CI section.
-status: done 2026-11-28
-resolution: 4c7cb7efb3ed918b3b8c3d09ef940186e511b278 (follow-up 7d7ca81c10b58960093fa806d39e6b2b8a69f103) — The docs now match the active Builds pin, execution SHA, 60-minute timeout, and nine-report Coverlet inventory. All 26 coverage fixtures and the source cross-check passed.
+archived: 2026-11-29
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
   summary: Establish whether the shared CI Builds workflow pin is meant to differ from the Builds publication qualification profile (unverified medium).
@@ -5978,13 +5463,11 @@ resolution: 4c7cb7efb3ed918b3b8c3d09ef940186e511b278 (follow-up 7d7ca81c10b58960
 
 ### DW-794: Verify whether an interrupted failed-retry admission blocks subsequent re-ingestion.
 
+status: done 2026-11-28
 origin: migrated from the Story 30.4 round 4 review (R4-E13), 2026-11-10
-location: tests/Hexalith.Memories.IntegrationTests/Ingestion/SourceInventoryProducerIntegrationTests.cs
 source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
 severity: medium
-reason: Review R4-E13. External ingestion commit 3a62bfe1 (`src/Hexalith.Memories.Server/Ingestion/SourceInventoryStore.cs:57-61`): if the process dies between `AdmitFailedRetryAsync` and the `Unscheduled` catch, a FailedRetry entry may stay in Preparing with no workflow state, and `LatestRetryPredecessor` may then answer Conflict permanently. Not caused by Story 30.4. Owner: Jérôme Piquot. Consequence, if real: one memory unit can no longer be re-ingested. Settle with a crash-injection test that stops after admission and before scheduling, then retries the same unit.
-status: done 2026-11-28
-resolution: 36a2b7d97dfcd02da01cb51ea8b74e5e3284b0ea — A real Redis fail-stop simulation proved that interruption after the failed-record claim and the persisted Preparing admission causes repeated NotFound. Restoring the failed record exposes the independent inventory refusal and makes the coordinator return Conflict. The row remains unchanged and no Dapr workflow is looked up or scheduled. All six focused integration cases passed.
+archived: 2026-11-29
 
 ## Deferred from: resumed verification of spec-30-4-five-image-publication-contract.md (2026-11-11)
 
@@ -6047,13 +5530,11 @@ resolution: 36a2b7d97dfcd02da01cb51ea8b74e5e3284b0ea — A real Redis fail-stop 
 
 ### DW-760: Verify mutation sensitivity of the clock startup ordering regression under controlled Redis allocation and readiness delay.
 
+status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from: code review of spec-30-4-five-image-publication-contract.md round 6 (2026-11-11)"), 2026-11-27
-location: tests/Hexalith.Memories.IntegrationTests/Fixtures/AppHostComponentFileOrderingTests.cs
 source_spec: `_bmad-output/implementation-artifacts/spec-current-dependencies-ci-release.md`
 severity: medium
-reason: Review could not establish whether fast Redis startup can mask removal of the clock enrollment; actual start-boundary and existing sidecar endpoint checks pass, and production explicitly awaits rewrite and PING.
-status: done 2026-11-27
-resolution: 1faf94b28d67ddbf888ae3b9172300be14eff01e (follow-up 39f8acaad2899f3303601c269d50f1cb1c48b17f) — A controlled Redis listener and retry responder drive the real clock start callback through the current allocation gate. The complete live ordering case passed. A disposable clone with only the clock enrollment removed failed at the targeted readiness assertion while its preceding live startup and restart checks passed.
+archived: 2026-11-29
 
 ## Deferred from: Story 30.4 round-6 remediation verification (2026-11-15)
 
@@ -6069,13 +5550,11 @@ resolution: 1faf94b28d67ddbf888ae3b9172300be14eff01e (follow-up 39f8acaad2899f33
 
 ### DW-795: Complete fenced erasure after an unscheduled retry retains issued predecessor provenance.
 
+status: done 2026-11-28
 origin: migrated from the Story 30.4 round 7 review (R7-B1), 2026-11-15
-location: src/Hexalith.Memories.Server/Ingestion/SourceInventoryFailureReconciler.cs; src/Hexalith.Memories.Server/Ingestion/SourceInventoryStore.cs
 source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
 severity: medium
-reason: R7-B1; external ingestion code selects FailedRetryMemoryUnitId for the Unscheduled entry, then the never-scheduled reconciliation refuses retained KeyProvenance, which projection deletion preserves. Current preparation-failure cases stop after rescheduling rather than asserting full erasure. Owner: Memories ingestion/erasure maintainer. Consequence: a failed retry may leave its source-inventory obligation permanently unreconciled. Reopen trigger: add a real Redis/graph prepare-or-track-failure plus fencing/erasure end-state regression, then correct the reconciliation ownership semantics in the ingestion work.
-status: done 2026-11-28
-resolution: 234f51e7d3edd50853b077a4e088e1b0363c5725 — Settlement now requires the matching issued predecessor and rechecks its authority, deletion receipt, and tombstone in the Redis inventory update. Forty-five live integration cases passed, including tracker failure, proof invalidation, repeated settlement and preservation of a separate canonical winner and control tenant. Historical authority without a producer binding still requires separate reconciliation evidence.
+archived: 2026-11-29
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
   summary: Verify the pre-existing one-hour NuGet OIDC key lifetime against delayed semantic-release preparation (medium, unverified).
@@ -6089,13 +5568,11 @@ resolution: 234f51e7d3edd50853b077a4e088e1b0363c5725 — Settlement now requires
 
 ### DW-796: Repair a retained tracked annotation scheduling acknowledgement after Dapr accepts it.
 
+status: done 2026-11-28
 origin: migrated from the Story 30.4 round 7 review (R8-B8), 2026-11-15
-location: src/Hexalith.Memories.Server/Activities/Cases/ScheduleAnnotationIngestionActivity.cs; src/Hexalith.Memories.Server/Ingestion/SourceInventoryStore.cs
 source_spec: `spec-30-4-five-image-publication-contract.md`
 severity: medium
-reason: Preserved external ingestion change c4addf98c6a4017d54e0c3aaeb3b57a52f82bffa makes AdmitSourceInventoryActivity accept an existing matching tracked workflow but return only IngestionInput. ScheduleAnnotationIngestionActivity then re-enters payload preparation, leaves Scheduling unchanged and calls ScheduleNewWorkflowAsync; DaprIngestionWorkflowScheduler instead repairs tracking/Scheduled state and returns for the accepted workflow. Owner: ingestion/workspace maintainer Jérôme Piquot. Consequence: an annotation activity retry after a lost scheduling acknowledgement can repeat a remote schedule and fail or reuse existing workflow authority; no annotation retry-safety credit is claimed. Reopen trigger: owning ingestion work adds an actual Dapr annotation lost-acknowledgement regression, demonstrates one accepted execution with repaired scheduling state and persisted source/output/history end-state, and verifies fence/identity refusals remain intact. This is outside the five-image publication intent and does not activate another story.
-status: done 2026-11-28
-resolution: 9bd564d48ecd3b31da318ebfe4375fe894116c77 — Initial and recovered acknowledgements verify the exact admission and source fence. Active and completed accepted children survived lost responses without duplicate scheduling or payload recreation. Five live nightly cases and 29 Server cases passed, including normal acknowledgement, fenced refusal and a stable already-acknowledged replay.
+archived: 2026-11-29
 
 ## Deferred from: Story 30.5 owner scope decision D3 (2026-11-15)
 
@@ -6145,13 +5622,11 @@ resolution: 9bd564d48ecd3b31da318ebfe4375fe894116c77 — Initial and recovered a
 
 ### DW-778: Verify the NuGet repository-signing ZIP-entry identity rule against real retained and nuget.org-served bytes.
 
+status: done 2026-11-28
 origin: migrated from attended ledger ('Deferred from: Story 30.5 remaining prerequisites and validation (2026-11-15)'), 2026-11-28
-location: docs/dev/release-runbook.md
 source_spec: `_bmad-output/implementation-artifacts/spec-30-5-partial-release-recovery.md`
 severity: medium
-reason: Offline fixtures compare every original ZIP entry and permit only repository `.signature.p7s` addition; they are no live NuGet compatibility proof. Owner: Jérôme Piquot. Consequence: live signing compatibility remains unverified and no live recovery credit is claimed. Reopen trigger: an authorized read-only download comparison of a real retained nupkg with its nuget.org-served counterpart retains exact hashes and entry differences proving the rule; any mismatch requires an owner-reviewed identity decision.
-status: done 2026-11-28
-resolution: 57ff19d1dd376002b3c6bacae47501760c644cdc (follow-up 679f0617f071dc12e61d7963ecdf91c3f3db812a) — An immutable v4.1.4 release receipt binds the retained Contracts package. Independent ZIP readers, the production comparator, and NuGet signature verification confirmed identical original entries and the repository signature as the sole added entry.
+archived: 2026-11-29
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-30-5-partial-release-recovery.md`
   summary: Reconcile the existing committed Builds gitlink and qualification profile before broad release qualification can pass.
@@ -6205,17 +5680,8 @@ resolution: 57ff19d1dd376002b3c6bacae47501760c644cdc (follow-up 679f0617f071dc12
 
 ### DW-731: Sixty untagged IntegrationTests source methods have no automatic CI lane
 
-location: tests/Hexalith.Memories.IntegrationTests; tools/integration-fast-required-surfaces.txt
-- ID: 30.8-UNTAGGED-INTEGRATION
 status: done 2026-11-28
-resolution: 448ac4b8b6a51de160d25d6d3b5416e926828283 — The exact hosted selector ran all 145 formerly omitted cases across eight classes. All 735 discovery identities matched TRX, with 731 passes and four existing skips. Removing either predecessor proof failed the coverage check.
-note: 2026-11-27 — Skipped. Automatic integration selection requires its own lane qualification, including the flaky producer case and exact discovered-versus-executed identities. Hosted lane ownership remains with Hexalith.CiCd.
-- Source story: 30.8 — Restore the orphaned Integration tests and guard CI lane selection
-- Target artifact: `tests/Hexalith.Memories.IntegrationTests/Fixtures/OllamaOidcFakeServerTests.cs` (11 methods), `Fixtures/PublicSurfaceStabilityTests.cs` (5), `Ingestion/InventoryWirePaginationIntegrationTests.cs` (1), `Ingestion/MemoryErasureProcessProtocolTests.cs` (5), `Ingestion/ReferencedSourceProducerIntegrationTests.cs` (4), `Ingestion/SourceInventoryProducerIntegrationTests.cs` (17), `Ingestion/TenantIngestionLifecycleIntegrationTests.cs` (5), `Ingestion/UnitOwnershipAuthorityIntegrationTests.cs` (12); all paths after the first share the IntegrationTests project root.
-- Re-open trigger: The next story that touches any of those eight files or the integration-fast filter must review and assign their automatic CI lane, resolve the failing producer case, and shrink `CiTestInventoryTests.ReviewedUnselectedTests` as methods gain selection.
-- Evidence: Baseline xUnit discovery across all ten Release-built projects at `dd422905e563d0c23b7232df910a0c41d82d7b03` found these 60 untagged source methods were never selected by a lane, including the retired runner. The six Testcontainers classes passed 117/118 expanded cases locally; `ReferencedSourceProducerIntegrationTests` fails non-deterministically in 1–3 cases per run, always including `FailedReingestionCopiesPriorSourceAndReconcilesOnlyTheNewOwnerAcrossRestart(failBeforeScheduling: True, storedOwner: "foreign")`. `OllamaOidcFakeServerTests` needs the Aspire fixture; `PublicSurfaceStabilityTests` has no fixture. Story 30.8 preserves these sources and registers exact per-file counts in `UnselectedTests_MatchTheReviewedRegister`; tagging them before resolving the failure would not be earned coverage. Owner: Murat. Consequence: these 60 methods remain outside automatic CI until the trigger is handled. The inert pipe-worker entry point and opt-in CLI benchmark are separate design exclusions, not part of this debt.
-
-**2026-11-20 priority update.** The PR filter selects 492 of 638 expanded integration cases on `11343d16b968`. The 146 omissions include all 55 source-inventory producer cases and all 13 tenant-ingestion lifecycle cases. The historical 60 above counts source methods. Prioritize this work for the next integration-lane change. Resolve the known flaky producer case, and compare discovered test identities with the union of executed lane results. Owner: Murat. Reproduction commands are in the [audit course correction](../planning-artifacts/sprint-change-proposal-2026-11-20.md).
+archived: 2026-11-29
 
 ## Deferred from the 2026-11-20 repository audit
 
@@ -6298,54 +5764,43 @@ note: 2026-11-28 — Skipped. A fresh three-primary Redis 7.4.12 replay confirme
 
 ### DW-737: Set a byte budget for individual stored values displayed in tenant isolation evidence.
 
-origin: migrated from legacy ledger on 2026-11-24
-location: src/Hexalith.Memories.Server/Tenants/TenantIsolationVerifier.cs
-source_spec: _bmad-output/implementation-artifacts/spec-five-deferred-tenant-isolation-diagnostics.md
-reason: Sampling bounds the number of findings. A single unusually large key or stored tenant marker can still dominate the response. Define a display form that preserves evidence and lets operators identify affected keys.
 status: done 2026-11-24
-resolution: Oversized and non-UTF-8 key or stored tenant-marker references use a Unicode-safe prefix and SHA256 of the original Redis bytes. Focused tests verify the 256-byte budget, both scan axes, and remediation. See spec-ten-deferred-tenant-isolation-evidence.md.
+origin: migrated from legacy ledger on 2026-11-24
+source_spec: _bmad-output/implementation-artifacts/spec-five-deferred-tenant-isolation-diagnostics.md
+archived: 2026-11-29
 
 ### DW-738: Inspect surviving syntactic keys when the tenant index is missing and Redis is reachable.
 
-origin: migrated from legacy ledger on 2026-11-24
-location: tests/Hexalith.Memories.Server.Tests/Tenants/TenantIsolationVerifierTests.cs
-source_spec: _bmad-output/implementation-artifacts/spec-five-deferred-tenant-isolation-diagnostics.md
-reason: The missing-index branch returns provisioning guidance before the prefix scan. Existing hashes can still need provenance review before the index is recreated.
-prior-evidence: 2026-11-23 — VerifyAsync_MissingSyntacticIndex_RetainsSurvivingKeyFindings proves the tenant prefix is scanned after the index disappears and that partial evidence survives a backend timeout.
 status: done 2026-11-24
-resolution: VerifyAsync_MissingSyntacticIndex_RetainsSurvivingKeyFindings passed for complete and interrupted scans. The previously implemented scan and its partial evidence were verified on this source. See spec-ten-deferred-tenant-isolation-evidence.md.
+origin: migrated from legacy ledger on 2026-11-24
+source_spec: _bmad-output/implementation-artifacts/spec-five-deferred-tenant-isolation-diagnostics.md
+archived: 2026-11-29
 
 ### DW-741: Refuse Bash test results paths that resolve to the repository root.
 
+status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from the 2026-11-20 repository audit"), 2026-11-27
-location: tools/test.sh; tests/tooling/integration_fast_coverage/test_runner_test.py
 source_spec: `_bmad-output/implementation-artifacts/spec-five-deferred-integration-tooling.md`
 severity: critical
-reason: Independent review reproduced the pre-existing defect in a disposable copy. A dot-only results path passes the relative-path guard and lets report cleanup remove the checkout. Match the PowerShell wrapper's strict descendant check.
-status: done 2026-11-27
-resolution: a357e0ed0dbb4772b4053f48e2160158b5fcacf2 — The runner requires a strict physical descendant before cleanup. The 14-case tooling suite accepted valid nested paths and rejected five unsafe aliases.
+archived: 2026-11-29
 
 ### DW-743: Preserve Bash test failure details when dotnet exits without writing TRX.
 
+status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from the 2026-11-20 repository audit"), 2026-11-27
-location: tools/test.sh; tests/tooling/integration_fast_coverage/test_runner_test.py
 source_spec: `_bmad-output/implementation-artifacts/spec-five-deferred-integration-tooling.md`
 severity: medium
-reason: When dotnet fails before emitting the report, the pre-existing Bash report loop raises a missing-file error before reporting the native test process status. Preserve both the failure status and report diagnostics where a report exists.
-status: done 2026-11-27
-resolution: 7f546eccb050674c5ccf65f5cea808431d38a234 — The Bash wrapper preserves the native error status and available reports. All 18 focused tooling tests passed, including absent and malformed reports.
+archived: 2026-11-29
 
 ## Deferred from: review of spec-ten-deferred-story-scope-hooks.md (2026-11-24)
 
 ### DW-775: Represent literal Git filenames in the story review-readiness File List.
 
+status: done 2026-11-28
 origin: migrated from attended ledger ('Deferred from: review of spec-ten-deferred-story-scope-hooks.md (2026-11-24)'), 2026-11-28
-location: tools/check-story-review-readiness.py; CONTRIBUTING.md; tests/tooling/story_review_readiness/story_artifact_resolution_test.py
 source_spec: `_bmad-output/implementation-artifacts/spec-ten-deferred-story-scope-hooks.md`
 severity: medium
-reason: A disposable repository proved C1 cannot represent a filename containing a literal newline or backslash, even when File Scope authorizes the parent glob. The Markdown path grammar needs a lossless representation for that case.
-status: done 2026-11-28
-resolution: b7f49e3396b5008508a075e4edece5c2d6a41046 — Canonical JSON path bullets preserve exact Git path identities in File List and Exclusions. All 15 local readiness tests and 22 story-scope controls passed.
+archived: 2026-11-29
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-ten-deferred-story-scope-hooks.md`
   summary: Preserve literal Git filenames in the hosted story-scope job.
@@ -6384,225 +5839,182 @@ note: 2026-11-27 — Skipped. The official NuGet feed still shows the Redis inst
 
 ### DW-745: Share one AppHost Redis readiness probe per Redis allocation cycle instead of one probe loop per starting resource.
 
+status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from review of spec-seven-ordered-deferred-items.md (2026-11-24)"), 2026-11-27
-location: src/Hexalith.Memories.AppHost/Program.cs; src/Hexalith.Memories.AppHost/RedisReadinessGate.cs; tests/Hexalith.Memories.IntegrationTests/Fixtures/AppHostComponentFileOrderingTests.cs
 source_spec: `_bmad-output/implementation-artifacts/spec-seven-ordered-deferred-items.md`
 severity: medium
-reason: The BeforeResourceStartedEvent handler in src/Hexalith.Memories.AppHost/Program.cs runs WaitForRedisPingAsync separately for each Redis-consuming project and its Dapr CLI resource, up to eight concurrent loops. DW-419 spaced each loop out but did not reduce their number. The handler could await one shared readiness task, as it already shares the component rewrite signal.
-status: done 2026-11-27
-resolution: 81a2e6efb340cd0a3cce3e98793c146156331ca6 (follow-up 2b97916624e94781d85f0b75ef169b5c5aec398b) — Redis consumers share one readiness probe per resource start. Four gate tests and an in-place Redis/MCP restart verified generation isolation and component rewrite.
+archived: 2026-11-29
 
 ### DW-797: Require keyed Redis authority for all graph indexing activity callers.
 
-origin: migrated from review of spec-seven-ordered-deferred-items.md, 2026-11-24
-location: src/Hexalith.Memories.Server/Activities/Indexing/IndexGraphActivity.cs; tests/Hexalith.Memories.IntegrationTests/Ingestion/TenantIngestionLifecycleIntegrationTests.cs
-source_spec: `_bmad-output/implementation-artifacts/spec-seven-ordered-deferred-items.md`
-reason: IndexGraphActivity keeps a public constructor without the keyed "redis" connection and then skips TenantIngestionOwnership.BeginOperationAsync. The server host always registers that connection, so the guard runs today, but a host without it would silently create the unguarded activity, the pattern DW-400 removed from the embedding activities.
 status: done 2026-11-28
-resolution: fa45ad3a2df7f5b010f19dc5732d0818680bcacd — Graph indexing requires the keyed Redis connection and retains tenant write authority before mutation. Fifteen Server and 78 live integration cases passed. Identical unit and case IDs could be written for the active control tenant while the fenced tenant produced no graph data.
+origin: migrated from review of spec-seven-ordered-deferred-items.md, 2026-11-24
+source_spec: `_bmad-output/implementation-artifacts/spec-seven-ordered-deferred-items.md`
+archived: 2026-11-29
 
 ### DW-744: Make the nightly PipelinePersistenceIntegrationTests topology restart reliable when restarted container host ports are slow to become reachable.
 
+status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from review of spec-seven-ordered-deferred-items.md (2026-11-24)"), 2026-11-27
-location: tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixture.cs; tests/Hexalith.Memories.Integration.NightlyTests/Ingestion/PipelinePersistenceIntegrationTests.cs
 source_spec: `_bmad-output/implementation-artifacts/spec-seven-ordered-deferred-items.md`
 severity: medium
-reason: On 2026-11-24 the restart class failed in five of ten runs (four of nine isolated runs) on a host with load average 26 to 33. The AppHost Redis probe timed out against the restarted host port, or the restarted server failed its startup FalkorDB connection in ServiceDefaults ConnectRequiredMultiplexer and /alive never became ready. The same cases passed on unchanged sources in other runs, and the previous batch recorded the same restart timeout. Capture the DCP proxy and container port state at the restart boundary to separate a host-port forwarding delay from a fixture ordering defect.
-status: done 2026-11-27
-resolution: a763f11369aac03472ffe39d089c9dd90755f303 — The remaining restart diagnostic records backend allocation and bounded listener status without replacing the original error. All 62 fixture cases and the live restart passed.
-note: 2026-11-25 — Aspire reported an active Redis container disappearing during an isolated restart-class run, followed by Dapr state-store I/O timeouts. All originally failing nightly tests passed across the class reruns and three method-level reruns with dedicated loopback placement and scheduler services. The cause of the shared-host removal is still open. See spec-seven-deferred-evidence-cockpit.md.
+archived: 2026-11-29
 
 ### DW-740: Include annotation child ingestion in the replay-safety drain.
 
+status: done 2026-11-27
 origin: code review of spec-six-deferred-telemetry-and-recovery.md, 2026-11-25
-location: src/Hexalith.Memories.Server/Workflows/AnnotationProjectionWorkflow.cs; src/Hexalith.Memories.Server/Hosting/WorkflowReplaySafetyHostedService.cs
 source_spec: spec-six-deferred-telemetry-and-recovery.md
 severity: medium
-reason: AnnotationProjectionWorkflow invokes IngestionWorkflow directly as a child, bypassing the scheduler that tracks workflow instance IDs. After the legacy drain is confirmed, the startup gate can miss an active annotation child. Track that entry point without changing existing workflow history replay.
-status: done 2026-11-27
-resolution: The replay-safety drain accounts for annotation child ingestion while preserving the existing workflow history.
+archived: 2026-11-29
 
 ## Deferred from the review of the six-item bootstrap, graph, and mapping batch (2026-11-27)
 
 ### DW-766: Propagate the tenant verifier’s lookup deadline into the Dapr embedding configuration actor read.
 
+status: done 2026-11-28
 origin: migrated from attended ledger ('Deferred from the review of the six-item bootstrap, graph, and mapping batch (2026-11-27)'), 2026-11-28
-location: src/Hexalith.Memories.Server/Tenants/TenantIsolationVerifier.cs; tests/Hexalith.Memories.Server.Tests/Ingestion/CancellationTrackingActorHandler.cs; tests/Hexalith.Memories.Server.Tests/Ingestion/TenantEmbeddingConfigProviderTests.cs; tests/Hexalith.Memories.Server.Tests/Tenants/TenantIsolationVerifierTests.cs; _bmad-output/implementation-artifacts/spec-dw-766-tenant-verifier-deadline.md
 source_spec: `_bmad-output/implementation-artifacts/spec-six-deferred-bootstrap-graph-and-mapping.md`
 severity: medium
-reason: The verifier applies its deadline to its own wait while the actor receives the caller token. Add a controlled live state read to verify deadline propagation across both Dapr hops and verify that an expired result cannot fill the cache.
-status: done 2026-11-28
-resolution: 51ed43854b3ac31a65054ace33842185e43bbb8a — The verifier propagates its deadline and caller cancellation through the typed Dapr actor request. All 176 focused tests and three focused Release checks passed, including foreign-marker rejection without mutation. An isolated Dapr 1.19.1 run observed cancellation at both HTTP hops and verified that a fresh follow-up filled the cache.
+archived: 2026-11-29
 
 ### DW-777: Verify and document first-index creation during mixed-version Memories rollouts.
 
+status: done 2026-11-28
 origin: migrated from attended ledger ('Deferred from the review of the six-item bootstrap, graph, and mapping batch (2026-11-27)'), 2026-11-28
-location: docs/operations/upgrade-migration.md; tests/Hexalith.Memories.IntegrationTests/EventStore/DaprStateStoreLiveSidecarTests.cs
 source_spec: `_bmad-output/implementation-artifacts/spec-six-deferred-bootstrap-graph-and-mapping.md`
 severity: medium
-reason: Dapr Redis 1.19.1 rejects missing-ETag updates to rows marked FirstWrite. A running pre-fix writer can still create an index without the marker between an upgraded writer’s read and creation attempt. Existing rows with an ETag still use compare-and-save. Settle safe initialization while both versions can receive writes.
-status: done 2026-11-28
-resolution: 2b9e49bcf079034ffa12c59a20f523fff4dfb6a8 (follow-up f787262af2a6994cbd6fcef9c7f4a38fdb124737) — The live Dapr/Redis cases confirmed the mixed-writer failure and the ETag controls. The upgrade runbook records the paused-writer cutover and persisted canary. Thirteen live cases and ten runbook checks passed.
+archived: 2026-11-29
 
 ## Deferred from full test verification of the six-item batch (2026-11-27)
 
 ### DW-747: Diagnose intermittent Redis startup timeouts in the isolated Ollama integration fixture.
 
+status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from full test verification of the six-item batch (2026-11-27)"), 2026-11-27
-location: tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixture.cs; tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixtureTests.cs
 source_spec: `_bmad-output/implementation-artifacts/spec-six-deferred-bootstrap-graph-and-mapping.md`
 severity: medium
-reason: The full fast suite recorded a two-minute timeout waiting for the AppHost Redis host port before the Ollama proof started. A single fresh focused rerun completed the same proof successfully. Investigate port readiness and collect the Redis allocation and resource states when it recurs.
-status: done 2026-11-27
-resolution: 0a07d08bbe5e445aeabd3470f9b61aa9339f6f62 — Failed Ollama startup captures Redis state and loopback reachability before disposal. All 64 fixture cases and the live Ollama proof passed.
+archived: 2026-11-29
 
 ## Deferred from full verification of the six-item purge and verification batch (2026-11-27)
 
 ### DW-748: Diagnose intermittent OpenBao loopback startup timeouts in the embedding-provider failure fixture.
 
+status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from full verification of the six-item purge and verification batch (2026-11-27)"), 2026-11-27
-location: tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixture.cs; tests/Hexalith.Memories.IntegrationTests/Ingestion/EmbeddingProviderFailureIntegrationTests.cs
 source_spec: `_bmad-output/implementation-artifacts/spec-six-deferred-purge-and-verification.md`
 severity: medium
-reason: The full fast run timed out initializing OpenBao before `HybridSearch_WhenQueryEmbeddingFails_DegradesOnlySemanticAndRecoversAsync` entered its test body. An isolated execution passed on the same revision. Capture DCP OpenBao allocation and listener state if startup times out again.
-status: done 2026-11-27
-resolution: 9d6189453b553924e0c2940dd552d2d4c91f0d04 (follow-up ed0945e2ee331b8840af2967b41a609d6e286083) — Failed Ollama startup records OpenBao allocation and bounded loopback reachability. All 65 fixture cases and the live hybrid-search recovery proof passed.
+archived: 2026-11-29
 
 ### DW-742: Bound and diagnose the disposable Redis startup wait in the deep-window syntactic search tests.
 
+status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from full verification of the six-item purge and verification batch (2026-11-27)"), 2026-11-27
-location: tests/Hexalith.Memories.IntegrationTests/Fixtures/RedisStackFixture.cs; tests/Hexalith.Memories.IntegrationTests/Search/SyntacticSearchIntegrationTests.Fast.cs
 source_spec: `_bmad-output/implementation-artifacts/spec-six-deferred-purge-and-verification.md`
 severity: high
-reason: In the full fast run the published port refused connections and Testcontainers stayed in Docker's exit-code wait even though the owned Redis container was running. Stopping that container let the suite continue. All four `SearchAsync_DeepWindowBeyondAggregateCap_ShouldRejectPartialSuccess` cases passed in an isolated execution on the same revision.
-status: done 2026-11-27
-resolution: 0aa7a573e515c97c205ce477f5c1b1c434b3b726 (follow-up 1e42eda6b5b60f00ee50b4c47539bc405b2da01d) — Owned Redis startup now uses cancellable Docker allocation and a bounded real handshake. Three startup cases and six live Redis cases passed.
+archived: 2026-11-29
 
 ### DW-746: Diagnose intermittent subprocess timeouts in the C1.16 tooling bounds fixture.
 
+status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from full verification of the six-item purge and verification batch (2026-11-27)"), 2026-11-27
-location: tests/tooling/access_telemetry_c1/gate_c1_16_test.py
 source_spec: `_bmad-output/implementation-artifacts/spec-six-deferred-purge-and-verification.md`
 severity: medium
-reason: `test_literal_credentials_process_failures_timeouts_and_output_bounds_are_safe` exceeded its PowerShell outer subprocess deadline during the parallel tooling run. The same test passed in an isolated invocation on the final product revision. Preserve the existing timeout assertions while investigating the harness launch and termination path.
-status: done 2026-11-27
-resolution: 8e9fa49cf28b86d96233c9ce67639656ea92e4c2 — The harness computes a capture budget from the sequential observations. The regression exceeded the former outer deadline and passed with the existing subprocess and credential checks.
+archived: 2026-11-29
 
 ## Deferred from review of test execution reliability (2026-11-27)
 
 ### DW-751: Restrict test-results cleanup to runner-owned output directories.
 
+status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from review of test execution reliability (2026-11-27)"), 2026-11-27
-location: tools/test.sh; tools/test.ps1; tests/tooling/integration_fast_coverage/test_runner_test.py
 source_spec: `_bmad-output/implementation-artifacts/spec-deferred-test-execution-reliability.md`
 severity: high
-reason: The strict descendant check prevents checkout-root cleanup. An existing tracked descendant selected explicitly still enters recursive cleanup. Add ownership verification that preserves supported report locations.
-status: done 2026-11-27
-resolution: f72878f958edc58ec37ef0040cef90e00d6e2926 (follow-up 15ad6120afd63817e3735461286ec3f95a9501a7) — The wrappers claim new or empty results roots with a shared ownership marker and refuse source, Git metadata and unowned report directories. The 21-case Bash and PowerShell tooling run verified nested paths, stale report removal and refusal before cleanup.
+archived: 2026-11-29
 
 ### DW-752: Keep Bash results cleanup anchored to the validated directory when parent links change.
 
+status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from review of test execution reliability (2026-11-27)"), 2026-11-27
-location: tools/test.sh; tests/tooling/integration_fast_coverage/test_runner_test.py
 source_spec: `_bmad-output/implementation-artifacts/spec-deferred-test-execution-reliability.md`
 severity: medium
-reason: The path is resolved for containment before cleanup. Concurrent replacement of an intermediate parent can redirect raw-path deletion. Use a descriptor-anchored operation and verify safe replacement handling.
-status: done 2026-11-27
-resolution: 6cecc43e36f4195f1d3a7b9bd0843097c6dfa4a8 — Bash anchors ownership and cleanup to opened directories. A controlled replacement of an intermediate parent preserves the unrelated file and aborts before dotnet. All 22 tooling cases and a Python 3.9 Bash lane passed.
+archived: 2026-11-29
 
 ### DW-755: Reap child processes when the C1.16 test harness capture watchdog expires.
 
+status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from review of test execution reliability (2026-11-27)"), 2026-11-27
-location: tests/tooling/access_telemetry_c1/gate_c1_16_test.py
 source_spec: `_bmad-output/implementation-artifacts/spec-deferred-test-execution-reliability.md`
 severity: medium
-reason: The outer subprocess watchdog stops PowerShell. Exercise forced expiry with a child still running and verify the caller waits for the complete owned process tree before deleting the workspace.
-status: done 2026-11-27
-resolution: b751cac9dd9f125aad66f0f972932ad83a80d8b4 (follow-up 6abc5f46b8b5e68cf98a6e81c7ca22afee886e53) — The watchdog terminates the capture process group and reaps its descendants before temporary files are removed. All 22 C1.16 cases passed on Linux. The forced-expiry, caller interruption and exited-leader checks proved descendant reaping and preserved redacted timeout diagnostics.
+archived: 2026-11-29
 
 ### DW-759: Exercise backend diagnostics on a deliberately failed full Aspire startup and restart.
 
+status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from review of test execution reliability (2026-11-27)"), 2026-11-27
-location: tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixture.cs; tests/Hexalith.Memories.Integration.NightlyTests/Fixtures/AspireIngestionPipelineFailureIntegrationTests.cs
 source_spec: `_bmad-output/implementation-artifacts/spec-deferred-test-execution-reliability.md`
 severity: medium
-reason: The diagnostic helpers passed simulated endpoint failures and the live topologies passed normal startup. Inject a controlled failure at both full fixture boundaries to prove the original error retains pre-cleanup port evidence.
-status: done 2026-11-27
-resolution: 17d986b3e0951dcbf166d946847895a964186c8f (follow-up 966f16b73bb88b0ff4f2b776edd0961b3b34b99a) — Two live failure cases proved exception identity and exact pre-disposal backend port evidence, followed by owned host, OpenBao container, volume and configuration cleanup. The successful full restart control and 67 helper tests also passed.
+archived: 2026-11-29
 
 ## Deferred from the review of test runner and fixture reliability (2026-11-27)
 
 ### DW-761: Anchor PowerShell test-results cleanup to the directory that passed ownership validation.
 
+status: done 2026-11-28
 origin: migrated from attended ledger ('Deferred from the review of test runner and fixture reliability (2026-11-27)'), 2026-11-28
-location: tools/test.ps1; tools/prepare-test-results.ps1; tools/prepare-test-results.py; tests/tooling/integration_fast_coverage/test_runner_test.py; CONTRIBUTING.md
 source_spec: `_bmad-output/implementation-artifacts/spec-deferred-test-execution-reliability.md`
 severity: high
-reason: The ownership marker and recursive deletion are separate pathname operations. A concurrent parent replacement can redirect cleanup. Verify that an unrelated destination survives replacement on the PowerShell platforms supported by the runner.
-status: done 2026-11-28
-resolution: 0f2c57146a071882a07a6dc40901f8110135257f — Handle-relative cleanup preserves unrelated files during parent or destination replacement. Linux tooling passed 27 tests; the native Windows regression and report/coverage smoke passed separately. The WSL UNC redirector is refused before cleanup.
+archived: 2026-11-29
 
 ### DW-762: Keep Bash report generation bound to the verified results destination after cleanup.
 
+status: done 2026-11-28
 origin: migrated from attended ledger ('Deferred from the review of test runner and fixture reliability (2026-11-27)'), 2026-11-28
-location: tools/test.sh; tests/tooling/integration_fast_coverage/test_runner_test.py; tools/prepare-test-results.py
 source_spec: `_bmad-output/implementation-artifacts/spec-deferred-test-execution-reliability.md`
 severity: medium
-reason: DW-752 anchors recursive cleanup to opened directories. The harness closes those handles before invoking dotnet and later uses pathname-based reports. Test a parent replacement during the handoff before adopting a safe output transfer.
-status: done 2026-11-28
-resolution: fc39c9dfb8d3a91935f47c34bb2dc1610483c55d — Verified destination descriptors stay open through private staging, validation and publication. The runner passed 18 cases with one platform skip, both Python runtimes passed 13 Bash cases, and a real .NET run verified TRX, Cobertura and attachment layout. Review fixes eb36d016 passed focused checks.
+archived: 2026-11-29
 
 ### DW-763: Coordinate simultaneous wrapper invocations that select one results directory.
 
+status: done 2026-11-28
 origin: migrated from attended ledger ('Deferred from the review of test runner and fixture reliability (2026-11-27)'), 2026-11-28
-location: tools/test.sh; tools/test.ps1; tests/tooling/integration_fast_coverage/test_runner_test.py; tools/prepare-test-results.py; tools/prepare-test-results.ps1
 source_spec: `_bmad-output/implementation-artifacts/spec-deferred-test-execution-reliability.md`
 severity: medium
-reason: The ownership marker allows repeated use of a directory and carries no active-run lease. Simultaneous Bash or PowerShell executions can clear each other's report files. Preserve repeatable and mixed-wrapper use while testing same-destination overlap.
-status: done 2026-11-28
-resolution: 24188883e8f1c391ce24464556bd0ebcf1f4e459 — Bash and PowerShell hold a destination lease through private staging and report publication. Linux tooling passed 36 cases, two Windows-only cases passed natively, and mixed Windows/WSL overlap, reuse and hard-kill recovery were verified. Review fixes eb36d016, 9692ad82 passed focused checks.
+archived: 2026-11-29
 
 ### DW-764: Bound the Dapr setup commands that precede the service readiness check.
 
+status: done 2026-11-28
 origin: migrated from attended ledger ('Deferred from the review of test runner and fixture reliability (2026-11-27)'), 2026-11-28
-location: tools/init-dapr-runtime.sh; tests/tooling/integration_fast_coverage/dapr_runtime_test.py
 source_spec: `_bmad-output/implementation-artifacts/spec-deferred-test-execution-reliability.md`
 severity: medium
-reason: DW-753 bounds the readiness phase and retry attempts. Slim installation and Docker client commands can still consume the enclosing job deadline if they stall. Qualify command timeouts against a deliberately stalled fake launcher without changing cleanup ownership.
-status: done 2026-11-28
-resolution: a6a277ff6fc794a8d408b6bfb783f59bc7bee6cd — Slim install and pre-readiness Docker commands use per-operation budgets and owned process-group cleanup. Six focused cases passed with both timeout implementations. The broader tooling run passed 39 cases with two Windows-only skips. Review fixes 7ca91333 passed focused checks.
+archived: 2026-11-29
 
 ## Deferred from review of test execution and verification follow-ups (2026-11-28)
 
 ### DW-771: Protect active test runs when results directories overlap by ancestry.
 
+status: done 2026-11-28
 origin: migrated from attended ledger ('Deferred from review of test execution and verification follow-ups (2026-11-28)'), 2026-11-28
-location: tools/prepare-test-results.py; tests/tooling/integration_fast_coverage/test_runner_test.py
 source_spec: `_bmad-output/implementation-artifacts/spec-deferred-test-execution-and-verification-follow-ups.md`
 severity: high
-reason: A run that owns reports can recursively remove reports/child while a separate POSIX invocation holds the child directory lease. Verify safe behavior in both start orders without changing same-directory lease semantics.
-status: done 2026-11-28
-resolution: b37b7ca87aa4d8b38c1ff45c2eef0f78fadc1ffb — Shared POSIX ancestor leases and an exclusive destination lease prevent damage in both overlap orders and allow disjoint runs. The focused suite passed 27 tests and the NTFS WSL-to-WSL probe passed. Native and mixed execution follow-up is DW-780.
+archived: 2026-11-29
 
 ### DW-772: Preserve PowerShell test failures when TRX or Cobertura output is missing.
 
+status: done 2026-11-28
 origin: migrated from attended ledger ('Deferred from review of test execution and verification follow-ups (2026-11-28)'), 2026-11-28
-location: tools/test.ps1; tests/tooling/integration_fast_coverage/test_runner_test.py
 source_spec: `_bmad-output/implementation-artifacts/spec-deferred-test-execution-and-verification-follow-ups.md`
 severity: medium
-reason: PowerShell validates expected reports before reporting the native test failure. A dotnet exit of 37 with no TRX is reported as a missing-TRX error. Preserve available diagnostics and validate a successful run's report requirements.
-status: done 2026-11-28
-resolution: 7073b4ea5767cfc010409f07296b87223c17294e (follow-up 453c7b0a5e41468b3e04820b2aa5fbcbd97a73df, 10cc6518188e715c66a527fddda4f4cef2ff0661) — The wrapper retains the native failure and publishes partial evidence. Successful results require valid XML and real TRX counters, and explicitly failed TRX cannot pass. Focused Linux and native Windows regressions passed.
+archived: 2026-11-29
 
 ### DW-773: Distinguish absent Dapr containers from Docker pre-cleanup failures.
 
+status: done 2026-11-28
 origin: migrated from attended ledger ('Deferred from review of test execution and verification follow-ups (2026-11-28)'), 2026-11-28
-location: tools/init-dapr-runtime.sh; tests/tooling/integration_fast_coverage/dapr_runtime_test.py
 source_spec: `_bmad-output/implementation-artifacts/spec-deferred-test-execution-and-verification-follow-ups.md`
 severity: medium
-reason: The bootstrap tolerates non-timeout docker rm failures for absent containers. It also discards daemon and permission failures. Preserve legitimate first-run behavior and retain operational diagnostics when cleanup fails.
-status: done 2026-11-28
-resolution: c546d436a042e38f099050f45fc2a86eee95f2d0 (follow-up c78d08f0bd0d66d83b4b633049fdc0c454837434) — Exact legacy absence is tolerated, and other failures preserve Docker diagnostics and stop startup. A fault-injected EXIT cleanup retains the primary status. All 12 Dapr tooling tests and an isolated Docker CLI protocol probe passed.
+archived: 2026-11-29
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-deferred-test-execution-and-verification-follow-ups.md`
   summary: Run the native Windows results cleanup and lease regressions in routine verification.
@@ -6612,13 +6024,11 @@ resolution: c546d436a042e38f099050f45fc2a86eee95f2d0 (follow-up c78d08f0bd0d66d8
 
 ### DW-780: Protect active overlapping results runs on native Windows and mixed Windows/WSL checkouts.
 
+status: done 2026-11-28
 origin: focused review of DW-771, 2026-11-28
-location: tools/prepare-test-results.ps1; tools/prepare-test-results.py; tests/tooling/integration_fast_coverage/test_runner_test.py
 source_spec: `_bmad-output/implementation-artifacts/spec-dw-771-results-ancestry.md`
 severity: high
-reason: On NTFS a native or mixed descendant can occupy an active ancestor's report path. A native Windows ancestor also deleted a WSL descendant's sentinel before refusing. Verify fail-before-cleanup in both start orders with native and mixed ownership, preserve same-directory lease behavior and independently usable sibling destinations, and exercise recovery after the owning process exits.
-status: done 2026-11-28
-resolution: b567eaa10bfb8c36c15827bc84541504a4699585 — Native Windows and WSL coordinate ancestor and destination leases on NTFS. Native and mixed regression runs verified both ancestry orders, same destinations, sibling destinations and abrupt owner exit.
+archived: 2026-11-29
 
 ### DW-781: Enroll the runtime secret-store probe suite in CI
 
@@ -6675,13 +6085,11 @@ note: 2026-11-29 — Skipped. The most recent metadata-only replay was denied. T
 
 ### DW-786: Document the non-CSI restore and Dapr upgrade procedure
 
+status: done 2026-11-29
 origin: Story 31.2 November 28 rollout-spec review (Blind 19), 2026-11-28
-location: docs/operations/backup-restore.md; docs/operations/upgrade-migration.md
 source_spec: `_bmad-output/implementation-artifacts/spec-31-2-runtime-dapr-secret-store-migration-2.md`
 severity: medium
-reason: Restores from `includeClusterResources: false` backups, including the `forgejo-hourly` schedule, keep spec.volumeName and stay Pending unless a resource modifier removes it, and a stuck Restore needed a Velero Deployment restart. `dapr upgrade` resets chart values and passes the trust bundle as release values, so the upgrade used Helm with derived values. The deny-all intake pause blocked the MCP upstream check. Document the recovery and upgrade lessons before repeating this maintenance procedure. Owners: Platform Operations and Memories Maintainer.
-status: done 2026-11-29
-resolution: 85c4b4d829d636f554a0a07cb6bb54f768602a13 — Documented the approved non-CSI Velero rehearsal, scoped PVC rebinding, stalled restore recovery, and explicit-values Helm upgrade with the MCP health path preserved. All ten runbook tests passed. Mocked commands refused an empty or source rehearsal namespace before invoking Kubernetes or Velero. Review follow-up 0387c857edd418cfd458e3e2ca39f15d820c13fe.
+archived: 2026-11-29
 
 ### DW-787: Align the tracked overlays with live secret-store enforcement
 
@@ -6706,13 +6114,11 @@ note: 2026-11-29 — Skipped. The backup retention decision and off-cluster stor
 
 ### DW-789: Align Redis and FalkorDB startup probes with password newline handling
 
+status: done 2026-11-29
 origin: Story 31.2 November 28 Option B restore and sole-owner decision D6, 2026-11-28
-location: Redis and FalkorDB startup probe definitions in deploy/kubernetes/base
 source_spec: `_bmad-output/implementation-artifacts/spec-31-2-runtime-dapr-secret-store-migration-2.md`
 severity: medium
-reason: The synthetic password files ended in a newline. The startup probes included the newline and --requirepass dropped it, so startup checks failed while parity succeeded with a trimmed password. A rotation can reproduce the failure. Reopen at the next restore rehearsal or before rotating these Secrets. Owners: Platform Operations and Memories Maintainer.
-status: done 2026-11-29
-resolution: 9479e9a4bb1a6774c899c4f0c5a77731636bb34c — Aligned Redis and FalkorDB startup, readiness, and liveness authentication with image entrypoint trailing-LF handling. All six render regressions failed on the baseline and passed on the fix. Forty-eight checks passed against the pinned images, including wrong credentials and CR preservation. Base, qualification, and production overlays rendered.
+archived: 2026-11-29
 
 ### DW-790: Check the access-telemetry linkage tool for the nc half-close cancellation
 
@@ -6738,13 +6144,11 @@ note: 2026-11-28 — Skipped. The live OpenBao peer leaf rotation requires an ap
 
 ### DW-792: Consolidate Epic 31 deployment test structural debt and OpenBao constant duplication
 
+status: done 2026-11-29
 origin: Epic 31 retrospective A8 (F7, F8, F9), 2026-11-28
-location: tests/Hexalith.Memories.Server.Tests/Deployment/OpenBaoPlatformDocumentationTests.cs; tests/Hexalith.Memories.Server.Tests/Deployment/ProductionDeploymentArtifactsTests.cs; tests/tooling/runtime_secret_store/fail_closed.py
 source_spec: `_bmad-output/implementation-artifacts/epic-31-retro-2026-11-28.md`
 severity: low
-reason: Consolidate the nine duplicated Deployment `ResolveRepoRoot`/`ReadRepoFile` helpers onto `RepositoryRootLocator`, split `OpenBaoPlatformDocumentationTests` (2,829 lines across four partial files) into cohesive validator/test types, standardize Deployment YAML assertions on `YamlDotNet`, unify scattered OpenBao image and KV-prefix constants (linked to `epic-29-retro-item-85`), harden `fail_closed.py` ephemeral-port allocation, and keep future story/evidence artifacts concise per `hexalith-llm-instructions.md:365-366`. Reopen trigger: next edit to `OpenBaoPlatformDocumentationTests` or `ProductionDeploymentArtifactsTests`. Owners: Winston, Amelia.
-status: done 2026-11-29
-resolution: eb6bfaa54e4c80c6eb092ed7e8b04f3b233adf82 — Consolidated deployment repository lookup, YAML assertions, and OpenBao evidence checks while preserving existing test methods and approved manifest bytes. AppHost and tools share image and KV pins with malformed-input refusal. Local daprd retries confirmed allocated-port conflicts. Focused tests and mutations proved registry reference enforcement, Secret refusal, and both fail-closed store cases. Review follow-up dacd58c20e757f0dce77e5d2f31c4267f94c20da.
+archived: 2026-11-29
 
 ### DW-798: Recover failed retry claims stranded by interruption after source admission.
 
@@ -6753,6 +6157,7 @@ location: src/Hexalith.Memories.Server/Ingestion/ReIngestionCoordinator.cs; src/
 severity: medium
 reason: An interruption after the failed-unit claim and before scheduling leaves a Preparing admission and no failed record. Recover the claim and settle the admission using durable proof that excludes a still-active or already accepted scheduler. Prove successful same-unit retry after interruption without scheduling twice or changing unrelated source inventory.
 status: open
+note: 2026-11-29 — Skipped. The live Redis interruption test confirmed the failed hash and case index are gone while the Preparing row persists. Dapr workflow state and the inventory row cannot reconstruct the exact deleted failed record, and an absent execution does not prove a live caller cannot still schedule. Revisit when there is an authoritative recovery source for stranded records and a durable scheduling claim shared by all active writers.
 
 ### DW-799: Diagnose the intermittent C1.15 stream-budget chronology refusal.
 
@@ -6761,3 +6166,4 @@ location: tests/tooling/access_telemetry_c1/pg2_runtime_control_plane_identity_t
 severity: low
 reason: One tooling attempt rejected the retained packet in test_producer_exact_stream_limit_and_aggregate_occurrences_are_bounded with artifact-command-chronology. The first attempt and the final 40-case group on 1dd0c8be18bc4e52306179de39fc1b8c25682a54 passed. Capture the failing command intervals and host clock behavior on recurrence while preserving chronology validation.
 status: open
+note: 2026-11-29 — Skipped. The exact fixture and five monitored reruns passed. A controlled 2 microsecond overlap captured the command intervals and confirmed the chronology refusal. The historical cause remains unknown. Revisit when a fresh failure preserves its receipt intervals and host clock samples.
