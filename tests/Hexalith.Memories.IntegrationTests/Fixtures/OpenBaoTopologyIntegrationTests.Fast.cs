@@ -130,32 +130,49 @@ public sealed partial class OpenBaoTopologyIntegrationTests
     {
         int daprClientGenerationBeforeRestart = fixture.PrimaryDaprClientGeneration;
 
-        (await fixture.RestartOpenBaoGenerationInPlaceAsync().ConfigureAwait(true)).ShouldBeTrue();
-        (await fixture.IsOpenBaoInitializedAndUnsealedAsync().ConfigureAwait(true)).ShouldBeTrue();
-        fixture.PrimaryDaprClientGeneration.ShouldBeGreaterThan(
-            daprClientGenerationBeforeRestart,
-            "the in-place restart must rebind primary Dapr clients before proving actor recovery, including when Aspire reuses the sidecar port.");
-        (await fixture.DaprSecretMatchesAsync(
-            "memories-access-telemetry-clock-dapr-cli",
-            "access-telemetry-secrets",
-            "access-telemetry-clock-key",
-            "signing-key-pkcs8",
-            fixture.AccessTelemetryClockFingerprint).ConfigureAwait(true)).ShouldBeTrue();
-        (await fixture.DaprSecretMatchesAsync(
-            "memories-access-telemetry-dapr-cli",
-            "access-telemetry-secrets",
-            "access-telemetry-marker-key",
-            "access-telemetry-marker-key",
-            fixture.AccessTelemetryMarkerFingerprint).ConfigureAwait(true)).ShouldBeTrue();
-        var actorConfig = await fixture
-            .CreateTenantConfigurationActorProxy(AspireIngestionPipelineFixture.OpenBaoRecoveryTenantId)
-            .GetEmbeddingConfigAsync()
-            .ConfigureAwait(true);
-        actorConfig.ShouldNotBeNull(
-            $"Recovery tenant '{AspireIngestionPipelineFixture.OpenBaoRecoveryTenantId}' must have an embedding configuration after restart.");
-        actorConfig.Dimensions.ShouldBeGreaterThan(0);
-        output.WriteLine(
-            "In-place OpenBao restart installed a rotated generation and recovered all dependent sidecars and actor clients.");
+        await using AspireContainerRemovalTrace trace = await fixture.ObserveContainerRemovalsAsync().ConfigureAwait(true);
+        try
+        {
+            (await fixture.RestartOpenBaoGenerationInPlaceAsync().ConfigureAwait(true)).ShouldBeTrue();
+            (await fixture.IsOpenBaoInitializedAndUnsealedAsync().ConfigureAwait(true)).ShouldBeTrue();
+            fixture.PrimaryDaprClientGeneration.ShouldBeGreaterThan(
+                daprClientGenerationBeforeRestart,
+                "the in-place restart must rebind primary Dapr clients before proving actor recovery, including when Aspire reuses the sidecar port.");
+            (await fixture.DaprSecretMatchesAsync(
+                "memories-access-telemetry-clock-dapr-cli",
+                "access-telemetry-secrets",
+                "access-telemetry-clock-key",
+                "signing-key-pkcs8",
+                fixture.AccessTelemetryClockFingerprint).ConfigureAwait(true)).ShouldBeTrue();
+            (await fixture.DaprSecretMatchesAsync(
+                "memories-access-telemetry-dapr-cli",
+                "access-telemetry-secrets",
+                "access-telemetry-marker-key",
+                "access-telemetry-marker-key",
+                fixture.AccessTelemetryMarkerFingerprint).ConfigureAwait(true)).ShouldBeTrue();
+            var actorConfig = await fixture
+                .CreateTenantConfigurationActorProxy(AspireIngestionPipelineFixture.OpenBaoRecoveryTenantId)
+                .GetEmbeddingConfigAsync()
+                .ConfigureAwait(true);
+            actorConfig.ShouldNotBeNull(
+                $"Recovery tenant '{AspireIngestionPipelineFixture.OpenBaoRecoveryTenantId}' must have an embedding configuration after restart.");
+            actorConfig.Dimensions.ShouldBeGreaterThan(0);
+            output.WriteLine(
+                "In-place OpenBao restart installed a rotated generation and recovered all dependent sidecars and actor clients.");
+        }
+        catch
+        {
+            try
+            {
+                output.WriteLine(await trace.DescribeAsync().ConfigureAwait(true));
+            }
+            catch (InvalidOperationException)
+            {
+                // Preserve the recovery failure if the runner has already closed its output.
+            }
+
+            throw;
+        }
     }
 
     [Fact]

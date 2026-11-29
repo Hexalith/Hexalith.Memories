@@ -42,8 +42,6 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
     private const string StateStoreName = "statestore";
     private const string TenantRegistryIndexKey = "tenant-registry-index";
     internal const string OpenBaoRecoveryTenantId = "tenant-openbao-recovery";
-    private const string AspireContainerCreatorProcessLabel = "com.microsoft.developer.usvc-dev.creatorProcessId";
-    private const string AspireContainerCreatorStartTimeLabel = "com.microsoft.developer.usvc-dev.creatorProcessStartTime";
     internal const string OpenBaoRuntimeCanarySecretName = "story29-runtime-canary";
 
     /// <summary>Exception data key containing best-effort cleanup failures from fixture initialization.</summary>
@@ -828,6 +826,15 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
     /// <summary>Gets the fingerprint of the access-telemetry marker without exposing its value.</summary>
     internal byte[] AccessTelemetryMarkerFingerprint => _accessTelemetryMarkerFingerprint
         ?? throw new InvalidOperationException("Access-telemetry marker seed evidence is unavailable.");
+
+    /// <summary>Starts read-only diagnostics for the current topology's Docker lifecycle.</summary>
+    /// <returns>The trace scoped to this topology.</returns>
+    internal Task<AspireContainerRemovalTrace> ObserveContainerRemovalsAsync()
+    {
+        IHostApplicationLifetime lifetime = (_app ?? throw new InvalidOperationException("The topology is not running."))
+            .Services.GetRequiredService<IHostApplicationLifetime>();
+        return AspireContainerRemovalTrace.StartAsync(_falkorVolumeName, lifetime.ApplicationStopping);
+    }
 
     /// <summary>Restarts only OpenBao inside the current AppHost and waits for a new usable generation.</summary>
     /// <returns><see langword="true"/> when identities, secret reads, and MCP-to-Server Dapr invocation recovered.</returns>
@@ -3147,9 +3154,9 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
             JsonElement labels = inspect.RootElement[0]
                 .GetProperty("Config")
                 .GetProperty("Labels");
-            if (labels.TryGetProperty(AspireContainerCreatorProcessLabel, out JsonElement creatorProcessElement) &&
+            if (labels.TryGetProperty(AspireContainerRemovalTrace.CreatorPidLabel, out JsonElement creatorProcessElement) &&
                 creatorProcessElement.GetString() is { Length: > 0 } creatorProcessId &&
-                labels.TryGetProperty(AspireContainerCreatorStartTimeLabel, out JsonElement creatorStartTimeElement) &&
+                labels.TryGetProperty(AspireContainerRemovalTrace.CreatorStartLabel, out JsonElement creatorStartTimeElement) &&
                 creatorStartTimeElement.GetString() is { Length: > 0 } creatorStartTime)
             {
                 _ = creators.Add((creatorProcessId, creatorStartTime));
@@ -3160,8 +3167,8 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         {
             string fixtureContainerOutput = await RunProcessCommandAsync(
                 "docker",
-                $"ps --all --quiet --filter label={AspireContainerCreatorProcessLabel}={creatorProcessId} " +
-                $"--filter label={AspireContainerCreatorStartTimeLabel}={creatorStartTime}",
+                $"ps --all --quiet --filter label={AspireContainerRemovalTrace.CreatorPidLabel}={creatorProcessId} " +
+                $"--filter label={AspireContainerRemovalTrace.CreatorStartLabel}={creatorStartTime}",
                 cleanupCts.Token).ConfigureAwait(false);
             string[] fixtureContainerIds = fixtureContainerOutput.Split(
                 ['\r', '\n'],
