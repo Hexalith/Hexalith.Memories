@@ -1077,14 +1077,15 @@ ends.
 The 2026-11-29 controlled run used version `0.0.987` and SDK 11.0.100. To reproduce it:
 
 1. Under `run-with-temp`, check out Memories `6772ab2903876c646f4a4db321ebfab35d2db8ba` and
-   Builds `aebabdadadffa108801992253c7910f37437b115`. Run
+   Builds `aebabdadadffa108801992253c7910f37437b115`. Create the tag `v0.0.987` in the
+   disposable checkout and run
    `pwsh -NoProfile -File tools/pack-release.ps1 -Version 0.0.987 -PackageOnly`.
-2. Use `build_archives` from `tools/container-publication-contract.py` for the five single-RID
-   deployment archives and five dual-RID OCI archives. Stub the shared live publication
-   verification and use a local fixture for the failed-run identity. Record the ten packages
-   with `write_package_identity`, render the deployment, and call `archive_recovery_bundle`
-   from `tools/archive-release-evidence.py`. Wrap the recoverable bundle and receipt in an
-   uncompressed ZIP.
+2. Bind the local failed-run identity and approved helper hashes with `freeze_identity`.
+   Use `build_archives` from `tools/container-publication-contract.py` for the five single-RID
+   deployment archives and five dual-RID OCI archives, with the shared live publication
+   verification stubbed. Record the ten packages with `write_package_identity`, render the
+   deployment and call `archive_recovery_bundle` from `tools/archive-release-evidence.py`.
+   Wrap the recoverable bundle and receipt in an uncompressed ZIP.
 3. On a private 4 GiB tmpfs, supply the ZIP and failed-run metadata through a local `gh`
    fixture. Run `workflow_gate` in `download-bundle` mode, `verify_bundle`, and
    `materialize_oci_archive` for all five images. With the ZIP, bundle, extraction and layouts
