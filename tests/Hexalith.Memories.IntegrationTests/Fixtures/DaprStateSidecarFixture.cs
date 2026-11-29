@@ -12,16 +12,15 @@ using System.Text;
 
 using Dapr.Client;
 
-using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
+
+using StackExchange.Redis;
 
 /// <summary>Tier-2 live Dapr sidecar + Redis <c>statestore</c> for EventStore Dapr-state store proofs
 /// (spec-infrastructure-dependency-abstraction A4). Starts a Redis Stack container, writes a local
 /// <c>statestore</c> component, and launches <c>daprd</c> from <c>~/.dapr/bin</c>.</summary>
 public sealed class DaprStateSidecarFixture : IAsyncLifetime
 {
-    private const string RedisStackImage = "redis/redis-stack:latest@sha256:880df9c228597cb0d15b585f39a4327d6ee2d8b0d0f155e3f75dba9a761d4ec3";
-
     private IContainer? _redis;
     private Process? _daprd;
     private string? _componentsDir;
@@ -71,22 +70,20 @@ public sealed class DaprStateSidecarFixture : IAsyncLifetime
             ? Environment.GetEnvironmentVariable("MEMORIES_TEST_REDISSTACK_CONNECTION") : null);
         if (redisHost is not null)
         {
-            var options = StackExchange.Redis.ConfigurationOptions.Parse(redisHost);
+            var options = ConfigurationOptions.Parse(redisHost);
             if (options.EndPoints.Count != 1 || options.EndPoints[0] is not IPEndPoint { Address: var address, Port: > 1024 } || !address.Equals(IPAddress.Loopback))
                 throw new InvalidOperationException("Owned native Dapr fixture requires an unprivileged loopback Redis endpoint.");
         }
         else
         {
-        _redis = new ContainerBuilder(RedisStackImage)
-            .WithPortBinding(0, 6379)
-            .WithWaitStrategy(
-                Wait.ForUnixContainer()
-                    .UntilInternalTcpPortIsAvailable(6379)
-                    .UntilCommandIsCompleted("redis-cli", "PING"))
-            .Build();
-        await _redis.StartAsync().ConfigureAwait(false);
-
-        redisHost = $"127.0.0.1:{_redis.GetMappedPublicPort(6379)}";
+            (IContainer redis, ConnectionMultiplexer connection) = await RedisContainerStartup.StartAsync(
+                RedisStackFixture.RedisStackImage,
+                TestContext.Current.CancellationToken).ConfigureAwait(false);
+            _redis = redis;
+            using (connection)
+            {
+                redisHost = RedisStackFixture.OwnedLoopbackConnectionString(redis.GetMappedPublicPort(6379));
+            }
         }
         _componentsDir = Path.Combine(Path.GetTempPath(), $"memories-ida-dapr-{Guid.NewGuid():N}");
         _ = Directory.CreateDirectory(_componentsDir);
