@@ -4690,6 +4690,7 @@ note: 2026-11-27 — Skipped. Current CI no longer invokes the proof-feed workar
 decision: 2026-09-01 Prove retry behavior — Extract the action, regression-test Dapr retry behavior, document it, and retain no WaitFor only if safe.
 decision: 2026-09-01 Prove retry behavior — Extract the action, regression-test Dapr retry behavior, document it, and retain no WaitFor only if safe.
 note: 2026-11-28 — Skipped. The proof-feed workflow was retired. The standalone baseline reached Memories health, while EventStore exited and could not supply gateway startup-order evidence.
+note: 2026-11-29 — Skipped. The standalone baseline reached Memories health again while EventStore exited with code 1. The retired proof-feed workflow and unavailable gateway startup-order evidence leave no eligible change in this batch.
 
 ### DW-717: `production-deployment-verification` CI job not wired to the ephemeral EventStore local-feed provisioning script; unconfirmed whether it needs it.
 
@@ -6246,6 +6247,7 @@ source_spec: `_bmad-output/implementation-artifacts/spec-dw-807-release-prepare-
 severity: high
 reason: The package and container SDK children now exclude publication credentials from their environment. They still run under the same hosted identity and checkout as semantic-release. Separate preparation and publication execution needs a CI/CD-owned design that preserves the source proof and binds prepared artifacts before publication.
 status: open
+note: 2026-11-29 — Skipped. Hexalith.CiCd owns the hosted runner separation and artifact provenance design. The Memories repository has no approved design to implement.
 
 ### DW-813: Diagnose removal of live AppHost containers during the integration suite.
 
@@ -6253,4 +6255,5 @@ origin: deferred release batch full-suite verification, 2026-11-29
 location: tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixture.cs
 severity: medium
 reason: The initial unfiltered Release run lost its OpenBao, Redis and FalkorDB containers together while the DCP controller was still running. Docker events recorded the removals at 18:28:39 CET. OpenBao recovery and subsequent shared-fixture tests failed. A fresh five-case OpenBao run and the full suite rerun passed. Correlate DCP lifecycle and Docker removal events on recurrence so active fixture resources can be distinguished from abandoned ones.
-status: open
+status: done 2026-11-29
+resolution: 399a5fb0c30fb5f01b9b9003a7db3e8c45b43975 records a bounded Docker removal timeline scoped to the affected topology’s creator PID and start label, plus the AppHost stopping time and DCP liveness at report time. The nightly project source link was added in ecb64caa3531d897a8998f772b76b631576f0700. The controlled Docker removal, 70 focused fixture checks, five live OpenBao tests, and full Release suite passed. The historical removal initiator remains undetermined.
