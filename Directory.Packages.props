@@ -1,10 +1,15 @@
 <Project TreatAsLocalProperty="HexalithEventStoreVersion;MemoriesEventStoreMinimumVersion">
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+  <!-- Standalone builds retain the qualified defaults. Umbrella builds use their caller's catalog. -->
+  <PropertyGroup Condition="'$(Hexalith1BuildPackageProps)' == '' and '$(Hexalith2BuildPackageProps)' == '' and '$(Hexalith3BuildPackageProps)' == ''">
     <HexalithFrontComposerVersion Condition="'$(HexalithFrontComposerVersion)' == ''">6.2.0</HexalithFrontComposerVersion>
     <HexalithCommonsVersion Condition="'$(HexalithCommonsVersion)' == ''">3.0.4</HexalithCommonsVersion>
     <HexalithPolymorphicSerializationsVersion Condition="'$(HexalithPolymorphicSerializationsVersion)' == ''">2.0.3</HexalithPolymorphicSerializationsVersion>
     <HexalithMemoriesVersion Condition="'$(HexalithMemoriesVersion)' == ''">4.1.4</HexalithMemoriesVersion>
+  </PropertyGroup>
+  <PropertyGroup>
     <!-- Define paths of the Hexalith packages props. -->
     <Hexalith1BuildPackageProps>$(MSBuildThisFileDirectory)references/Hexalith.Builds/Props/Directory.Packages.props</Hexalith1BuildPackageProps>
     <Hexalith2BuildPackageProps>$(MSBuildThisFileDirectory)../Hexalith.Builds/Props/Directory.Packages.props</Hexalith2BuildPackageProps>
