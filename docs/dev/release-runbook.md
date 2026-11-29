@@ -1031,9 +1031,14 @@ tag read.
   health and the completion summary. Fixture success proves the refusal and orchestration logic;
   it supplies no live NuGet, registry or production authorization proof.
 - Open registry follow-ups (owner: Jérôme Piquot): registry immutability/race policy remains unverified
-  until authoritative policy readback or an isolated concurrent-writer registry fixture. The offline
-  manifest-PUT failure fixture now proves recovery re-probes a landed tag and skips it on rerun;
-  the original release-path transport summary and live interruption behavior remain unqualified.
+  until authoritative policy readback or an isolated concurrent-writer registry fixture.
+  When a release copy fails, the publisher uses an authenticated read at the exact target tag and
+  records the expected digest and any observed digest in the failed member's `postCopyObservation`
+  and its `post-copy-observation.json` diagnostic. A validated prepared index
+  counts as transported, and the member still requires recovery to verify health and completion.
+  An absent, differing or unreadable destination has no transport credit. The offline
+  manifest-PUT failure fixture also proves recovery re-probes a landed tag and skips it on rerun.
+  Live interruption behavior remains unqualified.
   Preserve the packet and escalate an uncertain or conflicting tag to the owner before retrying.
 - Recovery blockers and next actions (owner: Jérôme Piquot):
   - Missing/expired recovery bundle, unsupported run conclusion or attempt drift: preserve the failed

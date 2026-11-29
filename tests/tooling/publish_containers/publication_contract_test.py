@@ -4,7 +4,7 @@ Registry transport, SDK builds and process health are controlled fixture boundar
 these tests grant no live registry or workload qualification credit.
 """
 
-from contextlib import contextmanager, redirect_stderr
+from contextlib import contextmanager, nullcontext, redirect_stderr
 from copy import deepcopy
 import base64
 import hashlib
@@ -22,6 +22,7 @@ import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
+import urllib.error
 import zipfile
 from unittest import mock
 
@@ -778,6 +779,101 @@ class PublicationContractTests(unittest.TestCase):
         self.assertEqual("partial-publish", summary["status"])
         self.assertEqual(2, len(summary["failed"]))
         self.assertEqual(5, len(summary["images"]))
+
+    def test_failed_copies_report_exact_post_failure_tag_observations(self):
+        self.prepare()
+        copies = []
+        native_run = CONTRACT.run
+        registry_validate = self.validator.validate_registry
+        reads = []
+        classifications = {
+            "memories": (200, "present-identical"),
+            "memories-mcp": (404, "absent"),
+            "memories-access-telemetry": (200, "present-different"),
+            "memories-access-telemetry-clock": (200, "ambiguous"),
+            "memories-domain-service": (403, "ambiguous"),
+        }
+
+        def interrupted(arguments, log=None):
+            result = self.fake_run(arguments, log)
+            if str(arguments[0]) != "skopeo":
+                return result
+            reference = str(arguments[-1]).removeprefix("docker://")
+            repository = reference.rsplit("/", 1)[1].split(":", 1)[0]
+            copies.append(repository)
+            http_status, classification = classifications[repository]
+            if classification == "present-different":
+                graph = self.remote_graphs[reference]
+                index = graph["index_bytes"] + b"\n"
+                self.remote_graphs[reference] = dict(
+                    graph, index_bytes=index, index_digest=descriptor(index, self.validator.OCI_INDEX_MEDIA_TYPE)["digest"],
+                )
+            elif http_status != 200:
+                self.remote_graphs.pop(reference)
+            failure_output = f"controlled copy failure after registry request {ENVIRONMENT['HEXALITH_ZOT_API_KEY']}"
+            with mock.patch.object(CONTRACT.subprocess, "run", return_value=SimpleNamespace(returncode=31, stdout="", stderr=failure_output)):
+                return native_run(arguments, log)
+
+        def validate_registry(reference, *arguments):
+            if "memories-access-telemetry-clock:" in reference:
+                raise ValueError("controlled exact-index read failure")
+            return registry_validate(reference, *arguments)
+
+        def open_registry(request, timeout):
+            self.assertEqual("HEAD", request.get_method())
+            credentials = f"{ENVIRONMENT['HEXALITH_ZOT_USERNAME']}:{ENVIRONMENT['HEXALITH_ZOT_API_KEY']}"
+            expected = base64.b64encode(credentials.encode()).decode()
+            self.assertEqual(f"Basic {expected}", request.get_header("Authorization"))
+            name = request.full_url.split("/")[4]
+            self.assertEqual(f"https://registry.test/v2/{name}/manifests/{VERSION}", request.full_url)
+            reads.append((name, name in copies))
+            status = classifications[name][0] if name in copies else 404
+            if status != 200:
+                error = urllib.error.HTTPError(request.full_url, status, "controlled registry reply", {}, None)
+                self.addCleanup(error.close)
+                raise error
+            return nullcontext(SimpleNamespace(status=status, read=lambda _: b""))
+
+        real_probe = self.preflight.destination_probe
+        with (
+            self.execution(),
+            mock.patch.object(CONTRACT, "run", side_effect=interrupted),
+            mock.patch.object(self.preflight, "destination_probe", real_probe),
+            mock.patch.object(self.preflight.URL_OPENER, "open", side_effect=open_registry),
+            mock.patch.object(self.validator, "validate_registry", side_effect=validate_registry),
+            self.assertRaisesRegex(ValueError, "Container publication or verification failed"),
+        ):
+            CONTRACT.shared_phase(self.shared, self.evidence, self.identity, "publish")
+            CONTRACT.publish_archives(self.output, self.evidence, self.shared, self.identity, self.validator, "skopeo")
+
+        self.assertEqual(list(classifications), copies)
+        self.assertEqual([(name, copied) for name in classifications for copied in (False, True)], reads)
+        self.assertFalse(any(command[1].endswith("verify-container-health.py") for command in self.commands if len(command) > 1))
+        summary = CONTRACT.read_json(self.output / "publish-summary.json")
+        self.assertEqual("partial-publish", summary["status"])
+        self.assertEqual([f"registry.test/memories:{VERSION}"], summary["pushed"])
+        self.assertEqual(5, len(summary["failed"]))
+        for image, result in zip(CONTRACT.CANONICAL_IMAGES, summary["images"], strict=True):
+            with self.subTest(member=image["name"]):
+                classification = classifications[image["repository"]][1]
+                self.assertEqual(classification, result["postCopyObservation"]["classification"])
+                self.assertEqual(self.graphs[image["name"]]["index_digest"], result["postCopyObservation"]["indexDigest"])
+                self.assertEqual(classification == "present-identical", result["transported"])
+                self.assertEqual("failed", result["status"])
+                self.assertIn("controlled copy failure", result["error"])
+                self.assertNotIn(ENVIRONMENT["HEXALITH_ZOT_API_KEY"], result["error"])
+                evidence = self.evidence / image["name"]
+                transport = (evidence / "transport.log").read_text(encoding="utf-8")
+                self.assertIn("controlled copy failure", transport)
+                self.assertNotIn(ENVIRONMENT["HEXALITH_ZOT_API_KEY"], transport)
+                observation = result["postCopyObservation"]
+                self.assertEqual(observation, CONTRACT.read_json(evidence / "post-copy-observation.json"))
+                if classification in {"present-identical", "present-different"}:
+                    self.assertEqual(self.remote_graphs[result["image"]]["index_digest"], observation["observedIndexDigest"])
+                else:
+                    self.assertNotIn("observedIndexDigest", observation)
+                if image["repository"] == "memories-access-telemetry-clock":
+                    self.assertIn("controlled exact-index read failure", observation["diagnostic"])
 
     def test_all_successful_copies_remain_pushed_when_every_health_check_fails(self):
         self.prepare()

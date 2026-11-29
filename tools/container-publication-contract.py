@@ -466,7 +466,19 @@ def publish_archives(output, evidence, shared, identity, validator, skopeo):
                     write_json(member / "destination-before-copy.json", absence)
                     layout = Path(temporary) / image["name"]
                     materialize_oci_archive(output / (image["name"] + ".oci.tar.gz"), layout)
-                    run([skopeo, "copy", "--all", "--preserve-digests", "--authfile", auth, f"oci:{layout}", f"docker://{reference}"], member / "transport.log")
+                    try:
+                        run([skopeo, "copy", "--all", "--preserve-digests", "--authfile", auth, f"oci:{layout}", f"docker://{reference}"], member / "transport.log")
+                    except Exception as error:
+                        # A failed command can still leave the immutable index at the target tag.
+                        observation = classify_image(image, identity, graphs, preflight, validator)
+                        write_json(member / "post-copy-observation.json", observation)
+                        failure = outcome(
+                            image, identity, "failed", "publication-or-verification-failed", redact(error),
+                            transported=observation["classification"] == "present-identical",
+                        )
+                        failure["postCopyObservation"] = observation
+                        outcomes.append(failure)
+                        continue
                     transported = True
                     remote = validator.validate_registry(reference, username, key, labels_for(validator, identity))
                     if remote["index_digest"] != graphs[image["name"]]["index_digest"]:
@@ -765,6 +777,7 @@ def classify_image(image, identity, graphs, preflight, validator):
             result["classification"] = "absent"
         elif status == 200:
             graph = validator.validate_registry(reference, username, key, labels_for(validator, identity))
+            result["observedIndexDigest"] = graph["index_digest"]
             result["classification"] = "present-identical" if graph["index_digest"] == result["indexDigest"] else "present-different"
         else:
             result.update(classification="ambiguous", diagnostic=f"HTTP {status}")
