@@ -39,9 +39,10 @@ try {
 catch {
     throw "Cannot read publish summary '$SummaryPath' as a JSON summary object. Preserve the original publish failure and summary evidence; repair or regenerate the summary before rerunning the alert helper."
 }
-$failedAggregate = $summary.status -is [string] -and $summary.status -ceq 'publish-failed' -and
-    $summary.artifactKind -is [string] -and $summary.artifactKind -ceq 'release-artifacts'
-if ($summary.status -ne "partial-publish" -and !$failedAggregate) {
+$aggregateSummary = $summary.artifactKind -is [string] -and $summary.artifactKind -ceq 'release-artifacts'
+$failedAggregate = $aggregateSummary -and $summary.status -is [string] -and $summary.status -ceq 'publish-failed'
+$succeededAggregate = $aggregateSummary -and $summary.status -is [string] -and $summary.status -ceq 'succeeded'
+if ($summary.status -ne "partial-publish" -and !$failedAggregate -and !$succeededAggregate) {
     Write-Host "Publish summary status is '$($summary.status)'; skipping partial-publish issue alert."
     return
 }
@@ -119,7 +120,7 @@ function Invoke-GitHubWithRetry {
         if ($result.ExitCode -eq 0) {
             return $result.Output
         }
-        if ($AllowNotFound -and $result.Error -match '(?im)^gh: [^\r\n]+ \(HTTP 404\)[ \t]*\r?$') {
+        if ($AllowNotFound -and $result.Error -match '\Agh: [^\r\n]+ \(HTTP 404\)[ \t]*(?:\r?\n)?\z') {
             return $null
         }
 
@@ -161,7 +162,39 @@ function Invoke-GitHubWithRetry {
     }
 }
 
-function Test-FailedReleaseTag {
+function Assert-UniqueGitHubJsonProperties {
+    param([System.Text.Json.JsonElement]$Element)
+
+    if ($Element.ValueKind -eq [System.Text.Json.JsonValueKind]::Object) {
+        $names = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($property in $Element.EnumerateObject()) {
+            if (-not $names.Add($property.Name)) {
+                throw 'Expected unique GitHub response fields.'
+            }
+            Assert-UniqueGitHubJsonProperties -Element $property.Value
+        }
+    }
+    elseif ($Element.ValueKind -eq [System.Text.Json.JsonValueKind]::Array) {
+        foreach ($item in $Element.EnumerateArray()) {
+            Assert-UniqueGitHubJsonProperties -Element $item
+        }
+    }
+}
+
+function ConvertFrom-ExactGitHubJson {
+    param([string]$Json)
+
+    $document = [System.Text.Json.JsonDocument]::Parse($Json)
+    try {
+        Assert-UniqueGitHubJsonProperties -Element $document.RootElement
+        return ConvertFrom-Json -InputObject $Json -NoEnumerate
+    }
+    finally {
+        $document.Dispose()
+    }
+}
+
+function Test-ReleaseTagMatchesWorkflow {
     $sourceSha = $env:GITHUB_SHA
     if ($sourceSha -cnotmatch '\A[0-9a-f]{40}\z' -or $env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]*\z') {
         throw 'Cannot verify the release tag without the GitHub workflow run ID and source commit.'
@@ -181,7 +214,7 @@ function Test-FailedReleaseTag {
         return $false
     }
     try {
-        $reference = ConvertFrom-Json -InputObject $tagJson -NoEnumerate
+        $reference = ConvertFrom-ExactGitHubJson -Json $tagJson
         if ($reference -is [array] -or $reference -isnot [pscustomobject] -or
             $reference.ref -isnot [string] -or $reference.ref -cne "refs/tags/$tag" -or
             $reference.object -is [array] -or $reference.object -isnot [pscustomobject] -or
@@ -194,6 +227,90 @@ function Test-FailedReleaseTag {
         throw "GitHub returned an invalid response for release tag $tag; no alert write will be attempted."
     }
     return $reference.object.type -ceq 'commit' -and $reference.object.sha -ceq $sourceSha
+}
+
+function Get-ExpectedReleaseAssetNames {
+    $repoRoot = Split-Path -Parent $PSScriptRoot
+    $config = Get-Content -LiteralPath (Join-Path $repoRoot '.releaserc.json') -Raw | ConvertFrom-Json
+    $plugins = @($config.plugins | Where-Object { $_ -is [array] -and $_.Count -eq 2 -and $_[0] -ceq '@semantic-release/github' })
+    $packageAssetPattern = 'artifacts/packages/release/*.nupkg'
+    if ($plugins.Count -ne 1 -or $plugins[0][1].assets -isnot [array] -or
+        @($plugins[0][1].assets | Where-Object { $_ -ceq $packageAssetPattern }).Count -ne 1) {
+        throw 'Cannot determine expected GitHub Release assets from the semantic-release configuration.'
+    }
+
+    $manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'release-packages.json') -Raw | ConvertFrom-Json
+    if ($manifest.packages -isnot [array] -or $manifest.packages.Count -eq 0) {
+        throw 'Cannot determine expected package assets from the release package manifest.'
+    }
+
+    $names = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($package in $manifest.packages) {
+        if ($package.id -isnot [string] -or $package.id -cnotmatch '\A[A-Za-z0-9_.-]+\z' -or
+            -not $names.Add("$($package.id).$($summary.version).nupkg")) {
+            throw 'Invalid or duplicate package in the release package manifest.'
+        }
+    }
+    foreach ($assetPath in $plugins[0][1].assets) {
+        if ($assetPath -ceq $packageAssetPattern) {
+            continue
+        }
+        if ($assetPath -isnot [string] -or $assetPath -cnotmatch '\Aartifacts/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\z' -or
+            -not $names.Add([System.IO.Path]::GetFileName($assetPath))) {
+            throw 'Invalid or duplicate GitHub Release asset in the semantic-release configuration.'
+        }
+    }
+    return $names
+}
+
+function Get-IncompleteReleaseReason {
+    $tag = "v$($summary.version)"
+    $releaseJson = Invoke-GitHubWithRetry -Operation "read GitHub Release for $tag" -AllowNotFound -Arguments @(
+        'api', '--method', 'GET', "repos/$Repository/releases/tags/$tag"
+    )
+    if ($null -eq $releaseJson) {
+        return "No published GitHub Release was found for $tag."
+    }
+
+    $assets = [System.Collections.Generic.Dictionary[string, bool]]::new([System.StringComparer]::Ordinal)
+    try {
+        $release = ConvertFrom-ExactGitHubJson -Json $releaseJson
+        if ($release -is [array] -or $release -isnot [pscustomobject] -or
+            $release.tag_name -isnot [string] -or $release.tag_name -cne $tag -or
+            $release.draft -isnot [bool] -or $release.prerelease -isnot [bool] -or $release.prerelease -or $release.assets -isnot [array]) {
+            throw 'Expected the exact stable Release and an asset inventory.'
+        }
+        foreach ($asset in $release.assets) {
+            if ($asset -is [array] -or $asset -isnot [pscustomobject] -or $asset.name -isnot [string] -or
+                [string]::IsNullOrWhiteSpace($asset.name) -or $asset.state -isnot [string] -or
+                $asset.state -cnotin @('uploaded', 'starter', 'open') -or
+                ($asset.size -isnot [int] -and $asset.size -isnot [long]) -or $asset.size -lt 0 -or
+                $null -eq $asset.PSObject.Properties['digest'] -or
+                ($null -ne $asset.digest -and ($asset.digest -isnot [string] -or $asset.digest -cnotmatch '\Asha256:[0-9a-f]{64}\z'))) {
+                throw 'Expected named GitHub assets with valid upload metadata.'
+            }
+            $uploadVerified = $asset.state -ceq 'uploaded' -and $asset.size -gt 0 -and $null -ne $asset.digest
+            if (-not $assets.TryAdd($asset.name, $uploadVerified)) {
+                throw 'Expected unique named GitHub assets.'
+            }
+        }
+    }
+    catch {
+        throw "GitHub returned an invalid response for GitHub Release $tag; no alert write will be attempted."
+    }
+
+    if ($release.draft) {
+        return "The GitHub Release for $tag remains a draft."
+    }
+
+    $expected = @(Get-ExpectedReleaseAssetNames)
+    $missing = @($expected | Where-Object { -not $assets[$_] } | Sort-Object)
+    if ($missing.Count -gt 0) {
+        return "The GitHub Release for $tag is missing verified uploads: $($missing -join ', ')."
+    }
+    if ($assets.Count -ne $expected.Count) {
+        return "The GitHub Release for $tag contains unexpected assets."
+    }
 }
 
 function Find-PartialPublishIssue {
@@ -337,12 +454,30 @@ function Format-ListSection {
 }
 
 $alertDescription = 'A release publish run partially succeeded and requires manual reconciliation.'
-if ($failedAggregate) {
-    if (-not (Test-FailedReleaseTag)) {
+if ($succeededAggregate) {
+    if ($Repository -cne $env:GITHUB_REPOSITORY) {
+        throw 'The alert repository differs from the GitHub workflow repository.'
+    }
+    if ($summary.sourceSha -isnot [string] -or $summary.sourceSha -cne $env:GITHUB_SHA) {
+        throw 'The aggregate publish summary source differs from the GitHub workflow source.'
+    }
+}
+if ($failedAggregate -or $succeededAggregate) {
+    if (-not (Test-ReleaseTagMatchesWorkflow)) {
         Write-Host "Release tag v$($summary.version) was not verified at the workflow source; skipping partial-publish issue alert."
         return
     }
-    $alertDescription = "Release publication did not complete after GitHub created tag v$($summary.version) at the workflow source."
+    if ($succeededAggregate) {
+        $incompleteReason = Get-IncompleteReleaseReason
+        if ($null -eq $incompleteReason) {
+            Write-Host "GitHub Release and assets are complete for v$($summary.version); skipping partial-publish issue alert."
+            return
+        }
+        $alertDescription = "NuGet packages and container images published. $incompleteReason"
+    }
+    else {
+        $alertDescription = "Release publication did not complete after GitHub created tag v$($summary.version) at the workflow source."
+    }
 }
 
 $bodyParts = @(

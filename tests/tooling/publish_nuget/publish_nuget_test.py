@@ -785,6 +785,112 @@ class IssueHelperReliabilityTests(unittest.TestCase):
         self.assertEqual([], calls)
         self.assertIn("summary source differs", result.stderr)
 
+    def succeed_aggregate(self):
+        source_sha = "a" * 40
+        summary = json.loads(self.summary_path.read_text(encoding="utf-8"))
+        summary.update(status="succeeded", artifactKind="release-artifacts", sourceSha=source_sha,
+                       failed=[], notAttempted=[])
+        self.summary_path.write_text(json.dumps(summary), encoding="utf-8")
+        reference = {"ref": "refs/tags/v1.2.3", "object": {"type": "commit", "sha": source_sha}}
+        return source_sha, {"stdout": json.dumps(reference)}
+
+    @staticmethod
+    def github_release_response():
+        names = [f"{package_id}.1.2.3.nupkg" for package_id in PACKAGE_IDS] + [
+            "hexalith-memories-production.yaml",
+            "hexalith-memories-release-evidence.tar.gz",
+            "hexalith-memories-release-evidence.tar.gz.sha256.json",
+        ]
+        return {
+            "tag_name": "v1.2.3", "draft": False, "prerelease": False,
+            "assets": [{"name": name, "state": "uploaded", "size": 128, "digest": "sha256:" + "a" * 64} for name in names],
+        }
+
+    def assert_github_release_reads(self, calls):
+        self.assertEqual([
+            ["api", "--method", "GET", "repos/Hexalith/Hexalith.Memories/git/ref/tags/v1.2.3"],
+            ["api", "--method", "GET", "repos/Hexalith/Hexalith.Memories/releases/tags/v1.2.3"],
+        ], [call["args"] for call in calls[:2]])
+
+    def test_missing_github_release_creates_incident(self):
+        source_sha, tag = self.succeed_aggregate()
+        missing = {"exitCode": 1, "stderr": "gh: Not Found (HTTP 404)"}
+        result, calls = self.run_helper(source_sha=source_sha, gh_plan={"api": [tag, missing]})
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assert_github_release_reads(calls)
+        self.assertEqual(["list", "list", "create"], [call["args"][1] for call in calls[2:]])
+        self.assertIn("No published GitHub Release was found for v1.2.3", calls[-1]["body"])
+        self.assertIn("release-run-id 123456", calls[-1]["body"])
+
+    def test_incomplete_github_release_updates_existing_incident(self):
+        source_sha, tag = self.succeed_aggregate()
+        for case in ("missing", "starter", "empty", "missing-digest", "unexpected", "draft"):
+            with self.subTest(case=case):
+                self.reset_fake()
+                release = self.github_release_response()
+                asset = release["assets"][-1]["name"]
+                if case == "missing":
+                    release["assets"][-1]["name"] = "unexpected-receipt.json"
+                elif case == "starter":
+                    release["assets"][-1]["state"] = "starter"
+                elif case == "empty":
+                    release["assets"][-1]["size"] = 0
+                elif case == "missing-digest":
+                    release["assets"][-1]["digest"] = None
+                elif case == "unexpected":
+                    release["assets"].append(dict(release["assets"][-1], name="unrecognized.json"))
+                else:
+                    release["draft"] = True
+                result, calls = self.run_helper(
+                    source_sha=source_sha, existing_title=self.title,
+                    gh_plan={"api": [tag, {"stdout": json.dumps(release)}]},
+                )
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assert_github_release_reads(calls)
+                self.assertEqual(["list", "comment"], [call["args"][1] for call in calls[2:]])
+                expected_reason = {"draft": "remains a draft", "unexpected": "contains unexpected assets"}
+                self.assertIn(expected_reason.get(case, asset), calls[-1]["body"])
+
+    def test_complete_github_release_skips_incident(self):
+        source_sha, tag = self.succeed_aggregate()
+        result, calls = self.run_helper(
+            source_sha=source_sha, gh_plan={"api": [tag, {"stdout": json.dumps(self.github_release_response())}]},
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assert_github_release_reads(calls)
+        self.assertEqual(2, len(calls))
+        self.assertIn("GitHub Release and assets are complete", result.stdout)
+
+    def test_ambiguous_github_release_read_does_not_write(self):
+        source_sha, tag = self.succeed_aggregate()
+        release = self.github_release_response()
+        missing_digest = dict(release["assets"][0])
+        del missing_digest["digest"]
+        for response in (
+            {"exitCode": 1, "stderr": "gh: Forbidden (HTTP 403)"},
+            {"exitCode": 1, "stderr": "gh: Not Found (HTTP 404)\ngh: Forbidden (HTTP 403)"},
+            {"stdout": '{"tag_name":"v1.2.30",' + json.dumps(release)[1:]},
+            {"stdout": json.dumps(dict(release, assets=[missing_digest]))},
+            {"stdout": json.dumps(dict(release, tag_name="v1.2.30"))},
+            {"stdout": json.dumps(dict(release, assets={}))},
+            {"stdout": json.dumps([release])},
+            {"stdout": json.dumps(dict(release, assets=[[release["assets"][0]]]))},
+            {"stdout": json.dumps(dict(release, assets=release["assets"] + release["assets"][:1]))},
+        ):
+            with self.subTest(response=response):
+                self.reset_fake()
+                result, calls = self.run_helper(source_sha=source_sha, gh_plan={"api": [tag, response]})
+                self.assertNotEqual(0, result.returncode)
+                self.assert_github_release_reads(calls)
+                self.assertEqual(2, len(calls))
+
+    def test_github_release_probe_requires_matching_workflow_source(self):
+        source_sha, tag = self.succeed_aggregate()
+        result, calls = self.run_helper(source_sha="b" * len(source_sha), gh_plan={"api": [tag]})
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual([], calls)
+        self.assertIn("summary source differs", result.stderr)
+
     def test_lookup_uses_quoted_title_and_explicit_limit_and_exact_match(self):
         issues = [{"number": n, "title": f"{self.title} unrelated {n}", "state": "OPEN"} for n in range(1, 41)]
         issues.append({"number": 88, "title": self.title, "state": "OPEN"})

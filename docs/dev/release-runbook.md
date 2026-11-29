@@ -924,8 +924,12 @@ tag read.
   release log includes a GitHub Actions error annotation titled
   `PARTIAL PUBLISH - manual reconciliation required`. The failed job also appends a concise
   Markdown summary to the GitHub Actions step summary when that output is available.
-- The release workflow creates a GitHub Issue titled
-  `PARTIAL PUBLISH <version> - manual reconciliation required`. Reruns append a comment to an
+- The release failure step opens an incident for a partial publish. If both publishers failed, it first
+  verifies that the exact remote release tag points to the failed run's source. If both publishers
+  succeeded, it checks the same tag and the published GitHub Release, including the exact expected
+  asset list, nonempty uploads and digest metadata. Missing or incomplete uploads open an incident.
+  An ambiguous GitHub response stops the alert before it writes an issue.
+  The issue title is `PARTIAL PUBLISH <version> - manual reconciliation required`. Reruns append a comment to an
   exact-title issue for the same version and reopen it if closed. If both open and closed matches
   exist, the alert uses the open issue.
   The issue/comment includes the run URL, version, pushed/failed/not-attempted package lists, and
