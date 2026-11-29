@@ -2,7 +2,7 @@ namespace Hexalith.Memories.IntegrationTests.Search;
 
 using System.Diagnostics;
 
-using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Containers;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
@@ -602,14 +602,13 @@ public sealed partial class SyntacticSearchIntegrationTests
     {
         // Startup configuration belongs only to this test's disposable server. Do not mutate
         // the shared fixture or rely on equal search/aggregate caps in supported deployments.
-        await using var container = new ContainerBuilder(RedisStackFixture.RedisStackImage)
-            .WithEnvironment("REDISEARCH_ARGS", "MAXAGGREGATERESULTS 7 MAXSEARCHRESULTS 1000")
-            .WithPortBinding(0, 6379)
-            .Build();
-        using ConnectionMultiplexer connection = await RedisStackFixture.StartOwnedContainerAsync(
-            container,
+        var started = await RedisContainerStartup.StartAsync(
+            RedisStackFixture.RedisStackImage,
             TestContext.Current.CancellationToken,
-            resp3 ? RedisProtocol.Resp3 : RedisProtocol.Resp2);
+            resp3 ? RedisProtocol.Resp3 : RedisProtocol.Resp2,
+            configure: static builder => builder.WithEnvironment("REDISEARCH_ARGS", "MAXAGGREGATERESULTS 7 MAXSEARCHRESULTS 1000"));
+        await using IContainer container = started.Container;
+        using ConnectionMultiplexer connection = started.Connection;
         IDatabase db = connection.GetDatabase();
         string tenantId = $"tenant-{Guid.NewGuid():N}";
         const int documentCount = 23;
@@ -653,13 +652,12 @@ public sealed partial class SyntacticSearchIntegrationTests
     {
         // The general fixture intentionally uses FAIL for its legacy tests. This disposable
         // server keeps Redis's default RETURN policy independently of native fixture settings.
-        await using var container = new ContainerBuilder(RedisStackFixture.RedisStackImage)
-            .WithPortBinding(0, 6379)
-            .Build();
-        using ConnectionMultiplexer connection = await RedisStackFixture.StartOwnedContainerAsync(
-            container,
+        var started = await RedisContainerStartup.StartAsync(
+            RedisStackFixture.RedisStackImage,
             TestContext.Current.CancellationToken,
             resp3 ? RedisProtocol.Resp3 : RedisProtocol.Resp2);
+        await using IContainer container = started.Container;
+        using ConnectionMultiplexer connection = started.Connection;
         IDatabase db = connection.GetDatabase();
         string tenantId = $"tenant-{Guid.NewGuid():N}";
         ProvisionSyntacticIndex(db, tenantId);

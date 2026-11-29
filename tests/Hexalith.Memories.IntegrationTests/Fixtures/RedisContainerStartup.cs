@@ -16,10 +16,14 @@ internal static class RedisContainerStartup
     /// <summary>Starts the container and retries once with a fresh allocation if startup times out.</summary>
     /// <param name="image">The pinned container image.</param>
     /// <param name="cancellationToken">Cancellation requested by the test runner.</param>
+    /// <param name="protocol">The RESP protocol to negotiate, if specified.</param>
+    /// <param name="configure">Optional configuration applied to every new container allocation.</param>
     /// <returns>The owned container and open connection.</returns>
     internal static async Task<(IContainer Container, ConnectionMultiplexer Connection)> StartAsync(
         string image,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        RedisProtocol? protocol = null,
+        Func<ContainerBuilder, ContainerBuilder>? configure = null)
     {
         try
         {
@@ -35,10 +39,11 @@ internal static class RedisContainerStartup
         async Task<(IContainer Container, ConnectionMultiplexer Connection)> StartAttemptAsync()
         {
             cancellationToken.ThrowIfCancellationRequested();
-            IContainer container = new ContainerBuilder(image).WithPortBinding(0, 6379).Build();
+            ContainerBuilder builder = new ContainerBuilder(image).WithPortBinding(0, 6379);
+            IContainer container = (configure?.Invoke(builder) ?? builder).Build();
             try
             {
-                ConnectionMultiplexer connection = await RedisStackFixture.StartOwnedContainerAsync(container, cancellationToken);
+                ConnectionMultiplexer connection = await RedisStackFixture.StartOwnedContainerAsync(container, cancellationToken, protocol);
                 return (container, connection);
             }
             catch (Exception startupFailure)
