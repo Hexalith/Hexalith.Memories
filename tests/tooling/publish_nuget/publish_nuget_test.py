@@ -90,6 +90,12 @@ def write_fake_dotnet(directory: Path) -> None:
                 plan = json.load(plan_file)
 
             outcome = plan.get(package, {"exitCode": 0, "stdout": "pushed", "stderr": ""})
+            if outcome.get("httpStatus") == 409:
+                if "--skip-duplicate" in args:
+                    print("warn : The package already exists and --skip-duplicate was specified.")
+                    sys.exit(0)
+                print("error: Response status code does not indicate success: 409 (Conflict).", file=sys.stderr)
+                sys.exit(1)
             if outcome.get("stdout"):
                 print(outcome["stdout"])
             if outcome.get("stderr"):
@@ -414,9 +420,9 @@ class PublishNuGetTests(unittest.TestCase):
             self.assertEqual([], summary["notAttempted"])
 
             first_call = json.loads(log_path.read_text(encoding="utf-8").splitlines()[0])
-            self.assertIn("--skip-duplicate", first_call["args"])
+            self.assertNotIn("--skip-duplicate", first_call["args"])
 
-    def test_post_probe_duplicate_response_records_success_summary(self) -> None:
+    def test_post_probe_duplicate_response_records_partial_publish(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             package_directory = root / "packages"
@@ -426,29 +432,41 @@ class PublishNuGetTests(unittest.TestCase):
             packages = create_packages(package_directory)
             write_fake_dotnet(fake_bin)
 
+            subprocess.run(["git", "init", "--quiet", str(root)], check=True, capture_output=True)
+            (root / "tools").mkdir()
+            (root / "tools/check-release-destinations.py").write_text(
+                'print("fixture established exact destination absence")\n', encoding="utf-8"
+            )
+            proof_env = {key: value for key, value in os.environ.items()
+                         if key not in {"GITHUB_OUTPUT", "HEXALITH_RELEASE_CLASSIFICATION_ONLY"}}
+            proof = subprocess.run(
+                ["pwsh", "-NoLogo", "-NoProfile", "-File", str(REPO_ROOT / "tools/release-preflight.ps1"),
+                 "-RepositoryPath", str(root), "-NextVersion", "1.2.3", "-CheckDestinations"],
+                env=proof_env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(0, proof.returncode, proof.stdout + proof.stderr)
+            self.assertIn("fixture established exact destination absence", proof.stdout)
+
             duplicate_package = packages[0].name
             result, log_path, _ = run_publish(
                 package_directory,
                 fake_bin,
-                {
-                    duplicate_package: {
-                        "exitCode": 0,
-                        "stdout": "warn : The package already exists and --skip-duplicate was specified.",
-                        "stderr": "",
-                    }
-                },
+                {duplicate_package: {"httpStatus": 409}},
             )
 
-            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
             calls = [
                 json.loads(line)["package"]
                 for line in log_path.read_text(encoding="utf-8").splitlines()
             ]
             self.assertEqual([package.name for package in packages], calls)
             summary = json.loads((package_directory / "publish-summary.json").read_text(encoding="utf-8"))
-            self.assertEqual("succeeded", summary["status"])
-            self.assertEqual([package.name for package in packages], summary["pushed"])
-            self.assertEqual([], summary["failed"])
+            self.assertEqual("partial-publish", summary["status"])
+            self.assertEqual([package.name for package in packages[1:]], summary["pushed"])
+            self.assertEqual([duplicate_package], [item["package"] for item in summary["failed"]])
+            self.assertEqual(1, summary["failed"][0]["exitCode"])
+            self.assertIn("409 (Conflict)", summary["failed"][0]["error"])
+            self.assertEqual([], summary["notAttempted"])
 
     def test_middle_package_failure_still_attempts_later_packages_and_writes_summary(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

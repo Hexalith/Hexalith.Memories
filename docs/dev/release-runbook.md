@@ -906,7 +906,11 @@ tag read.
   [release-day checklist](#release-day-checklist) from the new tip.
 - If NuGet publishing partially succeeds, do not delete published packages from nuget.org. There
   are two failure shapes to keep separate:
-  - **HTTP 409 (already published).** The destination preflight refuses an occupied version before tag creation. `dotnet nuget push --skip-duplicate` remains in the publisher for a race after the probe; it does not authorize rerunning a partially published release. Preserve the package summary and follow the retained-byte Recover Partial Release procedure below. The child publisher still emits legacy manual-reconciliation guidance; the shared-gap parity row re-targets that guidance and duplicate-response handling to `epic-30-retrospective`.
+  - **HTTP 409 (already published).** The destination preflight refuses a visible occupied version
+    before tag creation. If the version becomes occupied or is still being validated after the
+    probe, `dotnet nuget push` exits non-zero. The publisher records the conflicted package as
+    failed and continues with the remaining packages. Preserve the package summary and follow the
+    retained-byte Recover Partial Release procedure below.
   - **Non-409 failures (auth, network, server error).** `dotnet nuget push` exits non-zero.
     `publish-nuget.ps1` records the failed package, exit code, and sanitized output, then continues
     to later packages where it can still safely invoke `dotnet nuget push`. If a preflight or

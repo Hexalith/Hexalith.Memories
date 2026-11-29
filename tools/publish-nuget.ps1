@@ -162,7 +162,7 @@ try {
 
     foreach ($package in $packages) {
         Write-Host "Publishing $($package.Name)"
-        $pushOutput = @(& dotnet nuget push $package.FullName --api-key $env:NUGET_API_KEY --source $sourceUrl --skip-duplicate 2>&1)
+        $pushOutput = @(& dotnet nuget push $package.FullName --api-key $env:NUGET_API_KEY --source $sourceUrl 2>&1)
         if ($LASTEXITCODE -ne 0) {
             $exitCode = $LASTEXITCODE
             $errorText = Protect-LogText ($pushOutput -join [Environment]::NewLine)
