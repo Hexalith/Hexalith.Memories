@@ -1372,30 +1372,37 @@ try {
         $podName = [string]$pod.metadata.name
         $podUid = $validatedPodUids[$podName]
 
-        $podLabel = [string]$pod.metadata.labels.'app.kubernetes.io/name'
-        if (-not [string]::Equals($podLabel, $expectedAppId, [StringComparison]::Ordinal)) {
+        $podLabel = $pod.metadata.labels.'app.kubernetes.io/name'
+        if ($pod.metadata.labels -isnot [pscustomobject] -or $podLabel -isnot [string] -or
+            -not [string]::Equals($podLabel, $expectedAppId, [StringComparison]::Ordinal)) {
             throw 'running-pod-label-mismatch'
         }
         if ($null -ne $pod.metadata.PSObject.Properties['deletionTimestamp'] -and
             $null -ne $pod.metadata.deletionTimestamp) {
             throw 'running-pod-not-stable'
         }
-        $readyConditions = @($pod.status.conditions | Where-Object {
-            [string]::Equals([string]$_.type, 'Ready', [StringComparison]::Ordinal)
+        if ($pod.status.conditions -isnot [array]) { throw 'running-pod-not-stable' }
+        $readyConditions = @(foreach ($condition in $pod.status.conditions) {
+            if ($condition -isnot [pscustomobject] -or $condition.type -isnot [string]) {
+                throw 'running-pod-not-stable'
+            }
+            if ([string]::Equals($condition.type, 'Ready', [StringComparison]::Ordinal)) { $condition }
         })
-        if ($readyConditions.Count -ne 1 -or
-            -not [string]::Equals([string]$readyConditions[0].status, 'True', [StringComparison]::Ordinal)) {
+        if ($readyConditions.Count -ne 1 -or $readyConditions[0].status -isnot [string] -or
+            -not [string]::Equals($readyConditions[0].status, 'True', [StringComparison]::Ordinal)) {
             throw 'running-pod-not-stable'
         }
 
         $containerStatuses = @($pod.status.containerStatuses)
         $lifecycleStatus = @($containerStatuses | Where-Object {
-            [string]::Equals([string]$_.name, 'lifecycle', [StringComparison]::Ordinal)
+            if ($_.name -isnot [string]) { throw 'running-pod-containers-not-ready' }
+            [string]::Equals($_.name, 'lifecycle', [StringComparison]::Ordinal)
         })
         $sidecarStatus = @($containerStatuses | Where-Object {
-            [string]::Equals([string]$_.name, 'daprd', [StringComparison]::Ordinal)
+            [string]::Equals($_.name, 'daprd', [StringComparison]::Ordinal)
         })
         if ($lifecycleStatus.Count -ne 1 -or $sidecarStatus.Count -ne 1 -or
+            $lifecycleStatus[0].imageID -isnot [string] -or
             $lifecycleStatus[0].ready -isnot [bool] -or $sidecarStatus[0].ready -isnot [bool] -or
             -not $lifecycleStatus[0].ready -or -not $sidecarStatus[0].ready) {
             throw 'running-pod-containers-not-ready'
@@ -1405,9 +1412,10 @@ try {
             daprd = Get-C1RuntimeContainerIncarnation $sidecarStatus[0] 'container-incarnation-invalid'
         })
 
-        $imageId = [string]$sidecarStatus[0].imageID
-        if ($script:pg2RuntimeCapture -and ($sidecarStatus[0].imageID -isnot [string] -or
-            $imageId -cnotmatch '\A(?:[A-Za-z0-9._:/@-]+)?sha256:(?:b7f7d296f01f0b4b82bf3c5f087ecf26165ce08caf3e87f94b8c72b9e11873f8|edbe3fc30d7efc90869411666fd03b70bb89eafed382bb37ff9a6de2fcab914b)\z')) {
+        $imageId = $sidecarStatus[0].imageID
+        if ($imageId -isnot [string]) { throw 'sidecar-imageid-digest-missing' }
+        if ($script:pg2RuntimeCapture -and
+            $imageId -cnotmatch '\A(?:[A-Za-z0-9._:/@-]+)?sha256:(?:b7f7d296f01f0b4b82bf3c5f087ecf26165ce08caf3e87f94b8c72b9e11873f8|edbe3fc30d7efc90869411666fd03b70bb89eafed382bb37ff9a6de2fcab914b)\z') {
             throw 'runtime-image-mismatch'
         }
         $digestPattern = $(if ($script:pg2RuntimeCapture) { 'sha256:[0-9a-f]{64}\z' } else { 'sha256:[0-9a-f]{64}$' })
@@ -1627,27 +1635,34 @@ try {
         }
         $initialPod = $initialPods[$podAfterName]
         $podAfterUid = [string]$podAfter.metadata.uid
-        $podAfterLabel = [string]$podAfter.metadata.labels.'app.kubernetes.io/name'
-        $readyConditionsAfter = @($podAfter.status.conditions | Where-Object {
-            [string]::Equals([string]$_.type, 'Ready', [StringComparison]::Ordinal)
+        $podAfterLabel = $podAfter.metadata.labels.'app.kubernetes.io/name'
+        if ($podAfter.status.conditions -isnot [array]) { throw 'running-pod-changed' }
+        $readyConditionsAfter = @(foreach ($condition in $podAfter.status.conditions) {
+            if ($condition -isnot [pscustomobject] -or $condition.type -isnot [string]) {
+                throw 'running-pod-changed'
+            }
+            if ([string]::Equals($condition.type, 'Ready', [StringComparison]::Ordinal)) { $condition }
         })
         $containerStatusesAfter = @($podAfter.status.containerStatuses)
         $lifecycleStatusAfter = @($containerStatusesAfter | Where-Object {
-            [string]::Equals([string]$_.name, 'lifecycle', [StringComparison]::Ordinal)
+            if ($_.name -isnot [string]) { throw 'running-pod-changed' }
+            [string]::Equals($_.name, 'lifecycle', [StringComparison]::Ordinal)
         })
         $sidecarStatusAfter = @($containerStatusesAfter | Where-Object {
-            [string]::Equals([string]$_.name, 'daprd', [StringComparison]::Ordinal)
+            [string]::Equals($_.name, 'daprd', [StringComparison]::Ordinal)
         })
         if (-not [string]::Equals($podAfterUid, [string]$initialPod.podUid, [StringComparison]::Ordinal) -or
+            $podAfter.metadata.labels -isnot [pscustomobject] -or $podAfterLabel -isnot [string] -or
             -not [string]::Equals($podAfterLabel, $expectedAppId, [StringComparison]::Ordinal) -or
             ($null -ne $podAfter.metadata.PSObject.Properties['deletionTimestamp'] -and
                 $null -ne $podAfter.metadata.deletionTimestamp) -or
-            $readyConditionsAfter.Count -ne 1 -or
-            -not [string]::Equals([string]$readyConditionsAfter[0].status, 'True', [StringComparison]::Ordinal) -or
+            $readyConditionsAfter.Count -ne 1 -or $readyConditionsAfter[0].status -isnot [string] -or
+            -not [string]::Equals($readyConditionsAfter[0].status, 'True', [StringComparison]::Ordinal) -or
             $lifecycleStatusAfter.Count -ne 1 -or $sidecarStatusAfter.Count -ne 1 -or
+            $lifecycleStatusAfter[0].imageID -isnot [string] -or $sidecarStatusAfter[0].imageID -isnot [string] -or
             $lifecycleStatusAfter[0].ready -isnot [bool] -or $sidecarStatusAfter[0].ready -isnot [bool] -or
             -not $lifecycleStatusAfter[0].ready -or -not $sidecarStatusAfter[0].ready -or
-            -not [string]::Equals([string]$sidecarStatusAfter[0].imageID, [string]$initialPod.sidecarImageId, [StringComparison]::Ordinal)) {
+            -not [string]::Equals($sidecarStatusAfter[0].imageID, $initialPod.sidecarImageId, [StringComparison]::Ordinal)) {
             throw 'running-pod-changed'
         }
         $initialIncarnations = $initialContainerIncarnations[$podAfterName]

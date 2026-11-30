@@ -944,6 +944,42 @@ class RuntimeControlPlaneIdentityTests(unittest.TestCase):
         self.assertNotEqual(0, result.returncode)
         self.assertRegex(packets[0]["blockers"][0], r"^kubectl-metadata:.*-exit-72$")
 
+    def test_running_pod_identity_requires_scalar_strings_on_each_read(self) -> None:
+        cases = (
+            (("metadata", "labels"), "running-pod-label-mismatch"),
+            (("metadata", "labels", "app.kubernetes.io/name"), "running-pod-label-mismatch"),
+            (("status", "conditions", 0), "running-pod-not-stable"),
+            (("status", "conditions", 0, "type"), "running-pod-not-stable"),
+            (("status", "conditions", 0, "status"), "running-pod-not-stable"),
+            (("status", "containerStatuses", 0, "name"), "running-pod-containers-not-ready"),
+            (("status", "containerStatuses", 1, "name"), "running-pod-containers-not-ready"),
+            (("status", "containerStatuses", 0, "imageID"), "running-pod-containers-not-ready"),
+            (("status", "containerStatuses", 1, "imageID"), "sidecar-imageid-digest-missing"),
+        )
+        for snapshot in ("pods", "podsAfter"):
+            for path, discovery_blocker in cases:
+                with self.subTest(snapshot=snapshot, path=path):
+                    scenario = copy.deepcopy(self.base_scenario)
+                    scenario["podsAfter"] = copy.deepcopy(scenario["pods"])
+                    field = scenario[snapshot]["items"][0]
+                    for part in path[:-1]:
+                        field = field[part]
+                    field[path[-1]] = [field[path[-1]]]
+
+                    result, packets, calls, _ = self.run_gate(scenario)
+
+                    blocker = discovery_blocker if snapshot == "pods" else "running-pod-changed"
+                    self.assertNotEqual(0, result.returncode, result.stderr)
+                    self.assertEqual(1, len(packets))
+                    self.assertEqual([blocker], packets[0]["blockers"])
+                    self.assertEqual([], packets[0]["observations"]["pods"])
+                    self.assertFalse(packets[0]["productionGatePassed"])
+                    self.assertNotIn(TOKEN_CANARY, json.dumps(packets[0]) + result.stdout + result.stderr)
+                    pod_gets = [call for call in calls if "get" in call and "pods" in call]
+                    self.assertEqual(1 if snapshot == "pods" else 2, len(pod_gets))
+                    if snapshot == "pods":
+                        self.assertFalse(any("exec" in call for call in calls))
+
     def test_running_unready_or_terminating_pod_blocks_before_exec(self) -> None:
         cases = {}
         container_false = copy.deepcopy(self.base_scenario)
