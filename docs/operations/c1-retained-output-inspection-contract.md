@@ -204,8 +204,10 @@ Running identities. Each Running Pod must have its pinned app label, no non-null
 deletion timestamp, exactly one `Ready=True` condition, and exactly one ready
 `lifecycle` and `daprd` container with valid raw image IDs. The daprd raw image
 and digest must match the declared observation. Later Pods receive identical
-checks. Initial non-Running frames still need a valid phase and status arrays,
-as required by the producer.
+checks. Captures with the bounded metadata command require a recognized phase
+and typed name and UID in every selected frame on both reads. Status arrays are
+required for Running Pods. Historical captures retain the initial status-array
+requirement for every selected frame.
 
 Stable rechecks bind name, UID, app label, deletion state, Ready condition and
 both lifecycle/daprd container names, boolean readiness and raw image IDs.

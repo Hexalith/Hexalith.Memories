@@ -852,6 +852,83 @@ if scenario.get("failPurpose") == purpose:
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual('observed', packets[0]['producerStatus'])
 
+    def test_selected_pod_schema_is_checked_before_filtering_in_both_profiles(self):
+        missing = object()
+        cases = (
+            ('status', 'phase', None, 'running-pod-phase-invalid'),
+            ('status', 'phase', 'Invalid', 'running-pod-phase-invalid'),
+            ('status', 'phase', 'Run\u00adning', 'running-pod-phase-invalid'),
+            ('metadata', 'name', missing, 'running-pod-name-missing'),
+            ('metadata', 'uid', ['pending-pod-uid'], 'running-pod-uid-missing'),
+        )
+        for profile, context, session in (
+            ('PG-ONPREM-1', 'jpiquot@local', None),
+            ('PG-ONPREM-2', TARGET['context'], SESSION),
+        ):
+            scenario = copy.deepcopy(self.base)
+            scenario['context'] = context
+            pending = {'metadata': {'name': 'pending-pod', 'uid': 'pending-pod-uid'},
+                       'status': {'phase': 'Pending'}}
+            scenario['pods']['items'].append(pending)
+            scenario['podsAfter'] = copy.deepcopy(scenario['pods'])
+            scenario['podsAfter']['items'].reverse()
+
+            with self.subTest(profile=profile, stage='valid pending'):
+                result, packets, calls, evidence = self.run_gate(scenario, profile=profile, session=session)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual('observed', packets[0]['producerStatus'])
+                observed = packets[0]['observations']['pods']
+                self.assertEqual([(self.pod, scenario['pods']['items'][0]['metadata']['uid'])],
+                                 [(pod['pod'], pod['podUid']) for pod in observed])
+                self.assertEqual([self.pod] * 3, [call[call.index('exec') + 1] for call in calls if 'exec' in call])
+                if session is not None:
+                    packet_path = next(evidence.glob('*.json'))
+                    inspection = inspect_c115_retained_files(str(packet_path), custody_root=str(evidence))
+                    self.assertEqual((self.pod,), inspection.pod_names)
+
+            for stage, source, index in (
+                ('pods', 'kubectl:lifecycle-pods:identity', -1),
+                ('podsAfter', 'kubectl:lifecycle-pods-recheck:identity', 0),
+            ):
+                for section, name, value, initial_blocker in cases:
+                    with self.subTest(profile=profile, stage=stage, field=name, value=value):
+                        broken = copy.deepcopy(scenario)
+                        selected = broken[stage]['items'][index][section]
+                        if value is missing:
+                            del selected[name]
+                        else:
+                            selected[name] = value
+
+                        result, packets, calls, _ = self.run_gate(broken, profile=profile, session=session)
+
+                        self.assertNotEqual(0, result.returncode, result.stderr)
+                        self.assertEqual(1, len(packets), result.stderr)
+                        packet = packets[0]
+                        blocker = initial_blocker
+                        if stage == 'podsAfter':
+                            blocker = 'running-pod-changed'
+                            self.assertEqual(2, sum('get' in call and 'pods' in call for call in calls))
+                        else:
+                            self.assertFalse(any('exec' in call for call in calls))
+                            if profile == 'PG-ONPREM-2' and section == 'metadata':
+                                blocker = 'running-pod-identity-invalid'
+                        self.assertEqual([blocker], packet['blockers'])
+                        self.assertEqual('blocked', packet['producerStatus'])
+                        self.assertEqual([], packet['observations']['pods'])
+                        self.assertFalse(packet['productionGatePassed'])
+                        self.assertNotIn(source, [entry['source'] for entry in packet['sources']])
+
+    def test_selected_pod_schema_requires_canonical_property_names(self):
+        for group, field, blocker in (('status', 'phase', 'running-pod-phase-invalid'),
+                                      ('metadata', 'name', 'running-pod-identity-invalid'),
+                                      ('metadata', 'uid', 'running-pod-identity-invalid')):
+            with self.subTest(field=field):
+                scenario = copy.deepcopy(self.base)
+                pod = scenario['pods']['items'][0]
+                pod[group][field.upper()] = pod[group].pop(field)
+                _, calls = self.assert_blocked(scenario, blocker)
+                self.assertFalse(any('exec' in call for call in calls))
+
     def test_selected_pod_string_arrays_refuse_initially_and_on_recheck(self):
         paths = (
             ('metadata', 'labels', 'app.kubernetes.io/name'),

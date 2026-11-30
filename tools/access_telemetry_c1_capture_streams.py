@@ -16,7 +16,7 @@ import unicodedata
 from access_telemetry_c1_capture_semantics import inspect_c115_command_declarations
 from access_telemetry_c1_interchange import (
     InterchangeFormatError, JsonSnapshot, MAX_AGGREGATE_BYTES, MAX_ARTIFACT_BYTES,
-    _CONTENT_SECRET, _QUOTED_CREDENTIAL, _SECRET_TEXT, _refuse,
+    _BOUNDED_METADATA_PROBE, _CONTENT_SECRET, _QUOTED_CREDENTIAL, _SECRET_TEXT, _refuse,
     powershell_json_bytes,
 )
 
@@ -309,7 +309,7 @@ def _string(value: object, pattern: str, limit: int = 512) -> str:
     return value
 
 
-def _pods(text: str, app_id: str, *, initial: bool) -> tuple[tuple, ...]:
+def _pods(text: str, app_id: str, *, initial: bool, bounded_capture: bool) -> tuple[tuple, ...]:
     identities = []
     names, uids = set(), set()
     for frame in _json(text, sequence=True):
@@ -318,14 +318,20 @@ def _pods(text: str, app_id: str, *, initial: bool) -> tuple[tuple, ...]:
         metadata, status = map(_object, frame)
         if not ("name" in metadata or "uid" in metadata) or "phase" not in status:
             _refuse("c115-stream-observation-mismatch")
-        phase = _string(status["phase"], r"[A-Za-z]+")
-        if initial:
+        if bounded_capture:
+            phase = _string(status["phase"], r"Pending|Running|Succeeded|Failed|Unknown")
+            name = _string(metadata.get("name"), r"[a-z0-9][a-z0-9.-]{0,252}")
+            uid = _string(metadata.get("uid"), r"[A-Za-z0-9][A-Za-z0-9-]{0,127}")
+        else:
+            phase = _string(status["phase"], r"[A-Za-z]+")
+        if initial and not bounded_capture:
             _array(status.get("conditions"))
             _array(status.get("containerStatuses"))
         if phase != "Running":
             continue
-        name = _string(metadata.get("name"), r"[a-z0-9][a-z0-9.-]{0,252}")
-        uid = _string(metadata.get("uid"), r"[A-Za-z0-9][A-Za-z0-9-]{0,127}")
+        if not bounded_capture:
+            name = _string(metadata.get("name"), r"[a-z0-9][a-z0-9.-]{0,252}")
+            uid = _string(metadata.get("uid"), r"[A-Za-z0-9][A-Za-z0-9-]{0,127}")
         if name in names or uid in uids:
             _refuse("c115-stream-observation-mismatch")
         names.add(name)
@@ -444,7 +450,12 @@ def inspect_c115_retained_streams(snapshot: JsonSnapshot, streams: tuple[C115Com
     value = commands.capture.value
     if outputs[0] != value["target"]["context"]:
         _refuse("c115-stream-observation-mismatch")
-    initial = _pods(outputs[1], value["target"]["appId"], initial=True)
+    bounded_capture = any(
+        argv[-1] == _BOUNDED_METADATA_PROBE
+        for purpose, argv in zip(commands.command_purposes, commands.command_arguments)
+        if purpose.startswith("metadata:")
+    )
+    initial = _pods(outputs[1], value["target"]["appId"], initial=True, bounded_capture=bounded_capture)
     if tuple(identity[0] for identity in initial) != commands.pod_names:
         _refuse("c115-stream-observation-mismatch")
     sources = {source["source"]: source["sha256"] for source in value["sources"]}
@@ -456,7 +467,7 @@ def inspect_c115_retained_streams(snapshot: JsonSnapshot, streams: tuple[C115Com
             _refuse("c115-stream-observation-mismatch")
         _metadata(outputs[offset + 1], pod, sources, streams[offset + 1].purpose)
         _alpha(outputs[offset + 2], pod["alphaOptIn"])
-    rechecked = _pods(outputs[-1], value["target"]["appId"], initial=False)
+    rechecked = _pods(outputs[-1], value["target"]["appId"], initial=False, bounded_capture=bounded_capture)
     if {identity[0]: identity for identity in initial} != {identity[0]: identity for identity in rechecked}:
         _refuse("c115-stream-recheck-mismatch")
     return C115StreamInspection(commands.capture, streams, len(initial), commands.pod_names, commands.command_count)

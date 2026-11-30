@@ -531,15 +531,51 @@ function ConvertTo-ValidatedStringArray {
     return $normalized
 }
 
-function Get-C1PG2PodIdentities {
+function Test-C1ExactProperty {
+    param([object]$Object, [string]$Name)
+
+    return [Array]::IndexOf([string[]]$Object.PSObject.Properties.Name, $Name) -ge 0
+}
+
+function Get-C1RunningPods {
     param([object[]]$Items)
 
-    $identities = [System.Collections.Generic.List[object]]::new()
     foreach ($pod in $Items) {
-        $phase = Get-C1RequiredString $pod.status 'phase' '\A[A-Za-z]+\z' 'running-pod-phase-invalid'
-        if ($phase -cne 'Running') { continue }
-        $name = Get-C1RequiredString $pod.metadata 'name' '\A[a-z0-9][a-z0-9.-]{0,252}\z' 'running-pod-identity-invalid'
-        $uid = Get-C1RequiredString $pod.metadata 'uid' '\A[A-Za-z0-9][A-Za-z0-9-]{0,127}\z' 'running-pod-identity-invalid'
+        $phase = $pod.status.phase
+        if (-not (Test-C1ExactProperty $pod.status 'phase') -or
+            $phase -isnot [string] -or $phase -cnotmatch '\A(?:Pending|Running|Succeeded|Failed|Unknown)\z') {
+            throw 'running-pod-phase-invalid'
+        }
+        $hasName = Test-C1ExactProperty $pod.metadata 'name'
+        $hasUid = Test-C1ExactProperty $pod.metadata 'uid'
+        if ($script:pg2RuntimeCapture) {
+            if (-not $hasName -or -not $hasUid) { throw 'running-pod-identity-invalid' }
+            [void](Get-C1RequiredString $pod.metadata 'name' '\A[a-z0-9][a-z0-9.-]{0,252}\z' 'running-pod-identity-invalid')
+            [void](Get-C1RequiredString $pod.metadata 'uid' '\A[A-Za-z0-9][A-Za-z0-9-]{0,127}\z' 'running-pod-identity-invalid')
+        }
+        else {
+            $name = $pod.metadata.name
+            $uid = $pod.metadata.uid
+            if (-not $hasName -or $name -isnot [string] -or [string]::IsNullOrWhiteSpace($name)) {
+                throw 'running-pod-name-missing'
+            }
+            if (-not $hasUid -or $uid -isnot [string] -or [string]::IsNullOrWhiteSpace($uid)) {
+                throw 'running-pod-uid-missing'
+            }
+        }
+    }
+
+    return @($Items | Where-Object { [string]::Equals($_.status.phase, 'Running', [StringComparison]::Ordinal) })
+}
+
+function Get-C1PG2PodIdentities {
+    param([object[]]$RunningPods)
+
+    $identities = [System.Collections.Generic.List[object]]::new()
+    foreach ($pod in $RunningPods) {
+        $phase = $pod.status.phase
+        $name = $pod.metadata.name
+        $uid = $pod.metadata.uid
         $label = Get-C1RequiredString $pod.metadata.labels 'app.kubernetes.io/name' '\A[a-z0-9][a-z0-9.-]{0,252}\z' 'running-pod-label-mismatch'
         if ($label -cne $expectedAppId) { throw 'running-pod-label-mismatch' }
         $deleting = $null -ne $pod.metadata.PSObject.Properties['deletionTimestamp'] -and $null -ne $pod.metadata.deletionTimestamp
@@ -584,9 +620,8 @@ function Get-C1RuntimeContainerIncarnation {
 
     $containerId = $Status.containerID
     $restartCount = $Status.restartCount
-    $propertyNames = $Status.PSObject.Properties.Name
-    if ($propertyNames -cnotcontains 'containerID' -or
-        $propertyNames -cnotcontains 'restartCount' -or
+    if (-not (Test-C1ExactProperty $Status 'containerID') -or
+        -not (Test-C1ExactProperty $Status 'restartCount') -or
         $containerId -isnot [string] -or
         $containerId -cnotmatch '\A[A-Za-z0-9._-]+://[A-Za-z0-9._-]{1,128}\z' -or
         ($restartCount -isnot [int] -and $restartCount -isnot [long]) -or
@@ -1299,15 +1334,10 @@ try {
         '-o', $podIdentityOutput
     ) -SkipSourceHash
     $podsPayload = ConvertFrom-PodIdentityProjection -Json $podsJson
+    if ($script:pg2RuntimeCapture) { Assert-C1CredentialFields -Value $podsPayload.items }
+    $runningPods = @(Get-C1RunningPods $podsPayload.items)
     if ($script:pg2RuntimeCapture) {
-        Assert-C1CredentialFields -Value $podsPayload.items
-        foreach ($selectedPod in $podsPayload.items) {
-            [void](Get-C1RequiredString $selectedPod.status 'phase' '\A[A-Za-z]+\z' 'running-pod-phase-invalid')
-            if ($selectedPod.status.conditions -isnot [System.Array] -or
-                $selectedPod.status.containerStatuses -isnot [System.Array]) { throw 'running-pod-not-stable' }
-        }
-    }
-    if ($script:pg2RuntimeCapture) {
+        $initialSelectedPods = @(Get-C1PG2PodIdentities $runningPods)
         $script:sourceLedger.Add([ordered]@{
             source = 'kubectl:lifecycle-pods:identity'
             sha256 = $script:commandLedger[$script:commandLedger.Count - 1].stdoutSha256
@@ -1317,35 +1347,19 @@ try {
         Add-SourceHash 'kubectl:lifecycle-pods:identity' $podsJson
     }
 
-    $runningPods = @($podsPayload.items | Where-Object {
-        [string]::Equals([string]$_.status.phase, 'Running', [StringComparison]::Ordinal)
-    })
     if ($runningPods.Count -eq 0) {
         throw 'no-running-lifecycle-pod'
     }
 
-    if ($script:pg2RuntimeCapture) { $initialSelectedPods = @(Get-C1PG2PodIdentities $podsPayload.items) }
     $seenPodNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $seenPodUids = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $validatedPodUids = [System.Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
     foreach ($pod in $runningPods) {
-        $rawPodName = $pod.metadata.name
-        if ($rawPodName -isnot [string] -or [string]::IsNullOrWhiteSpace($rawPodName)) {
-            throw 'running-pod-name-missing'
-        }
-        if ($script:pg2RuntimeCapture) {
-            [void](Get-C1RequiredString $pod.metadata 'name' '\A[a-z0-9][a-z0-9.-]{0,252}\z' 'running-pod-identity-invalid')
-            [void](Get-C1RequiredString $pod.metadata 'uid' '\A[A-Za-z0-9][A-Za-z0-9-]{0,127}\z' 'running-pod-identity-invalid')
-        }
-        $podName = [string]$rawPodName
+        $podName = $pod.metadata.name
         if (-not $seenPodNames.Add($podName)) {
             throw 'duplicate-running-pod'
         }
-        $rawPodUid = $pod.metadata.uid
-        if ($rawPodUid -isnot [string] -or [string]::IsNullOrWhiteSpace($rawPodUid)) {
-            throw 'running-pod-uid-missing'
-        }
-        $podUid = [string]$rawPodUid
+        $podUid = $pod.metadata.uid
         if (-not $seenPodUids.Add($podUid)) {
             throw 'duplicate-running-pod-uid'
         }
@@ -1576,9 +1590,11 @@ try {
         '-o', $podIdentityOutput
     ) -SkipSourceHash
     $podsAfterPayload = ConvertFrom-PodIdentityProjection -Json $podsAfterJson
+    if ($script:pg2RuntimeCapture) { Assert-C1CredentialFields -Value $podsAfterPayload.items }
+    try { $runningPodsAfter = @(Get-C1RunningPods $podsAfterPayload.items) }
+    catch { throw 'running-pod-changed' }
     if ($script:pg2RuntimeCapture) {
-        Assert-C1CredentialFields -Value $podsAfterPayload.items
-        try { $recheckedSelectedPods = @(Get-C1PG2PodIdentities $podsAfterPayload.items) }
+        try { $recheckedSelectedPods = @(Get-C1PG2PodIdentities $runningPodsAfter) }
         catch { throw 'running-pod-changed' }
         if ((Get-C1JsonSha256 $initialSelectedPods) -cne (Get-C1JsonSha256 $recheckedSelectedPods)) {
             throw 'running-pod-changed'
@@ -1594,9 +1610,6 @@ try {
         Add-SourceHash 'kubectl:lifecycle-pods-recheck:identity' $podsAfterJson
     }
 
-    $runningPodsAfter = @($podsAfterPayload.items | Where-Object {
-        [string]::Equals([string]$_.status.phase, 'Running', [StringComparison]::Ordinal)
-    })
     if ($runningPodsAfter.Count -ne $perPod.Count) {
         throw 'running-pod-changed'
     }
