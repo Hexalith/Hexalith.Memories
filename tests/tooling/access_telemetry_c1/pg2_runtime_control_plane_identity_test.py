@@ -9,8 +9,11 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from collections import deque
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -36,6 +39,7 @@ PROFILE_HASH = '95aa36e8aba8d9914566f6df894c33098739251040dd0cc4b2917f76a994ccdb
 INDEX = 'b7f7d296f01f0b4b82bf3c5f087ecf26165ce08caf3e87f94b8c72b9e11873f8'
 CHILD = 'edbe3fc30d7efc90869411666fd03b70bb89eafed382bb37ff9a6de2fcab914b'
 SESSION = 'pg2-offline-20261007'
+CAPTURE_TIMESTAMP = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{7}\+00:00')
 
 
 def digest(value):
@@ -44,6 +48,68 @@ def digest(value):
 
 def json_digest(value):
     return digest(json.dumps(value, separators=(',', ':'), ensure_ascii=False).encode())
+
+
+@contextmanager
+def sample_capture_clock():
+    """Keep capture boundaries and the most recent substantial realtime lags."""
+    def clock_pair():
+        return {'realtimeNs': time.time_ns(), 'monotonicNs': time.monotonic_ns()}
+
+    before = previous = clock_pair()
+    realtime_lags = deque(maxlen=8)
+    stopped = threading.Event()
+
+    def record_next():
+        nonlocal previous
+        current = clock_pair()
+        realtime_step = current['realtimeNs'] - previous['realtimeNs']
+        monotonic_step = current['monotonicNs'] - previous['monotonicNs']
+        if realtime_step < 0 or monotonic_step - realtime_step >= 100_000:
+            realtime_lags.append({'before': previous, 'after': current})
+        previous = current
+
+    def sample():
+        while not stopped.wait(0.001):
+            record_next()
+
+    clock = {'beforeCapture': before}
+    sampler = threading.Thread(target=sample)
+    sampler.start()
+    try:
+        yield clock
+    finally:
+        stopped.set()
+        sampler.join()
+        record_next()
+        clock.update(afterCapture=previous, realtimeLagSamples=list(realtime_lags))
+
+
+@contextmanager
+def annotate_chronology_refusal(packet, clock):
+    """Attach bounded diagnostics to the original fixture failure for the runner log."""
+    try:
+        yield
+    except InterchangeFormatError as error:
+        if str(error) == 'artifact-command-chronology':
+            intervals = []
+            omitted = {}
+            for kind in ('commands', 'sourceCommands'):
+                receipts = packet[kind]
+                count = len(receipts)
+                indexes = range(count)
+                if count > 64:
+                    indexes = (*range(32), *range(count - 32, count))
+                    omitted[kind] = count - 64
+                for index in indexes:
+                    interval = {'kind': kind, 'index': index}
+                    for field in ('startedAtUtc', 'finishedAtUtc'):
+                        value = receipts[index][field]
+                        interval[field] = value if type(value) is str and CAPTURE_TIMESTAMP.fullmatch(value) else None
+                    intervals.append(interval)
+            report = {'commandIntervals': intervals, 'omittedIntervals': omitted, 'hostClock': clock}
+            error.add_note('C1.15 fixture chronology diagnostics: ' + json.dumps(report, separators=(',', ':')))
+        raise
 
 
 class Pg2RuntimeControlPlaneIdentityTests(unittest.TestCase):
@@ -311,7 +377,8 @@ if scenario.get("failPurpose") == purpose:
                 scenario['podsAfter'] = copy.deepcopy(scenario['pods'])
                 scenario['podsAfter']['items'].reverse()
                 scenario['podsAfter']['items'][0]['metadata']['resourceVersion'] = 'safe-recheck-version'
-                result, packets, calls, evidence = self.run_gate(scenario, timeout=90)
+                with sample_capture_clock() as clock:
+                    result, packets, calls, evidence = self.run_gate(scenario, timeout=90)
                 self.assertEqual(0, result.returncode, result.stderr)
                 packet = packets[0]
                 labels = [source['source'] for source in packet['sources']]
@@ -332,13 +399,15 @@ if scenario.get("failPurpose") == purpose:
                     self.assertNotEqual(digest(output.strip()), sources['kubectl:' + purpose + ':identity'])
                 raw = next(evidence.glob('*.json')).read_bytes()
                 snapshot = JsonSnapshot(raw)
-                self.assertIs(snapshot, parse_capture(snapshot))
+                with annotate_chronology_refusal(packet, clock):
+                    self.assertIs(snapshot, parse_capture(snapshot))
                 self.assertEqual(raw, snapshot.raw)
                 self.assertEqual(digest(raw), snapshot.sha256)
                 self.assertEqual('not-evaluated', snapshot.value['gateStatus'])
                 self.assertEqual('pending', snapshot.value['independentDisposition'])
                 self.assertEqual(3 + count * 3, len(calls))
-                inspection = inspect_c115_retained_files(str(next(evidence.glob('*.json'))), custody_root=str(evidence))
+                with annotate_chronology_refusal(packet, clock):
+                    inspection = inspect_c115_retained_files(str(next(evidence.glob('*.json'))), custody_root=str(evidence))
                 self.assertEqual(raw, inspection.capture.raw)
                 self.assertEqual(count, inspection.pod_count)
                 self.assertEqual(len(calls), inspection.command_count)
@@ -361,7 +430,8 @@ if scenario.get("failPurpose") == purpose:
     def test_blocked_capture_source_labels_remain_distinct_and_structurally_inspectable(self):
         scenario = copy.deepcopy(self.base)
         scenario.update(context='wrong-context', stderrPurpose='current-context', stderr='offline diagnostic')
-        result, packets, calls, evidence = self.run_gate(scenario, timeout=90)
+        with sample_capture_clock() as clock:
+            result, packets, calls, evidence = self.run_gate(scenario, timeout=90)
         self.assertNotEqual(0, result.returncode, result.stderr)
         packet = packets[0]
         self.assertIn('profile-context-mismatch', packet['blockers'])
@@ -372,11 +442,41 @@ if scenario.get("failPurpose") == purpose:
         self.assertEqual(digest(b'offline diagnostic\n'), sources['kubectl:current-context:stderr'])
         raw = next(evidence.glob('*.json')).read_bytes()
         snapshot = JsonSnapshot(raw)
-        self.assertIs(snapshot, parse_capture(snapshot))
+        with annotate_chronology_refusal(packet, clock):
+            self.assertIs(snapshot, parse_capture(snapshot))
         self.assertEqual(raw, snapshot.raw)
         self.assertEqual(digest(raw), snapshot.sha256)
         self.assertEqual('blocked', snapshot.value['producerStatus'])
         self.assertFalse(snapshot.value['productionGatePassed'])
+
+    def test_chronology_refusal_keeps_command_intervals_and_host_clock(self):
+        with sample_capture_clock() as clock:
+            result, packets, _, evidence = self.run_gate()
+        self.assertEqual(0, result.returncode, result.stderr)
+        packet = packets[0]
+        source, target = packet['sourceCommands'][0], packet['commands'][0]
+        target['startedAtUtc'] = source['startedAtUtc']
+        raw = json.dumps(packet).encode()
+        path = evidence / 'controlled-overlap.json'
+        path.write_bytes(raw)
+        path.chmod(0o400)
+        for inspect in (lambda: parse_capture(JsonSnapshot(raw)),
+                        lambda: inspect_c115_retained_files(str(path), custody_root=str(evidence))):
+            with self.assertRaisesRegex(InterchangeFormatError, '^artifact-command-chronology$') as refused:
+                with annotate_chronology_refusal(packet, clock):
+                    inspect()
+            note, = refused.exception.__notes__
+            prefix = 'C1.15 fixture chronology diagnostics: '
+            self.assertTrue(note.startswith(prefix))
+            report = json.loads(note[len(prefix):])
+            self.assertEqual(clock, report['hostClock'])
+            self.assertGreater(clock['afterCapture']['monotonicNs'], clock['beforeCapture']['monotonicNs'])
+            for kind, receipt in (('sourceCommands', source), ('commands', target)):
+                first = next(entry for entry in report['commandIntervals'] if entry['kind'] == kind)
+                self.assertEqual({'kind': kind, 'index': 0, 'startedAtUtc': receipt['startedAtUtc'],
+                                  'finishedAtUtc': receipt['finishedAtUtc']}, first)
+            self.assertNotIn(self.pod, note)
+            self.assertNotIn('arguments', note)
 
     def test_safe_nonzero_per_pod_command_retains_exact_streams_and_strict_reader_blocker(self):
         scenario = copy.deepcopy(self.base)
@@ -1148,10 +1248,12 @@ if scenario.get("failPurpose") == purpose:
         scenario = copy.deepcopy(self.base)
         scenario['context'] += ' ' * (1024 * 1024 - len(scenario['context']) - 1)
         scenario.update(stderrPurpose='current-context', stderr='x' * (1024 * 1024 - 1))
-        completed, packets, _, evidence = self.run_gate(scenario)
+        with sample_capture_clock() as clock:
+            completed, packets, _, evidence = self.run_gate(scenario)
         self.assertEqual(0, completed.returncode, completed.stderr)
         packet = next(evidence.glob('*.json'))
-        result = inspect_c115_retained_files(str(packet), custody_root=str(evidence))
+        with annotate_chronology_refusal(packets[0], clock):
+            result = inspect_c115_retained_files(str(packet), custody_root=str(evidence))
         self.assertEqual(1024 * 1024, len(result.streams[0].stdout))
         self.assertEqual(1024 * 1024, len(result.streams[0].stderr))
         scenario = copy.deepcopy(self.base)
