@@ -4845,14 +4845,22 @@ archived: 2026-11-29
 - source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
   summary: `addendum.md` still treats launch/release dates as assistant assumptions after Jerome confirmed 2027-01-01 / 2026-12-01.
   evidence: Concurrent planning review. Rewrite the Release decision paragraph so it does not contradict the PRD it must not override.
+  note: 2026-11-30 — Skipped. Already addressed. The approved November 20 disposition and the current addendum identify the previously approved dates, the missed checkpoint, and the Administrator-owned reset.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
-  summary: `prd.md` now requires a README MIT-license pledge that `README.md` does not contain.
-  evidence: Concurrent PRD close-out. Add the required README sentence or drop the PRD requirement.
+### DW-832: Publish the approved MIT commitment in the README
+
+origin: migrated from Epic 31 planning review (2026-09-07), 2026-11-30
+location: README.md; _bmad-output/planning-artifacts/prd.md; _bmad-output/planning-artifacts/addendum.md
+source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
+reason: Concurrent PRD close-out. Add the required README sentence or drop the PRD requirement.
+status: done 2026-11-30
+resolution: a1b276ca01dec57f52782c193622f7c66cce6437 — Published the owner-approved wording in the README License section with a link to the MIT license. The PRD and addendum link to the published commitment.
+original-summary: `prd.md` now requires a README MIT-license pledge that `README.md` does not contain.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
   summary: G1 is rewritten as a hard protocol with no owning story while FR17/FR25 remain partial.
   evidence: Concurrent PRD rewrite. Add backlog stories or an SCP that G1 is unreachable.
+  note: 2026-11-30 — Skipped. Already addressed for planning ownership. Epic 33 Stories 33.2, 33.3, 33.4 and 33.6 own the engineering and corpus prerequisites. The November 20 proposal records the gate date as unreachable on the evidence available. Independent reviewers and a qualifying run are still required.
 
 ### DW-757: After Dapr reconnect, `AspireIngestionPipelineFixture` waits for HTTP listen and does not call the OpenBao sidecar matrix wait.
 
@@ -6434,3 +6442,11 @@ Other numbered candidates skipped during selection. DW-722 and DW-723 already la
 Epic 27 records already addressed. The current sprint order supersedes the earlier C1.16-pending reason. The source-label, retained-projection, container-incarnation, response-bound, SQL-contract and fixture requests refer to existing fixes or executed verification.
 
 Epic 27 records still held. C1.15 archive retention needs an approved custodian and immutable bytes. The exact-one-session linkage correction, changes to the parked C1/lifecycle CI suites and any profile-bound deployment changes require separate authorization under DW-730. Live overlay application and PVC disposition belong to Platform Operations. P1 protocol and authority-backed gateway work need Platform or EventStore scope and qualified evidence. Qualification token enforcement needs an approved fail-closed policy.
+
+## Product release and launch planning batch — 2026-11-30
+
+DW-832 was the actionable item in this sibling group. The approved November 20 proposal and Epic 33 already addressed the two remaining planning findings. The Production Dapr override entry from the same review also has runtime enforcement and negative tests in place.
+
+Priority screening left DW-787 open pending Base and Qualification requalification or an overlay-apply decision, DW-791 open pending an authorized Platform Operations rotation window, and DW-812 open pending the CI/CD owner's runner and provenance design. The DW-249 child environment concern and its duplicate DW-412 still need a compatible, verified way to scope ambient tokens across child launches.
+
+The Release solution build succeeded. The unfiltered Release suite passed 6,746 tests across 12 projects, with 5 skips and zero failures. Chromium passed 6 tests.
