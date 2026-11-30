@@ -159,3 +159,8 @@ Gateway authorization, live availability nor retirement. A missing operation
 fails safely; confidential human actions hand off to the owning UI, never to
 an alternative module endpoint. No Gateway call is needed for this setup check.
 
+## License
+
+Hexalith.Memories is committed to the MIT license. We will not change to a restrictive license.
+
+See the [MIT license text](LICENSE).
