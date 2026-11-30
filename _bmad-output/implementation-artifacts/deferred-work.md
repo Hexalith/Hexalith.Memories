@@ -6313,18 +6313,42 @@ resolution: 399a5fb0c30fb5f01b9b9003a7db3e8c45b43975 records a bounded Docker re
 
 ## Deferred from the C1 evidence collector review (2026-11-30)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-dw-814-bound-c1-metadata-response.md`
-  summary: Keep authenticated C1 metadata requests on the intended loopback endpoint.
-  evidence: An isolated BusyBox fixture confirmed the inherited transport can send its credential header to a redirect recipient or a configured proxy. Any replacement needs exact command declarations and disposable transport verification.
+### DW-820: Keep authenticated C1 metadata requests on the intended loopback endpoint.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-dw-814-bound-c1-metadata-response.md`
-  summary: Preserve in-limit C1 metadata body bytes until validation.
-  evidence: A disposable shell replay confirmed that the inherited command substitution removes an embedded NUL before the JSON reader sees it. The response cap has independent byte-count proof.
+origin: C1 evidence collector review, 2026-11-30
+location: tools/verify-access-telemetry-c1.ps1; tools/access-telemetry-c1-component-backend.ps1
+source_spec: `_bmad-output/implementation-artifacts/spec-dw-814-bound-c1-metadata-response.md`
+severity: high
+reason: An isolated BusyBox fixture confirmed the inherited transport can send its credential header to a redirect recipient or a configured proxy. Any replacement needs exact command declarations and disposable transport verification.
+status: done 2026-11-30
+resolution: 4d73df3e07c6d9ca0ccd93c06550b1d022692e8f — Both collectors send a single loopback request, with bounded reads and refusal of redirects or malformed responses. Digest-pinned Dapr and Alpine replays passed.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-dw-815-c1-runtime-container-incarnation.md`
-  summary: Independently verify C1.15 container incarnation from retained Pod streams.
-  evidence: The collector compares both typed incarnation markers. The independent reader implements its existing narrower stable comparison and does not compare the retained markers. Preserve support for historical packets that lack the markers.
+### DW-821: Preserve in-limit C1 metadata body bytes until validation.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-dw-799-c1-command-chronology-diagnostics.md`
-  summary: Isolate scheduler-sensitive PG2 verification fixture deadlines.
-  evidence: The Git deadline, late Git query, and command timeout fixtures failed timing checks during parallel .NET and tooling runs on 5fa5f0d4123e3985e6c9c0f4bb7f93d054368a08. All three passed on a serial retry without changes. Separate collector timing proof from the fixture watchdog and preserve the production deadlines.
+origin: C1 evidence collector review, 2026-11-30
+location: tools/verify-access-telemetry-c1.ps1; tools/access-telemetry-c1-component-backend.ps1; tools/access_telemetry_c1_capture_streams.py
+source_spec: `_bmad-output/implementation-artifacts/spec-dw-814-bound-c1-metadata-response.md`
+severity: medium
+reason: A disposable shell replay confirmed that the inherited command substitution removes an embedded NUL before the JSON reader sees it. The response cap has independent byte-count proof.
+status: done 2026-11-30
+resolution: 96b1e9b9784ff4bc66b721a0958c29bfdec516b7 — The probe preserves exact in-limit body bytes. Strict metadata validation refuses malformed input, and accepted PG2 capture bytes remain independently inspectable.
+
+### DW-822: Independently verify C1.15 container incarnation from retained Pod streams.
+
+origin: C1 evidence collector review, 2026-11-30
+location: tools/access_telemetry_c1_capture_streams.py; tests/tooling/access_telemetry_c1_interchange/test_capture_streams.py
+source_spec: `_bmad-output/implementation-artifacts/spec-dw-815-c1-runtime-container-incarnation.md`
+severity: medium
+reason: The collector compares both typed incarnation markers. The independent reader implements its existing narrower stable comparison and does not compare the retained markers. Preserve support for historical packets that lack the markers.
+status: done 2026-11-30
+resolution: 922964ef90f384dac7b8caf76fe94fc4c60e1f1f — The independent reader validates and compares the lifecycle and daprd incarnation markers across reads, including compatibility with historical unmarked captures.
+
+### DW-823: Isolate scheduler-sensitive PG2 verification fixture deadlines.
+
+origin: C1 evidence collector review, 2026-11-30
+location: tests/tooling/access_telemetry_c1/pg2_runtime_control_plane_identity_test.py
+source_spec: `_bmad-output/implementation-artifacts/spec-dw-799-c1-command-chronology-diagnostics.md`
+severity: low
+reason: The Git deadline, late Git query, and command timeout fixtures failed timing checks during parallel .NET and tooling runs on 5fa5f0d4123e3985e6c9c0f4bb7f93d054368a08. All three passed on a serial retry without changes. Separate collector timing proof from the fixture watchdog and preserve the production deadlines.
+status: done 2026-11-30
+resolution: 63bd0c56aea535b34a6a47c0e568e9ac8c45f855 — Fixture watchdogs are independent of collector deadlines. The affected regressions verify the deadline and final recheck outcomes.
