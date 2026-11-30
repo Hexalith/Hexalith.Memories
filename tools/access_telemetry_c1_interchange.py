@@ -364,7 +364,17 @@ _QUOTED_CREDENTIAL = re.compile(
 )
 # The producer records this entire probe, with variable names and expansions,
 # never the runtime credential. No partial probe or other argument is exempt.
-_METADATA_PROBE = 'if [ -z "${DAPR_API_TOKEN:-}" ]; then echo "required runtime credential unavailable" >&2; exit 72; fi; metadata="$(wget -qO- --timeout=5 --header="dapr-api-token: ${DAPR_API_TOKEN}" http://127.0.0.1:3500/v1.0/metadata)" || exit $?; case "$metadata" in *"$DAPR_API_TOKEN"*) echo "secret-shaped-output" >&2; exit 73;; esac; printf "%s" "$metadata"'
+_HISTORICAL_METADATA_PROBE = 'if [ -z "${DAPR_API_TOKEN:-}" ]; then echo "required runtime credential unavailable" >&2; exit 72; fi; metadata="$(wget -qO- --timeout=5 --header="dapr-api-token: ${DAPR_API_TOKEN}" http://127.0.0.1:3500/v1.0/metadata)" || exit $?; case "$metadata" in *"$DAPR_API_TOKEN"*) echo "secret-shaped-output" >&2; exit 73;; esac; printf "%s" "$metadata"'
+_BOUNDED_METADATA_PROBE = (
+    'if [ -z "${DAPR_API_TOKEN:-}" ]; then echo "required runtime credential unavailable" >&2; exit 72; fi; '
+    'set -o pipefail || exit 75; fetch_status=0; '
+    'encoded="$(wget -qO- --timeout=5 --header="dapr-api-token: ${DAPR_API_TOKEN}" http://127.0.0.1:3500/v1.0/metadata 2>/dev/null | head -c 1048577 | base64)" || fetch_status=$?; '
+    'size="$(printf "%s" "$encoded" | base64 -d | wc -c)" || exit 75; '
+    'if [ "$size" -gt 1048576 ]; then echo "metadata response too large" >&2; exit 74; fi; '
+    '[ "$fetch_status" -eq 0 ] || exit "$fetch_status"; '
+    'metadata="$(printf "%s" "$encoded" | base64 -d)" || exit 75; '
+    'case "$metadata" in *"$DAPR_API_TOKEN"*) echo "secret-shaped-output" >&2; exit 73;; esac; printf "%s" "$metadata"'
+)
 
 
 def _object(value: Any, fields: frozenset[str] | str) -> Mapping:
@@ -415,7 +425,7 @@ def _text(value: Any, *, limit: int = MAX_STRING_CHARACTERS, controls: bool = Fa
     _validate_string(value)
     if not controls and any(unicodedata.category(c) == "Cc" for c in value):
         _refuse("artifact-string-control")
-    if not (metadata_probe and value == _METADATA_PROBE):
+    if not (metadata_probe and value in (_HISTORICAL_METADATA_PROBE, _BOUNDED_METADATA_PROBE)):
         _content(value)
     return value
 

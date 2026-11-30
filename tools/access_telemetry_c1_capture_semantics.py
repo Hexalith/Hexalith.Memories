@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from access_telemetry_c1_interchange import JsonSnapshot, _literal, _refuse, parse_capture
+from access_telemetry_c1_interchange import (
+    JsonSnapshot, _BOUNDED_METADATA_PROBE, _HISTORICAL_METADATA_PROBE, _literal, _refuse, parse_capture,
+)
 
 
 _IDENTITY_PINS = (
@@ -31,7 +33,6 @@ _IMAGE_DIGEST_PINS = frozenset({
     "sha256:edbe3fc30d7efc90869411666fd03b70bb89eafed382bb37ff9a6de2fcab914b",
 })
 _POD_IDENTITY_OUTPUT = "jsonpath-as-json={range .items[*]}{['metadata','status']}{end}"
-_METADATA_PROBE = 'if [ -z "${DAPR_API_TOKEN:-}" ]; then echo "required runtime credential unavailable" >&2; exit 72; fi; metadata="$(wget -qO- --timeout=5 --header="dapr-api-token: ${DAPR_API_TOKEN}" http://127.0.0.1:3500/v1.0/metadata)" || exit $?; case "$metadata" in *"$DAPR_API_TOKEN"*) echo "secret-shaped-output" >&2; exit 73;; esac; printf "%s" "$metadata"'
 _ALPHA_PROBE = 'printf "%s\\n%s\\n" "${AccessTelemetryLifecycle__ComponentIsAlpha-__MISSING__}" "${AccessTelemetryLifecycle__AllowAlphaComponent-__MISSING__}"'
 
 
@@ -111,7 +112,7 @@ def inspect_c115_command_declarations(snapshot: JsonSnapshot) -> C115CommandInsp
         execute = scope + ("exec", name, "-c")
         expected.extend((
             ("daprd-version:" + name, execute + ("daprd", "--", "/daprd", "--version")),
-            ("metadata:" + name, execute + ("lifecycle", "--", "/bin/sh", "-ec", _METADATA_PROBE)),
+            ("metadata:" + name, execute + ("lifecycle", "--", "/bin/sh", "-ec", _HISTORICAL_METADATA_PROBE)),
             ("alpha-opt-in:" + name, execute + ("lifecycle", "--", "/bin/sh", "-ec", _ALPHA_PROBE)),
         ))
     expected.append(("lifecycle-pods-recheck", selection))
@@ -120,7 +121,12 @@ def inspect_c115_command_declarations(snapshot: JsonSnapshot) -> C115CommandInsp
     if purposes != tuple(purpose for purpose, arguments in expected):
         _refuse("c115-command-sequence-mismatch")
     arguments = tuple(command["arguments"] for command in commands)
-    if arguments != tuple(arguments for purpose, arguments in expected):
+    historical = tuple(argv for _, argv in expected)
+    bounded = tuple(
+        argv[:-1] + (_BOUNDED_METADATA_PROBE,) if purpose.startswith("metadata:") else argv
+        for purpose, argv in expected
+    )
+    if arguments not in (historical, bounded):
         _refuse("c115-command-arguments-mismatch")
     return C115CommandInspection(observation.capture, observation.pod_count,
                                  observation.pod_names, len(commands), purposes, arguments)

@@ -93,9 +93,13 @@ all the same checks. Missing, surplus and duplicate receipts retain inherited
 structural refusals. A reordered complete purpose set can satisfy structural
 chronology after re-timestamping and still fails the strict sequence comparison.
 
-`METADATA_PROBE` is exactly this single argument; no substitution or suffix is
-permitted. The credential variable reference remains a literal declaration,
-never a credential value, environment read or instruction to execute it:
+`METADATA_PROBE` uses the exact bounded command declared in
+`_BOUNDED_METADATA_PROBE` in `tools/access_telemetry_c1_interchange.py`.
+The command reads at most 1 MiB plus one byte before buffering the response.
+A capture must use the same command for every Pod. The inspector compares
+the complete argument, including the literal credential variable reference.
+
+Historical captures use this exact argument for every Pod:
 
 ```text
 if [ -z "${DAPR_API_TOKEN:-}" ]; then echo "required runtime credential unavailable" >&2; exit 72; fi; metadata="$(wget -qO- --timeout=5 --header="dapr-api-token: ${DAPR_API_TOKEN}" http://127.0.0.1:3500/v1.0/metadata)" || exit $?; case "$metadata" in *"$DAPR_API_TOKEN"*) echo "secret-shaped-output" >&2; exit 73;; esac; printf "%s" "$metadata"

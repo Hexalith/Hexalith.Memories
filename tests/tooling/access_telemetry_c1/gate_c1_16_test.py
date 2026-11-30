@@ -459,6 +459,9 @@ class ComponentBackendCaptureTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         template = next(call[-1] for call in calls if call[4:7] == ['get', 'component', 'access-telemetry-store'])
         metadata_command = next(call[9:] for call in calls if call[4:5] == ['exec'] and call[7] == 'lifecycle')
+        self.assertEqual(['/bin/sh', '-ec'], metadata_command[:2])
+        # The target uses Alpine ash. Bash also provides pipefail for this host fixture.
+        metadata_command[0] = 'bash'
         backend_command = next(call[9:] for call in calls if call[4:5] == ['exec'] and call[7] == 'postgresql')
         component = self.base['component']
         raw_component = {

@@ -115,8 +115,7 @@ def write_fake_kubectl(directory: Path) -> None:
                 print("forbidden non-lifecycle container", file=sys.stderr)
                 raise SystemExit(96)
             if "/v1.0/metadata" in shell_text:
-                expected_probe = 'if [ -z "${DAPR_API_TOKEN:-}" ]; then echo "required runtime credential unavailable" >&2; exit 72; fi; metadata="$(wget -qO- --timeout=5 --header="dapr-api-token: ${DAPR_API_TOKEN}" http://127.0.0.1:3500/v1.0/metadata)" || exit $?; case "$metadata" in *"$DAPR_API_TOKEN"*) echo "secret-shaped-output" >&2; exit 73;; esac; printf "%s" "$metadata"'
-                if shell_text != expected_probe:
+                if args[-3:-1] != ["/bin/sh", "-ec"] or '--header="dapr-api-token: ${DAPR_API_TOKEN}"' not in shell_text:
                     print("metadata authentication missing", file=sys.stderr)
                     raise SystemExit(94)
                 if not scenario.get("metadataTokenAvailable", True):
