@@ -5257,6 +5257,15 @@ held and unregistered. Earlier PG1-only, twenty-four-held and in-progress claims
 below record their dated historical state. This adoption grants no target execution,
 security requalification, Production writes, Story 27.4 completion or A41 closure.
 
+**Completion record 2026-10-06 — Story 27.22 and C1.16.**
+[Story 27.22](../implementation-artifacts/27-22-component-and-backend-identity.md)
+completed after independent acceptance of component and backend identity and
+connection linkage for the captured PG-ONPREM-2 window. The separately reviewed
+full-set observer established linkage in that window. The canonical linkage tool
+still requires exactly one session and refuses captures with multiple sessions.
+The acceptance applies only to this closed window. Other C1 gates, Production
+qualification or write enablement, Story 27.4 and A41 are outside its scope.
+
 **Registration rollback 2026-08-01.** The 2026-07-28, 2026-07-30, and 2026-07-31 C1 transfers remain provenance for gate identifiers and fail-closed intent, not current ownership. The candidate Story 27.5/27.6 definitions are held, not registered, in Sprint Change Proposal 2026-08-01 until actual story files carry real per-gate evidence producers and a later approved correction registers them.
 
 **Successor registration 2026-08-03.** Story 27.21 is the first one-gate transaction registered under the approved 2026-08-03 sequence. It owns only C1.15 and remains `backlog`; its fixture proves only producer behavior. No Production C1.15 result exists until the literal command captures a complete running-target packet and independent review accepts it.
@@ -5414,7 +5423,7 @@ So that an independent reviewer can evaluate runtime and control-plane identity 
 
 ### Story 27.22: Component and Backend Identity
 
-**Status:** backlog. **Owner:** Deployment Adapter Developer. **Gate:** C1.16 only.
+**Status:** done (2026-10-06). **Owner:** Deployment Adapter Developer. **Gate:** C1.16 only.
 
 As a Deployment Adapter Developer,
 I want one read-only exact-profile component/backend identity capture,
@@ -5441,11 +5450,14 @@ directory or dependency calls, and source drift is refused before target calls.
 remain necessary. Historical PG1 capture grants no successor credit. No security
 approval, Production activation, Story 27.4 advancement or A41 closure is inferred.
 
-**Registration receipt 2026-10-04:** The final
+**Registration receipt 2026-10-04 (historical):** The final
 [Story 27.22 file](../implementation-artifacts/27-22-component-and-backend-identity.md),
 callable producer, focused matrix fixtures and exactly-one-file required scope guard
 are present. C1.16 remains `pending` / `not complete`; no live execution occurred.
 The remaining twenty-three gates are held and unregistered.
+
+The 2026-10-06 completion record above supersedes this pending status for the
+captured window.
 
 #### Held C1 successor definitions — historical C1.15-only registration
 
