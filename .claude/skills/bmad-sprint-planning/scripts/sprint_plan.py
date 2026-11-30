@@ -16,10 +16,12 @@ Subcommands:
             rebuild; --set key=status applies explicit, user-confirmed statuses
             on top — the repair path is allowed to downgrade.
   status    Summarize an existing status file: counts, risks, open action
-            items, and the next recommended action. No writes.
+            items, recorded story transitions, and the next recommended action.
+            No writes.
   validate  Report whether an existing status file is structurally valid:
             parseable, recognized keys, legal statuses, well-formed
-            action_items. No writes; exit 0 whether valid or not.
+            action_items and transition_rationales. No writes; exit 0 whether
+            valid or not.
 
 The LLM decides *which* files are epics (discovery is judgment); this script
 owns everything after that decision: parsing, key derivation, ordering, status
@@ -36,6 +38,7 @@ import os
 import re
 import sys
 import tempfile
+from datetime import date
 from pathlib import Path
 
 from ruamel.yaml import YAML
@@ -55,6 +58,7 @@ FENCE_RE = re.compile(r"^\s{0,3}(?:```|~~~)")
 EPIC_KEY_RE = re.compile(r"^epic-(\d+)$")
 RETRO_KEY_RE = re.compile(r"^epic-(\d+)-retrospective$")
 STORY_KEY_RE = re.compile(r"^(\d+)-(\d+)([a-z]?)-.+")
+HISTORY_STORY_KEY_RE = re.compile(r"\d+-\d+[a-z]?-[a-z0-9]+(?:-[a-z0-9]+)*")
 
 STORY_RANK = {"backlog": 0, "ready-for-dev": 1, "in-progress": 2, "review": 3, "done": 4}
 EPIC_RANK = {"backlog": 0, "in-progress": 1, "done": 2}
@@ -373,11 +377,63 @@ def _parse_sets(pairs, valid_keys):
     return parsed
 
 
+def _read_transition_rationales(data, problems):
+    """Return valid transition records and report malformed records to the caller."""
+    history = data.get("transition_rationales", {})
+    if not isinstance(history, dict):
+        problems.append("transition_rationales is not a mapping")
+        return {}
+
+    result = {}
+    for key, entries in history.items():
+        location = f"transition_rationales[{key!r}]"
+        if not isinstance(key, str) or not HISTORY_STORY_KEY_RE.fullmatch(key):
+            problems.append(f"{location} must use a story key")
+            continue
+        if not isinstance(entries, list) or not entries:
+            problems.append(f"{location} must be a nonempty list")
+            continue
+        for index, entry in enumerate(entries):
+            row = f"{location}[{index}]"
+            if not isinstance(entry, dict):
+                problems.append(f"{row} is not a mapping")
+                continue
+
+            problem_count = len(problems)
+            stamp = str(entry.get("date"))
+            try:
+                valid_date = date.fromisoformat(stamp).isoformat() == stamp
+            except ValueError:
+                valid_date = False
+            if not valid_date:
+                problems.append(f"{row}.date must be a date in YYYY-MM-DD format")
+
+            previous, current = entry.get("from"), entry.get("to")
+            if any(not isinstance(status, str) or status not in STORY_RANK
+                   for status in (previous, current)):
+                problems.append(f"{row}.from and .to must be recognized story statuses")
+            elif previous == current:
+                problems.append(f"{row}.from and .to must differ")
+
+            for field in ("rationale", "evidence"):
+                value = entry.get(field)
+                if not isinstance(value, str) or not value.strip():
+                    problems.append(f"{row}.{field} must be a nonempty string")
+            if len(problems) == problem_count:
+                result.setdefault(key, []).append({
+                    "date": stamp, "from": previous, "to": current,
+                    "rationale": entry["rationale"], "evidence": entry["evidence"],
+                })
+    return result
+
+
 def cmd_generate(args):
     entries, warnings = parse_epics(args.epic_file)
     if not entries:
         _fail("no epics or stories parsed from the given epic files", epic_files=args.epic_file)
     yaml, existing = _load_existing(args.status_file)
+    if existing is not None:
+        _read_transition_rationales(existing, warnings)
     status_path = Path(args.status_file)
     original_bytes = status_path.read_bytes() if status_path.exists() else None
     original_mode = (os.stat(status_path).st_mode & 0o777) if status_path.exists() else None
@@ -408,6 +464,11 @@ def cmd_generate(args):
         # comments survive; only the managed fields and development_status are
         # replaced.
         doc = existing
+        previous_dev = existing.get("development_status")
+        if isinstance(previous_dev, CommentedMap):
+            for key, comments in previous_dev.ca.items.items():
+                if key in dev:
+                    dev.ca.items[key] = comments
     else:
         doc = CommentedMap()
         doc.yaml_set_start_comment(HEADER_COMMENT)
@@ -418,6 +479,8 @@ def cmd_generate(args):
     doc["tracking_system"] = _meta("tracking_system", args.tracking_system, "file-system")
     doc["story_location"] = _meta("story_location", args.story_location, args.stories_dir)
     doc["development_status"] = dev
+    if args.fresh and existing is not None and "transition_rationales" in existing:
+        doc["transition_rationales"] = existing["transition_rationales"]
     if "action_items" not in doc and existing is not None and existing.get("action_items") is not None:
         doc["action_items"] = existing["action_items"]
         doc.yaml_set_comment_before_after_key(
@@ -452,6 +515,8 @@ def cmd_generate(args):
             reread = verify_yaml.load(fh)
         if dict(reread.get("development_status") or {}) != {k: v for k, v in dev.items()}:
             raise ValueError("development_status mismatch after write")
+        if reread.get("transition_rationales") != doc.get("transition_rationales"):
+            raise ValueError("transition_rationales mismatch after write")
         for field in ("generated", "last_updated", "project"):
             if str(reread.get(field)) != str(doc[field]):
                 raise ValueError(f"{field} mismatch after write")
@@ -494,6 +559,7 @@ def cmd_status(args):
               status_file=str(args.status_file))
 
     warnings = []
+    transition_rationales = _read_transition_rationales(data, warnings)
     counts = {"story": {}, "epic": {}, "retro": {}}
     by_status = {}
     legacy_mapped, illegal, unrecognized = [], [], []
@@ -587,7 +653,8 @@ def cmd_status(args):
         "generated": data.get("generated"), "last_updated": data.get("last_updated"),
         "stories": counts["story"], "epics": counts["epic"], "retrospectives": counts["retro"],
         "legacy_mapped": legacy_mapped, "illegal": illegal, "unrecognized": unrecognized,
-        "open_action_items": open_items, "risks": risks, "warnings": warnings,
+        "open_action_items": open_items, "transition_rationales": transition_rationales,
+        "risks": risks, "warnings": warnings,
         "recommendation": recommendation,
         "all_done": recommendation is None,
     }, default=str))
@@ -640,6 +707,7 @@ def cmd_validate(args):
                     problems.append(f"illegal {kind} status {str(raw)!r} on '{key}'")
         elif isinstance(data.get("development_status"), dict):
             problems.append("development_status is empty")
+        _read_transition_rationales(data, problems)
         items = data.get("action_items")
         if items is not None:
             if not isinstance(items, list):

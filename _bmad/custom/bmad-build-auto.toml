@@ -65,7 +65,9 @@ activation_steps_append = [
     sprint state in scratch only and record it as prospective.
     The attended workflow keeps its in-progress sync before implementation and
     review sync at presentation. Verify the actual row at the step that owns the
-    update and honor an already later state. Build Auto keeps sprint sync with
+    update and honor an already later state. When changing the canonical story
+    status, record the rationale and evidence using the sprint status history
+    convention in CONTRIBUTING.md. Build Auto keeps sprint sync with
     its owning phase. Report any required transition still owed by that phase
     and block if the required transition failed at its owning phase. An exact
     spec-key pass cannot establish sprint agreement. Run canonical story-specific

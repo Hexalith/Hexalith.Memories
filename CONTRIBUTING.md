@@ -212,25 +212,24 @@ python tools/check-tenant-isolation-evidence.py --branch-name feature/<your-stor
 
 ## Sprint Status History Conventions
 
-`_bmad-output/implementation-artifacts/sprint-status.yaml` records story state
-transitions on a single YAML line per story. To keep that file readable and to
-keep tooling free of multi-thousand-character one-liners, status updates must
-follow these rules.
+`_bmad-output/implementation-artifacts/sprint-status.yaml` records current story
+states as scalar values under `development_status`. Record the reason for a
+story transition in `transition_rationales` under the same story key, with the
+date (`YYYY-MM-DD`), `from` and `to` statuses, a short `rationale`, and an
+`evidence` reference to a durable artifact or commit. Keep earlier entries in
+the story's list. Existing files without transition records still load.
 
-- Use a short dated breadcrumb when a status changes. The breadcrumb names what
-  changed and points at the durable artifact that holds the detail. Example:
-  `done # 2026-05-04 review close-out; see 14-3 story artifact and deferred-work.md 13.x-RV* close-outs.`
-- Put detailed evidence in the story artifact under
-  `_bmad-output/implementation-artifacts/<story-key>.md` (Dev Agent Record,
-  Change Log, Completion Notes), in the deferred-work entry, in the run log, or
-  in a dedicated review or retrospective document. Then link or name that
-  artifact from `sprint-status.yaml`.
-- Do not append multi-sentence narratives, full validation transcripts, or
-  multi-line Markdown to a single YAML status line. If a recap is worth keeping,
-  put it in the story artifact and reference it.
-- Historical Epic 1-13 status lines are intentionally not rewritten. The rules
-  above apply forward, not retroactively. A targeted edit is only justified when
-  a parser, dashboard, or auditor proves it is required.
+The sprint planning script's `status` JSON exposes `transition_rationales` by
+story key. Its `validate` command reports malformed records. Both ordinary
+regeneration and `generate --fresh` retain the recorded history, including
+entries for stories that have since left the active plan.
+Regeneration warns about malformed history and preserves it for explicit repair.
+
+- Reference detailed evidence in the story artifact, deferred-work entry, run
+  log, or review or retrospective document from the `evidence` field. Keep
+  narratives and validation transcripts in the linked artifact.
+- Preserve historical status lines. Add records of earlier transitions when
+  the prior state, new state, date, and reason have a documented source.
 
 ## Story Review Readiness
 

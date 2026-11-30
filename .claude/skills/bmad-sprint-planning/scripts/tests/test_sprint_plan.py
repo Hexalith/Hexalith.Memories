@@ -127,6 +127,17 @@ action_items:
     status: open
 """
 
+TRANSITION_RATIONALES = """\
+
+transition_rationales:
+  1-1-user-authentication:
+    - date: 2026-07-28
+      from: in-progress
+      to: review
+      rationale: Implementation and focused validation completed.
+      evidence: impl/1-1-user-authentication.md#completion-notes
+"""
+
 
 def test_merge_preserves_and_never_downgrades(tmp_path, capsys):
     status_file = run_generate(tmp_path, existing=EXISTING)
@@ -176,6 +187,18 @@ def test_unknown_keys_and_comments_survive_regenerate(tmp_path, capsys):
     assert "# my own note" in status_file.read_text(encoding="utf-8")
 
 
+def test_regeneration_preserves_comments_for_existing_stories(tmp_path, capsys):
+    existing = EXISTING.replace(
+        "1-1-user-authentication: done",
+        "1-1-user-authentication: done # Reviewed with a focused regression.",
+    )
+    status_file = run_generate(tmp_path, existing=existing)
+    out_json(capsys)
+    assert "1-1-user-authentication: done # Reviewed with a focused regression." in (
+        status_file.read_text(encoding="utf-8")
+    )
+
+
 def test_fresh_rebuild_ignores_existing_statuses(tmp_path, capsys):
     status_file = run_generate(tmp_path, existing=EXISTING, extra=("--fresh",))
     result = out_json(capsys)
@@ -185,6 +208,26 @@ def test_fresh_rebuild_ignores_existing_statuses(tmp_path, capsys):
     assert result["fresh"] is True
     # action_items are retro history, not tracking state — carried even on --fresh
     assert data["action_items"][0]["status"] == "open"
+
+
+@pytest.mark.parametrize("extra", [(), ("--fresh",)])
+@pytest.mark.parametrize("story", ["1-1-user-authentication", "9-9-ghost-story"])
+def test_regeneration_preserves_transition_rationales(tmp_path, capsys, extra, story):
+    history = TRANSITION_RATIONALES.replace("1-1-user-authentication:", f"{story}:")
+    status_file = run_generate(tmp_path, existing=EXISTING + history, extra=extra)
+    out_json(capsys)
+    expected = YAML().load(history)["transition_rationales"]
+    data = load(status_file)
+    assert data["transition_rationales"] == expected
+    assert data["development_status"]["1-1-user-authentication"] == ("backlog" if extra else "done")
+    assert "9-9-ghost-story" not in data["development_status"]
+
+
+def test_regeneration_warns_and_preserves_malformed_transition_rationales(tmp_path, capsys):
+    existing = EXISTING + "\ntransition_rationales: []\n"
+    status_file = run_generate(tmp_path, existing=existing, extra=("--fresh",))
+    assert "transition_rationales is not a mapping" in out_json(capsys)["warnings"]
+    assert load(status_file)["transition_rationales"] == []
 
 
 def test_set_applies_explicit_statuses_even_downgrades(tmp_path, capsys):
@@ -394,6 +437,19 @@ def test_status_open_action_items(tmp_path, capsys):
     assert result["open_action_items"][0]["action"] == "Tighten error handling"
 
 
+def test_status_exposes_transition_rationale_by_story_key(tmp_path, capsys):
+    result = run_status(tmp_path, capsys, fixture=STATUS_FIXTURE + TRANSITION_RATIONALES)
+    assert result["stories"]["done"] == 1
+    assert result["warnings"] == []
+    assert result["transition_rationales"] == {
+        "1-1-user-authentication": [{
+            "date": "2026-07-28", "from": "in-progress", "to": "review",
+            "rationale": "Implementation and focused validation completed.",
+            "evidence": "impl/1-1-user-authentication.md#completion-notes",
+        }],
+    }
+
+
 def test_status_malformed_action_items_are_flagged_not_dropped(tmp_path, capsys):
     fixture = STATUS_FIXTURE + "  - \"just a string\"\n  - epic: 2\n    action: \"No status\"\n"
     result = run_status(tmp_path, capsys, fixture=fixture)
@@ -495,6 +551,27 @@ def test_validate_clean_file(tmp_path, capsys):
     clean = STATUS_FIXTURE.replace("1-2-account-management: drafted", "1-2-account-management: backlog")
     result = run_validate(tmp_path, capsys, clean)
     assert result["valid"] is True and result["problems"] == []
+
+
+def test_validate_accepts_transition_rationales_without_a_complete_history(tmp_path, capsys):
+    result = run_validate(tmp_path, capsys, STATUS_FIXTURE + TRANSITION_RATIONALES)
+    assert result["valid"] is True and result["problems"] == []
+
+
+@pytest.mark.parametrize(("old", "new", "problem"), [
+    ("1-1-user-authentication:", "epic-1:", "must use a story key"),
+    ("1-1-user-authentication:", "1-1-user authentication:", "must use a story key"),
+    ("2026-07-28", "'2026-02-30'", ".date must be a date"),
+    ("in-progress", "[in-progress]", "must be recognized story statuses"),
+    ("to: review", "to: in-progress", "must differ"),
+    ("Implementation and focused validation completed.", "' '", ".rationale must be a nonempty string"),
+    ("impl/1-1-user-authentication.md#completion-notes", "false", ".evidence must be a nonempty string"),
+])
+def test_validate_reports_malformed_transition_rationale(tmp_path, capsys, old, new, problem):
+    content = STATUS_FIXTURE + TRANSITION_RATIONALES.replace(old, new)
+    result = run_validate(tmp_path, capsys, content)
+    assert result["valid"] is False
+    assert any(p.startswith("transition_rationales[") and problem in p for p in result["problems"])
 
 
 def test_validate_reports_problems_without_crashing(tmp_path, capsys):

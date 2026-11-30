@@ -589,6 +589,14 @@ development_status:
   31-2-runtime-dapr-secret-store-migration: done
   epic-31-retrospective: done
 
+transition_rationales:
+  1-4-embedding-generation:
+    - date: 2026-03-29
+      from: in-progress
+      to: review
+      rationale: The implementation tasks and validation were complete, so the story moved to review.
+      evidence: e0542e4cb883fe039476d4f4ea05467558211dc3
+
 # Action items recorded from epic retrospectives. status: open | in-progress | done
 action_items:
   - epic: 0
