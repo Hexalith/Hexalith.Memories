@@ -6450,3 +6450,31 @@ DW-832 was the actionable item in this sibling group. The approved November 20 p
 Priority screening left DW-787 open pending Base and Qualification requalification or an overlay-apply decision, DW-791 open pending an authorized Platform Operations rotation window, and DW-812 open pending the CI/CD owner's runner and provenance design. The DW-249 child environment concern and its duplicate DW-412 still need a compatible, verified way to scope ambient tokens across child launches.
 
 The Release solution build succeeded. The unfiltered Release suite passed 6,746 tests across 12 projects, with 5 skips and zero failures. Chromium passed 6 tests.
+
+## Sibling-group eligibility recheck — 2026-11-30
+
+The priority screen found no eligible parent for this batch. The implementation target was seven items and the result was zero. Tracked closure evidence and prerequisites were checked against `1f0d818d8bf40f15f2fbd88e5f86bc8a5a6b3e4c`.
+
+| Items screened | Disposition |
+| --- | --- |
+| DW-787 | Production alignment is in `b7d4ff98`. The Base and Qualification overlays still await requalification or an overlay-apply decision. |
+| DW-791 | The live OpenBao certificate rotation still needs approval and a Platform Operations change window. |
+| DW-812 | Hexalith.CiCd owns the runner isolation design and the prepared-artifact provenance contract. |
+| DW-722, DW-723 | Already implemented in `f11ce8398478e655e8298b56d75f51d0d825e430`. Current tests exercise the winning REST response, cancellation and ownership-checked late reservation cleanup. |
+| DW-774 | The pinned Redis client needs a supported fresh slot-topology read or an approved diagnostic identity to distinguish missing shard coverage from failover. |
+| DW-781, DW-782 | Hosted probe enrollment needs the Hexalith.CiCd runner setup. The census amendment needs the Hexalith.McpCli owner's approval. |
+| DW-783, DW-784, DW-785, DW-788 | Platform Operations owns the sidecar ACL or patch qualification, the actor reload evidence, the metadata authorization and consumer recheck, and the backup-retention decision respectively. |
+| DW-790 | The transport correction awaits DW-730's Production lifecycle enablement trigger. |
+| DW-798 | The existing scheduler CAS can fence cooperating writers in `Preparing`. Existing stranded claims also need an authoritative copy of the deleted failed-unit record and a recovery protocol that uses the fence. |
+| DW-808, DW-809 | DW-808 needs delayed-prepare timing or a controlled expiry fixture, followed by an approved refresh or ordering change. DW-809 has simulated expiry and still needs an approved key or ordering policy, or an authorized current-run qualification. |
+| DW-237, DW-526 | Case deletion needs admission shared by all case writers. Registry cleanup needs workflow-generation fencing and a policy that preserves visibility of unresolved workflows. |
+| DW-733, DW-735 | There is no planned safe-retry claim or Production restore drill. The workload-capacity entry awaits a 100K-unit certification, Story 34.39 sizing exercise or observed capacity refusal. |
+| DW-249, DW-412 | Resource-scoped callbacks exist. Aspire still copies the documented ambient token pair into DCP, and in-process integration fixtures depend on that input. DW-412 duplicates DW-249. |
+| DW-329 | Obsolete. The original workflow-text test left with the retired inventory suite. |
+| DW-739 | The [NuGet package](https://www.nuget.org/packages/OpenTelemetry.Instrumentation.StackExchangeRedis/) remains prerelease. Review by 2027-02-24 or within 14 days of the first stable release, whichever comes first. |
+
+The legacy registry immutability entries allow authoritative deployed-policy evidence or an equivalent isolated concurrent-writer fixture showing atomic refusal. The retained CiCd publisher transition plan describes a legacy admin key and a proposed scoped policy with `update` permission. The older image withdrawal entry still needs the release owner to flag the affected GitHub Releases. The P1 protocol-vector record belongs to Platform Identity. [CiCd publisher transition plan](https://github.com/Hexalith/Hexalith.CiCd/blob/bb1f0965608e0fdea38d84b8134821b30a37fbc3/_bmad-output/specs/spec-cicd/evidence/23/legacy-publisher-cleanup-plan.md).
+
+The ledger has 167 open numbered items, including DW-733 and DW-735 in the audit format. DW-329, DW-722 and DW-723 still count as open ledger records and are skipped as obsolete or already implemented. The BMAD dry run reports 165 canonical open items and separately projects 88 unconverted legacy entries, a group that includes historical resolutions.
+
+The Release solution build passed with zero warnings and errors. The unfiltered Release suite passed 6,746 tests across 12 projects, with five existing skips and zero failures. All six Chromium tests passed. Browser type checking and test artifact validation also passed.
