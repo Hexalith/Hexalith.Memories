@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 
-APPROVED_BUILDS_SHA = "aebabdadadffa108801992253c7910f37437b115"
+APPROVED_BUILDS_SHA = "229e194ea7aa030dd86ce072fac30704f80247cb"
 SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$", re.ASCII)
 
 

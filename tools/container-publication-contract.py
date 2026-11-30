@@ -24,14 +24,18 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 
-APPROVED_BUILDS_SHA = "aebabdadadffa108801992253c7910f37437b115"
+APPROVED_BUILDS_SHA = "229e194ea7aa030dd86ce072fac30704f80247cb"
+BUILDS_SHAS_WITH_OCI_ATTESTATION = {
+    APPROVED_BUILDS_SHA,
+    "aebabdadadffa108801992253c7910f37437b115",
+}
 # Keep previous release revisions available for recovery of their retained artifacts.
 RECOVERY_BUILDS_SHAS = {
     "81c88b34d09d34260b92d7f0928dbbc1c7446baa",
     "ae77d5690a9411a2154fa4ed5231edc373942573",
     "38e038d1179b1c829ba47a45bfa0a4683ea5e2a5",
     "b80f3e85fc803f71bf7b2809965db0aceafdc3c5",
-    APPROVED_BUILDS_SHA,
+    *BUILDS_SHAS_WITH_OCI_ATTESTATION,
     "87d45477c16fef2b3db706d2531e1cf3ff98640f",
     "62876129eaa035e78bd0324419231f07d43a07b8",
 }
@@ -55,8 +59,8 @@ SHARED_FILES = (
 
 
 def shared_files_for(sha):
-    """Current pin records the attestation helper; earlier recovery SHAs do not."""
-    if sha == APPROVED_BUILDS_SHA:
+    """Return the helper inventory recorded by the selected release revision."""
+    if sha in BUILDS_SHAS_WITH_OCI_ATTESTATION:
         return SHARED_FILES
     return tuple(name for name in SHARED_FILES if name != "oci_attestation.py")
 

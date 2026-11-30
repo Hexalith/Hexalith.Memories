@@ -77,7 +77,7 @@ class ReleaseDispatchTests(unittest.TestCase):
 
 
     def test_release_pin_is_approved_and_profile_tracks_the_gitlink(self):
-        approved = "aebabdadadffa108801992253c7910f37437b115"
+        approved = "229e194ea7aa030dd86ce072fac30704f80247cb"
         self.assertEqual(approved, self.source.APPROVED_BUILDS_SHA)
         self.assertEqual(approved, self.destination.APPROVED_BUILDS_SHA)
         profile = json.loads((ROOT / "tools/builds-publication-qualification.json").read_text(encoding="utf-8"))
@@ -87,6 +87,13 @@ class ReleaseDispatchTests(unittest.TestCase):
         ).stdout.strip()
         self.assertEqual(gitlink, profile["buildsSha"])
         self.assertEqual(gitlink, approved)
+
+    def test_previous_release_recovery_retains_the_attestation_helper(self):
+        contract = load_script(ROOT / "tools/container-publication-contract.py", "release_recovery_contract_test")
+        previous_release = "aebabdadadffa108801992253c7910f37437b115"
+        self.assertIn(previous_release, contract.RECOVERY_BUILDS_SHAS)
+        self.assertIn("oci_attestation.py", contract.shared_files_for(previous_release))
+        self.assertIn("oci_attestation.py", contract.shared_files_for(contract.APPROVED_BUILDS_SHA))
 
     def test_five_image_release_retains_diagnostic_and_durable_success_evidence(self):
         publisher = (ROOT / "tools/publish-release.ps1").read_text(encoding="utf-8")

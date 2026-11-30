@@ -40,7 +40,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Hexalith/Hexalith.Builds
-          ref: aebabdadadffa108801992253c7910f37437b115
+          ref: 229e194ea7aa030dd86ce072fac30704f80247cb
           path: .hexalith/builds-source-proof
           persist-credentials: false
           submodules: false
@@ -84,7 +84,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Hexalith/Hexalith.Builds
-          ref: aebabdadadffa108801992253c7910f37437b115
+          ref: 229e194ea7aa030dd86ce072fac30704f80247cb
           path: .hexalith/builds-source-proof
           persist-credentials: false
           submodules: false
@@ -247,7 +247,7 @@ jobs:
           HEXALITH_ZOT_API_KEY: ${{ secrets.HEXALITH_ZOT_API_KEY }}
       - name: Initialize historical build submodules
         if: steps.source.outputs.current == 'false'
-        uses: Hexalith/Hexalith.Builds/Github/initialize-build@aebabdadadffa108801992253c7910f37437b115
+        uses: Hexalith/Hexalith.Builds/Github/initialize-build@229e194ea7aa030dd86ce072fac30704f80247cb
       - name: Initialize historical .NET
         if: steps.source.outputs.current == 'false'
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
