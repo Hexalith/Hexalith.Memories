@@ -5084,9 +5084,16 @@ original-summary: Deployment Adapter Developer owns separately scoped complete s
   summary: `sprint-status.yaml:165` epic-27 order reason still says Story 27.22 C1.16 capture, connection linkage and independent acceptance remain pending, while `:473` marks `27-22-component-and-backend-identity: done` (2026-10-06).
   evidence: Pre-existing relative to the Story 27.4 review; the Story 27.4 spec forbids 27.4 edits to `sprint-status.yaml`. Owner: Story 27.22 completion sync (Deployment Adapter Developer). Consequence: the execution-order reason misstates C1.16 as pending. Reopen trigger: next approved sprint-status sync for Epic 27 reconciles the reason with Story 27.22's done row and its retained canonical single-session limitation.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md`
-  summary: The Story 27.4 planning commit `b7a4377a` recompiled `epic-27-context.md` and dropped Technical Decisions: Dapr-only typed-state/actor/reminder lifecycle, millisecond logical timestamps with a one-second UTC attestation bound, writer/key-rotation barriers, separate clock/adapter authorities and secret-store prefixes, and the 250-events/s cluster-wide capacity envelope.
-  evidence: medium (unverified). The edit fell outside both 27.4 reviews because `baseline_commit` was rewritten from `ed4528d5` to `b7a4377a`. Agent-context file, so deferred rather than patched. Settle by diffing `git show ed4528d5:_bmad-output/implementation-artifacts/epic-27-context.md` against `docs/dev/adr-27.1-001-access-telemetry-lifecycle.md` and the architecture spine: restore any decision still current, or confirm each removal is intentional. Story 27.22 has since edited the same file.
+### DW-826: Restore Epic 27 lifecycle design decisions
+
+origin: migrated from Story 27.4 code review (2026-10-06), 2026-11-30
+location: _bmad-output/implementation-artifacts/epic-27-context.md
+source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md`
+severity: medium
+reason: medium (unverified). The edit fell outside both 27.4 reviews because `baseline_commit` was rewritten from `ed4528d5` to `b7a4377a`. Agent-context file, so deferred rather than patched. Settle by diffing `git show ed4528d5:_bmad-output/implementation-artifacts/epic-27-context.md` against `docs/dev/adr-27.1-001-access-telemetry-lifecycle.md` and the architecture spine: restore any decision still current, or confirm each removal is intentional. Story 27.22 has since edited the same file.
+status: done 2026-11-30
+resolution: 77d1051623b5b036b2da3de142efc2c8635c9e61 — Restored Dapr lifecycle architecture, signed UTC, writer/key-rotation rules, separate authorities and scoped secret references, and the 250 events/s envelope from the current ADR and architecture.
+original-summary: The Story 27.4 planning commit `b7a4377a` recompiled `epic-27-context.md` and dropped Technical Decisions: Dapr-only typed-state/actor/reminder lifecycle, millisecond logical timestamps with a one-second UTC attestation bound, writer/key-rotation barriers, separate clock/adapter authorities and secret-store prefixes, and the 250-events/s cluster-wide capacity envelope.
 
 ### DW-793: Load repository verification policies in both BMAD Build workflows
 
@@ -5105,15 +5112,27 @@ archived: 2026-11-29
 
 ## Deferred from: second-pass review patch application of spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md (2026-10-06)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md`
-  summary: `epics.md` Epic 27 text still records Story 27.22/C1.16 capture, connection linkage and acceptance as pending (dated 2026-10-04 correction at `epics.md:5192-5204` and registration receipt at `epics.md:5360-5364`), while `sprint-status.yaml` marks `27-22-component-and-backend-identity: done` (2026-10-06).
-  evidence: Found by the Story 27.4 Epic AC Verification on 2026-10-06. Both passages are dated and were true when written, but no dated note records Story 27.22's 2026-10-06 completion. Story 27.4 cannot edit `epics.md`: it is a protected path in the A41 close-out set and outside this spec's scope. Owner: Epic 27 planning sync, the same owner as the `sprint-status.yaml` epic-27 reason entry above (Story 27.22 completion sync, Deployment Adapter Developer). Consequence: a reader can mistake the dated text for the current C1.16 state. Reopen trigger: the next approved Epic 27 planning correction adds a dated note recording Story 27.22's completion, its captured-window-only acceptance and its retained canonical single-session limitation, with no Story 27.4 or A41 credit.
+### DW-829: Record the completed C1.16 window in Epic 27
+
+origin: migrated from Story 27.4 second-pass patch review (2026-10-06), 2026-11-30
+location: _bmad-output/planning-artifacts/epics.md
+source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md`
+reason: Found by the Story 27.4 Epic AC Verification on 2026-10-06. Both passages are dated and were true when written, but no dated note records Story 27.22's 2026-10-06 completion. Story 27.4 cannot edit `epics.md`: it is a protected path in the A41 close-out set and outside this spec's scope. Owner: Epic 27 planning sync, the same owner as the `sprint-status.yaml` epic-27 reason entry above (Story 27.22 completion sync, Deployment Adapter Developer). Consequence: a reader can mistake the dated text for the current C1.16 state. Reopen trigger: the next approved Epic 27 planning correction adds a dated note recording Story 27.22's completion, its captured-window-only acceptance and its retained canonical single-session limitation, with no Story 27.4 or A41 credit.
+status: done 2026-11-30
+resolution: 85a8ecb41939d9959f4184c855e6485aa799523a — Recorded Story 27.22 completion and the historical C1.16 acceptance for the October 6 capture window, including the canonical linkage tool’s single-session limit.
+original-summary: `epics.md` Epic 27 text still records Story 27.22/C1.16 capture, connection linkage and acceptance as pending (dated 2026-10-04 correction at `epics.md:5192-5204` and registration receipt at `epics.md:5360-5364`), while `sprint-status.yaml` marks `27-22-component-and-backend-identity: done` (2026-10-06).
 
 ## Deferred from: patch-application review of spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md (2026-10-06)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md`
-  summary: The `b7a4377a` recompile of `epic-27-context.md` also dropped content that the existing Technical Decisions deferral does not list. The losses are: Requirements scope "Search, ingestion, mutation, and rejected access" (now "search/access operations"), the "malformed" tenant-scope fail-closed case, startup qualification/configuration fail-closed, the short-expiry-window crossing, the PostgreSQL pod/process zero-loss bound, and the Dapr-only lifecycle sentences.
-  evidence: `git diff ed4528d5 -- _bmad-output/implementation-artifacts/epic-27-context.md` shows each removed line. `docs/dev/adr-27.1-001-access-telemetry-lifecycle.md` still carries the decisions (for example `:133`, `:166`, `:235`). bmad-build step-01 loads a valid epic context instead of the raw planning docs, so agents lose them. This is an agent-context file, so the fix is deferred. Settle it by recompiling or diffing against the ADR and architecture spine together with the earlier Technical Decisions deferral.
+### DW-830: Restore Epic 27 lifecycle requirements and constraints
+
+origin: migrated from Story 27.4 patch review (2026-10-06), 2026-11-30
+location: _bmad-output/implementation-artifacts/epic-27-context.md
+source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md`
+reason: `git diff ed4528d5 -- _bmad-output/implementation-artifacts/epic-27-context.md` shows each removed line. `docs/dev/adr-27.1-001-access-telemetry-lifecycle.md` still carries the decisions (for example `:133`, `:166`, `:235`). bmad-build step-01 loads a valid epic context instead of the raw planning docs, so agents lose them. This is an agent-context file, so the fix is deferred. Settle it by recompiling or diffing against the ADR and architecture spine together with the earlier Technical Decisions deferral.
+status: done 2026-11-30
+resolution: d554746dcbe8dcf80e7334e2db31bea28c36690f — Restored the operation scope, malformed authority and startup checks, expiry-crossing evidence, and the exact boundary of the historical PostgreSQL pod/process proof.
+original-summary: The `b7a4377a` recompile of `epic-27-context.md` also dropped content that the existing Technical Decisions deferral does not list. The losses are: Requirements scope "Search, ingestion, mutation, and rejected access" (now "search/access operations"), the "malformed" tenant-scope fail-closed case, startup qualification/configuration fail-closed, the short-expiry-window crossing, the PostgreSQL pod/process zero-loss bound, and the Dapr-only lifecycle sentences.
 ### DW-769: `tools/check-story-review-readiness.py:83` `VALID_STATUSES` lacks bmad-build's `in-review` status, so a bmad-build spec under review fails C3 and skips the C1 File List comparison.
 
 status: done 2026-11-28
@@ -5122,9 +5141,16 @@ source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verifica
 severity: medium
 archived: 2026-11-29
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md`
-  summary: The Story 27.22 deferred-work entries added in `f5beeed5`/`8b9d87ab`/`b969cf32` are missing spaces, with run-together tokens such as "Story27.4", "Story27.22", "exit0" and "identity20/20". A search for "Story 27.4" therefore misses their no-credit disclaimers.
-  evidence: `grep -c 'Story27\.' _bmad-output/implementation-artifacts/deferred-work.md` returns 6 (2026-10-06). The text is pre-existing Story 27.22 ledger text that Story 27.4 must not modify. Owner: Story 27.22 owner (Deployment Adapter Developer).
+### DW-831: Make the Story 27.22 historical evidence notes searchable
+
+origin: migrated from Story 27.4 patch review (2026-10-06), 2026-11-30
+location: _bmad-output/implementation-artifacts/deferred-work.md
+source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md`
+severity: low
+reason: `grep -c 'Story27\.' _bmad-output/implementation-artifacts/deferred-work.md` returns 6 (2026-10-06). The text is pre-existing Story 27.22 ledger text that Story 27.4 must not modify. Owner: Story 27.22 owner (Deployment Adapter Developer).
+status: done 2026-11-30
+resolution: 3dd9d533ed142fb64a6db75c75502183e639a484 — Restored spaces in unsearchable references and no-credit statements while preserving historical facts, hashes, and archive contents.
+original-summary: The Story 27.22 deferred-work entries added in `f5beeed5`/`8b9d87ab`/`b969cf32` are missing spaces, with run-together tokens such as "Story27.4", "Story27.22", "exit0" and "identity20/20". A search for "Story 27.4" therefore misses their no-credit disclaimers.
 
 ## Deferred from: offline resumption review of spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md (2026-10-07)
 
@@ -5313,13 +5339,27 @@ archived: 2026-11-29
   summary: Applying the inert Production overlay to the live `jpiquot@local` cluster, and deciding the fate of the lifecycle PostgreSQL PVC, are operator actions that this change did not perform.
   evidence: Read-only `kubectl get` recorded in the spec on 2026-11-01: namespace `hexalith-memories` carries `disabled-pending-story-27-3`, `ACCESS_TELEMETRY_ENABLED=false` and hash `unproven`; `access-telemetry-postgresql` runs 1/1 (104 days) and its PDB allows 0 disruptions; `data-access-telemetry-postgresql-0` is a bound 400Gi PVC on `openebs-hostpath-retain`; `memories-access-telemetry` runs 1/1, drifted from the overlay's 0. No mutating `kubectl` command was run. On the next apply of the release render, the StatefulSet drains to 0 and keeps the Retain PVC, the two components drop the `memories` scope and the Server Role drops the bootstrap secret. `kubectl apply` does not prune, so the old PDB stays; it selects no pods once the StatefulSet is drained and cannot block node drains. Dapr HotReload is off and the Server pod template does not change, so Server pods drop the two components only after a restart. The apply also sets the drifted lifecycle Deployment back to the rendered 0. A client-side apply patches every rendered field whose live value differs, and a server-side apply reports a conflict if another field manager owns `replicas`. The cause of the drift is unknown, so confirm the replica count after the apply. Deleting the PVC data is irreversible. Owner: Jérôme Piquot (operator). Reopen trigger: the next Production apply or operator change window on `jpiquot@local`.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-epic-27-retro-63-64-inert-disabled-lifecycle.md`
-  summary: The DW-17 accepted-debt record cites CI controls that this change moved: compensating control (2) names `tests/tooling/access_telemetry_c1` (`ci.yml:388`), which no workflow runs now, and its `ci.yml:421` and `ci.yml:545` line anchors shifted when the parked steps left `test-unit-contract`.
-  evidence: Review finding BH1 (medium). The intent reserves DW-17 for the next prompt (retro items 65/66), so this change left it untouched. The Production disable pins now run in `ProductionDeploymentArtifactsTests.ProductionOverlay_DisabledLifecycleIsInert` (`ACCESS_TELEMETRY_ENABLED: "false"`, hash `unproven`, three zero-replica workloads) in test-unit-contract, and in `AccessTelemetryLifecycleIntegrationCheckpointTests.ProductionOverlay_RequiresUnprovenProfileToRemainDisabledAndLeavesPhysicalProofPending` in integration-fast. Re-derive every `ci.yml` anchor before citing it. Owner: Jérôme Piquot. Reopen with the DW-17 correction.
+### DW-827: Refresh the current CI evidence for DW-17
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-epic-27-retro-63-64-inert-disabled-lifecycle.md`
-  summary: Sprint-status retro items 65 and 68 describe a state this change overtook: item 65 says only the lifecycle Deployments, not the PostgreSQL StatefulSet, run at zero replicas, and item 68 plans to move the parked lanes to nightly or path-filtered runs that would now refuse with `approved-profile-input-drift`.
-  evidence: Review finding BH2 (medium). The intent records the fix against items 63 and 64 only and forbids changing other retro items, so both entries stay as written. Since this change, the Production render runs `access-telemetry-postgresql` at 0 replicas with no PDB. The three drifted lanes run in no workflow (`CiTestInventoryTests.ParkedToolingSuites`), and the two setup steps that served them stay in `ci.yml` with comments deferring to item 68. Owner: Jérôme Piquot. Reopen when item 65 or item 68 is executed.
+origin: migrated from Epic 27 retrospective items 63 and 64 (2026-11-02), 2026-11-30
+location: _bmad-output/implementation-artifacts/deferred-work.md
+source_spec: `_bmad-output/implementation-artifacts/spec-epic-27-retro-63-64-inert-disabled-lifecycle.md`
+severity: medium
+reason: Review finding BH1 (medium). The intent reserves DW-17 for the next prompt (retro items 65/66), so this change left it untouched. The Production disable pins now run in `ProductionDeploymentArtifactsTests.ProductionOverlay_DisabledLifecycleIsInert` (`ACCESS_TELEMETRY_ENABLED: "false"`, hash `unproven`, three zero-replica workloads) in test-unit-contract, and in `AccessTelemetryLifecycleIntegrationCheckpointTests.ProductionOverlay_RequiresUnprovenProfileToRemainDisabledAndLeavesPhysicalProofPending` in integration-fast. Re-derive every `ci.yml` anchor before citing it. Owner: Jérôme Piquot. Reopen with the DW-17 correction.
+status: done 2026-11-30
+resolution: 55cbdaa05caaf31429456baebef8937b8e904e62 — Dated the current evidence on DW-17 and linked the two executed Production-disable tests, preserving the archived owner decision and the parked C1 lane.
+original-summary: The DW-17 accepted-debt record cites CI controls that this change moved: compensating control (2) names `tests/tooling/access_telemetry_c1` (`ci.yml:388`), which no workflow runs now, and its `ci.yml:421` and `ci.yml:545` line anchors shifted when the parked steps left `test-unit-contract`.
+
+### DW-828: Reconcile Epic 27 retrospective actions with current deployment and CI
+
+origin: migrated from Epic 27 retrospective items 63 and 64 (2026-11-02), 2026-11-30
+location: _bmad-output/implementation-artifacts/sprint-status.yaml
+source_spec: `_bmad-output/implementation-artifacts/spec-epic-27-retro-63-64-inert-disabled-lifecycle.md`
+severity: medium
+reason: Review finding BH2 (medium). The intent records the fix against items 63 and 64 only and forbids changing other retro items, so both entries stay as written. Since this change, the Production render runs `access-telemetry-postgresql` at 0 replicas with no PDB. The three drifted lanes run in no workflow (`CiTestInventoryTests.ParkedToolingSuites`), and the two setup steps that served them stay in `ci.yml` with comments deferring to item 68. Owner: Jérôme Piquot. Reopen when item 65 or item 68 is executed.
+status: done 2026-11-30
+resolution: 2b94e664c0f0989ecec1958fc78883bce53d9ef3 — Aligned retrospective items 65 and 68 with the rendered inert Production topology, completed provider sanitization and parked suites. The parser, production render, and focused tests passed.
+original-summary: Sprint-status retro items 65 and 68 describe a state this change overtook: item 65 says only the lifecycle Deployments, not the PostgreSQL StatefulSet, run at zero replicas, and item 68 plans to move the parked lanes to nightly or path-filtered runs that would now refuse with `approved-profile-input-drift`.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-epic-27-retro-63-64-inert-disabled-lifecycle.md`
   summary: Parking the whole `access_telemetry_c1_interchange` lane stops 636 passing tests, including direct tests of helpers that the still-wired functional-retention tool imports, to silence 6 drift-sensitive subtests.
@@ -6382,3 +6422,15 @@ severity: low
 reason: The Git deadline, late Git query, and command timeout fixtures failed timing checks during parallel .NET and tooling runs on 5fa5f0d4123e3985e6c9c0f4bb7f93d054368a08. All three passed on a serial retry without changes. Separate collector timing proof from the fixture watchdog and preserve the production deadlines.
 status: done 2026-11-30
 resolution: 63bd0c56aea535b34a6a47c0e568e9ac8c45f855 — Fixture watchdogs are independent of collector deadlines. The affected regressions verify the deadline and final recheck outcomes.
+
+## Epic 27 planning and evidence batch — 2026-11-30
+
+Final review refinements landed in 5a18ee88f87e4db405e5df9888b2f747163a2b8a. The Release solution build passed with zero warnings and errors. The unfiltered Release suite passed 6,746 tests across 12 projects, with five pre-existing skips and zero failures. Chromium passed all six checks.
+
+Higher-severity entries skipped during selection. DW-787 awaits Base and Qualification requalification or an overlay-apply decision. DW-791 needs Platform Operations approval and a live rotation window. DW-812 needs Hexalith.CiCd's runner separation and provenance design.
+
+Other numbered candidates skipped during selection. DW-722 and DW-723 already landed in f11ce839. DW-774 needs a supported fresh shard topology read. DW-781 and DW-782 need hosting or census-owner action. DW-783–785 and DW-788 need Platform Operations access or a decision. DW-790 remains parked under DW-730. DW-798 needs a durable recovery source and scheduling fence. DW-808 and DW-809 need hosted evidence reaching the token lifetime boundary.
+
+Epic 27 records already addressed. The current sprint order supersedes the earlier C1.16-pending reason. The source-label, retained-projection, container-incarnation, response-bound, SQL-contract and fixture requests refer to existing fixes or executed verification.
+
+Epic 27 records still held. C1.15 archive retention needs an approved custodian and immutable bytes. The exact-one-session linkage correction, changes to the parked C1/lifecycle CI suites and any profile-bound deployment changes require separate authorization under DW-730. Live overlay application and PVC disposition belong to Platform Operations. P1 protocol and authority-backed gateway work need Platform or EventStore scope and qualified evidence. Qualification token enforcement needs an approved fail-closed policy.
