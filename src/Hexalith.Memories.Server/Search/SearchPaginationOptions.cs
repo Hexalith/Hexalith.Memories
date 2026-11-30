@@ -33,12 +33,13 @@ internal static class SearchPaginationOptions
     /// <param name="searchMode">The search mode used in validation messages.</param>
     /// <param name="offset">The requested offset.</param>
     /// <param name="maxResults">The requested page size.</param>
+    /// <param name="maxPageSize">The applicable public page or internal candidate size limit.</param>
     /// <returns>The required candidate window.</returns>
     /// <exception cref="SearchPaginationLimitExceededException">Thrown when the requested window exceeds the supported limit.</exception>
-    public static int CalculateCandidateWindow(string searchMode, int offset, int maxResults)
+    public static int CalculateCandidateWindow(string searchMode, int offset, int maxResults, int maxPageSize = MaxPageSize)
     {
         int normalizedOffset = NormalizeOffset(offset);
-        int normalizedMaxResults = NormalizePageSize(maxResults);
+        int normalizedMaxResults = Math.Clamp(maxResults, 1, maxPageSize);
 
         int candidateWindow;
         try

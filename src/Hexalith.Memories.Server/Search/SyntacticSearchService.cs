@@ -68,7 +68,19 @@ public sealed partial class SyntacticSearchService
     /// <param name="query">The search query parameters.</param>
     /// <param name="graphScopeKeys">Optional tenant-scoped Redis hash keys to apply with RediSearch <c>INKEYS</c>.</param>
     /// <returns>Ranked search results with BM25 scores.</returns>
-    internal async Task<Contracts.V1.SearchResult> SearchAsync(SearchQuery query, IReadOnlyCollection<RedisKey>? graphScopeKeys)
+    internal Task<Contracts.V1.SearchResult> SearchAsync(SearchQuery query, IReadOnlyCollection<RedisKey>? graphScopeKeys)
+        => SearchAsync(query, graphScopeKeys, allowBoundedPrefix: false);
+
+    /// <summary>Fetches an ordered syntactic prefix for hybrid fusion, subject to the server's aggregate result limit.</summary>
+    /// <param name="query">The search filters and internal candidate window.</param>
+    /// <returns>A ranked syntactic candidate prefix.</returns>
+    internal Task<Contracts.V1.SearchResult> SearchCandidatesAsync(SearchQuery query)
+        => SearchAsync(query, graphScopeKeys: null, allowBoundedPrefix: true);
+
+    private async Task<Contracts.V1.SearchResult> SearchAsync(
+        SearchQuery query,
+        IReadOnlyCollection<RedisKey>? graphScopeKeys,
+        bool allowBoundedPrefix)
     {
         ArgumentNullException.ThrowIfNull(query);
         TenantIdGuard.Validate(query.TenantId);
@@ -113,8 +125,22 @@ public sealed partial class SyntacticSearchService
         {
             // Score-only FT.SEARCH heaps have no unique order across separate LIMIT windows.
             // Order raw positions before hydration so stale hashes still consume their positions.
-            RedisResult window = await ExecuteCompleteQueryAsync(db, "AGGREGATE",
-                BuildOrderedWindowArguments(indexName, queryString, scopedKeys, offset, maxResults)).ConfigureAwait(false);
+            RedisResult window;
+            try
+            {
+                window = await ExecuteCompleteQueryAsync(db, "AGGREGATE",
+                    BuildOrderedWindowArguments(indexName, queryString, scopedKeys, offset, maxResults)).ConfigureAwait(false);
+            }
+            catch (RedisServerException ex) when (allowBoundedPrefix && offset == 0
+                && RediSearchErrorClassifier.TryGetLowerResultLimit(ex, maxResults, out int resultLimit))
+            {
+                // RediSearch refuses LIMIT counts beyond MAXAGGREGATERESULTS. Retry the
+                // explicit smaller prefix and require the same completed profile and full hydration.
+                maxResults = resultLimit;
+                window = await ExecuteCompleteQueryAsync(db, "AGGREGATE",
+                    BuildOrderedWindowArguments(indexName, queryString, scopedKeys, offset, maxResults)).ConfigureAwait(false);
+            }
+
             (long totalResults, RedisKey[] orderedKeys) = ParseOrderedWindow(window);
             long expectedRows = Math.Min(maxResults, Math.Max(0L, totalResults - offset));
             if (orderedKeys.LongLength != expectedRows)
@@ -127,8 +153,22 @@ public sealed partial class SyntacticSearchService
             List<ScoredResult> results = [];
             if (orderedKeys.Length > 0)
             {
-                RedisResult hydrated = await ExecuteCompleteQueryAsync(db, "SEARCH",
-                    BuildGraphScopedSearchArguments(indexName, queryString, orderedKeys, 0, maxResults)).ConfigureAwait(false);
+                RedisResult hydrated;
+                try
+                {
+                    hydrated = await ExecuteCompleteQueryAsync(db, "SEARCH",
+                        BuildGraphScopedSearchArguments(indexName, queryString, orderedKeys, 0, orderedKeys.Length)).ConfigureAwait(false);
+                }
+                catch (RedisServerException ex) when (allowBoundedPrefix && offset == 0
+                    && RediSearchErrorClassifier.TryGetLowerResultLimit(ex, orderedKeys.Length, out int resultLimit))
+                {
+                    // MAXSEARCHRESULTS can be smaller than the aggregate limit. Hydrate only
+                    // the bounded prefix selected by the same canonical score and key order.
+                    orderedKeys = orderedKeys[..resultLimit];
+                    hydrated = await ExecuteCompleteQueryAsync(db, "SEARCH",
+                        BuildGraphScopedSearchArguments(indexName, queryString, orderedKeys, 0, orderedKeys.Length)).ConfigureAwait(false);
+                }
+
                 ValidateHydratedKeys(hydrated, orderedKeys);
                 (long hydratedCount, List<ScoredResult> hydratedResults) = ParseRawSearchResult(hydrated, query.TenantId);
                 if (hydratedCount != orderedKeys.Length)

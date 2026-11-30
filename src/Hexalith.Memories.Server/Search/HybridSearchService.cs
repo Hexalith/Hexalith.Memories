@@ -218,7 +218,7 @@ internal sealed partial class HybridSearchService(
             documentCount: 0,
             averageDocumentLength: 0.0);
 
-        fusedResults = await resultFuser.RerankAsync(query, weights, fusedResults, cancellationToken).ConfigureAwait(false);
+        fusedResults = await resultFuser.RerankAsync(axisQuery, weights, fusedResults, cancellationToken).ConfigureAwait(false);
 
         // Apply pagination after fusion
         long totalCount = fusedResults.Count;
@@ -285,15 +285,12 @@ internal sealed partial class HybridSearchService(
 
     private static SearchQuery CreateAxisQuery(SearchQuery query)
     {
-        int axisMaxResults = SearchPaginationOptions.CalculateCandidateWindow(
-            "hybrid",
-            query.Offset,
-            query.MaxResults);
+        _ = SearchPaginationOptions.CalculateCandidateWindow("hybrid", query.Offset, query.MaxResults);
 
         return query with
         {
             Offset = 0,
-            MaxResults = axisMaxResults,
+            MaxResults = SearchPaginationOptions.MaxCandidateWindow,
         };
     }
 
@@ -319,62 +316,9 @@ internal sealed partial class HybridSearchService(
         ConcurrentDictionary<string, byte> unavailableAxes,
         ILogger logger)
     {
-        const int maxPageIterations = 10;
-
         try
         {
-            int targetWindowSize = SearchPaginationOptions.NormalizeCandidateSize(axisQuery.MaxResults);
-            int currentOffset = SearchPaginationOptions.NormalizeOffset(axisQuery.Offset);
-            long totalCount = 0;
-            bool hasIndexedMemoryUnits = false;
-            SearchResult? firstPage = null;
-            List<ScoredResult> collectedResults = [];
-
-            int iteration;
-            for (iteration = 0; iteration < maxPageIterations && collectedResults.Count < targetWindowSize; iteration++)
-            {
-                SearchResult page = await searchFunc(axisQuery with
-                {
-                    Offset = currentOffset,
-                    MaxResults = targetWindowSize,
-                }).ConfigureAwait(false);
-
-                firstPage ??= page;
-                totalCount = page.TotalCount;
-                hasIndexedMemoryUnits |= page.HasIndexedMemoryUnits;
-
-                if (!page.HasIndexedMemoryUnits)
-                {
-                    break;
-                }
-
-                if (page.Results.Count > 0)
-                {
-                    int remainingSlots = targetWindowSize - collectedResults.Count;
-                    collectedResults.AddRange(page.Results.Take(remainingSlots));
-                }
-
-                currentOffset += targetWindowSize;
-
-                if (page.TotalCount == 0 || currentOffset >= page.TotalCount)
-                {
-                    break;
-                }
-            }
-
-            if (iteration >= maxPageIterations && collectedResults.Count < targetWindowSize)
-            {
-                LogAxisPaginationLimitReached(logger, axisName, iteration, collectedResults.Count, targetWindowSize);
-            }
-
-            return firstPage is null
-                ? null
-                : firstPage with
-                {
-                    Results = collectedResults,
-                    TotalCount = totalCount,
-                    HasIndexedMemoryUnits = hasIndexedMemoryUnits,
-                };
+            return await searchFunc(axisQuery).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -438,7 +382,4 @@ internal sealed partial class HybridSearchService(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Axis {AxisName} failed during execution — marking as unavailable")]
     private static partial void LogAxisExecutionFailure(ILogger logger, string axisName, Exception exception);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Axis {AxisName} hit pagination limit ({Iterations} iterations) — collected {Collected}/{Target} results")]
-    private static partial void LogAxisPaginationLimitReached(ILogger logger, string axisName, int iterations, int collected, int target);
 }

@@ -643,6 +643,60 @@ public sealed partial class SyntacticSearchIntegrationTests
         exhausted.TotalCount.ShouldBe(documentCount);
         (await db.HashGetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenantId, "mu-010"), "sourceUri")).ToString()
             .ShouldBe("tenant:mu-010");
+
+        if (!graphScoped)
+        {
+            await AssertHybridSearchUsesLimitedPrefixAsync(service, query);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SearchCandidatesAsync_WhenHydrationLimitIsLower_ShouldUseTheCanonicalPrefix(bool resp3)
+    {
+        var started = await RedisContainerStartup.StartAsync(
+            RedisStackFixture.RedisStackImage,
+            TestContext.Current.CancellationToken,
+            resp3 ? RedisProtocol.Resp3 : RedisProtocol.Resp2,
+            configure: static builder => builder.WithEnvironment("REDISEARCH_ARGS", "MAXAGGREGATERESULTS 1000 MAXSEARCHRESULTS 7"));
+        await using IContainer container = started.Container;
+        using ConnectionMultiplexer connection = started.Connection;
+        IDatabase db = connection.GetDatabase();
+        string tenantId = $"tenant-{Guid.NewGuid():N}";
+        ProvisionSyntacticIndex(db, tenantId);
+        for (int i = 22; i >= 0; i--)
+        {
+            await SeedRawDocumentAsync(db, tenantId, $"mu-{i:D3}", "capqualification tied content");
+        }
+
+        SyntacticSearchService service = new(connection, NullLogger<SyntacticSearchService>.Instance);
+        SearchQuery query = new() { TenantId = tenantId, Query = "capqualification", MaxResults = 5 };
+        await Should.ThrowAsync<RedisServerException>(() => service.SearchAsync(query with { MaxResults = 8 }));
+        await AssertHybridSearchUsesLimitedPrefixAsync(service, query);
+    }
+
+    private static async Task AssertHybridSearchUsesLimitedPrefixAsync(SyntacticSearchService service, SearchQuery query)
+    {
+        var hybrid = new HybridSearchService(
+            service.SearchCandidatesAsync,
+            (_, _, _) => throw new InvalidOperationException("Semantic retrieval is disabled."),
+            (_, _, _, _) => throw new InvalidOperationException("Graph retrieval is disabled."),
+            NullLogger<HybridSearchService>.Instance);
+        HashSet<string> axes = ["syntactic"];
+        FusionWeights weights = new();
+
+        HybridSearchResult hybridFirst = await hybrid.SearchAsync(
+            query with { Offset = 0, MaxResults = 3 }, null, null, 0, weights, axes, TestContext.Current.CancellationToken);
+        HybridSearchResult hybridNext = await hybrid.SearchAsync(
+            query with { Offset = 3, MaxResults = 5 }, null, null, 0, weights, axes, TestContext.Current.CancellationToken);
+
+        hybridFirst.Degraded.ShouldBeFalse();
+        hybridNext.Degraded.ShouldBeFalse();
+        hybridFirst.TotalCount.ShouldBe(7);
+        hybridNext.TotalCount.ShouldBe(7);
+        hybridFirst.Results.Concat(hybridNext.Results).Select(result => result.MemoryUnitId)
+            .ShouldBe(Enumerable.Range(0, 7).Select(i => $"mu-{i:D3}"));
     }
 
     [Theory]

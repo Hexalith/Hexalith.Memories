@@ -55,7 +55,7 @@ public sealed partial class GraphScopedSearch
     /// <param name="innerSearch">Optional delegate for inner axis search (Mode 2). If null, performs pure graph traversal (Mode 1).</param>
     /// <param name="cancellationToken">A cancellation token.</param>
     /// <returns>Search results constrained to the graph scope.</returns>
-    public async Task<SearchResult> SearchAsync(
+    public Task<SearchResult> SearchAsync(
         SearchQuery query,
         string startNodeId,
         int depth,
@@ -63,11 +63,31 @@ public sealed partial class GraphScopedSearch
         CancellationToken cancellationToken = default,
         Func<SearchQuery, IReadOnlyCollection<RedisKey>, Task<SearchResult>>? scopedInnerSearch = null,
         Func<string, string, string>? graphScopeKeyBuilder = null)
+        => SearchAsync(query, startNodeId, depth, innerSearch, cancellationToken, scopedInnerSearch, graphScopeKeyBuilder, SearchPaginationOptions.MaxPageSize);
+
+    /// <summary>Fetches ranked graph candidates for hybrid fusion.</summary>
+    /// <param name="query">The search filters and internal candidate window.</param>
+    /// <param name="startNodeId">The memory unit ID to start graph traversal from.</param>
+    /// <param name="depth">Maximum traversal depth (0-10).</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <returns>Ranked graph candidates.</returns>
+    internal Task<SearchResult> SearchCandidatesAsync(SearchQuery query, string startNodeId, int depth, CancellationToken cancellationToken)
+        => SearchAsync(query, startNodeId, depth, innerSearch: null, cancellationToken, scopedInnerSearch: null, graphScopeKeyBuilder: null, SearchPaginationOptions.MaxCandidateWindow);
+
+    private async Task<SearchResult> SearchAsync(
+        SearchQuery query,
+        string startNodeId,
+        int depth,
+        Func<SearchQuery, Task<SearchResult>>? innerSearch,
+        CancellationToken cancellationToken,
+        Func<SearchQuery, IReadOnlyCollection<RedisKey>, Task<SearchResult>>? scopedInnerSearch,
+        Func<string, string, string>? graphScopeKeyBuilder,
+        int maxPageSize)
     {
         ArgumentNullException.ThrowIfNull(query);
         ArgumentException.ThrowIfNullOrWhiteSpace(startNodeId);
         RedisValue epoch = await Hexalith.Memories.Server.Ingestion.GraphPublicationReadGate.BeginAsync(_redis, _falkorDb, query.TenantId, cancellationToken).ConfigureAwait(false);
-        SearchResult result = await SearchCoreAsync(query, startNodeId, depth, innerSearch, cancellationToken, scopedInnerSearch, graphScopeKeyBuilder).ConfigureAwait(false);
+        SearchResult result = await SearchCoreAsync(query, startNodeId, depth, innerSearch, cancellationToken, scopedInnerSearch, graphScopeKeyBuilder, maxPageSize).ConfigureAwait(false);
         await Hexalith.Memories.Server.Ingestion.GraphPublicationReadGate.EndAsync(_redis, query.TenantId, epoch, cancellationToken).ConfigureAwait(false);
         return result;
     }
@@ -76,23 +96,25 @@ public sealed partial class GraphScopedSearch
         SearchQuery query,
         string startNodeId,
         int depth,
-        Func<SearchQuery, Task<SearchResult>>? innerSearch = null,
-        CancellationToken cancellationToken = default,
-        Func<SearchQuery, IReadOnlyCollection<RedisKey>, Task<SearchResult>>? scopedInnerSearch = null,
-        Func<string, string, string>? graphScopeKeyBuilder = null)
+        Func<SearchQuery, Task<SearchResult>>? innerSearch,
+        CancellationToken cancellationToken,
+        Func<SearchQuery, IReadOnlyCollection<RedisKey>, Task<SearchResult>>? scopedInnerSearch,
+        Func<string, string, string>? graphScopeKeyBuilder,
+        int maxPageSize)
     {
         ArgumentNullException.ThrowIfNull(query);
         ArgumentException.ThrowIfNullOrWhiteSpace(startNodeId);
 
         SearchQuery normalizedQuery = query with
         {
-            MaxResults = SearchPaginationOptions.NormalizePageSize(query.MaxResults),
+            MaxResults = Math.Clamp(query.MaxResults, 1, maxPageSize),
             Offset = SearchPaginationOptions.NormalizeOffset(query.Offset),
         };
         int candidateWindow = SearchPaginationOptions.CalculateCandidateWindow(
             "graph-scoped",
             normalizedQuery.Offset,
-            normalizedQuery.MaxResults);
+            normalizedQuery.MaxResults,
+            maxPageSize);
 
         // Stage 1: Traverse FalkorDB graph
         FalkorDB falkor = new(_falkorDb.GetDatabase());

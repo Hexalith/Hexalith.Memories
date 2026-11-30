@@ -274,22 +274,20 @@ public class HybridSearchServiceTests
     }
 
     [Fact]
-    public async Task SearchAsync_StaleLeadingPageShouldBackfillLaterValidHits()
+    public async Task SearchAsync_SparseAxesShouldKeepValidHitsAndReadEachWindowOnce()
     {
         var (service, syntactic, semantic, _) = CreateService();
         HashSet<string> axes = ["syntactic", "semantic"];
+        const int Window = SearchPaginationOptions.MaxCandidateWindow;
+        const int RawHits = Window + 1;
 
-        syntactic(Arg.Any<SearchQuery>()).Returns(MakeSearchResult(MakeResult("mu-1", 5.0, "syntactic")));
+        syntactic(Arg.Any<SearchQuery>())
+            .Returns(MakeSearchResult([MakeResult("mu-1", 5.0, "syntactic")], RawHits, true));
         semantic(
-                Arg.Is<SearchQuery>(q => q!.Offset == 0 && q.MaxResults == 2),
+                Arg.Is<SearchQuery>(q => q!.Offset == 0 && q.MaxResults == Window),
                 Arg.Any<TenantEmbeddingConfig>(),
                 Arg.Any<CancellationToken>())
-            .Returns(MakeSearchResult([], 4, true));
-        semantic(
-                Arg.Is<SearchQuery>(q => q!.Offset == 2 && q.MaxResults == 2),
-                Arg.Any<TenantEmbeddingConfig>(),
-                Arg.Any<CancellationToken>())
-            .Returns(MakeSearchResult([MakeResult("mu-2", 0.80, "semantic")], 4, true));
+            .Returns(MakeSearchResult(MakeResult("mu-2", 0.80, "semantic")));
 
         HybridSearchResult result = await service.SearchAsync(
             MakeQuery(maxResults: 2), MakeEmbeddingConfig(), null, 2, DefaultWeights, axes, CancellationToken.None);
@@ -299,11 +297,12 @@ public class HybridSearchServiceTests
         result.Results.Count.ShouldBe(2);
         result.Results.ShouldContain(r => r.MemoryUnitId == "mu-2");
         await semantic.Received(1)(
-            Arg.Is<SearchQuery>(q => q!.Offset == 0 && q.MaxResults == 2),
+            Arg.Is<SearchQuery>(q => q!.Offset == 0 && q.MaxResults == Window),
             Arg.Any<TenantEmbeddingConfig>(),
             Arg.Any<CancellationToken>());
+        await syntactic.Received(1)(Arg.Any<SearchQuery>());
         await semantic.Received(1)(
-            Arg.Is<SearchQuery>(q => q!.Offset == 2 && q.MaxResults == 2),
+            Arg.Any<SearchQuery>(),
             Arg.Any<TenantEmbeddingConfig>(),
             Arg.Any<CancellationToken>());
     }
@@ -326,11 +325,11 @@ public class HybridSearchServiceTests
             MakeQuery(maxResults: 3, offset: 5), MakeEmbeddingConfig(), null, 2, DefaultWeights, axes, CancellationToken.None);
 
         await semantic.Received(1)(
-            Arg.Is<SearchQuery>(q => q!.Offset == 0 && q.MaxResults == 8),
+            Arg.Is<SearchQuery>(q => q!.Offset == 0 && q.MaxResults == SearchPaginationOptions.MaxCandidateWindow),
             Arg.Any<TenantEmbeddingConfig>(),
             Arg.Any<CancellationToken>());
 
-        hybridResult.TotalCount.ShouldBe(8);
+        hybridResult.TotalCount.ShouldBe(10);
         hybridResult.Results.Count.ShouldBe(3);
         // Results should be the 6th, 7th, 8th items after sorting (offset=5, take 3)
         hybridResult.Results[0].MemoryUnitId.ShouldBe("mu-05");
@@ -354,13 +353,41 @@ public class HybridSearchServiceTests
             MakeQuery(maxResults: 10, offset: 150), MakeEmbeddingConfig(), null, 2, DefaultWeights, axes, CancellationToken.None);
 
         await semantic.Received(1)(
-            Arg.Is<SearchQuery>(q => q!.Offset == 0 && q.MaxResults == 160),
+            Arg.Is<SearchQuery>(q => q!.Offset == 0 && q.MaxResults == SearchPaginationOptions.MaxCandidateWindow),
             Arg.Any<TenantEmbeddingConfig>(),
             Arg.Any<CancellationToken>());
         hybridResult.TotalCount.ShouldBe(160);
         hybridResult.Results.Count.ShouldBe(10);
         hybridResult.Results[0].MemoryUnitId.ShouldBe("mu-150");
         hybridResult.Results[9].MemoryUnitId.ShouldBe("mu-159");
+    }
+
+    [Fact]
+    public async Task SearchAsync_WithOverlappingAxes_ShouldKeepRanksAndTotalsAcrossPageSizes()
+    {
+        var (service, syntactic, semantic, _) = CreateService();
+        HashSet<string> axes = ["syntactic", "semantic"];
+        FusionWeights weights = new() { SyntacticWeight = 0.5, SemanticWeight = 0.5 };
+        TenantEmbeddingConfig embeddingConfig = MakeEmbeddingConfig();
+
+        ScoredResult[] syntacticRanked = [MakeResult("mu-a", 10.0, "syntactic"), MakeResult("mu-shared", 8.0, "syntactic")];
+        ScoredResult[] semanticRanked = [MakeResult("mu-b", 0.9, "semantic"), MakeResult("mu-shared", 0.8, "semantic")];
+        syntactic(Arg.Any<SearchQuery>()).Returns(call =>
+            MakeSearchResult(syntacticRanked.Take(call.Arg<SearchQuery>().MaxResults).ToArray(), syntacticRanked.Length, true));
+        semantic(Arg.Any<SearchQuery>(), Arg.Any<TenantEmbeddingConfig>(), Arg.Any<CancellationToken>()).Returns(call =>
+            MakeSearchResult(semanticRanked.Take(call.Arg<SearchQuery>().MaxResults).ToArray(), semanticRanked.Length, true));
+
+        HybridSearchResult first = await service.SearchAsync(
+            MakeQuery(maxResults: 1), embeddingConfig, null, 2, weights, axes, CancellationToken.None);
+        HybridSearchResult next = await service.SearchAsync(
+            MakeQuery(maxResults: 2, offset: 1), embeddingConfig, null, 2, weights, axes, CancellationToken.None);
+
+        first.Results.Select(static result => result.MemoryUnitId).ShouldBe(["mu-shared"]);
+        next.Results.Select(static result => result.MemoryUnitId).ShouldBe(["mu-a", "mu-b"]);
+        first.TotalCount.ShouldBe(3);
+        next.TotalCount.ShouldBe(first.TotalCount);
+        first.Degraded.ShouldBeFalse();
+        next.Degraded.ShouldBeFalse();
     }
 
     [Fact]

@@ -74,8 +74,12 @@ They describe the effective request window before token budgeting. The HTTP endp
 `offset` to zero or greater and `maxResults` to 1 through 100. Older responses may omit these fields.
 In syntactic search, advance the offset by the window size even when the response contains fewer
 rows. REST callers can request a hybrid window with `HybridSearchRequest.Offset`. Hybrid search
-fuses a candidate set sized to the requested window, so changing the offset can change rankings
-and totals.
+fuses a bounded candidate set before slicing the requested page. Changing the offset or page size
+leaves fused rankings and totals stable while matching data, query settings, and axis availability
+remain the same. Syntactic, semantic, and graph retrieval each use a window of up to 1,000 candidates.
+The optional natural-language retrieval axis uses up to 100 candidates. Redis can impose lower
+limits on its retrieval axes. The total counts the deduplicated union after enrichment and can exceed
+the supported paging range, which requires `offset + maxResults` to be at most 1,000.
 
 MCP success results serialize the same object to both `content[0].text` and `structuredContent`.
 MCP error results keep `isError=true`, `code`, `service`, `tool`, `message`, and `suggestion`, and

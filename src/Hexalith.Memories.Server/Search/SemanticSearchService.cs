@@ -63,10 +63,29 @@ public sealed partial class SemanticSearchService
     /// <param name="graphScopeKeys">Optional tenant-scoped semantic hash keys to apply with RediSearch <c>INKEYS</c>.</param>
     /// <param name="cancellationToken">A cancellation token.</param>
     /// <returns>Ranked search results with cosine similarity scores.</returns>
-    internal async Task<Contracts.V1.SearchResult> SearchAsync(
+    internal Task<Contracts.V1.SearchResult> SearchAsync(
         SearchQuery query,
         TenantEmbeddingConfig embeddingConfig,
         IReadOnlyCollection<RedisKey>? graphScopeKeys,
+        CancellationToken cancellationToken)
+        => SearchAsync(query, embeddingConfig, graphScopeKeys, SearchPaginationOptions.MaxPageSize, cancellationToken);
+
+    /// <summary>Fetches ranked semantic candidates for hybrid fusion.</summary>
+    /// <param name="query">The search filters and internal candidate window.</param>
+    /// <param name="embeddingConfig">The tenant's embedding configuration.</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <returns>Ranked semantic candidates.</returns>
+    internal Task<Contracts.V1.SearchResult> SearchCandidatesAsync(
+        SearchQuery query,
+        TenantEmbeddingConfig embeddingConfig,
+        CancellationToken cancellationToken)
+        => SearchAsync(query, embeddingConfig, graphScopeKeys: null, SearchPaginationOptions.MaxCandidateWindow, cancellationToken);
+
+    private async Task<Contracts.V1.SearchResult> SearchAsync(
+        SearchQuery query,
+        TenantEmbeddingConfig embeddingConfig,
+        IReadOnlyCollection<RedisKey>? graphScopeKeys,
+        int maxPageSize,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(query);
@@ -81,7 +100,7 @@ public sealed partial class SemanticSearchService
         // enrichment, so a fixed offset+max candidate window can drop matches that live beyond the
         // nearest neighbours. When such a post-filter is present, expand the KNN candidate window to
         // the bounded cap so filtered recall is preserved without unbounded backend scans.
-        int candidateCount = CalculateKnnCandidateCount(offset, maxResults, RequiresServiceSidePostFilter(query));
+        int candidateCount = CalculateKnnCandidateCount(offset, maxResults, RequiresServiceSidePostFilter(query), maxPageSize);
 
         // Step 1: Embed the query text
         long embeddingStart = Environment.TickCount64;
@@ -98,23 +117,20 @@ public sealed partial class SemanticSearchService
 
         // Step 3: Convert vector to bytes and build KNN query
         byte[] queryVectorBytes = MemoryMarshal.AsBytes(queryVector.AsSpan()).ToArray();
-        string queryString = BuildKnnCandidateQueryString(
-            candidateCount,
-            query.CaseId,
-            query.CloudEventSubject);
-
-        queryString = await SourcePublicationVisibility.FilterQueryAsync(_redis.GetDatabase(), query.TenantId, queryString,
-            IndexSchemaDefinitions.GetSemanticActiveAliasName(query.TenantId), IndexSchemaDefinitions.GetSemanticIndexName(query.TenantId)).ConfigureAwait(false);
-        var redisQuery = new Query(queryString)
-            .AddParam("query_vec", queryVectorBytes)
-            .SetSortBy("__vector_score", true)
-            .Limit(0, candidateCount)
-            .Dialect(2);
-
         IDatabase db = _redis.GetDatabase();
         var ft = db.FT();
-        string indexName = IndexSchemaDefinitions.GetSemanticActiveAliasName(query.TenantId);
+        string activeIndexName = IndexSchemaDefinitions.GetSemanticActiveAliasName(query.TenantId);
+        string indexName = activeIndexName;
         string fallbackIndexName = IndexSchemaDefinitions.GetSemanticIndexName(query.TenantId);
+        string queryString = await BuildVisibleQueryAsync(candidateCount).ConfigureAwait(false);
+
+        Task<string> BuildVisibleQueryAsync(int count)
+            => SourcePublicationVisibility.FilterQueryAsync(
+                db,
+                query.TenantId,
+                BuildKnnCandidateQueryString(count, query.CaseId, query.CloudEventSubject),
+                activeIndexName,
+                fallbackIndexName);
 
         RedisKey[]? scopedKeys = graphScopeKeys is null
             ? null
@@ -160,11 +176,26 @@ public sealed partial class SemanticSearchService
         }
 
         // Step 4: Execute KNN search
+        Query redisQuery = CreateKnnQuery(queryString, queryVectorBytes, candidateCount);
+        async Task<RedisSearchResult> ExecuteKnnAsync(string selectedIndex)
+        {
+            try
+            {
+                return await ft.SearchAsync(selectedIndex, redisQuery).ConfigureAwait(false);
+            }
+            catch (RedisServerException ex) when (maxPageSize == SearchPaginationOptions.MaxCandidateWindow && offset == 0
+                && RediSearchErrorClassifier.TryGetLowerResultLimit(ex, candidateCount, out int resultLimit))
+            {
+                string boundedQuery = await BuildVisibleQueryAsync(resultLimit).ConfigureAwait(false);
+                return await ft.SearchAsync(selectedIndex, CreateKnnQuery(boundedQuery, queryVectorBytes, resultLimit)).ConfigureAwait(false);
+            }
+        }
+
         long searchStart = Environment.TickCount64;
         RedisSearchResult result;
         try
         {
-            result = await ft.SearchAsync(indexName, redisQuery).ConfigureAwait(false);
+            result = await ExecuteKnnAsync(indexName).ConfigureAwait(false);
         }
         catch (RedisServerException ex) when (RediSearchErrorClassifier.IsMissingIndexError(ex))
         {
@@ -173,7 +204,7 @@ public sealed partial class SemanticSearchService
                 indexName = fallbackIndexName;
                 try
                 {
-                    result = await ft.SearchAsync(indexName, redisQuery).ConfigureAwait(false);
+                    result = await ExecuteKnnAsync(indexName).ConfigureAwait(false);
                     goto SearchSucceeded;
                 }
                 catch (RedisServerException fallbackEx) when (RediSearchErrorClassifier.IsMissingIndexError(fallbackEx))
@@ -248,6 +279,14 @@ SearchSucceeded:
             Query = query.Query,
         };
     }
+
+    private static Query CreateKnnQuery(string query, byte[] queryVectorBytes, int candidateCount)
+        => new Query(query)
+            .AddParam("query_vec", queryVectorBytes)
+            .ReturnFields("memoryUnitId", "__vector_score")
+            .SetSortBy("__vector_score", true)
+            .Limit(0, candidateCount)
+            .Dialect(2);
 
     private async Task<Contracts.V1.SearchResult> SearchWithGraphScopeKeysAsync(
         IDatabase db,
@@ -633,13 +672,18 @@ SearchSucceeded:
     /// <param name="offset">The requested result offset. Negative values are normalized to zero.</param>
     /// <param name="maxResults">The requested page size, already normalized to the public result bounds.</param>
     /// <param name="hasServiceSidePostFilter">When <see langword="true"/>, expand the candidate window so filtered recall is preserved (Story 22.6 / A49).</param>
+    /// <param name="maxPageSize">The applicable public page or internal candidate size limit.</param>
     /// <returns>The number of KNN candidates to request from Redis.</returns>
     /// <exception cref="SearchPaginationLimitExceededException">Thrown when the requested offset page cannot be served within the bounded candidate window.</exception>
-    internal static int CalculateKnnCandidateCount(int offset, int maxResults, bool hasServiceSidePostFilter)
+    internal static int CalculateKnnCandidateCount(
+        int offset,
+        int maxResults,
+        bool hasServiceSidePostFilter,
+        int maxPageSize = SearchPaginationOptions.MaxPageSize)
     {
         // Always validate the base offset page against the bounded cap first: this preserves Story 22.1
         // pagination semantics and the Story 22.3 PAGINATION_LIMIT_EXCEEDED behaviour even when expanding.
-        int baseWindow = SearchPaginationOptions.CalculateCandidateWindow("semantic", offset, maxResults);
+        int baseWindow = SearchPaginationOptions.CalculateCandidateWindow("semantic", offset, maxResults, maxPageSize);
         return hasServiceSidePostFilter
             ? Math.Max(baseWindow, SearchPaginationOptions.MaxCandidateWindow)
             : baseWindow;

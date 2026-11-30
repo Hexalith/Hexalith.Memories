@@ -33,7 +33,7 @@ public sealed class HybridSearchApiIntegrationTests
     {
         string tenantId = await _fixture.ProvisionActiveTenantAsync();
         string caseId = $"case-{Guid.NewGuid():N}";
-        await SeedGraphChainAsync(tenantId, caseId, "mu-hybrid-a", "mu-hybrid-b");
+        await SeedGraphAsync(tenantId, caseId, ["mu-hybrid-a", "mu-hybrid-b"]);
         await SeedSyntacticHashAsync(tenantId, "mu-hybrid-a", "Alpha content");
         await SeedSyntacticHashAsync(tenantId, "mu-hybrid-b", "Beta content");
 
@@ -52,20 +52,62 @@ public sealed class HybridSearchApiIntegrationTests
     }
 
     [Fact]
-    public async Task GetSearch_HybridSyntacticOffsetBeyondOneHundredWithinWindow_ShouldReturnFusedPageAsync()
+    public async Task GetSearch_WithOverlappingAxes_ShouldMatchCombinedAndAdjacentPagesAsync()
     {
         string tenantId = await _fixture.ProvisionActiveTenantAsync();
+        await SeedIndexedDocumentAsync(tenantId, "mu-a", "combined window keyword");
+        await SeedIndexedDocumentAsync(tenantId, "mu-shared", "combined window keyword");
+        await SeedSyntacticHashAsync(tenantId, "mu-b", "graph only");
+        await SeedGraphAsync(tenantId, "case-hybrid-pagination", ["mu-b", "mu-shared"]);
 
-        for (int i = 0; i < 130; i++)
+        string path = $"/api/v1/search?tenantId={tenantId}&query=keyword&axis=hybrid&axes=syntactic,graph&graphStartNodeId=mu-b&depth=1";
+        HybridSearchResult? combined = await _fixture.MemoriesClient.GetFromJsonAsync<HybridSearchResult>(
+            path + "&maxResults=3", MemoriesJsonContext.Options);
+        HybridSearchResult? first = await _fixture.MemoriesClient.GetFromJsonAsync<HybridSearchResult>(
+            path + "&maxResults=1", MemoriesJsonContext.Options);
+        HybridSearchResult? next = await _fixture.MemoriesClient.GetFromJsonAsync<HybridSearchResult>(
+            path + "&maxResults=2&offset=1", MemoriesJsonContext.Options);
+
+        combined.ShouldNotBeNull();
+        first.ShouldNotBeNull();
+        next.ShouldNotBeNull();
+        first.Results.Single().MemoryUnitId.ShouldBe("mu-shared");
+        first.Results.Concat(next.Results).Select(static result => result.MemoryUnitId)
+            .ShouldBe(combined.Results.Select(static result => result.MemoryUnitId));
+        first.TotalCount.ShouldBe(3);
+        next.TotalCount.ShouldBe(first.TotalCount);
+        combined.TotalCount.ShouldBe(first.TotalCount);
+    }
+
+    [Theory]
+    [InlineData("syntactic")]
+    [InlineData("graph")]
+    public async Task GetSearch_HybridOffsetBeyondOneHundredWithinWindow_ShouldReturnFusedPageAsync(string axis)
+    {
+        string tenantId = await _fixture.ProvisionActiveTenantAsync();
+        const string CaseId = "case-hybrid-pagination";
+        string[] nodeIds = [.. Enumerable.Range(0, 130).Select(static index => $"mu-hybrid-page-{index:D3}")];
+
+        string graphParameters = string.Empty;
+        if (axis == "graph")
         {
-            await SeedIndexedDocumentAsync(
-                tenantId,
-                $"mu-hybrid-page-{i:D3}",
-                $"pagination common window document {i:D3}");
+            await SeedGraphAsync(tenantId, CaseId, nodeIds);
+            graphParameters = $"&graphStartNodeId={nodeIds[0]}&depth=1";
+            foreach (string nodeId in nodeIds)
+            {
+                await SeedSyntacticHashAsync(tenantId, nodeId, "graph pagination document");
+            }
+        }
+        else
+        {
+            foreach (string nodeId in nodeIds)
+            {
+                await SeedIndexedDocumentAsync(tenantId, nodeId, $"pagination common window document {nodeId}");
+            }
         }
 
         using HttpResponseMessage response = await _fixture.MemoriesClient.GetAsync(
-            $"/api/v1/search?tenantId={tenantId}&query=pagination%20common%20window%20document&axis=hybrid&axes=syntactic&maxResults=5&offset=120");
+            $"/api/v1/search?tenantId={tenantId}&query=pagination%20common%20window%20document&axis=hybrid&axes={axis}&maxResults=5&offset=120{graphParameters}");
 
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
 
@@ -74,8 +116,8 @@ public sealed class HybridSearchApiIntegrationTests
         result.Degraded.ShouldBeFalse();
         result.UnavailableAxes.ShouldBeEmpty();
         result.Results.Count.ShouldBe(5);
-        result.TotalCount.ShouldBe(125);
-        result.Results.ShouldAllBe(static item => item.SyntacticScore.HasValue);
+        result.TotalCount.ShouldBe(nodeIds.Length);
+        result.Results.ShouldAllBe(item => axis == "graph" ? item.GraphScore.HasValue : item.SyntacticScore.HasValue);
     }
 
     [Fact]
@@ -95,7 +137,7 @@ public sealed class HybridSearchApiIntegrationTests
         error.Suggestion.ShouldContain("offset + maxResults");
     }
 
-    private async Task SeedGraphChainAsync(string tenantId, string caseId, params string[] nodeIds)
+    private async Task SeedGraphAsync(string tenantId, string caseId, string[] nodeIds)
     {
         FalkorDB falkor = new(_fixture.FalkorDbConnection.GetDatabase());
 
@@ -117,7 +159,7 @@ public sealed class HybridSearchApiIntegrationTests
             if (i > 0)
             {
                 (string edgeQuery, IDictionary<string, object> edgeParams) = _graphQueryBuilder.BuildMergeEdge(
-                    nodeIds[i - 1],
+                    nodeIds[0],
                     nodeIds[i],
                     EdgeType.CausedBy,
                     EdgeTypeDefaults.CausedBy,

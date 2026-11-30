@@ -5,11 +5,28 @@
 
 namespace Hexalith.Memories.Server.Search;
 
+using System.Globalization;
+
 using StackExchange.Redis;
 
 /// <summary>Classifies bounded RediSearch server error messages without exposing raw query text.</summary>
 internal static class RediSearchErrorClassifier
 {
+    /// <summary>Reads a lower positive count from an explicit RediSearch result limit refusal.</summary>
+    /// <param name="exception">The backend refusal.</param>
+    /// <param name="requestedCount">The candidate count that was refused.</param>
+    /// <param name="limit">The reported limit when it is strictly smaller than the request.</param>
+    /// <returns>Whether the limit can be used to request a smaller prefix.</returns>
+    internal static bool TryGetLowerResultLimit(RedisServerException exception, int requestedCount, out int limit)
+    {
+        const string Prefix = "LIMIT exceeds maximum of ";
+        limit = 0;
+        string message = exception.Message;
+        return message.StartsWith(Prefix, StringComparison.Ordinal)
+            && int.TryParse(message.AsSpan(Prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out limit)
+            && limit > 0 && limit < requestedCount;
+    }
+
     internal static bool IsMissingIndexError(RedisServerException exception)
     {
         ArgumentNullException.ThrowIfNull(exception);

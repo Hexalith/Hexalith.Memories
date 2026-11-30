@@ -33,6 +33,69 @@ using RedisSearchResult = NRedisStack.Search.SearchResult;
 public sealed partial class SemanticSearchIntegrationTests
 {
     [Fact]
+    public async Task SearchCandidatesAsync_WithMoreThanOnePublicPage_ShouldReturnCandidatesBeyondPublicPageSize()
+    {
+        const int DocumentCount = 130;
+        string tenantId = $"tenant-{Guid.NewGuid():N}";
+        await SeedPerformanceDocumentsAsync(tenantId, DocumentCount);
+        await WaitForVectorIndexCountAsync(tenantId, DocumentCount);
+        SemanticSearchService service = CreateService();
+        SearchQuery query = new()
+        {
+            TenantId = tenantId,
+            Query = "performance test document",
+            MaxResults = SearchPaginationOptions.MaxCandidateWindow,
+        };
+
+        SearchResult candidates = await service.SearchCandidatesAsync(query, _embeddingConfig, CancellationToken.None);
+        SearchResult standalone = await service.SearchAsync(query, _embeddingConfig, CancellationToken.None);
+
+        candidates.Results.Count.ShouldBeGreaterThan(SearchPaginationOptions.MaxPageSize);
+        candidates.Results.Count.ShouldBeLessThanOrEqualTo(DocumentCount);
+        candidates.TotalCount.ShouldBe(candidates.Results.Count);
+        standalone.Results.Count.ShouldBe(SearchPaginationOptions.MaxPageSize);
+    }
+
+    [Fact]
+    public async Task HybridVectorCandidates_WhenRedisSearchLimitIsLower_ShouldUseTheReportedCap()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        var started = await RedisContainerStartup.StartAsync(
+            RedisStackFixture.RedisStackImage,
+            cancellationToken,
+            configure: static builder => builder.WithEnvironment("REDISEARCH_ARGS", "MAXSEARCHRESULTS 7"));
+        await using var container = started.Container;
+        using ConnectionMultiplexer connection = started.Connection;
+        IDatabase database = connection.GetDatabase();
+        string tenantId = $"tenant-{Guid.NewGuid():N}";
+        ProvisionTenantIndexes(database, tenantId, TestDimensions);
+
+        for (int i = 0; i < 12; i++)
+        {
+            string id = $"mu-{i:D2}";
+            float[] vector = CreateVector(1.0f, 0.04f * i, 0.0f);
+            RedisValue vectorBytes = MemoryMarshal.AsBytes(vector.AsSpan()).ToArray();
+            HashEntry[] fields = [new("embedding", vectorBytes), new("memoryUnitId", id)];
+            await database.HashSetAsync(IndexSchemaDefinitions.BuildSemanticKey(tenantId, id), fields);
+            await database.HashSetAsync(IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(tenantId, id), fields);
+            await SetSyntacticHashAsync(database, tenantId, id, "candidate content", $"file:///{id}.txt", "file");
+        }
+
+        var semantic = new SemanticSearchService(connection, _embeddingClient, NullLogger<SemanticSearchService>.Instance);
+        var naturalLanguage = new NaturalLanguageSemanticSearchService(
+            connection, _embeddingClient, NullLogger<NaturalLanguageSemanticSearchService>.Instance);
+        SearchQuery query = new() { TenantId = tenantId, Query = "candidate contents", MaxResults = 5 };
+        SearchQuery candidates = query with { MaxResults = SearchPaginationOptions.MaxCandidateWindow };
+
+        (await semantic.SearchAsync(query, _embeddingConfig, cancellationToken)).Results.Count.ShouldBe(5);
+        (await naturalLanguage.SearchAsync(query, _embeddingConfig, cancellationToken)).Results.Count.ShouldBe(5);
+        (await semantic.SearchCandidatesAsync(candidates, _embeddingConfig, cancellationToken)).Results.Count.ShouldBe(7);
+        (await naturalLanguage.SearchCandidatesAsync(candidates, _embeddingConfig, cancellationToken)).Results.Count.ShouldBe(7);
+        await Should.ThrowAsync<RedisServerException>(() => semantic.SearchAsync(candidates, _embeddingConfig, cancellationToken));
+        await Should.ThrowAsync<RedisServerException>(() => naturalLanguage.SearchAsync(candidates, _embeddingConfig, cancellationToken));
+    }
+
+    [Fact]
     public async Task SearchAsync_KnnRanking_ShouldReturnClosestVectorFirst()
     {
         // Arrange — seed 3 docs; query with text matching one exactly

@@ -353,10 +353,10 @@ internal static class MemoriesServerServiceCollectionExtensions
             var naturalLanguage = sp.GetRequiredService<NaturalLanguageSemanticSearchService>();
             var graph = sp.GetRequiredService<GraphScopedSearch>();
             return new HybridSearchService(
-                query => syntactic.SearchAsync(query),
-                (query, config, ct) => semantic.SearchAsync(query, config, ct),
-                (query, config, ct) => naturalLanguage.SearchAsync(query, config, ct),
-                (query, startNode, depth, ct) => graph.SearchAsync(query, startNode, depth, innerSearch: null, ct),
+                syntactic.SearchCandidatesAsync,
+                semantic.SearchCandidatesAsync,
+                naturalLanguage.SearchCandidatesAsync,
+                graph.SearchCandidatesAsync,
                 sp.GetRequiredService<IResultFuser>(),
                 sp.GetRequiredService<ILogger<HybridSearchService>>());
         });

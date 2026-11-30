@@ -11,7 +11,7 @@ using Hexalith.Memories.Contracts.V1;
 internal interface IResultFuser
 {
     /// <summary>Returns the final fused result ordering for a hybrid query.</summary>
-    /// <param name="query">The original hybrid search query.</param>
+    /// <param name="query">The hybrid search query with its fixed candidate window, before result pagination.</param>
     /// <param name="weights">The fusion weights used by the pure fusion engine.</param>
     /// <param name="results">The pure fusion output before pagination.</param>
     /// <param name="cancellationToken">A cancellation token.</param>

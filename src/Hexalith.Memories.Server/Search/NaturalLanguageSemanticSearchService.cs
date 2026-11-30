@@ -58,10 +58,28 @@ public sealed partial class NaturalLanguageSemanticSearchService
     /// <param name="embeddingConfig">The tenant's embedding configuration.</param>
     /// <param name="cancellationToken">A cancellation token.</param>
     /// <returns>Ranked search results adapted to the shared search contract.</returns>
-    public async Task<Contracts.V1.SearchResult> SearchAsync(
+    public Task<Contracts.V1.SearchResult> SearchAsync(
         SearchQuery query,
         TenantEmbeddingConfig embeddingConfig,
         CancellationToken cancellationToken)
+        => SearchAsync(query, embeddingConfig, cancellationToken, allowLowerResultLimit: false);
+
+    /// <summary>Fetches ranked natural-language candidates for hybrid fusion.</summary>
+    /// <param name="query">The search filters and internal candidate window.</param>
+    /// <param name="embeddingConfig">The tenant's embedding configuration.</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <returns>Ranked natural-language candidates.</returns>
+    internal Task<Contracts.V1.SearchResult> SearchCandidatesAsync(
+        SearchQuery query,
+        TenantEmbeddingConfig embeddingConfig,
+        CancellationToken cancellationToken)
+        => SearchAsync(query, embeddingConfig, cancellationToken, allowLowerResultLimit: true);
+
+    private async Task<Contracts.V1.SearchResult> SearchAsync(
+        SearchQuery query,
+        TenantEmbeddingConfig embeddingConfig,
+        CancellationToken cancellationToken,
+        bool allowLowerResultLimit)
     {
         ArgumentNullException.ThrowIfNull(query);
         ArgumentNullException.ThrowIfNull(embeddingConfig);
@@ -90,7 +108,8 @@ public sealed partial class NaturalLanguageSemanticSearchService
             query.TenantId,
             queryVector,
             candidateCount,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            allowLowerResultLimit && offset == 0).ConfigureAwait(false);
 
         if (hits.Count == 0)
         {
@@ -139,7 +158,8 @@ public sealed partial class NaturalLanguageSemanticSearchService
         string tenantId,
         ReadOnlyMemory<float> queryVector,
         int topK,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool allowLowerResultLimit = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         if (queryVector.IsEmpty)
@@ -150,26 +170,44 @@ public sealed partial class NaturalLanguageSemanticSearchService
         int clamped = Math.Clamp(topK, 1, 100);
         byte[] queryVectorBytes = MemoryMarshal.AsBytes(queryVector.Span).ToArray();
 
-        string indexName = IndexSchemaDefinitions.GetNaturalLanguageSemanticActiveAliasName(tenantId);
+        string activeIndexName = IndexSchemaDefinitions.GetNaturalLanguageSemanticActiveAliasName(tenantId);
+        string indexName = activeIndexName;
         string fallbackIndexName = IndexSchemaDefinitions.GetNaturalLanguageSemanticIndexName(tenantId);
-        string queryString = $"*=>[KNN {clamped} @embedding $query_vec AS __vector_score]";
-
-        queryString = await SourcePublicationVisibility.FilterQueryAsync(_redis.GetDatabase(), tenantId, queryString,
-            indexName, fallbackIndexName).ConfigureAwait(false);
-        var redisQuery = new Query(queryString)
-            .AddParam("query_vec", queryVectorBytes)
-            .SetSortBy("__vector_score", true)
-            .Limit(0, clamped)
-            .Dialect(2);
-
         IDatabase db = _redis.GetDatabase();
         var ft = db.FT();
+        Query redisQuery = await BuildQueryAsync(clamped).ConfigureAwait(false);
+
+        async Task<Query> BuildQueryAsync(int count)
+        {
+            string queryString = $"*=>[KNN {count} @embedding $query_vec AS __vector_score]";
+            queryString = await SourcePublicationVisibility.FilterQueryAsync(
+                db, tenantId, queryString, activeIndexName, fallbackIndexName).ConfigureAwait(false);
+            return new Query(queryString)
+                .AddParam("query_vec", queryVectorBytes)
+                .SetSortBy("__vector_score", true)
+                .Limit(0, count)
+                .Dialect(2);
+        }
+
+        async Task<RedisSearchResult> ExecuteKnnAsync(string selectedIndex)
+        {
+            try
+            {
+                return await ft.SearchAsync(selectedIndex, redisQuery).ConfigureAwait(false);
+            }
+            catch (RedisServerException ex) when (allowLowerResultLimit
+                && RediSearchErrorClassifier.TryGetLowerResultLimit(ex, clamped, out int resultLimit))
+            {
+                Query boundedQuery = await BuildQueryAsync(resultLimit).ConfigureAwait(false);
+                return await ft.SearchAsync(selectedIndex, boundedQuery).ConfigureAwait(false);
+            }
+        }
 
         cancellationToken.ThrowIfCancellationRequested();
         RedisSearchResult result;
         try
         {
-            result = await ft.SearchAsync(indexName, redisQuery).ConfigureAwait(false);
+            result = await ExecuteKnnAsync(indexName).ConfigureAwait(false);
         }
         catch (RedisServerException ex) when (RediSearchErrorClassifier.IsMissingIndexError(ex))
         {
@@ -178,7 +216,7 @@ public sealed partial class NaturalLanguageSemanticSearchService
                 indexName = fallbackIndexName;
                 try
                 {
-                    result = await ft.SearchAsync(indexName, redisQuery).ConfigureAwait(false);
+                    result = await ExecuteKnnAsync(indexName).ConfigureAwait(false);
                     goto SearchSucceeded;
                 }
                 catch (RedisServerException fallbackEx) when (RediSearchErrorClassifier.IsMissingIndexError(fallbackEx))
