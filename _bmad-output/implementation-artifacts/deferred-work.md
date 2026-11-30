@@ -127,6 +127,7 @@ archived: 2026-11-23
 status: done 2026-11-01
 origin: migrated from legacy ledger ("Story 20.5 Deferred Retention Slice (2026-07-04)"), 2026-09-01
 archived: 2026-11-23
+note: 2026-11-30 — Current CI evidence for compensating control (2). In `test-unit-contract`, [`ProductionDeploymentArtifactsTests.ProductionOverlay_DisabledLifecycleIsInert`](../../tests/Hexalith.Memories.Server.Tests/Deployment/ProductionDeploymentArtifactsTests.cs) checks that the rendered Production overlay pins `ACCESS_TELEMETRY_ENABLED=false`, the `unproven` profile hash, and zero replicas for both lifecycle Deployments and the PostgreSQL StatefulSet. In `integration-fast`, [`AccessTelemetryLifecycleIntegrationCheckpointTests.ProductionOverlay_RequiresUnprovenProfileToRemainDisabledAndLeavesPhysicalProofPending`](../../tests/Hexalith.Memories.IntegrationTests/Telemetry/AccessTelemetryLifecycleIntegrationCheckpointTests.cs) checks the disabled configuration and records physical proof as pending. The archived reference to the C1 tooling suite and its CI line numbers is historical. That suite is parked under DW-730. A41 remains resolved by accepted debt.
 
 ### DW-18: 18.4-REDIS-RACE: accepted. Real two-thread Redis race test for the Story 18.4 atomic ingest-dedup reservation runs only in an Aspire/Testcontainers lane this sandbox cannot execute.
 
