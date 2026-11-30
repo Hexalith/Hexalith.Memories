@@ -85,6 +85,7 @@ def capture_gate(command, *, env, timeout):
 def write_fake_kubectl(directory: Path) -> None:
     fake = directory / 'fake_kubectl.py'
     fake.write_text(textwrap.dedent(r'''
+        import base64
         import json
         import os
         import subprocess
@@ -126,7 +127,7 @@ def write_fake_kubectl(directory: Path) -> None:
             assert args[8:11] == ['--', '/bin/sh', '-ec']
             assert '/v1.0/metadata' in args[-1]
             assert "busybox nc -w 5 127.0.0.1 3500 -e busybox sh -ec " in args[-1]
-            assert '*"$DAPR_API_TOKEN"*' in args[-1]
+            assert 'index($0, ENVIRON["DAPR_API_TOKEN"])' in args[-1]
             assert 'required runtime credential unavailable' in args[-1]
             if not scenario.get('metadataTokenAvailable', True):
                 print('required runtime credential unavailable', file=sys.stderr)
@@ -183,6 +184,10 @@ def write_fake_kubectl(directory: Path) -> None:
                         print(json.dumps([pod.get('metadata'), pod.get('status')]))
         elif purpose == 'metadata':
             pod = args[5]
+            raw_base64 = scenario.get('metadataRawBase64', {}).get(pod)
+            if raw_base64 is not None:
+                sys.stdout.buffer.write(base64.b64decode(raw_base64, validate=True))
+                raise SystemExit(0)
             print(scenario.get('metadataRaw', {}).get(pod, json.dumps(scenario['metadata'][pod])))
         else:
             print(scenario.get('serverRaw', json.dumps(scenario['server'])))

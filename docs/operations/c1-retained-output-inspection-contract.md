@@ -151,6 +151,9 @@ Every stdout and stderr SHA-256 is computed over its untrimmed bytes and must
 match the receipt. Existing source-receipt checks also bind selection identity
 hashes, version/alpha/context stream hashes and metadata projection hashes.
 Whitespace, Unicode spelling, JSON escapes and newlines remain exactly retained.
+Metadata from the byte-preserving probe goes into strict UTF-8 JSON validation
+unchanged. Receipts for earlier exact probe declarations still use their
+original whitespace rules.
 
 | Limit | Rule |
 | --- | --- |

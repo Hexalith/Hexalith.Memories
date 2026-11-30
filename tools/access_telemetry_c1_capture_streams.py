@@ -16,7 +16,7 @@ import unicodedata
 from access_telemetry_c1_capture_semantics import inspect_c115_command_declarations
 from access_telemetry_c1_interchange import (
     InterchangeFormatError, JsonSnapshot, MAX_AGGREGATE_BYTES, MAX_ARTIFACT_BYTES,
-    _BOUNDED_METADATA_PROBES, _CONTENT_SECRET, _QUOTED_CREDENTIAL, _SECRET_TEXT, _refuse,
+    _BOUNDED_METADATA_PROBES, _BYTE_PRESERVING_METADATA_PROBE, _CONTENT_SECRET, _QUOTED_CREDENTIAL, _SECRET_TEXT, _refuse,
     powershell_json_bytes,
 )
 
@@ -414,7 +414,8 @@ def inspect_c115_retained_streams(snapshot: JsonSnapshot, streams: tuple[C115Com
     """Bind every exact stream and derive all C1.15 declared observations.
 
     Require an exact built-in tuple in receipt order. Hash untrimmed bytes;
-    trim only for producer-compatible parsing. Each stream is at most 1 MiB,
+    trim only for producer-compatible parsing of earlier metadata commands
+    and other observations. Each stream is at most 1 MiB,
     and capture plus every occurrence (including repeated bytes) is at most
     32 MiB. No filesystem, process, network, configuration or clock access.
     """
@@ -438,14 +439,14 @@ def inspect_c115_retained_streams(snapshot: JsonSnapshot, streams: tuple[C115Com
             if total > MAX_AGGREGATE_BYTES:
                 _refuse("c115-stream-aggregate-byte-budget-exceeded")
     outputs = []
-    for receipt, stream in zip(commands.capture.value["commands"], streams):
+    for receipt, stream, argv in zip(commands.capture.value["commands"], streams, commands.command_arguments):
         text_pair = []
         for name, raw in (("stdout", stream.stdout), ("stderr", stream.stderr)):
             if hashlib.sha256(raw).hexdigest() != receipt[name + "Sha256"]:
                 _refuse("c115-stream-hash-mismatch")
             text = _utf8(raw)
             _scan(text)
-            text_pair.append(_trim(text))
+            text_pair.append(text if argv[-1] == _BYTE_PRESERVING_METADATA_PROBE else _trim(text))
         outputs.append(text_pair[0])
     value = commands.capture.value
     if outputs[0] != value["target"]["context"]:

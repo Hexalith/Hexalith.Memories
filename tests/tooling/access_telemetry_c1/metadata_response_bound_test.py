@@ -1,4 +1,9 @@
+from base64 import b64encode
+from copy import deepcopy
+from dataclasses import replace
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 import os
 import shutil
 import subprocess
@@ -6,13 +11,16 @@ import threading
 import unittest
 
 import gate_c1_16_test as component
+import pg2_runtime_control_plane_identity_test as retained
 import runtime_control_plane_identity_test as runtime
+from access_telemetry_c1_capture_streams import inspect_c115_retained_streams
+from access_telemetry_c1_interchange import InterchangeFormatError, JsonSnapshot
 
 
 LIMIT = 1024 * 1024
 METADATA_PATH = "/v1.0/metadata"
 LOOPBACK_TARGET = "127.0.0.1 3500"
-TOKEN = "offline-c1-metadata-token"
+TOKEN = r"offline-c1.[*]\metadata+token"
 
 
 class MetadataResponseBoundTests(unittest.TestCase):
@@ -81,6 +89,60 @@ class MetadataResponseBoundTests(unittest.TestCase):
                     item.shutdown()
                     thread.join()
 
+    def test_collectors_validate_metadata_without_rewriting_the_body(self):
+        for collector, scenario_attribute in (
+            (runtime.RuntimeControlPlaneIdentityTests, "base_scenario"),
+            (component.ComponentBackendCaptureTests, "base"),
+            (retained.Pg2RuntimeControlPlaneIdentityTests, "base"),
+        ):
+            case = collector()
+            self.addCleanup(case.doCleanups)
+            case.setUp()
+            scenario = deepcopy(getattr(case, scenario_attribute))
+            pod, metadata = next(iter(scenario["metadata"].items()))
+            metadata["discarded"] = "café 雪"
+            payload = json.dumps(metadata, ensure_ascii=False).encode("utf-8")
+            purpose = "component-metadata" if collector is component.ComponentBackendCaptureTests else "metadata"
+
+            for name, body, blocker in (
+                ("embedded NUL", payload.replace(b'"id"', b'"i\0d"', 1), "malformed-metadata-json"),
+                ("trailing NUL", payload + b"\0", "malformed-metadata-json"),
+                ("non-JSON whitespace", b"\xc2\x85" + payload, "malformed-metadata-json"),
+                ("invalid UTF-8", b'{"discarded":"\xff"}', f"kubectl-{purpose}:{pod}-invalid-utf8"),
+                ("over-limit partial UTF-8", b" " * (LIMIT - 1) + b"\xc3\xa9",
+                 f"kubectl-{purpose}:{pod}-output-too-large"),
+            ):
+                with self.subTest(collector=collector.__name__, body=name):
+                    scenario["metadataRawBase64"] = {pod: b64encode(body).decode("ascii")}
+                    result, packets, _, evidence = case.run_gate(scenario)
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertEqual([blocker], packets[0]["blockers"])
+                    self.assertFalse(packets[0]["productionGatePassed"])
+                    self.assertEqual([], list(evidence.glob("*.streams")))
+                    if collector is retained.Pg2RuntimeControlPlaneIdentityTests:
+                        command = packets[0]["commands"][-1]
+                        self.assertEqual("not-validated", command["streamSafety"])
+                        self.assertIsNone(command["stdoutSha256"])
+
+            if collector is retained.Pg2RuntimeControlPlaneIdentityTests:
+                body = b" \t" + payload + b"\r\n\n"
+                scenario["metadataRawBase64"] = {pod: b64encode(body).decode("ascii")}
+                result, packets, _, evidence = case.run_gate(scenario)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual("observed", packets[0]["producerStatus"])
+                inspected = retained.inspect_c115_retained_files(
+                    str(next(evidence.glob("*.json"))), custody_root=str(evidence)
+                )
+                index = next(i for i, item in enumerate(inspected.streams) if item.purpose == f"metadata:{pod}")
+                stream = inspected.streams[index]
+                self.assertEqual(body, stream.stdout)
+                invalid_body = b"\xc2\x85" + stream.stdout
+                modified = list(inspected.streams)
+                modified[index] = replace(stream, stdout=invalid_body)
+                packets[0]["commands"][index]["stdoutSha256"] = hashlib.sha256(invalid_body).hexdigest()
+                with self.assertRaisesRegex(InterchangeFormatError, "^c115-stream-invalid-json$"):
+                    inspect_c115_retained_streams(JsonSnapshot(json.dumps(packets[0]).encode()), tuple(modified))
+
     def capture_collector_commands(self):
         c115 = runtime.RuntimeControlPlaneIdentityTests()
         c116 = component.ComponentBackendCaptureTests()
@@ -125,15 +187,26 @@ class MetadataResponseBoundTests(unittest.TestCase):
         argv = ["busybox", "sh", "-ec", probe]
 
         payload = b'{"id":"memories-access-telemetry"}'
+        body_with_newlines = b' \t{"notes":"caf\xc3\xa9"}\r\n\n'
+        body_with_nul = b'{"id":"synthetic\0metadata"}'
+        invalid_utf8 = b'{"id":"\xff"}'
+        token_bytes = TOKEN.encode("ascii")
         oversize = b"metadata response too large\n"
         cases = (
             ("complete", 200, (), payload, 0, payload, b""),
             ("exact byte limit", 200, (), payload.ljust(LIMIT), 0, payload.ljust(LIMIT), b""),
             ("close-delimited", 200, None, payload, 0, payload, b""),
+            ("in-limit whitespace and UTF-8", 200, (), body_with_newlines, 0, body_with_newlines, b""),
+            ("in-limit embedded NUL", 200, (), body_with_nul, 0, body_with_nul, b""),
+            ("in-limit invalid UTF-8", 200, (), invalid_utf8, 0, invalid_utf8, b""),
             ("trailing newlines", 200, (), payload + b"\n" * LIMIT, 74, b"", oversize),
             ("binary padding", 200, (), payload + b"\0" * LIMIT, 74, b"", oversize),
             ("streamed overflow", 200, None, payload.ljust(16 * LIMIT), 74, b"", oversize),
-            ("credential in body", 200, (), TOKEN.encode(), 73, b"", b"secret-shaped-output\n"),
+            ("credential in body", 200, (), token_bytes, 73, b"", b"secret-shaped-output\n"),
+            ("credential after NUL and CR", 200, (), b"x\0\r" + token_bytes, 73, b"", b"secret-shaped-output\n"),
+            ("credential before NUL", 200, (), token_bytes + b"\0x", 73, b"", b"secret-shaped-output\n"),
+            ("credential at start of limit-sized body", 200, (), token_bytes.ljust(LIMIT), 73, b"",
+             b"secret-shaped-output\n"),
             ("HTTP error", 401, (), TOKEN.encode(), 76, b"", b""),
             ("redirect", 302, (("Location", sink_url + "/unexpected-redirect"),), b"", 76, b"", b""),
             ("truncated body", 200, (("Content-Length", "100"),), b"", 76, b"", b""),

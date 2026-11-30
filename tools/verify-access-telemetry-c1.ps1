@@ -172,6 +172,8 @@ function Invoke-KubectlObservation {
         [switch]$SkipSourceHash
     )
 
+    $runtimeMetadata = $Purpose.StartsWith('metadata:', [StringComparison]::Ordinal)
+    $metadataResponse = $runtimeMetadata -or $Purpose.StartsWith('component-metadata:', [StringComparison]::Ordinal)
     $commandIdentity = 'kubectl ' + ($Arguments -join [char]0x1f)
     $commandEntry = [ordered]@{
         purpose = $Purpose
@@ -306,7 +308,10 @@ function Invoke-KubectlObservation {
             throw "kubectl-$Purpose-timeout"
         }
 
-        if ($script:pg2RuntimeCapture) {
+        if ($stdoutExceeded -or $stderrExceeded) {
+            throw "kubectl-$Purpose-output-too-large"
+        }
+        if ($script:pg2RuntimeCapture -or $metadataResponse) {
             $strictUtf8 = [System.Text.UTF8Encoding]::new($false, $true)
             try {
                 $stdoutBytes = $stdoutCapture.ToArray()
@@ -321,9 +326,6 @@ function Invoke-KubectlObservation {
             $stderr = [System.Text.Encoding]::UTF8.GetString($stderrCapture.ToArray())
         }
         $exitCode = $process.ExitCode
-        if ($stdoutExceeded -or $stderrExceeded) {
-            throw "kubectl-$Purpose-output-too-large"
-        }
     }
     finally {
         if ($script:pg2RuntimeCapture) {
@@ -354,13 +356,18 @@ function Invoke-KubectlObservation {
                 if ($failure -ceq 'secret-shaped-output') { throw $failure }
                 if ($failure -cmatch '\Ac115-stream-(?:invalid-json|json-depth-exceeded|duplicate-json-field|integer-lexeme-too-long|nonfinite-json-number|unpaired-unicode-surrogate)\z') {
                     # Preserve existing purpose-specific malformed stdout refusals.
-                    if ($name -ceq 'stdout' -and $Purpose.StartsWith('metadata:')) { throw 'malformed-metadata-json' }
+                    if ($name -ceq 'stdout' -and $runtimeMetadata) { throw 'malformed-metadata-json' }
                     if ($name -ceq 'stdout' -and $Purpose -cin @('lifecycle-pods', 'lifecycle-pods-recheck')) { throw 'malformed-pod-list-json' }
                     throw $failure
                 }
                 throw 'retained-stream-safety-failed'
             }
         }
+    }
+    if ($runtimeMetadata -and $exitCode -eq 0) {
+        Assert-MetadataJsonShape -Json $stdout
+    }
+    if ($script:pg2RuntimeCapture) {
         $commandEntry.stdoutSha256 = Get-TextSha256 $stdout
         $commandEntry.stderrSha256 = Get-TextSha256 $stderr
         $commandEntry.streamSafety = 'validated'
@@ -382,6 +389,7 @@ function Invoke-KubectlObservation {
         throw "kubectl-$Purpose-exit-$exitCode"
     }
 
+    if ($metadataResponse) { return $stdout }
     return $stdout.Trim()
 }
 
@@ -1452,7 +1460,6 @@ try {
             '-c', 'lifecycle',
             '--', '/bin/sh', '-ec', (Get-C1MetadataProbe)
         ) -SkipSourceHash
-        Assert-MetadataJsonShape -Json $metadataJson
         try {
             $metadata = $metadataJson | ConvertFrom-Json -Depth 30
         }

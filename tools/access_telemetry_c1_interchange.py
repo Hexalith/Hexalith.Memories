@@ -376,7 +376,7 @@ _BOUNDED_METADATA_PROBE = (
     'case "$metadata" in *"$DAPR_API_TOKEN"*) echo "secret-shaped-output" >&2; exit 73;; esac; printf "%s" "$metadata"'
 )
 
-_LOOPBACK_METADATA_PROBE = (
+_LOOPBACK_METADATA_REQUEST = (
     'set +x; export LC_ALL=C; if [ -z "${DAPR_API_TOKEN:-}" ]; then echo "required runtime credential '
     'unavailable" >&2; exit 72; fi; case "$DAPR_API_TOKEN" in *[[:cntrl:]]*) echo "required runtime credential '
     'invalid" >&2; exit 72;; esac; set -o pipefail || exit 75; fetch_status=0; encoded="$( (busybox timeout 8 '
@@ -399,10 +399,20 @@ _LOOPBACK_METADATA_PROBE = (
     '"${encoded%"${encoded#????????????}"}" | busybox base64 -d)" || exit 75; encoded=${encoded#????????????}; '
     'size="$(printf "%s" "$encoded" | busybox base64 -d | busybox wc -c)" || exit 75; if [ "$size" -gt 1048576 ];'
     ' then echo "metadata response too large" >&2; exit 74; fi; case "$marker" in U00000000|"$(printf "L%08d" '
-    '"$size")") ;; *) exit 76;; esac; metadata="$(printf "%s" "$encoded" | busybox base64 -d)" || exit 75; case '
+    '"$size")") ;; *) exit 76;; esac; '
+)
+_LOOPBACK_METADATA_PROBE = _LOOPBACK_METADATA_REQUEST + (
+    'metadata="$(printf "%s" "$encoded" | busybox base64 -d)" || exit 75; case '
     '"$metadata" in *"$DAPR_API_TOKEN"*) echo "secret-shaped-output" >&2; exit 73;; esac; printf "%s" "$metadata"'
 )
-_BOUNDED_METADATA_PROBES = (_BOUNDED_METADATA_PROBE, _LOOPBACK_METADATA_PROBE)
+_BYTE_PRESERVING_METADATA_PROBE = _LOOPBACK_METADATA_REQUEST + (
+    'scan_status=0; printf "%s" "$encoded" | busybox base64 -d 2>/dev/null | busybox awk '
+    '\'index($0, ENVIRON["DAPR_API_TOKEN"]) { found=1 } END { if (found) exit 73 }\' 2>/dev/null '
+    '|| scan_status=$?; case "$scan_status" in 0) ;; 73) echo "secret-shaped-output" >&2; exit 73;; '
+    '*) exit 75;; esac; printf "%s" "$encoded" | busybox base64 -d 2>/dev/null || exit 75'
+)
+_LOOPBACK_METADATA_PROBES = (_LOOPBACK_METADATA_PROBE, _BYTE_PRESERVING_METADATA_PROBE)
+_BOUNDED_METADATA_PROBES = (_BOUNDED_METADATA_PROBE, *_LOOPBACK_METADATA_PROBES)
 _EXACT_METADATA_PROBES = (_HISTORICAL_METADATA_PROBE, *_BOUNDED_METADATA_PROBES)
 
 

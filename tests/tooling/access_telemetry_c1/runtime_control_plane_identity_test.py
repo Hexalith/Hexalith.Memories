@@ -50,6 +50,7 @@ def write_fake_kubectl(directory: Path) -> None:
     fake.write_text(
         textwrap.dedent(
             """
+            import base64
             import json
             import os
             import sys
@@ -121,6 +122,10 @@ def write_fake_kubectl(directory: Path) -> None:
                 if not scenario.get("metadataTokenAvailable", True):
                     print("required runtime credential unavailable", file=sys.stderr)
                     raise SystemExit(72)
+                raw_base64 = scenario.get("metadataRawBase64", {}).get(pod)
+                if raw_base64 is not None:
+                    sys.stdout.buffer.write(base64.b64decode(raw_base64, validate=True))
+                    raise SystemExit(0)
                 raw = scenario.get("metadataRaw", {}).get(pod)
                 if raw is not None:
                     print(raw)

@@ -340,8 +340,12 @@ function Get-C1MetadataProbe {
         'size="$(printf "%s" "$encoded" | busybox base64 -d | busybox wc -c)" || exit 75;'
         'if [ "$size" -gt 1048576 ]; then echo "metadata response too large" >&2; exit 74; fi;'
         'case "$marker" in U00000000|"$(printf "L%08d" "$size")") ;; *) exit 76;; esac;'
-        'metadata="$(printf "%s" "$encoded" | busybox base64 -d)" || exit 75;'
-        'case "$metadata" in *"$DAPR_API_TOKEN"*) echo "secret-shaped-output" >&2; exit 73;; esac; printf "%s" "$metadata"'
+        # Consume every byte during the literal match, including after a match.
+        # The token stays in the environment and the encoded body stays intact.
+        'scan_status=0;'
+        'printf "%s" "$encoded" | busybox base64 -d 2>/dev/null | busybox awk ''index($0, ENVIRON["DAPR_API_TOKEN"]) { found=1 } END { if (found) exit 73 }'' 2>/dev/null || scan_status=$?;'
+        'case "$scan_status" in 0) ;; 73) echo "secret-shaped-output" >&2; exit 73;; *) exit 75;; esac;'
+        'printf "%s" "$encoded" | busybox base64 -d 2>/dev/null || exit 75'
     ) -join ' '
 }
 

@@ -93,15 +93,17 @@ all the same checks. Missing, surplus and duplicate receipts retain inherited
 structural refusals. A reordered complete purpose set can satisfy structural
 chronology after re-timestamping and still fails the strict sequence comparison.
 
-`METADATA_PROBE` uses the exact `_LOOPBACK_METADATA_PROBE` command in
+`METADATA_PROBE` uses the exact `_BYTE_PRESERVING_METADATA_PROBE` command in
 `tools/access_telemetry_c1_interchange.py`. The fixed BusyBox socket sends one
 HTTP/1.0 request to 127.0.0.1:3500 and accepts only HTTP 200. The request has
 no proxy or redirect handling. The shell caps headers at 8 KiB and reads at
 most 1 MiB plus one byte after the header. The exchange has an eight-second
-deadline. The inspector compares the
-complete argument, including the literal credential variable reference. It
-also recognizes the older exact `_BOUNDED_METADATA_PROBE` declaration. Every
-Pod receipt in a capture must use the same probe generation.
+deadline. It scans the complete bounded body for the literal credential and
+streams the decoded body byte for byte to the collector. The inspector compares
+the complete argument, including the literal credential variable reference. It
+also recognizes the older exact `_BOUNDED_METADATA_PROBE` and
+`_LOOPBACK_METADATA_PROBE` declarations. Every Pod receipt in a capture must use
+the same probe generation.
 
 Historical captures use this exact argument for every Pod:
 
@@ -156,7 +158,7 @@ registration and all-gate acceptance remain separate outstanding work.
 ## Reproducible local verification
 
 The collector socket fixture requires BusyBox on the host with the `sh`,
-`nc -e`, `timeout`, `head`, `base64`, `wc`, and `tr` applets. From the repository root:
+`nc -e`, `timeout`, `head`, `base64`, `wc`, `tr`, and `awk` applets. From the repository root:
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/tooling/access_telemetry_c1 -p 'metadata_response_bound_test.py' -v
