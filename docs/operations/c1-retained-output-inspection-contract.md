@@ -214,6 +214,19 @@ requirement for every selected frame.
 
 Stable rechecks bind name, UID, app label, deletion state, Ready condition and
 both lifecycle/daprd container names, boolean readiness and raw image IDs.
+Both fixed-loopback command declarations also require `containerID` and
+`restartCount` in each required container on both reads. The ID has an ASCII
+runtime scheme and a 1–128-character identifier, joined by `://`. Both parts
+allow letters, digits, dots, underscores and hyphens. The restart count is a
+JSON integer from 0 through 2,147,483,647. Both values must match the initial
+read. Captures with either earlier wget declaration may omit both fields for a
+container on both reads. If an earlier capture provides markers for a container,
+it must provide a valid pair on both reads. The bounded wget command was used
+before and after the DW-815 producer change that added marker checks. Both
+revisions present the same command declaration to the pure reader. A historical
+capture supplies incarnation continuity evidence for a container only when both
+reads contain matching valid pairs.
+
 Container order and frame order may change. Harmless annotations, timestamps,
 extra conditions/containers and non-Running identities do not enter that stable
 map; every field still receives credential and JSON safety checks.
@@ -267,7 +280,7 @@ declaration codes are unchanged.
 | Nonfinite JSON number | `c115-stream-nonfinite-json-number` |
 | Integer lexeme exceeds 380 characters including minus | `c115-stream-integer-lexeme-too-long` |
 | Raw or decoded credential content | `c115-stream-secret-shaped-content` |
-| Output grammar, complete initial identities, observations or projection differs | `c115-stream-observation-mismatch` |
+| Output grammar, complete initial identities, container incarnation marker shape, observations or projection differs | `c115-stream-observation-mismatch` |
 | Valid rechecked Running identities differ from initial identities | `c115-stream-recheck-mismatch` |
 
 A correctly rehashed contradictory output can pass declaration inspection while

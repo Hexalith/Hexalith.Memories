@@ -16,8 +16,8 @@ import unicodedata
 from access_telemetry_c1_capture_semantics import inspect_c115_command_declarations
 from access_telemetry_c1_interchange import (
     InterchangeFormatError, JsonSnapshot, MAX_AGGREGATE_BYTES, MAX_ARTIFACT_BYTES,
-    _BOUNDED_METADATA_PROBES, _BYTE_PRESERVING_METADATA_PROBE, _CONTENT_SECRET, _QUOTED_CREDENTIAL, _SECRET_TEXT, _refuse,
-    powershell_json_bytes,
+    _BOUNDED_METADATA_PROBES, _BYTE_PRESERVING_METADATA_PROBE, _CONTENT_SECRET, _LOOPBACK_METADATA_PROBES,
+    _QUOTED_CREDENTIAL, _SECRET_TEXT, _refuse, powershell_json_bytes,
 )
 
 
@@ -39,6 +39,8 @@ _RAW_CREDENTIAL = re.compile(
     r'(?:[eE][+-]?[0-9]+)?(?=\s|[,}\]]|$))'
 )
 _IMAGE = r'(?:[A-Za-z0-9._:/@-]+)?sha256:[0-9a-f]{64}'
+_CONTAINER_ID = r'[A-Za-z0-9._-]+://[A-Za-z0-9._-]{1,128}'
+_MAX_RESTART_COUNT = 2**31 - 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,7 +311,22 @@ def _string(value: object, pattern: str, limit: int = 512) -> str:
     return value
 
 
-def _pods(text: str, app_id: str, *, initial: bool, bounded_capture: bool) -> tuple[tuple, ...]:
+def _container_incarnation(container: dict, *, required: bool) -> tuple[str, int] | None:
+    markers = {name for name in container if name.lower() in ("containerid", "restartcount")}
+    if not markers and not required:
+        return None
+    if markers != {"containerID", "restartCount"}:
+        _refuse("c115-stream-observation-mismatch")
+    container_id = container["containerID"]
+    restart_count = container["restartCount"]
+    if (type(container_id) is not str or re.fullmatch(_CONTAINER_ID, container_id) is None
+            or type(restart_count) is not int or not 0 <= restart_count <= _MAX_RESTART_COUNT):
+        _refuse("c115-stream-observation-mismatch")
+    return container_id, restart_count
+
+
+def _pods(text: str, app_id: str, *, initial: bool, bounded_capture: bool,
+          incarnation_required: bool) -> tuple[tuple, ...]:
     identities = []
     names, uids = set(), set()
     for frame in _json(text, sequence=True):
@@ -355,10 +372,15 @@ def _pods(text: str, app_id: str, *, initial: bool, bounded_capture: bool) -> tu
                 continue
             if container_name in containers or container.get("ready") is not True:
                 _refuse("c115-stream-observation-mismatch")
-            containers[container_name] = _string(container.get("imageID"), _IMAGE)
+            containers[container_name] = (
+                _string(container.get("imageID"), _IMAGE),
+                _container_incarnation(container, required=incarnation_required),
+            )
         if set(containers) != {"lifecycle", "daprd"}:
             _refuse("c115-stream-observation-mismatch")
-        identities.append((name, uid, label, containers["lifecycle"], containers["daprd"]))
+        lifecycle_image, lifecycle_incarnation = containers["lifecycle"]
+        sidecar_image, sidecar_incarnation = containers["daprd"]
+        identities.append((name, uid, label, lifecycle_image, sidecar_image, lifecycle_incarnation, sidecar_incarnation))
     return tuple(identities)
 
 
@@ -451,12 +473,16 @@ def inspect_c115_retained_streams(snapshot: JsonSnapshot, streams: tuple[C115Com
     value = commands.capture.value
     if outputs[0] != value["target"]["context"]:
         _refuse("c115-stream-observation-mismatch")
-    bounded_capture = any(
-        argv[-1] in _BOUNDED_METADATA_PROBES
+    # Strict declaration inspection requires one probe generation for all Pods.
+    metadata_probe = next(
+        argv[-1]
         for purpose, argv in zip(commands.command_purposes, commands.command_arguments)
         if purpose.startswith("metadata:")
     )
-    initial = _pods(outputs[1], value["target"]["appId"], initial=True, bounded_capture=bounded_capture)
+    bounded_capture = metadata_probe in _BOUNDED_METADATA_PROBES
+    incarnation_required = metadata_probe in _LOOPBACK_METADATA_PROBES
+    initial = _pods(outputs[1], value["target"]["appId"], initial=True, bounded_capture=bounded_capture,
+                    incarnation_required=incarnation_required)
     if tuple(identity[0] for identity in initial) != commands.pod_names:
         _refuse("c115-stream-observation-mismatch")
     sources = {source["source"]: source["sha256"] for source in value["sources"]}
@@ -468,7 +494,8 @@ def inspect_c115_retained_streams(snapshot: JsonSnapshot, streams: tuple[C115Com
             _refuse("c115-stream-observation-mismatch")
         _metadata(outputs[offset + 1], pod, sources, streams[offset + 1].purpose)
         _alpha(outputs[offset + 2], pod["alphaOptIn"])
-    rechecked = _pods(outputs[-1], value["target"]["appId"], initial=False, bounded_capture=bounded_capture)
+    rechecked = _pods(outputs[-1], value["target"]["appId"], initial=False, bounded_capture=bounded_capture,
+                      incarnation_required=incarnation_required)
     if {identity[0]: identity for identity in initial} != {identity[0]: identity for identity in rechecked}:
         _refuse("c115-stream-recheck-mismatch")
     return C115StreamInspection(commands.capture, streams, len(initial), commands.pod_names, commands.command_count)

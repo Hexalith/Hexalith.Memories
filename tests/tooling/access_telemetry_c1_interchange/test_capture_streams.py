@@ -18,7 +18,7 @@ from access_telemetry_c1_capture_semantics import inspect_c115_command_declarati
 from access_telemetry_c1_capture_streams import (
     C115CommandStreams, C115StreamInspection, inspect_c115_retained_streams,
 )
-from access_telemetry_c1_interchange import JsonSnapshot
+from access_telemetry_c1_interchange import JsonSnapshot, _BYTE_PRESERVING_METADATA_PROBE, _LOOPBACK_METADATA_PROBE
 from test_artifact_readers import fixture_ps_bytes, receipt, snapshot
 
 
@@ -30,15 +30,20 @@ def encoded(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
 
 
-def pod_frame(pod):
+def pod_frame(pod, *, incarnation=False):
     # Authored from the producer contract, not from its parser or projections.
+    containers = [
+        {"name": "lifecycle", "ready": True, "imageID": "containerd://sha256:" + "a" * 64},
+        {"name": "daprd", "ready": True, "imageID": pod["sidecarImageId"]},
+    ]
+    if incarnation:
+        for container in containers:
+            restart_count = 2**31 - 1 if container["name"] == "lifecycle" else 0
+            container.update(containerID=f"containerd://{pod['pod']}-{container['name']}", restartCount=restart_count)
     return [{"name": pod["pod"], "uid": pod["podUid"],
              "labels": {"app.kubernetes.io/name": pod["appId"]}},
             {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}],
-             "containerStatuses": [
-                 {"name": "lifecycle", "ready": True, "imageID": "containerd://sha256:" + "a" * 64},
-                 {"name": "daprd", "ready": True, "imageID": pod["sidecarImageId"]},
-             ]}]
+             "containerStatuses": containers}]
 
 
 def metadata_output(pod):
@@ -65,9 +70,15 @@ def bind(value, streams):
     return value
 
 
-def fixture(names=("lifecycle-1", "lifecycle-2")):
+def fixture(names=("lifecycle-1", "lifecycle-2"), *, metadata_probe=None, incarnation=False):
     value = command_fixtures.command_fixture(names)
-    selection = b"\n".join(encoded(pod_frame(pod)) for pod in value["observations"]["pods"]) + b"\n"
+    if metadata_probe is not None:
+        for command in value["commands"]:
+            if command["purpose"].startswith("metadata:"):
+                command["arguments"][-1] = metadata_probe
+                command_fixtures.rehash(command)
+    selection = b"\n".join(encoded(pod_frame(pod, incarnation=incarnation))
+                            for pod in value["observations"]["pods"]) + b"\n"
     outputs = {"current-context": b"owner@memories-qualification-27-4\n", "lifecycle-pods": selection,
                "lifecycle-pods-recheck": selection}
     for pod in value["observations"]["pods"]:
@@ -359,6 +370,76 @@ class CaptureStreamTests(unittest.TestCase):
                 mutate(frames[number])
                 with self.subTest(pod=number, mutation=mutate):
                     self.contradiction(*changed(value, streams, -1, stdout=b"".join(encoded(frame) for frame in frames)), code=None)
+
+    def test_wget_receipts_allow_absent_markers_and_compare_available_incarnations(self):
+        for probe in (command_fixtures.METADATA, command_fixtures.BOUNDED_METADATA):
+            with self.subTest(bounded=probe == command_fixtures.BOUNDED_METADATA):
+                historical_value, historical = fixture(metadata_probe=probe)
+                self.inspect(historical_value, historical)
+                value, streams = fixture(metadata_probe=probe, incarnation=True)
+                self.inspect(value, streams)
+                self.contradiction(*changed(value, streams, -1, stdout=historical[-1].stdout),
+                                   code="c115-stream-recheck-mismatch")
+                frames = [json.loads(line) for line in streams[-1].stdout.splitlines()]
+                replacements = (("containerID", "containerd://replacement"), ("restartCount", 1))
+                for pod_index, (marker, replacement) in itertools.product(range(len(frames)), replacements):
+                    with self.subTest(pod=pod_index, marker=marker):
+                        altered = deepcopy(frames)
+                        altered[pod_index][1]["containerStatuses"][0][marker] = replacement
+                        output = b"".join(encoded(frame) for frame in altered)
+                        self.contradiction(*changed(value, streams, -1, stdout=output),
+                                           code="c115-stream-recheck-mismatch")
+
+    def test_loopback_receipts_bind_both_markers_for_every_running_container(self):
+        for probe in (_LOOPBACK_METADATA_PROBE, _BYTE_PRESERVING_METADATA_PROBE):
+            value, streams = fixture(metadata_probe=probe, incarnation=True)
+            frames = [json.loads(line) for line in streams[-1].stdout.splitlines()]
+            for frame in frames:
+                frame[1]["containerStatuses"].reverse()
+            self.inspect(*changed(value, streams, -1, stdout=b"".join(encoded(frame) for frame in reversed(frames))))
+
+            byte_preserving = probe == _BYTE_PRESERVING_METADATA_PROBE
+            for pod_index, container_index, marker in itertools.product(
+                    range(len(frames)), range(2), ("containerID", "restartCount")):
+                with self.subTest(pod=pod_index, container=container_index, marker=marker, byte_preserving=byte_preserving):
+                    altered = deepcopy(frames)
+                    container = altered[pod_index][1]["containerStatuses"][container_index]
+                    container[marker] = "containerd://replacement" if marker == "containerID" else 1
+                    output = b"".join(encoded(frame) for frame in altered)
+                    self.contradiction(*changed(value, streams, -1, stdout=output), code="c115-stream-recheck-mismatch")
+
+    def test_loopback_receipts_require_typed_canonical_marker_pairs_on_both_reads(self):
+        for probe in (_LOOPBACK_METADATA_PROBE, _BYTE_PRESERVING_METADATA_PROBE):
+            with self.subTest(byte_preserving=probe == _BYTE_PRESERVING_METADATA_PROBE):
+                self.contradiction(*fixture(metadata_probe=probe))
+
+        value, streams = fixture(metadata_probe=_BYTE_PRESERVING_METADATA_PROBE, incarnation=True)
+        absent = object()
+        cases = (
+            ("containerID", "containerID", absent),
+            ("restartCount", "restartCount", absent),
+            ("containerID", "containerId", "containerd://replacement"),
+            ("restartCount", "RestartCount", 0),
+            ("containerID", "containerID", ["containerd://replacement"]),
+            ("containerID", "containerID", "containerd://"),
+            ("containerID", "containerID", "containerd://" + "b" * 129),
+            ("restartCount", "restartCount", "0"),
+            ("restartCount", "restartCount", True),
+            ("restartCount", "restartCount", 0.0),
+            ("restartCount", "restartCount", -1),
+            ("restartCount", "restartCount", 2**31),
+        )
+        for occurrence, container_index in itertools.product((1, -1), range(2)):
+            for marker, spelling, changed_value in cases:
+                with self.subTest(occurrence=occurrence, container=container_index, marker=marker,
+                                  spelling=spelling, value=changed_value):
+                    frames = [json.loads(line) for line in streams[occurrence].stdout.splitlines()]
+                    container = frames[-1][1]["containerStatuses"][container_index]
+                    del container[marker]
+                    if changed_value is not absent:
+                        container[spelling] = changed_value
+                    output = b"".join(encoded(frame) for frame in frames)
+                    self.contradiction(*changed(value, streams, occurrence, stdout=output))
 
     def test_missing_extra_and_duplicate_recheck_frames_refuse(self):
         value, streams = fixture()
