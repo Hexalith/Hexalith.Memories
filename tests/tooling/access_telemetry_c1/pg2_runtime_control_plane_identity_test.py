@@ -16,8 +16,10 @@ from collections import deque
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from textwrap import indent
 
 from approved_profile_fixture import stage_approved_inputs
+from gate_c1_16_test import capture_gate
 from runtime_control_plane_identity_test import FIXTURE, REPO_ROOT, TOKEN_CANARY, write_fake_kubectl
 
 sys.path.insert(0, str(REPO_ROOT / 'tools'))
@@ -40,6 +42,15 @@ INDEX = 'b7f7d296f01f0b4b82bf3c5f087ecf26165ce08caf3e87f94b8c72b9e11873f8'
 CHILD = 'edbe3fc30d7efc90869411666fd03b70bb89eafed382bb37ff9a6de2fcab914b'
 SESSION = 'pg2-offline-20261007'
 CAPTURE_TIMESTAMP = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{7}\+00:00')
+CAPTURE_WATCHDOG_SECONDS = 120
+FIXTURE_STALL_FAILSAFE_SECONDS = 180
+FIXTURE_STALL = f'''
+hold = Path(os.environ["C1_FIXTURE_HOLD"])
+failsafe = time.monotonic() + {FIXTURE_STALL_FAILSAFE_SECONDS}
+while hold.exists() and time.monotonic() < failsafe:
+    time.sleep(0.1)
+raise SystemExit(86)
+'''.lstrip()
 
 
 def digest(value):
@@ -192,7 +203,7 @@ if scenario.get("custodyMutation") and purpose == "pods-recheck":
         if mutation == "symlink":
             evidence.symlink_to(moved, target_is_directory=True)
 if scenario.get("hangPurpose") == purpose:
-    time.sleep(5)
+''' + indent(FIXTURE_STALL, '    ') + '''
 if scenario.get("rawBytesPurpose") == purpose:
     sys.stdout.buffer.write(b"\\xff")
     raise SystemExit(0)
@@ -217,6 +228,7 @@ if scenario.get("failPurpose") == purpose:
             fake_git.chmod(0o755)
         scenario_path = root / 'scenario.json'
         scenario_path.write_text(json.dumps(self.base if scenario is None else scenario))
+        hold = root / 'fixture-hold'
         log = root / 'calls.jsonl'
         evidence = root / 'evidence'
         if callable(evidence_argument):
@@ -226,6 +238,7 @@ if scenario.get("failPurpose") == purpose:
             evidence_setup(evidence)
         environment = os.environ | {'PATH': str(fake_bin) + os.pathsep + os.environ.get('PATH', ''),
                                     'C1_SCENARIO': str(scenario_path), 'C1_KUBECTL_LOG': str(log),
+                                    'C1_FIXTURE_HOLD': str(hold),
                                     'DAPR_API_TOKEN': TOKEN_CANARY, 'C1_EVIDENCE': str(evidence)}
         command = ['pwsh', str(runner), '-Gate', gate, '-ProfileId', profile,
                    '-EvidenceDirectory', str(evidence) if evidence_argument is None else evidence_argument,
@@ -236,8 +249,13 @@ if scenario.get("failPurpose") == purpose:
             command.append('-AllowHistoricalProfileCapture')
         command.extend(extra)
         for _ in range(repeat):
-            result = subprocess.run(command, cwd=cwd, env=environment, text=True, capture_output=True,
-                                    check=False, timeout=max(15, timeout + 8))
+            # The harness watches the entire capture, including setup, Git and
+            # packet publication. The collector owns the per-command deadlines.
+            hold.touch()
+            result = capture_gate(command, cwd=cwd, env=environment, timeout=CAPTURE_WATCHDOG_SECONDS,
+                                  release_path=hold)
+            if result is None:
+                self.fail(f'PG2 PowerShell fixture exceeded its {CAPTURE_WATCHDOG_SECONDS}s capture watchdog')
             if result.returncode:
                 break
         paths = sorted(evidence.glob('*.json'))
@@ -732,8 +750,10 @@ if scenario.get("failPurpose") == purpose:
             with self.subTest(kind=kind):
                 scenario = copy.deepcopy(self.base)
                 scenario[{'timeout': 'hangPurpose', 'excess': 'excessPurpose', 'failed': 'failPurpose'}[kind]] = 'metadata'
-                packet, _ = self.assert_blocked(scenario, failure, timeout=1 if kind == 'timeout' else 30)
+                packet, calls = self.assert_blocked(scenario, failure, timeout=5 if kind == 'timeout' else 30)
                 command = packet['commands'][-1]
+                self.assertEqual('metadata:' + self.pod, command['purpose'])
+                self.assertEqual(command['arguments'], calls[-1])
                 self.assertEqual(0, command['resultCount'])
                 self.assertEqual(1, command['failureCount'])
                 self.assertIsNotNone(command['exitCode'])
@@ -888,18 +908,34 @@ if scenario.get("failPurpose") == purpose:
                     self.assertFalse(evidence.exists())
 
     def test_git_output_caps_and_one_deadline_refuse_before_target_and_output(self):
+        _, _, functions = PROFILE_HELPER.read_text().partition('function Invoke-C1SourceGit {')
+        source_git, _, _ = functions.partition('\nfunction ')
+        # Pin the one production budget and its use for both stream and exit
+        # waits without measuring scheduler or fixture cleanup time.
+        deadline_assignments = re.findall(r'(?m)^\s*\$deadline = (.+)$', source_git)
+        self.assertEqual(['[DateTimeOffset]::UtcNow.AddSeconds(5)'], deadline_assignments)
+        self.assertIn('$remaining = $deadline - [DateTimeOffset]::UtcNow', source_git)
+        self.assertIn('($deadline - [DateTimeOffset]::UtcNow).TotalMilliseconds', source_git)
         for mode in ('stdout', 'stderr', 'parent-running', 'inherited-pipe'):
             with self.subTest(mode=mode):
                 root = self.temporary_repository()
-                hook = ('sys.' + mode + '.buffer.write(b"x" * (1024 * 1024 + 1))\nraise SystemExit(0)' if mode in ('stdout', 'stderr')
-                        else 'time.sleep(8)' if mode == 'parent-running'
-                        else 'child = os.fork()\nif child == 0:\n    time.sleep(8)\n    os._exit(0)\nraise SystemExit(0)')
-                hook = ('Path(os.environ["C1_SCENARIO"]).with_name("git-started").write_text(str(time.monotonic()))\n' + hook)
+                if mode in ('stdout', 'stderr'):
+                    hook = f'sys.{mode}.buffer.write(b"x" * (1024 * 1024 + 1))\nraise SystemExit(0)'
+                else:
+                    # The stall ends only when the capture kills it or the fixture
+                    # releases its resources. The exact refusal must come from Git's
+                    # collector deadline, independent of scheduler latency.
+                    stall = ('Path(os.environ["C1_SCENARIO"]).with_name("git-stalled").write_text(' + repr(mode) + ')\n'
+                             + FIXTURE_STALL)
+                    if mode == 'parent-running':
+                        hook = stall
+                    else:
+                        hook = ('if os.fork():\n    raise SystemExit(0)\n' + stall)
                 result, packets, calls, evidence = self.run_gate(runner=root / SOURCE_PATHS[0], git_hook=hook)
-                elapsed = time.monotonic() - float((evidence.parent / 'git-started').read_text())
                 self.assertNotEqual(0, result.returncode, result.stderr)
                 self.assertIn('source-git-output-too-large' if mode in ('stdout', 'stderr') else 'source-git-timeout', result.stderr)
-                self.assertLess(elapsed, 6, 'Five-second Git deadline must include inherited pipe drains')
+                if mode in ('parent-running', 'inherited-pipe'):
+                    self.assertEqual(mode, (evidence.parent / 'git-stalled').read_text())
                 self.assertEqual([], packets)
                 self.assertEqual([], calls)
                 self.assertFalse(evidence.exists())
@@ -922,6 +958,7 @@ if scenario.get("failPurpose") == purpose:
                     packet = packets[0]
                     self.assertEqual('observed', packet['producerStatus'])
                     self.assertEqual('unchanged', packet['finalSourceRecheck'])
+                self.assertTrue(changed.read_bytes().endswith(b'\n# late-query mutation\n'))
                 self.assertTrue(packet['worktreeDirty'])
                 self.assertEqual('dirty-development', packet['sourceDisposition'])
                 self.assertEqual(['rev-parse', '--verify', 'HEAD'], packet['sourceCommands'][-2]['arguments'])

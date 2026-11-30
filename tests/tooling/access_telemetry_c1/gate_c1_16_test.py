@@ -54,32 +54,47 @@ def capture_subreaper():
             raise OSError(error, os.strerror(error))
 
 
-def capture_gate(command, *, env, timeout):
-    with capture_subreaper(), subprocess.Popen(command, cwd=REPO_ROOT, env=env, text=True,
-                                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                               start_new_session=True) as process:
+def reap_capture_group(process, release_path):
+    # An exited capture parent can still leave children in its isolated group.
+    cleanup_seconds = 10
+    deadline = time.monotonic() + cleanup_seconds
+    if release_path is not None:
+        release_path.unlink(missing_ok=True)
+    if process.returncode is None:
+        # A live or unreaped session leader still anchors the group ID.
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait(timeout=max(0, deadline - time.monotonic()))
+    while time.monotonic() < deadline:
         try:
-            stdout, stderr = process.communicate(timeout=timeout)
-        except BaseException as error:
-            # The group can still contain kubectl and its children after PowerShell exits.
-            with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
             if sys.platform == 'linux':
                 # Orphans from the capture are reparented here as their parents exit.
-                with suppress(ChildProcessError):
-                    while True:
-                        os.waitpid(-process.pid, 0)
+                pid, _ = os.waitpid(-process.pid, os.WNOHANG)
+                if pid:
+                    continue
             else:
-                # On other POSIX systems, init reaps the orphaned group members.
-                with suppress(ProcessLookupError):
-                    while True:
-                        os.killpg(process.pid, 0)
-                        time.sleep(0.01)
-            if isinstance(error, subprocess.TimeoutExpired):
-                return None
-            raise
-        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+                os.killpg(process.pid, 0)
+        except (ChildProcessError, ProcessLookupError):
+            return
+        time.sleep(0.01)
+    raise RuntimeError('PowerShell fixture capture did not reap its subprocess group')
+
+
+def capture_gate(command, *, env, timeout, cwd=REPO_ROOT, release_path=None):
+    with capture_subreaper():
+        process = subprocess.Popen(command, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return None
+        finally:
+            try:
+                reap_capture_group(process, release_path)
+            finally:
+                process.stdout.close()
+                process.stderr.close()
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
 def write_fake_kubectl(directory: Path) -> None:
