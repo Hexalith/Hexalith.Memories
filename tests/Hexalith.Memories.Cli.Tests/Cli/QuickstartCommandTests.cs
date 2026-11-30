@@ -311,7 +311,7 @@ public sealed class QuickstartCommandTests
         }
 #pragma warning restore HXL001
 
-        public override Task<IReadOnlyList<Case>> ListCasesAsync(string tenantId, CancellationToken ct)
+        public override Task<IReadOnlyList<Case>> ListCasesByNameAsync(string tenantId, string name, CancellationToken ct)
         {
             ListCaseCalls++;
             return Task.FromResult<IReadOnlyList<Case>>([]);

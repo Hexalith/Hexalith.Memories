@@ -296,7 +296,17 @@ internal sealed partial class CaseService
         return annotations;
     }
 
-    public async Task<List<Case>> ListCasesAsync(string tenantId, int maxResults = 100, CancellationToken cancellationToken = default)
+    /// <summary>Lists tenant cases ordered by creation time and case ID.</summary>
+    /// <param name="tenantId">The tenant identifier.</param>
+    /// <param name="maxResults">The maximum number of cases to return.</param>
+    /// <param name="cancellationToken">The request cancellation token.</param>
+    /// <param name="exactName">An optional case-sensitive name to match before applying the limit.</param>
+    /// <returns>The matching cases.</returns>
+    public async Task<List<Case>> ListCasesAsync(
+        string tenantId,
+        int maxResults = 100,
+        CancellationToken cancellationToken = default,
+        string? exactName = null)
     {
         IDatabase db = _redis.GetDatabase();
         string pattern = $"{tenantId}:case:*";
@@ -326,7 +336,7 @@ internal sealed partial class CaseService
             }
 
             Case? parsed = ParseCaseFromHash(entries, tenantId);
-            if (parsed is not null)
+            if (parsed is not null && (exactName is null || string.Equals(parsed.Name, exactName, StringComparison.Ordinal)))
             {
                 candidateCases.Add(parsed);
             }

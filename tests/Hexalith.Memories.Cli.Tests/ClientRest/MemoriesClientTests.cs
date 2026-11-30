@@ -17,9 +17,39 @@ using Microsoft.Extensions.Options;
 
 using Shouldly;
 
+using CaseRecord = Hexalith.Memories.Contracts.V1.Case;
+
 public class MemoriesClientTests
 {
     private static readonly Uri Endpoint = new("http://127.0.0.1:5000/");
+
+    [Fact]
+    public async Task ListCasesByNameAsync_EncodesExactNameAndFiltersLegacyResponse()
+    {
+        const string name = "Sample & café + preview ";
+        var match = new CaseRecord("sample", "tenant-1", name, null, CaseStatus.Active, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, 0);
+        CaseRecord[] payload =
+        [
+            match with { Id = "different-case", Name = name.ToUpperInvariant() },
+            match,
+            match with { Id = "trimmed-name", Name = name.TrimEnd() },
+        ];
+        var handler = new TestDelegatingHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(payload, MemoriesJsonContext.Options), Encoding.UTF8, "application/json"),
+        }));
+        using var httpClient = new HttpClient(handler) { BaseAddress = Endpoint };
+        var client = new MemoriesClient(httpClient, Options.Create(new MemoriesClientOptions { Endpoint = Endpoint }), NullLogger<MemoriesClient>.Instance);
+
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        IReadOnlyList<CaseRecord> filtered = await client.ListCasesByNameAsync("tenant-1", name, ct);
+        IReadOnlyList<CaseRecord> unfiltered = await client.ListCasesAsync("tenant-1", ct);
+
+        filtered.Select(item => item.Id).ShouldBe([match.Id]);
+        unfiltered.Select(item => item.Id).ShouldBe(payload.Select(item => item.Id));
+        handler.Requests[0].RequestUri!.PathAndQuery.ShouldBe("/api/v1/tenants/tenant-1/cases?name=Sample+%26+caf%C3%A9+%2B+preview+");
+        handler.Requests[1].RequestUri!.PathAndQuery.ShouldBe("/api/v1/tenants/tenant-1/cases");
+    }
 
     [Fact]
     public async Task ListTenantsAsync_SuccessStatus_ReturnsDeserializedTenantSummaries()

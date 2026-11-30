@@ -308,9 +308,8 @@ public sealed class QuickstartSampleFlow
 
     private async Task<string> EnsureSampleCaseAsync(string tenantId, CancellationToken ct)
     {
-        IReadOnlyList<Case> cases = await _client.ListCasesAsync(tenantId, ct).ConfigureAwait(false);
+        IReadOnlyList<Case> cases = await _client.ListCasesByNameAsync(tenantId, DefaultCaseName, ct).ConfigureAwait(false);
         Case? existing = cases
-            .Where(candidate => string.Equals(candidate.Name, DefaultCaseName, StringComparison.Ordinal))
             .OrderByDescending(candidate => candidate.CreatedAt)
             .ThenBy(candidate => candidate.Id, StringComparer.Ordinal)
             .FirstOrDefault();

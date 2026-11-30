@@ -338,6 +338,56 @@ public sealed partial class CaseEndpointIntegrationTests
     }
 
     [Fact]
+    public async Task ListCasesAsync_WhenFilteringByExactName_FindsAnOlderCaseWithinTheTenant()
+    {
+        const string name = "Sample & café + preview ";
+        const string sampleId = "older-sample-A";
+        string tenantId = await _fixture.ProvisionActiveTenantAsync();
+        string otherTenantId = $"{tenantId}-other";
+        IDatabase redis = _fixture.RedisConnection.GetDatabase();
+
+        Task SeedCaseAsync(string owner, string caseId, string caseName, DateTimeOffset createdAt)
+            => redis.HashSetAsync(
+                $"{owner}:case:{caseId}",
+                [
+                    new("id", caseId),
+                    new("tenantId", owner),
+                    new("name", caseName),
+                    new("createdAt", createdAt.ToString("O")),
+                ]);
+
+        DateTimeOffset older = DateTimeOffset.UnixEpoch;
+        DateTimeOffset newer = older.AddDays(1);
+        await SeedCaseAsync(tenantId, "older-sample-a", name, older);
+        await SeedCaseAsync(tenantId, sampleId, name, older);
+        await SeedCaseAsync(tenantId, "older-sample-0", name, older.AddDays(-1));
+        await SeedCaseAsync(tenantId, "different-case", name.ToUpperInvariant(), newer);
+        await SeedCaseAsync(otherTenantId, "other-tenant-sample", name, newer);
+        for (int i = 0; i < 100; i++)
+        {
+            await SeedCaseAsync(tenantId, $"newer-{i:D3}", $"Other case {i}", newer);
+        }
+
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        string path = MemoriesRoutes.CasesPath(tenantId);
+        using HttpResponseMessage defaultPage = await _fixture.MemoriesClient.GetAsync(path, ct);
+        defaultPage.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var cases = await defaultPage.Content.ReadFromJsonAsync<List<CaseRecord>>(MemoriesJsonContext.Options, ct);
+        cases.ShouldNotBeNull();
+        cases.Count.ShouldBe(100);
+        cases.ShouldNotContain(item => item.Id == sampleId);
+
+        using HttpResponseMessage exactPage = await _fixture.MemoriesClient.GetAsync($"{path}?limit=1&name={WebUtility.UrlEncode(name)}", ct);
+        exactPage.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var matches = await exactPage.Content.ReadFromJsonAsync<List<CaseRecord>>(MemoriesJsonContext.Options, ct);
+        matches.ShouldNotBeNull();
+        CaseRecord match = matches.ShouldHaveSingleItem();
+        match.Id.ShouldBe(sampleId);
+        match.TenantId.ShouldBe(tenantId);
+        match.Name.ShouldBe(name);
+    }
+
+    [Fact]
     public async Task GetCaseStatus_AfterAddingMembers_ShouldIncludeMemberCount()
     {
         // Create a case

@@ -23,7 +23,7 @@ using Shouldly;
 public sealed class QuickstartSampleFlowTests
 {
     [Fact]
-    public async Task IngestSample_Success_ReusesExistingCase()
+    public async Task IngestSample_ReusesExistingCaseBeyondDefaultListPage()
     {
         var client = new StubSampleClient();
         Case existing = new(
@@ -32,13 +32,22 @@ public sealed class QuickstartSampleFlowTests
             Name: QuickstartSampleFlow.DefaultCaseName,
             Description: null,
             Status: CaseStatus.Active,
-            CreatedAt: DateTimeOffset.UtcNow,
-            LastUpdated: DateTimeOffset.UtcNow,
+            CreatedAt: DateTimeOffset.UnixEpoch,
+            LastUpdated: DateTimeOffset.UnixEpoch,
             MemoryUnitCount: 0);
         client.Cases.Add(existing);
+        client.Cases.AddRange(Enumerable.Range(1, 101).Select(index => existing with
+        {
+            Id = $"case-{index}",
+            Name = $"Different case {index}",
+            CreatedAt = existing.CreatedAt.AddMinutes(index),
+        }));
 
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        IReadOnlyList<Case> defaultPage = await client.ListCasesAsync("acme", ct);
+        defaultPage.ShouldNotContain(existing);
         var flow = new QuickstartSampleFlow(client, TimeProvider.System);
-        SampleIngestResult result = await flow.IngestSampleAsync("acme", CancellationToken.None);
+        SampleIngestResult result = await flow.IngestSampleAsync("acme", ct);
 
         result.Success.ShouldBeTrue();
         result.CaseId.ShouldBe("case-existing");
@@ -301,7 +310,17 @@ public sealed class QuickstartSampleFlowTests
         }
 
         public override Task<IReadOnlyList<Case>> ListCasesAsync(string tenantId, CancellationToken ct)
-            => Task.FromResult<IReadOnlyList<Case>>(Cases.ToList());
+            => Task.FromResult<IReadOnlyList<Case>>(Cases
+                .Where(item => string.Equals(item.TenantId, tenantId, StringComparison.Ordinal))
+                .OrderByDescending(item => item.CreatedAt)
+                .Take(100)
+                .ToList());
+
+        public override Task<IReadOnlyList<Case>> ListCasesByNameAsync(string tenantId, string name, CancellationToken ct)
+            => Task.FromResult<IReadOnlyList<Case>>(Cases
+                .Where(item => string.Equals(item.TenantId, tenantId, StringComparison.Ordinal)
+                    && string.Equals(item.Name, name, StringComparison.Ordinal))
+                .ToList());
 
 #pragma warning disable HXL001
         public override Task<Case> CreateCaseAsync(string tenantId, string name, string? description, CancellationToken ct)

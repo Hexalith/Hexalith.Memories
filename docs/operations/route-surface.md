@@ -59,7 +59,7 @@ recovery contract in [Directory Ingestion Operations](./directory-ingestion.md).
 | Import | `POST /api/v1/tenants/{tenantId}/import` | Restore a tenant export (schedules a durable restore workflow). |
 | Import | `GET /api/v1/tenants/{tenantId}/restore/{instanceId}` | Read a tenant-authorized restore workflow status projection. |
 | Cases | `POST /api/v1/tenants/{tenantId}/cases` | Create a case. |
-| Cases | `GET /api/v1/tenants/{tenantId}/cases` | List cases. |
+| Cases | `GET /api/v1/tenants/{tenantId}/cases` | List cases. Optional `name` matches the exact case-sensitive name before applying `limit`. |
 | Cases | `GET /api/v1/tenants/{tenantId}/cases/{caseId}` | Read a case. |
 | Cases | `GET /api/v1/tenants/{tenantId}/cases/{caseId}/status` | Read case status. |
 | Cases | `GET /api/v1/tenants/{tenantId}/cases/{caseId}/failed-units` | List a case's failed memory units. |

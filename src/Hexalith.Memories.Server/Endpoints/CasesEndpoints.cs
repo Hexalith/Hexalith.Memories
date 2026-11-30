@@ -79,6 +79,7 @@ internal static class CasesEndpoints
         app.MapGet(MemoriesRoutes.Cases, async (
             string tenantId,
             int? limit,
+            string? name,
             CaseService caseService,
             CancellationToken cancellationToken) =>
         {
@@ -92,7 +93,7 @@ internal static class CasesEndpoints
             }
 
             int effectiveLimit = Math.Clamp(limit ?? 100, 1, 500);
-            List<Case> cases = await caseService.ListCasesAsync(tenantId, effectiveLimit, cancellationToken);
+            List<Case> cases = await caseService.ListCasesAsync(tenantId, effectiveLimit, cancellationToken, exactName: name);
             return Results.Ok(cases);
         });
 

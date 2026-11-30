@@ -134,7 +134,31 @@ public class MemoriesClient
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
 
-        using HttpResponseMessage response = await _httpClient.GetAsync(MemoriesRoutes.CasesPath(tenantId), ct).ConfigureAwait(false);
+        return await GetCasesAsync(MemoriesRoutes.CasesPath(tenantId), ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Lists cases with the exact, case-sensitive name within a given tenant.</summary>
+    /// <param name="tenantId">The tenant identifier.</param>
+    /// <param name="name">The exact case name to match.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The list of matching cases.</returns>
+    /// <remarks>On earlier servers that ignore the name parameter, the client filters the default page.</remarks>
+    public virtual async Task<IReadOnlyList<Case>> ListCasesByNameAsync(string tenantId, string name, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+        // Query-form encoding preserves a trailing name space through URI normalization.
+        string path = $"{MemoriesRoutes.CasesPath(tenantId)}?name={WebUtility.UrlEncode(name)}";
+        IReadOnlyList<Case> cases = await GetCasesAsync(path, ct).ConfigureAwait(false);
+
+        // Older servers ignore the filter and return the default page.
+        return cases.Where(item => string.Equals(item.Name, name, StringComparison.Ordinal)).ToList();
+    }
+
+    private async Task<IReadOnlyList<Case>> GetCasesAsync(string path, CancellationToken ct)
+    {
+        using HttpResponseMessage response = await _httpClient.GetAsync(path, ct).ConfigureAwait(false);
         await ThrowIfNotSuccessAsync(response, ct).ConfigureAwait(false);
 
         IReadOnlyList<Case>? cases = await response.Content
