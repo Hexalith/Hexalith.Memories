@@ -14,7 +14,7 @@ import test_capture_semantics as semantic_fixtures
 from access_telemetry_c1_capture_semantics import (
     C115CommandInspection, inspect_c115_command_declarations, inspect_c115_observation_pins,
 )
-from access_telemetry_c1_interchange import JsonSnapshot, MAX_ARTIFACT_BYTES, parse_capture
+from access_telemetry_c1_interchange import JsonSnapshot, MAX_ARTIFACT_BYTES, _LOOPBACK_METADATA_PROBE, parse_capture
 from test_artifact_readers import blocked_fixture, capture_fixture, fixture_ps_bytes, receipt, snapshot
 
 
@@ -185,21 +185,27 @@ class CaptureCommandTests(unittest.TestCase):
             with self.subTest(command=number):
                 self.command_refusal(value)
 
-    def test_exact_bounded_probe_is_allowed_without_mixing_probe_generations(self):
-        value = command_fixture()
-        metadata = [command for command in value["commands"] if command["purpose"].startswith("metadata:")]
-        for command in metadata:
-            command["arguments"][-1] = BOUNDED_METADATA
-            rehash(command)
+    def test_exact_bounded_probes_are_allowed_without_mixing_probe_generations(self):
+        self.assertEqual("2b978d86b3b50d9c7bba8cbbf356a3fe0c9bc085db3a58a1c5425e2d7995322a",
+                         hashlib.sha256(_LOOPBACK_METADATA_PROBE.encode()).hexdigest())
+        for probe in (BOUNDED_METADATA, _LOOPBACK_METADATA_PROBE):
+            value = command_fixture()
+            metadata = [command for command in value["commands"] if command["purpose"].startswith("metadata:")]
+            for command in metadata:
+                command["arguments"][-1] = probe
+                rehash(command)
 
-        retained = snapshot(value)
-        observed = inspect_c115_command_declarations(retained)
-        self.assertIs(observed.capture, retained)
-        self.assertEqual(observed.command_arguments, tuple(tuple(command["arguments"]) for command in value["commands"]))
+            retained = snapshot(value)
+            observed = inspect_c115_command_declarations(retained)
+            self.assertIs(observed.capture, retained)
+            self.assertEqual(observed.command_arguments, tuple(tuple(command["arguments"]) for command in value["commands"]))
 
-        metadata[-1]["arguments"][-1] = METADATA
-        rehash(metadata[-1])
-        self.command_refusal(value)
+            for historical in (METADATA, BOUNDED_METADATA):
+                if historical == probe:
+                    continue
+                metadata[-1]["arguments"][-1] = historical
+                rehash(metadata[-1])
+                self.command_refusal(value)
 
     def test_rehashed_verb_option_addition_removal_split_and_option_reorder_refuse(self):
         mutations = (

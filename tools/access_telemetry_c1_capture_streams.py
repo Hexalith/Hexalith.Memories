@@ -16,7 +16,7 @@ import unicodedata
 from access_telemetry_c1_capture_semantics import inspect_c115_command_declarations
 from access_telemetry_c1_interchange import (
     InterchangeFormatError, JsonSnapshot, MAX_AGGREGATE_BYTES, MAX_ARTIFACT_BYTES,
-    _BOUNDED_METADATA_PROBE, _CONTENT_SECRET, _QUOTED_CREDENTIAL, _SECRET_TEXT, _refuse,
+    _BOUNDED_METADATA_PROBES, _CONTENT_SECRET, _QUOTED_CREDENTIAL, _SECRET_TEXT, _refuse,
     powershell_json_bytes,
 )
 
@@ -451,7 +451,7 @@ def inspect_c115_retained_streams(snapshot: JsonSnapshot, streams: tuple[C115Com
     if outputs[0] != value["target"]["context"]:
         _refuse("c115-stream-observation-mismatch")
     bounded_capture = any(
-        argv[-1] == _BOUNDED_METADATA_PROBE
+        argv[-1] in _BOUNDED_METADATA_PROBES
         for purpose, argv in zip(commands.command_purposes, commands.command_arguments)
         if purpose.startswith("metadata:")
     )

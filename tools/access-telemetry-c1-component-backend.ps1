@@ -291,24 +291,66 @@ function Get-C1StablePods {
     return $result
 }
 
+function Get-C1MetadataProbe {
+    # nc -e keeps both halves of the fixed loopback socket open during the
+    # exchange. HTTP/1.0 avoids chunked framing. The child returns a nine-byte
+    # length frame and the bounded body on stderr, privately encoded by the
+    # outer shell. Exec makes the read subject to the same timeout as nc.
+    $socketCommand = @(
+        'printf "GET /v1.0/metadata HTTP/1.0\r\nHost: 127.0.0.1:3500\r\nConnection: close\r\ndapr-api-token: %s\r\n\r\n" "$DAPR_API_TOKEN";'
+        'cr="$(printf "\r")"; lf="$(printf "\n.")"; lf=${lf%.}; remaining=8192;'
+        'read_header() { line=; while [ "$remaining" -gt 0 ]; do'
+        'IFS= read -r -n 1 -d "" octet || return 76;'
+        'remaining=$((remaining - 1)); [ -n "$octet" ] || return 76;'
+        'if [ "$octet" = "$lf" ]; then'
+        'case "$line" in *"$cr") line=${line%"$cr"}; return 0;; *) return 76;; esac; fi;'
+        'line=$line$octet; done; return 76; };'
+        'read_header || exit 76;'
+        'case "$line" in HTTP/1.[01]" 200"|HTTP/1.[01]" 200 "*) ;; *) exit 76;; esac;'
+        'length=;'
+        'while :; do read_header || exit 76;'
+        '[ -n "$line" ] || break;'
+        'name=${line%%:*};'
+        'case "$name" in ""|*[!A-Za-z0-9-]*) exit 76;; esac;'
+        '[ "$name" != "$line" ] || exit 76;'
+        'name="$(printf "%s" "$name" | busybox tr "A-Z" "a-z")";'
+        'case "$name" in'
+        'transfer-encoding|content-encoding) exit 76;;'
+        'content-length) [ -z "$length" ] || exit 76;'
+        'value=${line#*:}; value=${value#"${value%%[![:blank:]]*}"};'
+        'length=${value%"${value##*[![:blank:]]}"};'
+        'case "$length" in ""|*[!0-9]*) exit 76;; esac;'
+        'length=${length#"${length%%[!0]*}"}; length=${length:-0};'
+        'if [ "${#length}" -gt 7 ] || [ "$length" -gt 1048576 ]; then exit 74; fi;;'
+        'esac; done;'
+        'if [ -z "$length" ]; then length=1048577; printf "U00000000" >&2;'
+        'else printf "L%08d" "$length" >&2; fi;'
+        'exec busybox head -c "$length" >&2'
+    ) -join ' '
+    # A nine-byte frame is exactly twelve Base64 characters.
+    return @(
+        'set +x; export LC_ALL=C;'
+        'if [ -z "${DAPR_API_TOKEN:-}" ]; then echo "required runtime credential unavailable" >&2; exit 72; fi;'
+        'case "$DAPR_API_TOKEN" in *[[:cntrl:]]*) echo "required runtime credential invalid" >&2; exit 72;; esac;'
+        'set -o pipefail || exit 75; fetch_status=0;'
+        ('encoded="$( (busybox timeout 8 busybox nc -w 5 127.0.0.1 3500 -e busybox sh -ec ' + "'" + $socketCommand + "'" + ' 2>&1 >/dev/null | busybox base64) 2>/dev/null)" || fetch_status=$?;')
+        'case "$fetch_status" in 0) ;; 74) echo "metadata response too large" >&2; exit 74;; 75) exit 75;; *) exit 76;; esac;'
+        'marker="$(printf "%s" "${encoded%"${encoded#????????????}"}" | busybox base64 -d)" || exit 75;'
+        'encoded=${encoded#????????????};'
+        'size="$(printf "%s" "$encoded" | busybox base64 -d | busybox wc -c)" || exit 75;'
+        'if [ "$size" -gt 1048576 ]; then echo "metadata response too large" >&2; exit 74; fi;'
+        'case "$marker" in U00000000|"$(printf "L%08d" "$size")") ;; *) exit 76;; esac;'
+        'metadata="$(printf "%s" "$encoded" | busybox base64 -d)" || exit 75;'
+        'case "$metadata" in *"$DAPR_API_TOKEN"*) echo "secret-shaped-output" >&2; exit 73;; esac; printf "%s" "$metadata"'
+    ) -join ' '
+}
+
 function Get-C1LoadedComponent {
     param([string]$Context, [string]$Pod)
 
-    # This helper can also be loaded by the standalone linkage collector.
-    # Keep this fixed command in sync with the C1.15 collector's declaration.
-    $probe = @(
-        'if [ -z "${DAPR_API_TOKEN:-}" ]; then echo "required runtime credential unavailable" >&2; exit 72; fi;'
-        'set -o pipefail || exit 75; fetch_status=0;'
-        'encoded="$(wget -qO- --timeout=5 --header="dapr-api-token: ${DAPR_API_TOKEN}" http://127.0.0.1:3500/v1.0/metadata 2>/dev/null | head -c 1048577 | base64)" || fetch_status=$?;'
-        'size="$(printf "%s" "$encoded" | base64 -d | wc -c)" || exit 75;'
-        'if [ "$size" -gt 1048576 ]; then echo "metadata response too large" >&2; exit 74; fi;'
-        '[ "$fetch_status" -eq 0 ] || exit "$fetch_status";'
-        'metadata="$(printf "%s" "$encoded" | base64 -d)" || exit 75;'
-        'case "$metadata" in *"$DAPR_API_TOKEN"*) echo "secret-shaped-output" >&2; exit 73;; esac; printf "%s" "$metadata"'
-    ) -join ' '
     $raw = Invoke-KubectlObservation -Purpose "component-metadata:$Pod" -Arguments @(
         '--context', $Context, '-n', $namespace, 'exec', $Pod, '-c', 'lifecycle',
-        '--', '/bin/sh', '-ec', $probe
+        '--', '/bin/sh', '-ec', (Get-C1MetadataProbe)
     ) -SkipSourceHash
     $metadata = Read-C1SelectedJson -Json $raw -FailureCode 'malformed-metadata-json'
     $app = Get-C1RequiredString $metadata 'id' '^[A-Za-z0-9._-]+$' 'metadata-app-id-invalid'

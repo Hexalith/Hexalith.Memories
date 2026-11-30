@@ -1286,9 +1286,11 @@ if ($script:pg2RuntimeCapture) {
         '-QualificationSessionId', $QualificationSessionId, '-EvidenceDirectory',
         $resolvedEvidenceDirectory, '-CommandTimeoutSeconds', [string]$CommandTimeoutSeconds)
 }
+else {
+    . (Join-Path $PSScriptRoot 'access-telemetry-c1-component-backend.ps1')
+}
 
 if ($Gate -ceq 'C1.16') {
-    . (Join-Path $PSScriptRoot 'access-telemetry-c1-component-backend.ps1')
     Invoke-C1ComponentBackendCapture
     exit 0
 }
@@ -1443,24 +1445,12 @@ try {
 
         if ($script:pg2RuntimeCapture -and $daprdVersion -cne '1.18.1') { throw 'runtime-version-pin-mismatch' }
 
-        # Bound the native response before shell capture. Base64 preserves
-        # byte counts across command substitution, including trailing newlines.
-        $metadataProbe = @(
-            'if [ -z "${DAPR_API_TOKEN:-}" ]; then echo "required runtime credential unavailable" >&2; exit 72; fi;'
-            'set -o pipefail || exit 75; fetch_status=0;'
-            'encoded="$(wget -qO- --timeout=5 --header="dapr-api-token: ${DAPR_API_TOKEN}" http://127.0.0.1:3500/v1.0/metadata 2>/dev/null | head -c 1048577 | base64)" || fetch_status=$?;'
-            'size="$(printf "%s" "$encoded" | base64 -d | wc -c)" || exit 75;'
-            'if [ "$size" -gt 1048576 ]; then echo "metadata response too large" >&2; exit 74; fi;'
-            '[ "$fetch_status" -eq 0 ] || exit "$fetch_status";'
-            'metadata="$(printf "%s" "$encoded" | base64 -d)" || exit 75;'
-            'case "$metadata" in *"$DAPR_API_TOKEN"*) echo "secret-shaped-output" >&2; exit 73;; esac; printf "%s" "$metadata"'
-        ) -join ' '
         $metadataJson = Invoke-KubectlObservation -Purpose "metadata:$podName" -Arguments @(
             '--context', $context,
             '-n', $namespace,
             'exec', $podName,
             '-c', 'lifecycle',
-            '--', '/bin/sh', '-ec', $metadataProbe
+            '--', '/bin/sh', '-ec', (Get-C1MetadataProbe)
         ) -SkipSourceHash
         Assert-MetadataJsonShape -Json $metadataJson
         try {

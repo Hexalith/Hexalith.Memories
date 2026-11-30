@@ -125,7 +125,7 @@ def write_fake_kubectl(directory: Path) -> None:
         elif args[4] == 'exec' and args[6:8] == ['-c', 'lifecycle']:
             assert args[8:11] == ['--', '/bin/sh', '-ec']
             assert '/v1.0/metadata' in args[-1]
-            assert '--header="dapr-api-token: ${DAPR_API_TOKEN}"' in args[-1]
+            assert "busybox nc -w 5 127.0.0.1 3500 -e busybox sh -ec " in args[-1]
             assert '*"$DAPR_API_TOKEN"*' in args[-1]
             assert 'required runtime credential unavailable' in args[-1]
             if not scenario.get('metadataTokenAvailable', True):
@@ -464,10 +464,6 @@ class ComponentBackendCaptureTests(unittest.TestCase):
         result, packets, calls, _ = self.run_gate(self.base)
         self.assertEqual(0, result.returncode, result.stderr)
         template = next(call[-1] for call in calls if call[4:7] == ['get', 'component', 'access-telemetry-store'])
-        metadata_command = next(call[9:] for call in calls if call[4:5] == ['exec'] and call[7] == 'lifecycle')
-        self.assertEqual(['/bin/sh', '-ec'], metadata_command[:2])
-        # The target uses Alpine ash. Bash also provides pipefail for this host fixture.
-        metadata_command[0] = 'bash'
         backend_command = next(call[9:] for call in calls if call[4:5] == ['exec'] and call[7] == 'postgresql')
         component = self.base['component']
         raw_component = {
@@ -547,35 +543,8 @@ class ComponentBackendCaptureTests(unittest.TestCase):
 
             fake_bin = root / 'bin'
             fake_bin.mkdir()
-            wget = fake_bin / 'wget'
-            wget.write_text(f'#!{sys.executable}\n' + textwrap.dedent('''
-                import json, os, sys
-                from pathlib import Path
-                expected = ['-qO-', '--timeout=5', '--header=dapr-api-token: ' + os.environ['DAPR_API_TOKEN'],
-                            'http://127.0.0.1:3500/v1.0/metadata']
-                if sys.argv[1:] != expected:
-                    raise SystemExit(90)
-                Path(os.environ['OFFLINE_WGET_MARKER']).write_text('authenticated')
-                print(os.environ['OFFLINE_WGET_RESPONSE'])
-            '''))
-            wget.chmod(0o755)
-            marker = root / 'wget-marker'
             env = os.environ.copy()
-            env.update(PATH=str(fake_bin) + os.pathsep + env.get('PATH', ''), DAPR_API_TOKEN=TOKEN_CANARY,
-                       OFFLINE_WGET_MARKER=str(marker), OFFLINE_WGET_RESPONSE=json.dumps(self.base['metadata'][self.pod]))
-            shell = subprocess.run(metadata_command, env=env, text=True, capture_output=True, timeout=10)
-            self.assertEqual(0, shell.returncode, shell.stderr)
-            self.assertEqual(self.base['metadata'][self.pod], json.loads(shell.stdout))
-            self.assertEqual('authenticated', marker.read_text())
-            env['OFFLINE_WGET_RESPONSE'] = json.dumps({'discarded': TOKEN_CANARY})
-            shell = subprocess.run(metadata_command, env=env, text=True, capture_output=True, timeout=10)
-            self.assertEqual(73, shell.returncode)
-            self.assertNotIn(TOKEN_CANARY, shell.stdout + shell.stderr)
-            marker.unlink()
-            env.pop('DAPR_API_TOKEN')
-            shell = subprocess.run(metadata_command, env=env, text=True, capture_output=True, timeout=10)
-            self.assertEqual(72, shell.returncode)
-            self.assertFalse(marker.exists())
+            env['PATH'] = str(fake_bin) + os.pathsep + env.get('PATH', '')
 
             psql = fake_bin / 'psql'
             psql.write_text(f'#!{sys.executable}\n' + textwrap.dedent('''

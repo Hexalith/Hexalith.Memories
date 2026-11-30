@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from access_telemetry_c1_interchange import (
-    JsonSnapshot, _BOUNDED_METADATA_PROBE, _HISTORICAL_METADATA_PROBE, _literal, _refuse, parse_capture,
+    JsonSnapshot, _EXACT_METADATA_PROBES, _literal, _refuse, parse_capture,
 )
 
 
@@ -112,7 +112,7 @@ def inspect_c115_command_declarations(snapshot: JsonSnapshot) -> C115CommandInsp
         execute = scope + ("exec", name, "-c")
         expected.extend((
             ("daprd-version:" + name, execute + ("daprd", "--", "/daprd", "--version")),
-            ("metadata:" + name, execute + ("lifecycle", "--", "/bin/sh", "-ec", _HISTORICAL_METADATA_PROBE)),
+            ("metadata:" + name, execute + ("lifecycle", "--", "/bin/sh", "-ec")),
             ("alpha-opt-in:" + name, execute + ("lifecycle", "--", "/bin/sh", "-ec", _ALPHA_PROBE)),
         ))
     expected.append(("lifecycle-pods-recheck", selection))
@@ -121,12 +121,11 @@ def inspect_c115_command_declarations(snapshot: JsonSnapshot) -> C115CommandInsp
     if purposes != tuple(purpose for purpose, arguments in expected):
         _refuse("c115-command-sequence-mismatch")
     arguments = tuple(command["arguments"] for command in commands)
-    historical = tuple(argv for _, argv in expected)
-    bounded = tuple(
-        argv[:-1] + (_BOUNDED_METADATA_PROBE,) if purpose.startswith("metadata:") else argv
-        for purpose, argv in expected
+    accepted = (
+        tuple(argv + (metadata_probe,) if purpose.startswith("metadata:") else argv for purpose, argv in expected)
+        for metadata_probe in _EXACT_METADATA_PROBES
     )
-    if arguments not in (historical, bounded):
+    if arguments not in accepted:
         _refuse("c115-command-arguments-mismatch")
     return C115CommandInspection(observation.capture, observation.pod_count,
                                  observation.pod_names, len(commands), purposes, arguments)

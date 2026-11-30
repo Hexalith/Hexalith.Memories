@@ -115,7 +115,7 @@ def write_fake_kubectl(directory: Path) -> None:
                 print("forbidden non-lifecycle container", file=sys.stderr)
                 raise SystemExit(96)
             if "/v1.0/metadata" in shell_text:
-                if args[-3:-1] != ["/bin/sh", "-ec"] or '--header="dapr-api-token: ${DAPR_API_TOKEN}"' not in shell_text:
+                if args[-3:-1] != ["/bin/sh", "-ec"] or "busybox nc -w 5 127.0.0.1 3500 -e busybox sh -ec " not in shell_text:
                     print("metadata authentication missing", file=sys.stderr)
                     raise SystemExit(94)
                 if not scenario.get("metadataTokenAvailable", True):
