@@ -231,6 +231,7 @@ location: n/a
 reason: - **15.5-RV2 — `sprint-status.yaml:last_updated` not advanced when post-implementation commit `c2e575c` landed.** Cosmetic drift; the dev-story timestamp `2026-05-15T12:45:15+02:00` predates the 15:55 follow-on commit. Re-open trigger: a tool starts treating `last_updated` as a freshness proxy across all commits on a story.
 status: open
 note: 2026-11-24 — Skipped. The sprint timestamp is current. The missing timestamp on the 2026-05-15 commit is historical, and backdating the current registry would be inaccurate.
+note: 2026-11-30 — Skipped in the sprint-tracking batch. Current tooling uses last_updated for the registry as a whole. The missing commit-era timestamp remains a historical observation.
 
 ### DW-34: 15.5-RV3: Task 3 prose "`13.1-RV6` and related provider work" is looser than the rollup's explicit 4-ID enumeration. `15-5-deferred-register-triage-sweep.md:79` lists one ID; `deferred-work.md:119` enumerates `13.1-RV6`, `13.1-RV10`, `13.1-RV11`, `13.3-RV8`. Rollup is accurate; task description was provisional. Re-open trigger: a future story re-reads Task 3 prose as a complete ownership list and misses one of the four IDs.
 
@@ -1466,7 +1467,9 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Deferred from: code review of 1-4-embedding-generation (2026-03-29)"), 2026-09-01
 location: n/a
 reason: - **Story transition rationale is comment-only and not machine-readable** — The sprint tracking update relies on a free-form YAML comment for rationale, so tooling cannot query or validate why a story moved between workflow states.
-status: open
+status: done 2026-11-30
+resolution: afc3ade948fbf8079503f861454c85eca5478dd2 records queryable, validated story transition rationale and preserves history on regeneration. The canonical registry and both regeneration modes passed after the timestamp fix in 8ca20b137efe46efa801cef08b2bc104f7727af4.
+note: 2026-11-30 — Debug and Release builds and the full product test inventory passed on 8589a72f1845156914ec8161dbdeef8787a0adb2. Local runtime and release-fixture timeouts did not recur in the hosted runs. [CI](https://github.com/Hexalith/Hexalith.Memories/actions/runs/46472373641) and [Nightly Integration Tests](https://github.com/Hexalith/Hexalith.Memories/actions/runs/46473409681).
 decision: 2026-09-06 Add evidence field — Add and validate a machine-readable transition-rationale field.
 decision: 2026-09-06 Add evidence field — Add and validate a machine-readable transition-rationale field.
 note: 2026-11-24 — Skipped. A machine-readable transition field requires a shared writer, schema migration, and consumer updates.
@@ -2680,6 +2683,7 @@ location: n/a
 reason: - **15.3-RV24. Story status moved `ready-for-dev` → `review` without an `in-progress` step.** `sprint-status.yaml` — process flag only, not code; create-story → dev-story workflow could record an explicit `in-progress` transition. Re-open trigger: any tooling that breaks on missing `in-progress` history.
 status: open
 note: 2026-11-24 — Skipped. This is a process-only observation with no code change, and no tooling depends on an in-progress history entry.
+note: 2026-11-30 — Skipped in the sprint-tracking batch. The missing historical transition was never recorded. Optional transition rationale supports documented evidence, and no current reader requires the missing step.
 
 ### DW-409: 15.3-RV25. Operator-docs downtime statement could be sharper about per-tenant retry disruption.
 
