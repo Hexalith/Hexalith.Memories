@@ -1214,6 +1214,7 @@ location: n/a
 reason: - **Story-10.x-TraverseSemanticPrimaryPath.** Story 10.2 traversal truncation preserves a BFS shortest path to the deepest node before pruning branches. A semantically weighted primary path (`causedBy` > `correlatedWith`, etc.) may produce better narratives under tight budgets, but edge weights are not exposed today. Re-open when traversal edge weights become available.
 status: open
 note: 2026-11-24 — Skipped. Traversal edges do not expose weights, and the narrative ranking policy is undefined.
+note: 2026-11-30 — Skipped during the bounded retrieval batch. The current traversal contract has no edge weights for a weighted primary-path ranking.
 
 ### DW-190: Story-10.x-OpenTelemetryAspNetCoreAlignment. Story 10.1 bumped `OpenTelemetry`, `OpenTelemetry.Exporter.OpenTelemetryProtocol`, `OpenTelemetry.Extensions.Hosting`, `OpenTelemetry.Exporter.InMemory` from 1.15.1 → 1.15.3 to clear NU1902 advisories (GHSA-mr8r-92fq-pj8p, GHSA-q834-8qmm-v933). `OpenTelemetry.Instrumentation.AspNetCore` only has 1.15.2 published (no 1.15.3), so it stays at 1.15.2 — the advisories did not target it. Re-open trigger: AspNetCore instrumentation lands a 1.15.3 patch and we want to re-align all OTel pins on the same point release.
 
@@ -1518,6 +1519,7 @@ decision: 2026-09-06 Add distinct timestamp — Persist and expose indexedAt wit
 decision: 2026-09-06 Add distinct timestamp — Persist and expose indexedAt with migration-safe tests.
 note: 2026-11-24 — Skipped. Changing indexedAt requires a graph schema decision and an explicit fallback for legacy graph records.
 note: 2026-11-28 — Skipped. The published-SDK Release profile built cleanly on the baseline, then reproduced CS0117 for an additive TraversalNode.IndexedAt property assignment. Published Contracts 4.1.4 and 4.1.5 lack the member. Typed exposure requires a coordinated contract publication and hosted pin.
+note: 2026-11-30 — Skipped during the bounded retrieval batch. The hosted published-SDK profile still lacks the typed TraversalNode timestamp member. Coordinated Contracts publication and legacy timestamp handling are required.
 
 ### DW-229: CaseId not validated for special characters
 
@@ -1593,6 +1595,7 @@ location: n/a
 reason: - **metadataQuery no length/content validation** — The `metadataQuery` query parameter has no length limit or format validation at the endpoint level, unlike `sourceType` (enum-validated) and `caseId` (existence-checked). General input validation concern across all query parameters. [Program.cs:436]
 status: open
 note: 2026-11-24 — Skipped. The metadata filter is free text and has no agreed format or compatible length limit.
+note: 2026-11-30 — Skipped during the bounded retrieval batch. The current metadata filter is free text. An agreed compatible bound or grammar is still needed.
 
 ### DW-240: cancellationToken not propagated in ResolveNamesAsync
 
@@ -1869,6 +1872,7 @@ location: src/Hexalith.Memories.Server/Graph/GraphTraversalService.cs:~95-100
 reason: - **Content-absent fallback in `GraphTraversalService`** (`src/Hexalith.Memories.Server/Graph/GraphTraversalService.cs:~95-100`). Retire after the Task 7.6 `IsStubBackfillMigration` has been executed against all production databases. Until then, the fallback MUST be kept — pre-9.2 stubs have neither the `isStub` flag nor content.
 status: open
 note: 2026-11-24 — Skipped. The recorded prerequisite is confirmed stub-backfill execution on every production graph. That coverage is unavailable.
+note: 2026-11-30 — Skipped during the bounded retrieval batch. The fallback remains necessary until the recorded stub backfill is confirmed for every production graph.
 
 ### DW-282: Integration tests for `NaturalLanguageSemanticSearchService`.
 
@@ -1993,6 +1997,7 @@ location: n/a
 reason: - **S6-F7. Map free-text-only `ConsistencyNote` (kind=None, note≠empty) to a typed sentinel in `BuildConsistencyNoteKind`.** Consumers cannot pattern-match on `None`. Follow-up: extend `BuildConsistencyNoteKind` to return `ConsistencyNoteKind.Other` (or similar) when free-text is present without a kind.
 status: open
 note: 2026-11-24 — Skipped. The published hosted-test SDK profile uses a Contracts package without the sentinel. Existing V1 readers reject the new string enum value. Coordinate contract versioning and the supported package floor before enabling it.
+note: 2026-11-30 — Skipped during the bounded retrieval batch. A new typed enum value requires a compatible reader contract and a published Contracts floor that supports it.
 
 ### DW-301: S6-F8. Add inner-loop deadline check to `WorkflowReplaySafetyHostedService.TryCountInFlightAsync`.
 
@@ -2858,6 +2863,7 @@ location: n/a
 reason: - **2.7-CR15. State precedence does not model `Redaction`/`Policy` states** (Party-Mode Hardening). Rationale: no upstream signal exists today; paired with 2.7-CR11.
 status: open
 note: 2026-11-25 — Skipped. The search producer has no Redaction or Policy omission signal. The packet mapper cannot derive either state without an upstream contract and precedence decision.
+note: 2026-11-30 — Skipped during the bounded retrieval batch. The search producer still provides neither omission signal needed for Redaction or Policy precedence.
 
 ### DW-438: 2.7-CR16. `Combined` omission reason on degraded result strips token-budget hint from recovery.
 
@@ -3330,6 +3336,7 @@ location: src/Hexalith.Memories.Contracts/V1/EvidencePacketMapper.cs:71, 132
 reason: - **Graph summary hardcoded `Available=false`/empty even when a `graph` axisEvidence entry has a real `GraphScore`** [src/Hexalith.Memories.Contracts/V1/EvidencePacketMapper.cs:71, 132] — internal inconsistency between graph axis evidence and the graph summary section. Tolerable per spec (explicit-unavailable); graph mapping is optional/out of scope for this story.
 status: open
 note: 2026-11-25 — Skipped. A ranking score establishes graph contribution but carries no path, edge type or gap metadata. Populating the traversal summary requires real scoped metadata from the producer.
+note: 2026-11-30 — Skipped during the bounded retrieval batch. The graph ranking score alone cannot establish the path, edge or gap metadata the packet summary requires.
 
 ### DW-511: [src/Hexalith.Memories.Contracts/V1/EvidencePacket.cs] — optional `EvidencePacketSource.Freshness` and packet-level `EvidencePacketMetadata.Freshness` now cover source freshness, freshness state, produced/last-checked/expiry timestamps, and age metadata. The web cockpit and lens mappers render freshness/last-checked when present and keep unavailable boundaries when absent.
 
@@ -4296,6 +4303,7 @@ location: tests/Hexalith.Memories.IntegrationTests/Tenants/TenantIsolationIntegr
 reason: - **Graph proof coverage is one bounded edge/origin/source/depth shape.** - ID: 24.6-CR-W4 - Status: carried-forward - Source story: spec-24-6-graph-content-level-tenant-isolation-evidence - Target artifact: tests/Hexalith.Memories.IntegrationTests/Tenants/TenantIsolationIntegrationTests.cs - Rationale: Story 24.6 proves the required `EdgeType.CausedBy`, `EdgeOrigin.Explicit`, `SourceType.File`, depth-one collision fixture; additional relationship variants and traversal depths are useful expansion coverage but not part of the accepted NFR8 slice. - Re-open trigger: A new edge type, origin, source type, or deeper traversal path changes tenant-routing behavior or a leakage defect appears outside the proven fixture.
 status: open
 note: 2026-11-27 — Skipped. The bounded NFR8 proof still covers the accepted shape. Tenant graph selection precedes edge, origin, source, and depth processing, and no routing change or leakage outside that fixture was identified.
+note: 2026-11-30 — Skipped during the bounded retrieval batch. The current work does not introduce a new routing shape outside the accepted graph boundary fixture. The recorded reopen trigger remains unmet.
 
 ### DW-656: The verifier class-level contract had been narrowed beyond Story 24.6.
 
@@ -5936,15 +5944,29 @@ archived: 2026-11-29
 
 ## Deferred from review of spec-ten-deferred-search-response-reliability.md (2026-11-24)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-ten-deferred-search-response-reliability.md`
-  summary: Keep the hybrid fusion candidate set stable across pages.
-  evidence: HybridSearchService sizes each axis candidate set from offset plus maxResults before fusion. With equal weights and axis rankings [A, X] and [B, X], the first page of size one returns A and the second can return A again after X gains two contributions. A stable retrieval window or continuation design needs its own ranking and latency validation.
+### DW-824: Keep the hybrid fusion candidate set stable across pages.
+
+origin: migrated from attended ledger review of spec-ten-deferred-search-response-reliability.md, 2026-11-30
+location: src/Hexalith.Memories.Server/Search/HybridSearchService.cs; tests/Hexalith.Memories.IntegrationTests/Search/HybridSearchApiIntegrationTests.cs
+source_spec: `_bmad-output/implementation-artifacts/spec-ten-deferred-search-response-reliability.md`
+severity: medium
+reason: HybridSearchService sizes each axis candidate set from offset plus maxResults before fusion. With equal weights and axis rankings [A, X] and [B, X], the first page of size one returns A and the second can return A again after X gains two contributions. A stable retrieval window or continuation design needs its own ranking and latency validation.
+status: done 2026-11-30
+resolution: 7cf7c9a61b424d517391147dd263bad8175c1528 — Fusion and reranking use stable, bounded axis prefixes before paging. Live two-axis paging, deep pages, and capped Redis prefixes passed.
+note: Remediation runtime checklist is not applicable to the read-only retrieval and ranking change.
 
 ## Deferred from review of spec-ten-ordered-deferred-work-follow-up.md (2026-11-24)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-ten-ordered-deferred-work-follow-up.md`
-  summary: Reuse a quickstart sample case when other cases push it outside the default case-list page.
-  evidence: The server's default 100-case limit can omit an older sample before the wizard can match its name. The client and server now apply the same deterministic order. An exact-name filter or a lookup needs compatible REST and client behavior.
+### DW-825: Reuse a quickstart sample case when other cases push it outside the default case-list page.
+
+origin: migrated from attended ledger review of spec-ten-ordered-deferred-work-follow-up.md, 2026-11-30
+location: src/Hexalith.Memories.Server/Endpoints/CasesEndpoints.cs; src/Hexalith.Memories.Cli/Quickstart/QuickstartSampleFlow.cs; tests/Hexalith.Memories.IntegrationTests/Cases/CaseEndpointIntegrationTests.cs
+source_spec: `_bmad-output/implementation-artifacts/spec-ten-ordered-deferred-work-follow-up.md`
+severity: medium
+reason: The server's default 100-case limit can omit an older sample before the wizard can match its name. The client and server now apply the same deterministic order. An exact-name filter or a lookup needs compatible REST and client behavior.
+status: done 2026-11-30
+resolution: 5dc10bb4acc402725cdcf2a5a8542fb5eb9b5a6d — The tenant-scoped exact-name filter runs before the limit. Live REST proof covered an item beyond the 100-case default, tenant separation, name encoding and tie-breaking.
+note: Remediation runtime checklist Category 3 is covered by tenant ownership and exact-name checks, the live foreign-tenant negative and wizard reuse without case creation.
 
 ### DW-739: Review the shared Redis OpenTelemetry instrumentation pin for a stable release.
 
@@ -6221,6 +6243,7 @@ status: open
 note: Live bypass closed 2026-11-28. The November 22 Blind 1 review observed the unscoped Kubernetes store through sidecar metadata. Platform Operations and the Memories Maintainer added the deny scope to all four live Configurations on November 28. The five running 1.19.2 sidecars returned HTTP 403 to the synthetic built-in-store check, and permitted Vault reads passed. The sole owner accepted C2. See [the rollout evidence](tests/31-2-runtime-secret-store-evidence.md#built-in-kubernetes-store-and-vault-probe-matrix). 2026-11-28 (Epic 31 retro A1): `deploy/kubernetes/overlays/production/kustomization.yaml` is now aligned with live Dapr `1.19.2` digest pins, `{storeName: kubernetes, defaultAccess: deny}` across all four Configurations, and `op: test`-guarded removal of all four residue Secret grants; `deploy/kubernetes/overlays/production-dapr-1.19` is retired. `deploy/kubernetes/base` and `deploy/kubernetes/overlays/qualification` remain unchanged until a PG-ONPREM-2 requalification decision, and CI workflow Dapr `1.19.2` pin alignment stays with `Hexalith.CiCd`.
 note: 2026-11-28 — Skipped. The Production overlay and retired candidate were already addressed in b7d4ff98. The remaining base and qualification changes still require the recorded PG-ONPREM-2 requalification or an overlay-apply decision.
 note: 2026-11-30 — Skipped. The tracked Production overlay is repaired. Base and Qualification still require their recorded requalification or overlay-apply decision.
+note: 2026-11-30 — Skipped during the bounded retrieval batch. The Production overlay and retired candidate were already handled in b7d4ff98. Base and Qualification still depend on the recorded requalification or overlay-apply decision.
 
 ### DW-788: Decide Velero backup retention and record storage controls
 
@@ -6263,6 +6286,7 @@ status: open
 note: Registered in `deferred-work.md` by Epic 31 retrospective A2 so the High-severity live platform finding is visible to deferred-work sweeps.
 note: 2026-11-28 — Skipped. The live OpenBao peer leaf rotation requires an approved remediation spec and a Platform Operations change window. The draft and tracked TLS identities alone cannot close live evidence.
 note: 2026-11-30 — Skipped. The remaining peer certificate rotation needs an approved Platform Operations change and a live verification window.
+note: 2026-11-30 — Skipped during the bounded retrieval batch. The live OpenBao peer certificate rotation needs an approved Platform Operations change window and a current three-peer TLS check.
 
 ### DW-792: Consolidate Epic 31 deployment test structural debt and OpenBao constant duplication
 
@@ -6301,6 +6325,7 @@ reason: The package and container SDK children now exclude publication credentia
 status: open
 note: 2026-11-29 — Skipped. Hexalith.CiCd owns the hosted runner separation and artifact provenance design. The Memories repository has no approved design to implement.
 note: 2026-11-30 — Skipped. The separate publisher runner and provenance contract belong to Hexalith.CiCd.
+note: 2026-11-30 — Skipped during the bounded retrieval batch. Hexalith.CiCd owns the runner and artifact provenance design. The Memories checkout has no approved design to implement.
 
 ### DW-813: Diagnose removal of live AppHost containers during the integration suite.
 
