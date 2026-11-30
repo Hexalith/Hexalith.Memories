@@ -500,6 +500,19 @@ def test_status_iso_and_date_typed_stamps_do_not_crash(tmp_path, capsys):
     assert any("stale" in r for r in result["risks"])  # ISO stamp still parses
 
 
+@pytest.mark.parametrize(
+    ("date", "stale"),
+    [("08-01-2026 14:30", False), ("2026-08-01T12:31:00Z", True)],
+)
+def test_status_staleness_accepts_offset_timestamps(tmp_path, capsys, date, stale):
+    fixture = STATUS_FIXTURE.replace(
+        "last_updated: 07-30-2026 09:00", "last_updated: '2026-07-31T14:30:00+02:00'"
+    )
+    result = run_status(tmp_path, capsys, fixture=fixture, extra=("--date", date, "--stale-days", "1"))
+    assert not any("staleness check skipped" in warning for warning in result["warnings"])
+    assert any("sprint-status.yaml may be stale" in risk for risk in result["risks"]) == stale
+
+
 def test_status_all_done_recommends_retro_then_nothing(tmp_path, capsys):
     fixture = (STATUS_FIXTURE
                .replace("1-2-account-management: drafted", "1-2-account-management: done")
@@ -572,6 +585,14 @@ def test_validate_reports_malformed_transition_rationale(tmp_path, capsys, old, 
     result = run_validate(tmp_path, capsys, content)
     assert result["valid"] is False
     assert any(p.startswith("transition_rationales[") and problem in p for p in result["problems"])
+
+
+def test_validate_accepts_yaml_offset_timestamp(tmp_path, capsys):
+    fixture = STATUS_FIXTURE.replace(
+        "generated: 01-01-2026 09:00", "generated: 2026-07-05T17:40:39+02:00"
+    )
+    result = run_validate(tmp_path, capsys, fixture)
+    assert result["valid"] is True and result["problems"] == []
 
 
 def test_validate_reports_problems_without_crashing(tmp_path, capsys):

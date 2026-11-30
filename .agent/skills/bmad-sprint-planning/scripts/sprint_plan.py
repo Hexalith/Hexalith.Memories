@@ -538,12 +538,18 @@ def cmd_generate(args):
 def _parse_stamp(value):
     from datetime import datetime
 
+    stamp = str(value)
     for fmt in STAMP_FORMATS:
         try:
-            return datetime.strptime(str(value), fmt)
+            return datetime.strptime(stamp, fmt)
         except ValueError:
             continue
-    return None
+    if stamp.endswith("Z"):
+        stamp = stamp[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(stamp)
+    except ValueError:
+        return None
 
 
 def cmd_status(args):
@@ -612,8 +618,12 @@ def cmd_status(args):
                 f"timestamp format not recognized (--date {args.date!r}, file {stamp!r}); "
                 "staleness check skipped"
             )
-        elif now - then > timedelta(days=args.stale_days):
-            risks.append(f"sprint-status.yaml may be stale (last updated {stamp})")
+        else:
+            # Interpret an offset-free stamp in the project offset supplied by its counterpart.
+            now = now.replace(tzinfo=now.tzinfo or then.tzinfo)
+            then = then.replace(tzinfo=then.tzinfo or now.tzinfo)
+            if now - then > timedelta(days=args.stale_days):
+                risks.append(f"sprint-status.yaml may be stale (last updated {stamp})")
     for stories in by_status.values():
         for key in stories:
             num = classify_key(key)[1]
