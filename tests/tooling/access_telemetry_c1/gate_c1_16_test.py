@@ -298,6 +298,12 @@ class ComponentBackendCaptureTests(unittest.TestCase):
         self.assertEqual(['ETAG', 'KEYS_LIKE', 'TRANSACTIONAL', 'TTL'],
                          observed['loadedComponents'][0]['advertisedCapabilities'])
         self.assertEqual('1.18.1', observed['loadedComponents'][0]['runtimeVersion'])
+        self.assertEqual([{'pod': self.pod, 'podUid': self.base['pods']['items'][0]['metadata']['uid'],
+                           'containerImageIds': {status['name']: status['imageID'] for status in
+                                                 self.base['pods']['items'][0]['status']['containerStatuses']}}],
+                         observed['lifecyclePods'])
+        self.assertNotIn('containerID', json.dumps(packet))
+        self.assertNotIn('restartCount', json.dumps(packet))
         self.assertEqual('180004', observed['backend']['serverVersionNum'])
         self.assertEqual('memories_access_telemetry', observed['backend']['database'])
         self.assertEqual('memories_admin', observed['backend']['user'])
@@ -622,6 +628,53 @@ class ComponentBackendCaptureTests(unittest.TestCase):
                     else:
                         pods.append(copy.deepcopy(pods[0]))
                     self.assert_blocked(scenario)
+
+    def test_container_incarnation_changes_block_all_observations(self):
+        for profile in ('PG-ONPREM-1', 'PG-ONPREM-2'):
+            for key, container in (('pods', 0), ('pods', 1), ('backendPods', 0)):
+                for field, replacement in (('containerID', 'containerd://replacement'), ('restartCount', 1)):
+                    with self.subTest(profile=profile, key=key, container=container, field=field):
+                        historical = profile == 'PG-ONPREM-1'
+                        scenario = copy.deepcopy(self.base) if historical else self.successor_scenario()
+                        after = copy.deepcopy(scenario[key])
+                        after['items'][0]['status']['containerStatuses'][container][field] = replacement
+                        scenario[key + 'After'] = after
+                        self.assert_blocked(scenario, 'running-pod-changed', profile=profile, opt_in=historical)
+
+    def test_container_incarnation_requires_typed_markers_at_selection_and_recheck(self):
+        for key in ('pods', 'backendPods'):
+            for after, name, mutate in (
+                (False, 'array-id', lambda status: status.update(containerID=[status['containerID']])),
+                (False, 'malformed-id', lambda status: status.update(containerID='containerd://instance\n')),
+                (False, 'missing-id', lambda status: status.pop('containerID')),
+                (False, 'boolean-count', lambda status: status.update(restartCount=True)),
+                (False, 'fractional-count', lambda status: status.update(restartCount=0.5)),
+                (False, 'negative-count', lambda status: status.update(restartCount=-1)),
+                (False, 'missing-count', lambda status: status.pop('restartCount')),
+                (True, 'string-count', lambda status: status.update(restartCount='0')),
+            ):
+                with self.subTest(key=key, after=after, name=name):
+                    scenario = copy.deepcopy(self.base)
+                    target = key
+                    if after:
+                        target = key + 'After'
+                        scenario[target] = copy.deepcopy(scenario[key])
+                    mutate(scenario[target]['items'][0]['status']['containerStatuses'][0])
+                    calls = self.assert_blocked(scenario, 'container-incarnation-invalid')
+                    if not after:
+                        self.assertFalse(any(call[4:5] == ['exec'] for call in calls))
+
+    def test_container_incarnation_requires_canonical_marker_names_and_int32_count(self):
+        for value in ('containerID', 'restartCount', 2**31):
+            with self.subTest(value=value):
+                scenario = copy.deepcopy(self.base)
+                status = scenario['pods']['items'][0]['status']['containerStatuses'][0]
+                if isinstance(value, str):
+                    status[value.upper()] = status.pop(value)
+                else:
+                    status['restartCount'] = value
+                calls = self.assert_blocked(scenario, 'container-incarnation-invalid')
+                self.assertFalse(any(call[4:5] == ['exec'] for call in calls))
 
     def test_initial_missing_duplicate_malformed_or_conflicting_pods_block(self):
         for key in ('pods', 'backendPods'):

@@ -24,11 +24,15 @@
             {
               "name": "lifecycle",
               "ready": true,
+              "containerID": "containerd://lifecycle-1",
+              "restartCount": 0,
               "imageID": "docker-pullable://registry.hexalith.com/memories-access-telemetry@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             },
             {
               "name": "daprd",
               "ready": true,
+              "containerID": "containerd://daprd-2",
+              "restartCount": 0,
               "imageID": "docker-pullable://ghcr.io/dapr/daprd@sha256:b7f7d296f01f0b4b82bf3c5f087ecf26165ce08caf3e87f94b8c72b9e11873f8"
             }
           ]
@@ -155,6 +159,8 @@
             {
               "name": "postgresql",
               "ready": true,
+              "containerID": "containerd://postgresql-3",
+              "restartCount": 0,
               "imageID": "docker-pullable://docker.io/library/postgres@sha256:3a82e1f56c8f0f5616a11103ac3d47e632c3938698946a7ad26da0df1334744a"
             }
           ]

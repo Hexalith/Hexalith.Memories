@@ -237,12 +237,14 @@ function Get-C1StablePods {
             throw 'running-pod-not-stable'
         }
         $images = [ordered]@{}
+        $incarnations = [ordered]@{}
         foreach ($container in $Containers) {
             $statuses = @($pod.status.containerStatuses | Where-Object { $_.name -ceq $container })
             if ($statuses.Count -ne 1 -or $statuses[0].ready -isnot [bool] -or -not $statuses[0].ready) {
                 throw 'running-pod-containers-not-ready'
             }
-            $imageId = Get-C1RequiredString $statuses[0] 'imageID' `
+            $status = $statuses[0]
+            $imageId = Get-C1RequiredString $status 'imageID' `
                 '^(?:[A-Za-z0-9._:/@-]+)?sha256:[0-9a-f]{64}$' 'running-pod-image-invalid'
             # The closed OCI index and its authenticated linux/amd64 child describe the same
             # reviewed image. Preserve the raw imageID so a representation change still blocks.
@@ -257,12 +259,29 @@ function Get-C1StablePods {
             if ($container -ceq 'postgresql' -and $imageId -cnotmatch $postgresqlPattern) {
                 throw 'backend-image-mismatch'
             }
+            $propertyNames = $status.PSObject.Properties.Name
+            if ($propertyNames -cnotcontains 'containerID' -or $propertyNames -cnotcontains 'restartCount') {
+                throw 'container-incarnation-invalid'
+            }
+            $containerId = Get-C1RequiredString $status 'containerID' `
+                '\A[A-Za-z0-9._-]+://[A-Za-z0-9._-]{1,128}\z' 'container-incarnation-invalid'
+            $restartCount = Get-RequiredProperty $status 'restartCount' 'container-incarnation-invalid'
+            if (($restartCount -isnot [int] -and $restartCount -isnot [long]) -or
+                $restartCount -lt 0 -or $restartCount -gt [int]::MaxValue) {
+                throw 'container-incarnation-invalid'
+            }
             $images[$container] = $imageId
+            $incarnations[$container] = [ordered]@{ containerId = $containerId; restartCount = $restartCount }
         }
-        $identities.Add([ordered]@{ pod = $name; podUid = $uid; containerImageIds = $images })
+        $identities.Add([ordered]@{
+            observation = [ordered]@{ pod = $name; podUid = $uid; containerImageIds = $images }
+            incarnations = $incarnations
+        })
     }
-    $result = @($identities | Sort-Object { $_.pod } -CaseSensitive)
-    Add-SourceHash "kubectl:${Purpose}:allowlisted" (ConvertTo-Json -InputObject $result -Compress -Depth 8)
+    $result = @($identities | Sort-Object { $_.observation.pod } -CaseSensitive)
+    # Keep the packet projection and its source hash free of the private comparison fields.
+    $observations = @($result | ForEach-Object { $_.observation })
+    Add-SourceHash "kubectl:${Purpose}:allowlisted" (ConvertTo-Json -InputObject $observations -Compress -Depth 8)
     return $result
 }
 
@@ -355,20 +374,20 @@ function Invoke-C1ComponentBackendCapture {
         $lifecyclePods = @(Get-C1StablePods $context $expectedAppId @('lifecycle', 'daprd') 'lifecycle-pods')
         foreach ($container in @('lifecycle', 'daprd')) {
             $digests = @($lifecyclePods | ForEach-Object {
-                [regex]::Match($_.containerImageIds[$container], 'sha256:[0-9a-f]{64}$').Value
+                [regex]::Match($_.observation.containerImageIds[$container], 'sha256:[0-9a-f]{64}$').Value
             } | Sort-Object -CaseSensitive -Unique)
             if ($digests.Count -ne 1) { throw 'running-target-image-drift' }
         }
         $backendPods = @(Get-C1StablePods $context 'access-telemetry-postgresql' @('postgresql') 'backend-pods')
         if ($backendPods.Count -ne 1) { throw 'backend-pod-count-invalid' }
         $loaded = @()
-        foreach ($pod in $lifecyclePods) { $loaded += Get-C1LoadedComponent $context $pod.pod }
-        $backendPod = $backendPods[0].pod
+        foreach ($pod in $lifecyclePods) { $loaded += Get-C1LoadedComponent $context $pod.observation.pod }
+        $backendPod = $backendPods[0].observation
         # -X disables psqlrc; the fixed local socket, no password prompt/file/environment,
         # and read-only settings use the manifest's postgres -> memories_admin peer map.
         $sql = "SELECT json_build_object('serverVersion', current_setting('server_version'), 'serverVersionNum', current_setting('server_version_num'), 'database', current_database(), 'user', current_user, 'systemUser', system_user, 'localSocket', inet_client_addr() IS NULL)::text;"
         $raw = Invoke-KubectlObservation -Purpose 'backend-server-identity' -Arguments @(
-            '--context', $context, '-n', $namespace, 'exec', $backendPod, '-c', 'postgresql',
+            '--context', $context, '-n', $namespace, 'exec', $backendPod.pod, '-c', 'postgresql',
             '--', 'env', '-u', 'PGPASSWORD', '-u', 'PGSERVICE', '-u', 'PGSERVICEFILE',
             'PGPASSFILE=/dev/null', 'PGCONNECT_TIMEOUT=5',
             'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=5000',
@@ -390,9 +409,9 @@ function Invoke-C1ComponentBackendCapture {
         $systemUser = Get-C1RequiredString $server 'systemUser' '^peer:postgres$' 'backend-peer-system-user-invalid'
         if ($server.localSocket -isnot [bool] -or -not $server.localSocket) { throw 'backend-local-socket-invalid' }
         $backend = [ordered]@{
-            pod = $backendPod
-            podUid = $backendPods[0].podUid
-            imageId = $backendPods[0].containerImageIds.postgresql
+            pod = $backendPod.pod
+            podUid = $backendPod.podUid
+            imageId = $backendPod.containerImageIds.postgresql
             serverVersion = $serverVersion
             serverVersionNum = $serverVersionNum
             database = $database
@@ -412,7 +431,7 @@ function Invoke-C1ComponentBackendCapture {
             (ConvertTo-Json -InputObject $backendAfter -Compress -Depth 8)) { throw 'running-pod-changed' }
         $observations = [ordered]@{
             component = $component
-            lifecyclePods = $lifecyclePods
+            lifecyclePods = @($lifecyclePods | ForEach-Object { $_.observation })
             loadedComponents = $loaded
             backend = $backend
         }
