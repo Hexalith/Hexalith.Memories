@@ -5243,7 +5243,7 @@ Operators can configure and verify a bounded lifecycle for access telemetry thro
 
 **Qualification and close-out split (corrected 2026-08-03 by approved Sprint Change Proposal 2026-08-03):** Story 27.3 owns C0 and the independent C2/C3/C4 adapter qualification against the immutable `PG-ONPREM-1` definition. Story 27.21 is the registered `backlog` owner of C1.15; its producer and fixture exist, but C1.15 is still `pending` / `not complete` and has not passed. The remaining twenty-four running-target C1 gates are held without a registered story owner. Story 27.4 owns deployment-shaped lifecycle evidence, operations documentation, and A41 close-out. **Corrected 2026-09-06 by approved Sprint Change Proposal `sprint-change-proposal-2026-09-06-story-27-4-live-producer-contract.md`:** repository-owned producers, validators, runbooks, dashboard, and close-out guards may be implemented and reviewed as `awaiting-operator` while C1 successor files are still absent or unproven. That repository work does not pass any C1 gate, enable Production lifecycle writes, mark Story 27.4 `done`, or close A41. Story 27.4 completion and A41 mutation still require Story 27.3 `done` on C0/C2–C4, actual Story 27.7–27.31 files registered and `done`, all twenty-five C1 gates `passed` on running-target evidence, and the same immutable profile hash. Registration and producer existence never enable Production lifecycle writes or close A41.
 
-**Dated correction 2026-10-04 — exact PG2 adoption and C1.16 registration.**
+**Dated correction 2026-10-04 — exact PG2 adoption and C1.16 registration (historical).**
 The approved current profile is `PG-ONPREM-2`, canonical SHA-256
 `7f9f69322353cb22ec1254f1d486ee12337c9a9d579dbc80d6d842d32b339efe`, with
 PostgreSQL 18.6 and the exact approved OpenBao/Dapr/configuration bytes. PG1 and
@@ -5256,13 +5256,14 @@ and connection linkage remain pending. The remaining twenty-three C1 gates stay
 held and unregistered. Earlier PG1-only, twenty-four-held and in-progress claims
 below record their dated historical state. This adoption grants no target execution,
 security requalification, Production writes, Story 27.4 completion or A41 closure.
+The October 6 completion record below supersedes the pending capture and linkage status.
 
 **Completion record 2026-10-06 — Story 27.22 and C1.16.**
 [Story 27.22](../implementation-artifacts/27-22-component-and-backend-identity.md)
 completed after independent acceptance of component and backend identity and
 connection linkage for the captured PG-ONPREM-2 window. The separately reviewed
 full-set observer established linkage in that window. The canonical linkage tool
-still requires exactly one session and refuses captures with multiple sessions.
+requires exactly one PostgreSQL client session from the selected lifecycle Pod IP.
 The acceptance applies only to this closed window. Other C1 gates, Production
 qualification or write enablement, Story 27.4 and A41 are outside its scope.
 

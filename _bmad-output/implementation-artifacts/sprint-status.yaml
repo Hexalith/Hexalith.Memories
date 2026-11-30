@@ -998,8 +998,10 @@ action_items:
     action: "Decide whether to retire or retain the parked access-telemetry C1, C1
       interchange and lifecycle qualification tooling and their remaining CI setup
       steps. The three suites stay out of workflows under DW-730 because the tracked
-      Production overlay differs from the approved PG-ONPREM-2 inputs. Keep the
-      ACCESS_TELEMETRY_ENABLED=false and replicas: 0 checks in PR CI."
+      Production overlay differs from the approved PG-ONPREM-2 inputs. Decide
+      the CI placement of the owner-discovery and functional-retention safety
+      suites, which still run in PR CI. Keep the ACCESS_TELEMETRY_ENABLED=false
+      and replicas: 0 checks in PR CI."
     owner: "Murat, Amelia"
     status: in-progress  # 2026-11-16: Epic 30 retro follow-through; dd94e3d3 removed the suites from every workflow instead of moving them to nightly, retire-versus-keep undecided (epic-30-retro-2026-11-16.md).
     ref: "_bmad-output/implementation-artifacts/epic-27-retro-2026-11-01.md"
