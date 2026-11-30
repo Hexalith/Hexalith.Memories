@@ -661,14 +661,15 @@ if scenario.get("failPurpose") == purpose:
         scenario['pods']['items'].append(second)
         for field in ('metadata', 'daprdVersions', 'alphaOptIn'):
             scenario[field][second['metadata']['name']] = copy.deepcopy(scenario[field][self.pod])
+        for pod in scenario['pods']['items']:
+            for container in pod['status']['containerStatuses']:
+                container['restartCount'] = 1
         scenario['podsAfter'] = copy.deepcopy(scenario['pods'])
         scenario['podsAfter']['items'].reverse()
         for pod in scenario['podsAfter']['items']:
             pod['metadata'].update(resourceVersion='123456', annotations={'safe-note': 'benign update'})
             pod['status'].update(hostIP='127.0.0.1', podIP='10.1.2.3')
             pod['status']['conditions'][0]['lastTransitionTime'] = '2026-10-07T00:00:00Z'
-            for container in pod['status']['containerStatuses']:
-                container['restartCount'] = 1
         result, packets, _, _ = self.run_gate(scenario)
         self.assertEqual(0, result.returncode, result.stderr)
         packet = packets[0]
@@ -679,6 +680,58 @@ if scenario.get("failPurpose") == purpose:
                          set(packet['observations']['sidecarImageIds']))
         self.assertEqual(WORKLOAD_ID, packet['workloadId'])
         self.assertEqual(WORKLOAD_HASH, packet['workloadSha256'])
+
+    def test_container_incarnation_requires_typed_stable_markers_in_both_profiles(self):
+        cases = (
+            ('podsAfter', 'lifecycle', 'restartCount', 1),
+            ('podsAfter', 'daprd', 'restartCount', 1),
+            ('podsAfter', 'lifecycle', 'containerID', 'containerd://replacement'),
+            ('podsAfter', 'daprd', 'containerID', 'containerd://replacement'),
+            ('podsAfter', 'daprd', 'restartCount', '0'),
+            ('podsAfter', 'lifecycle', 'containerID', ['containerd://lifecycle-initial']),
+            ('pods', 'lifecycle', 'restartCount', True),
+            ('pods', 'daprd', 'containerID', None),
+        )
+        for profile, context, session in (
+            ('PG-ONPREM-1', 'jpiquot@local', None),
+            ('PG-ONPREM-2', TARGET['context'], SESSION),
+        ):
+            for stage, name, field, value in cases:
+                with self.subTest(profile=profile, stage=stage, container=name, field=field, value=value):
+                    scenario = copy.deepcopy(self.base)
+                    scenario['context'] = context
+                    if stage == 'pods':
+                        second = copy.deepcopy(scenario['pods']['items'][0])
+                        second['metadata'].update(name=self.pod + '-second', uid='other-safe-pod-uid')
+                        scenario['pods']['items'].append(second)
+                        for key in ('metadata', 'daprdVersions', 'alphaOptIn'):
+                            scenario[key][second['metadata']['name']] = copy.deepcopy(scenario[key][self.pod])
+                    scenario['podsAfter'] = copy.deepcopy(scenario['pods'])
+                    statuses = scenario[stage]['items'][-1]['status']['containerStatuses']
+                    next(container for container in statuses if container['name'] == name)[field] = value
+
+                    result, packets, calls, _ = self.run_gate(scenario, profile=profile, session=session)
+
+                    self.assertNotEqual(0, result.returncode, result.stderr)
+                    self.assertEqual(1, len(packets), result.stderr)
+                    self.assertEqual('blocked', packets[0]['producerStatus'])
+                    self.assertEqual([], packets[0]['observations']['pods'])
+                    self.assertFalse(packets[0]['productionGatePassed'])
+                    if stage == 'pods':
+                        self.assertEqual(['container-incarnation-invalid'], packets[0]['blockers'])
+                        self.assertFalse(any('exec' in call for call in calls))
+                    else:
+                        self.assertEqual(['running-pod-changed'], packets[0]['blockers'])
+                        self.assertEqual(2, sum('get' in call and 'pods' in call for call in calls))
+
+    def test_container_incarnation_requires_canonical_marker_names(self):
+        for marker in ('containerID', 'restartCount'):
+            with self.subTest(marker=marker):
+                scenario = copy.deepcopy(self.base)
+                status = scenario['pods']['items'][0]['status']['containerStatuses'][0]
+                status[marker.upper()] = status.pop(marker)
+                _, calls = self.assert_blocked(scenario, 'container-incarnation-invalid')
+                self.assertFalse(any('exec' in call for call in calls))
 
     def test_unsafe_resolved_evidence_path_refuses_before_provenance_target_and_output(self):
         temporary = tempfile.TemporaryDirectory()

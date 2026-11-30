@@ -24,11 +24,15 @@
             {
               "name": "lifecycle",
               "ready": true,
+              "containerID": "containerd://lifecycle-initial",
+              "restartCount": 0,
               "imageID": "docker-pullable://registry.hexalith.com/memories-access-telemetry@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             },
             {
               "name": "daprd",
               "ready": true,
+              "containerID": "containerd://daprd-initial",
+              "restartCount": 0,
               "imageID": "docker-pullable://ghcr.io/dapr/daprd@sha256:b7f7d296f01f0b4b82bf3c5f087ecf26165ce08caf3e87f94b8c72b9e11873f8"
             }
           ]

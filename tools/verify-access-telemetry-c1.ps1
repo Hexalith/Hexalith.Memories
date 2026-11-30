@@ -579,6 +579,23 @@ function Get-CollectionIdentity {
     return (@($Values) -join [char]0x1f)
 }
 
+function Get-C1RuntimeContainerIncarnation {
+    param([object]$Status, [string]$FailureCode)
+
+    $containerId = $Status.containerID
+    $restartCount = $Status.restartCount
+    $propertyNames = $Status.PSObject.Properties.Name
+    if ($propertyNames -cnotcontains 'containerID' -or
+        $propertyNames -cnotcontains 'restartCount' -or
+        $containerId -isnot [string] -or
+        $containerId -cnotmatch '\A[A-Za-z0-9._-]+://[A-Za-z0-9._-]{1,128}\z' -or
+        ($restartCount -isnot [int] -and $restartCount -isnot [long]) -or
+        $restartCount -lt 0 -or $restartCount -gt [int]::MaxValue) {
+        throw $FailureCode
+    }
+    return @{ containerId = $containerId; restartCount = $restartCount }
+}
+
 function Initialize-C1RetentionCustody {
     param([Parameter(Mandatory)][string]$Directory)
 
@@ -1335,7 +1352,8 @@ try {
         $validatedPodUids.Add($podName, $podUid)
     }
 
-    $perPod = [System.Collections.Generic.List[object]]::new()
+    $selectedPods = [System.Collections.Generic.List[object]]::new()
+    $initialContainerIncarnations = [System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
     foreach ($pod in $runningPods) {
         $podName = [string]$pod.metadata.name
         $podUid = $validatedPodUids[$podName]
@@ -1368,6 +1386,10 @@ try {
             -not $lifecycleStatus[0].ready -or -not $sidecarStatus[0].ready) {
             throw 'running-pod-containers-not-ready'
         }
+        $initialContainerIncarnations.Add($podName, @{
+            lifecycle = Get-C1RuntimeContainerIncarnation $lifecycleStatus[0] 'container-incarnation-invalid'
+            daprd = Get-C1RuntimeContainerIncarnation $sidecarStatus[0] 'container-incarnation-invalid'
+        })
 
         $imageId = [string]$sidecarStatus[0].imageID
         if ($script:pg2RuntimeCapture -and ($sidecarStatus[0].imageID -isnot [string] -or
@@ -1379,7 +1401,12 @@ try {
         if (-not $digestMatch.Success) {
             throw 'sidecar-imageid-digest-missing'
         }
+        $selectedPods.Add(@{ name = $podName; uid = $podUid; sidecarImageId = $imageId; sidecarImageDigest = $digestMatch.Value })
+    }
 
+    $perPod = [System.Collections.Generic.List[object]]::new()
+    foreach ($selectedPod in $selectedPods) {
+        $podName = $selectedPod.name
         $daprdVersion = Invoke-KubectlObservation -Purpose "daprd-version:$podName" -Arguments @(
             '--context', $context,
             '-n', $namespace,
@@ -1526,10 +1553,10 @@ try {
 
         $perPod.Add([ordered]@{
             pod = $podName
-            podUid = $podUid
+            podUid = $selectedPod.uid
             runtimeVersion = $runtimeVersion.Trim()
-            sidecarImageId = $imageId
-            sidecarImageDigest = $digestMatch.Value
+            sidecarImageId = $selectedPod.sidecarImageId
+            sidecarImageDigest = $selectedPod.sidecarImageDigest
             appId = $appId
             schedulerConnectedAddresses = $schedulerAddresses
             actorTypes = $actorTypes
@@ -1609,6 +1636,15 @@ try {
             -not $lifecycleStatusAfter[0].ready -or -not $sidecarStatusAfter[0].ready -or
             -not [string]::Equals([string]$sidecarStatusAfter[0].imageID, [string]$initialPod.sidecarImageId, [StringComparison]::Ordinal)) {
             throw 'running-pod-changed'
+        }
+        $initialIncarnations = $initialContainerIncarnations[$podAfterName]
+        $containerStatusesToRecheck = @{ lifecycle = $lifecycleStatusAfter[0]; daprd = $sidecarStatusAfter[0] }
+        foreach ($container in $containerStatusesToRecheck.Keys) {
+            $recheckedIncarnation = Get-C1RuntimeContainerIncarnation $containerStatusesToRecheck[$container] 'running-pod-changed'
+            if ($recheckedIncarnation.containerId -cne $initialIncarnations[$container].containerId -or
+                $recheckedIncarnation.restartCount -ne $initialIncarnations[$container].restartCount) {
+                throw 'running-pod-changed'
+            }
         }
     }
 
