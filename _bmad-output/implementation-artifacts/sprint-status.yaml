@@ -965,9 +965,11 @@ action_items:
   - id: "epic-27-retro-item-65-correct-the-dw-17-accepted-debt-record-a"
     epic: 27
     action: "Correct the DW-17 accepted-debt record and the runbook Production access-telemetry
-      retention section: the console/OTLP typed state carries raw search query and
-      subject, link DW-578, and state that only the lifecycle Deployments (not the
-      PostgreSQL StatefulSet) run at zero replicas"
+      retention section. Link DW-578 for the historical raw search query and subject exposure
+      and its 2026-11-26 resolution, which sanitizes request parameters before JSON-console
+      and OTLP providers receive them. Record that the tracked Production render sets both
+      lifecycle Deployments and the PostgreSQL StatefulSet to zero replicas and omits the
+      PostgreSQL PodDisruptionBudget."
     owner: "Jérôme Piquot"
     status: open
     ref: "_bmad-output/implementation-artifacts/epic-27-retro-2026-11-01.md"
@@ -993,10 +995,11 @@ action_items:
     ref: "_bmad-output/implementation-artifacts/epic-27-retro-2026-11-01.md"
   - id: "epic-27-retro-item-68-move-the-parked-access-telemetry-tooling"
     epic: 27
-    action: "Move the parked access-telemetry tooling CI lanes (1,508 s of the 2,102
-      s test-unit-contract job) to nightly or path filters while keeping the ACCESS_TELEMETRY_ENABLED=false
-      and replicas: 0 pins in PR CI, and decide retire-versus-keep for the parked
-      qualification tooling"
+    action: "Decide whether to retire or retain the parked access-telemetry C1, C1
+      interchange and lifecycle qualification tooling and their remaining CI setup
+      steps. The three suites stay out of workflows under DW-730 because the tracked
+      Production overlay differs from the approved PG-ONPREM-2 inputs. Keep the
+      ACCESS_TELEMETRY_ENABLED=false and replicas: 0 checks in PR CI."
     owner: "Murat, Amelia"
     status: in-progress  # 2026-11-16: Epic 30 retro follow-through; dd94e3d3 removed the suites from every workflow instead of moving them to nightly, retire-versus-keep undecided (epic-30-retro-2026-11-16.md).
     ref: "_bmad-output/implementation-artifacts/epic-27-retro-2026-11-01.md"
