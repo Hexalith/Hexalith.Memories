@@ -4858,6 +4858,7 @@ status: open
 note: 2026-11-27 — Skipped. The parked qualification reopens only when the production deployment enables lifecycle writes. No production activation was selected for this batch.
 decision: 2026-11-01 keep-open — parked. Reopens only on the trigger: any Production deployment path (the Memories overlay or Platform composition through manifest reference `accesstelemetrylifecycle-enabled`) that sets `AccessTelemetryLifecycle:Enabled=true` or runs a lifecycle Deployment above zero replicas. "Do recommended", an available schedule window or new Platform capability does not reopen it. When triggered, re-plan from scratch against the real Production target; the 2026-10-25 → 2026-10-31 synthetic-target preparation (Spec 14 continuations, specs 15–26) is anti-template. Owner: Jérôme Piquot. Review: 2027-05-01 with DW-17. Follow-up, not scheduled: the five access-telemetry tooling CI lanes (`.github/workflows/ci.yml:368-397`) could move to nightly or be retired while this entry stays parked.
 note: 2026-11-28 — Skipped. Production lifecycle writes remain parked and the approved production-enablement trigger is pending.
+note: 2026-11-30 — Skipped. Production lifecycle qualification remains parked until a deployment enables lifecycle writes.
 
 ## Deferred from: DW-719 independent review (2026-10-03)
 
@@ -4885,6 +4886,7 @@ note: 2026-11-28 — Skipped. Production lifecycle writes remain parked and the 
   Acceptance criteria: assign a retention owner and approved retrievable archive; preserve the exact immutable packet/review bytes and every bound collector source version; independently verify all stored SHA-256 hashes and retrieval.
   summary: Deployment Adapter Developer should name a durable retrievable archive and retention owner for independently accepted C1.15 packets, reviews, and their bound collector sources before those files must be consumed outside the current workspace.
   Evidence: The pre-existing collector stores immutable evidence under ignored `artifacts/`; a fresh checkout contains tracked hashes/disposition references but cannot retrieve the actual packet/review. Current local evidence was independently read and validated and remains accepted. Source snapshots `c1.15-collector-source-7a1a00a9ddf0dcaf1f1b295b7c3d62b7877443048689cc393cf75b1ed06317b8.ps1`, `c1.15-collector-source-23e5b55f5b11dbb546eda8d8772a25cfc8ecda52b3cd73968ac3d0369a379648.ps1`, and `c1.15-collector-source-030152bd368ccf1fd8d4e577b33cddef8fd8659b2ce7b3a347f9c9638eaac8d7.ps1` are preserved locally in that directory, mode `0444`, with SHA-256 equal to the hash in each filename; the final framed collector snapshot `c1.15-collector-source-00e68b0f6b5d9782941b2942eede60af54cac9db8101d19e740e1b89abf138ab.ps1` is also preserved, mode `0444`, 35,454 bytes, with matching filename SHA-256; preserve subsequent bound versions too. Completion requires an approved retrievable location, explicit retention ownership, and matching immutable hashes; no archive publication or Git mutation is authorized by this capture slice.
+  note: 2026-11-30 — Skipped. External archive ownership and access to the immutable historical bytes are still pending.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-plane-identity-6.md`
   ID: 27.21-C1.15-SOURCE-LABELS
@@ -4896,30 +4898,43 @@ note: 2026-11-28 — Skipped. Production lifecycle writes remain parked and the 
   Acceptance criteria: produce purpose/stream-specific kubectl source labels and a regression proving unambiguous context/version/alpha stdout and stderr mapping; retain every immutable historical packet.
   summary: Deployment Adapter Developer should correct pre-existing kubectl stdout/stderr source labels to include exact purpose and stream and add a provenance-label regression.
   Evidence: Hash-bound collector interpolation labels six sources `kubectl:`; the independent review recovered and recomputed all six exactly by deterministic position, so current packet acceptance is unaffected. Completion requires purpose/stream-specific labels and a regression proving unambiguous context/version/alpha stdout and stderr mapping while preserving all immutable historical packets.
+  note: 2026-11-30 — Skipped. Already covered by the purpose-specific labels and the executed PG2 retained receipt regression.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-plane-identity-6.md`
-  ID: 27.21-C1.15-RAW-IDENTITY-TYPES
-  Status: open
-  Source story: 27-21-runtime-and-control-plane-identity
-  Target artifact: tools/verify-access-telemetry-c1.ps1; tests/tooling/access_telemetry_c1/runtime_control_plane_identity_test.py
-  Owner: Deployment Adapter Developer
-  Re-open trigger: the next raw Pod identity/type-validation maintenance change.
-  Acceptance criteria: reject non-string phase and label values during discovery, and non-string name/UID/label/image-ID values during recheck, including singleton arrays that PowerShell otherwise coerces; add negative regressions without weakening valid Kubernetes observations or constant safe blockers.
-  summary: Deployment Adapter Developer should replace pre-existing comparison casts with explicit raw-type checks for malformed Pod identity fields.
-  Evidence: Independent final review reproduced singleton-array phase/label discovery and name/UID/label/image recheck values being coerced to matching strings. Those casts predate this capture correction; actual Kubernetes typed fields are strings. This low malformed-input limitation is separate from the new per-Pod collection framing and supplies no Production or other-gate acceptance.
+### DW-819: Require raw scalar identity values in legacy C1.15 Pod comparisons
+
+origin: migrated from attended ledger (Deferred from: Story 27.21 capture review (2026-10-04)), 2026-11-30
+location: tools/verify-access-telemetry-c1.ps1; tests/tooling/access_telemetry_c1/runtime_control_plane_identity_test.py
+source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-plane-identity-6.md`
+severity: low
+reason: Independent final review reproduced singleton-array phase/label discovery and name/UID/label/image recheck values being coerced to matching strings. Those casts predate this capture correction; actual Kubernetes typed fields are strings. This low malformed-input limitation is separate from the new per-Pod collection framing and supplies no Production or other-gate acceptance.
+status: done 2026-11-30
+resolution: 834a6a46bca1349336faa5f3bca32520bbaf379f — Legacy C1.15 rejects singleton-array label, readiness, container name and image values before comparison on both reads. All 14 earlier false accepts became refusals.
+legacy-id: 27.21-C1.15-RAW-IDENTITY-TYPES
+source-story: 27-21-runtime-and-control-plane-identity
+historical-location: tools/verify-access-telemetry-c1.ps1; tests/tooling/access_telemetry_c1/runtime_control_plane_identity_test.py
+owner: Deployment Adapter Developer
+re-open-trigger: the next raw Pod identity/type-validation maintenance change.
+acceptance-criteria: reject non-string phase and label values during discovery, and non-string name/UID/label/image-ID values during recheck, including singleton arrays that PowerShell otherwise coerces; add negative regressions without weakening valid Kubernetes observations or constant safe blockers.
+original-summary: Deployment Adapter Developer should replace pre-existing comparison casts with explicit raw-type checks for malformed Pod identity fields.
 
 ## Deferred from: Story 27.21 final framed review (2026-10-04)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-plane-identity-6.md`
-  ID: 27.21-C1.15-SELECTED-POD-SCHEMA
-  Status: open
-  Source story: 27-21-runtime-and-control-plane-identity
-  Target artifact: tools/verify-access-telemetry-c1.ps1; tests/tooling/access_telemetry_c1/runtime_control_plane_identity_test.py
-  Owner: Deployment Adapter Developer
-  Re-open trigger: the next selected-Pod schema maintenance change.
-  Acceptance criteria: require valid selected-Pod phase values and complete typed name/UID identities before filtering Running Pods; reject null/invalid phases and incomplete Pending siblings with constant safe blockers before provenance/exec; retain legitimate Pending siblings and exact associations.
-  summary: Validate complete selected-Pod schema before non-Running observations are filtered away.
-  Evidence: Root independently reproduced null phase, invalid phase string and Pending missing name beside a valid Running Pod returning observed on both baseline 905e6628 and the corrected collector. The pre-existing phase filter ignores those malformed siblings. Current real selected identities were independently complete and typed; no captured gate authority is broadened. Exact synthetic results: `/tmp/c1-15-review3-root-finding-verification.log`.
+### DW-817: Validate every C1.15 selected Pod before filtering by phase
+
+origin: migrated from attended ledger (Deferred from: Story 27.21 final framed review (2026-10-04)), 2026-11-30
+location: tools/verify-access-telemetry-c1.ps1; tools/access_telemetry_c1_capture_streams.py
+source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-plane-identity-6.md`
+severity: medium
+reason: Root independently reproduced null phase, invalid phase string and Pending missing name beside a valid Running Pod returning observed on both baseline 905e6628 and the corrected collector. The pre-existing phase filter ignores those malformed siblings. Current real selected identities were independently complete and typed; no captured gate authority is broadened. Exact synthetic results: `/tmp/c1-15-review3-root-finding-verification.log`.
+status: done 2026-11-30
+resolution: 022dec4bfaf13f186b2814884e63749706d2ae28 — Both C1.15 profiles reject malformed selected Pod phase, name and UID before filtering or hashing. A valid Pending sibling remains safe to omit. The retained-stream reader understands the current capture and preserves historical receipt rules.
+legacy-id: 27.21-C1.15-SELECTED-POD-SCHEMA
+source-story: 27-21-runtime-and-control-plane-identity
+historical-location: tools/verify-access-telemetry-c1.ps1; tests/tooling/access_telemetry_c1/runtime_control_plane_identity_test.py
+owner: Deployment Adapter Developer
+re-open-trigger: the next selected-Pod schema maintenance change.
+acceptance-criteria: require valid selected-Pod phase values and complete typed name/UID identities before filtering Running Pods; reject null/invalid phases and incomplete Pending siblings with constant safe blockers before provenance/exec; retain legitimate Pending siblings and exact associations.
+original-summary: Validate complete selected-Pod schema before non-Running observations are filtered away.
 
 ### DW-767: Reject singleton-array Dapr scalar identity values before PowerShell comparison casts.
 
@@ -4929,16 +4944,22 @@ source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-p
 severity: medium
 archived: 2026-11-29
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-plane-identity-6.md`
-  ID: 27.21-C1.15-CONTAINER-INSTANCE-DRIFT
-  Status: open
-  Source story: 27-21-runtime-and-control-plane-identity
-  Target artifact: tools/verify-access-telemetry-c1.ps1; tests/tooling/access_telemetry_c1/runtime_control_plane_identity_test.py
-  Owner: Deployment Adapter Developer
-  Re-open trigger: the next lifecycle capture/recheck stability maintenance change.
-  Acceptance criteria: retain and compare lifecycle/daprd process-instance markers such as restart counts/container IDs across discovery/recheck; fail closed on changes while preserving Ready/UID/image checks; add a regression that changes either container between observations.
-  summary: Detect container restarts between identity capture and Pod recheck.
-  Evidence: Root independently increased both restartCount values between discovery/recheck and reproduced observed on current and baseline 905e6628 collectors. The existing recheck verifies Ready/UID/label/image but not process-instance continuity, a medium pre-existing stability limitation. The accepted real packet has matching initial/recheck projection hashes and independently observed zero restarts, so this does not falsify current identity acceptance. Exact synthetic results: `/tmp/c1-15-review3-root-finding-verification.log`.
+### DW-815: Verify lifecycle and sidecar container incarnation during C1.15 capture
+
+origin: migrated from attended ledger (Deferred from: Story 27.21 final framed review (2026-10-04)), 2026-11-30
+location: tools/verify-access-telemetry-c1.ps1; tests/tooling/access_telemetry_c1/pg2_runtime_control_plane_identity_test.py
+source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-plane-identity-6.md`
+severity: medium
+reason: Root independently increased both restartCount values between discovery/recheck and reproduced observed on current and baseline 905e6628 collectors. The existing recheck verifies Ready/UID/label/image but not process-instance continuity, a medium pre-existing stability limitation. The accepted real packet has matching initial/recheck projection hashes and independently observed zero restarts, so this does not falsify current identity acceptance. Exact synthetic results: `/tmp/c1-15-review3-root-finding-verification.log`.
+status: done 2026-11-30
+resolution: 2945f27406fd1e5904917f98e04463d70b27888e — Both C1.15 profiles reject malformed markers before exec and reject changes to container ID or restart count across reads. The packet retains its existing observation fields.
+legacy-id: 27.21-C1.15-CONTAINER-INSTANCE-DRIFT
+source-story: 27-21-runtime-and-control-plane-identity
+historical-location: tools/verify-access-telemetry-c1.ps1; tests/tooling/access_telemetry_c1/runtime_control_plane_identity_test.py
+owner: Deployment Adapter Developer
+re-open-trigger: the next lifecycle capture/recheck stability maintenance change.
+acceptance-criteria: retain and compare lifecycle/daprd process-instance markers such as restart counts/container IDs across discovery/recheck; fail closed on changes while preserving Ready/UID/image checks; add a regression that changes either container between observations.
+original-summary: Detect container restarts between identity capture and Pod recheck.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-plane-identity-6.md`
   ID: 27.21-C1.15-PROJECTION-PROVENANCE-RETENTION
@@ -4950,34 +4971,60 @@ archived: 2026-11-29
   Acceptance criteria: design and retain a reconstructible secret-safe canonical identity projection or its exact validated input bytes for future packets; independently recompute its hashes from retained evidence without live state; preserve all earlier immutable packets and their capture-time verification limits.
   summary: Make future Pod source-projection hashes independently recomputable after live metadata changes.
   Evidence: Baseline and current producers hash raw Pod observation text but retain only packet observations, excluding transient metadata/status detail. The independent reviewer recomputed all current hashes against matching live responses; that proves capture-time provenance. Once live metadata changes, the discarded exact Pod input cannot be reconstructed solely from packet observations. This pre-existing temporal limitation is separate from locating/owning the external archive; no historical bytes may be fabricated and current accepted evidence remains unchanged.
+  note: 2026-11-30 — Skipped. Already covered for current PG2 captures. The retained-stream regression recomputes hashes from the original observed bytes.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-c1-16-component-backend-capture-preparation.md`
   summary: Preserve container incarnation when shared C1 capture coherence must exclude in-Pod restarts.
   evidence: Existing C1.15 and inherited C1.16 identity patterns compare Pod UID and imageID only; injected containerID/restartCount changes leave an observed neutral capture. Future qualifying evidence must compare real incarnation before and after.
+  note: 2026-11-30 — Skipped. Duplicate of DW-815 and DW-816. The separate linkage collector already checks container incarnation.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-c1-16-component-backend-capture-preparation.md`
-  summary: Bound the shared authenticated metadata response before remote shell command substitution.
-  evidence: Existing C1.15 wget probe and inherited C1.16 probe buffer the full HTTP response before local one-megabyte capture limits apply; an oversized response can allocate remote memory. Reopen with a bounded remote reader and oversized actual-probe rejection evidence.
+### DW-814: Bound authenticated C1 metadata before remote shell buffering
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-pg-onprem-2-approved-profile-adoption.md`
-  summary: Deployment Adapter Developer owns separately scoped C1 container-incarnation continuity maintenance before evidence relies on uninterrupted processes.
-  evidence: B4/E1: the inherited tools/access-telemetry-c1-component-backend.ps1 Pod recheck compares UID/imageID but omits containerID/restartCount; an in-Pod restart retains an observed neutral capture. This predates the PG2 adoption snapshot. Current captures cannot prove unchanged process incarnation. Reopen by comparing typed initial/final containerID and restartCount and executing actual-path restart rejection fixtures while preserving immutable historical packets.
+origin: migrated from attended ledger (Deferred from: Story 27.21 final framed review (2026-10-04)), 2026-11-30
+location: tools/verify-access-telemetry-c1.ps1; tools/access-telemetry-c1-component-backend.ps1; tests/tooling/access_telemetry_c1/metadata_response_bound_test.py
+source_spec: `_bmad-output/implementation-artifacts/spec-c1-16-component-backend-capture-preparation.md`
+severity: high
+reason: Existing C1.15 wget probe and inherited C1.16 probe buffer the full HTTP response before local one-megabyte capture limits apply; an oversized response can allocate remote memory. Reopen with a bounded remote reader and oversized actual-probe rejection evidence.
+status: done 2026-11-30
+resolution: 7d669797327425ea994ddb5800bb1913a459cf05 — Both collectors stop reading at 1 MiB plus one byte, and oversized responses return a constant diagnostic. Loopback and pinned BusyBox replay verified the cap and the exact receipt reader accepted both generations.
+original-summary: Bound the shared authenticated metadata response before remote shell command substitution.
+
+### DW-816: Verify lifecycle, sidecar and PostgreSQL container incarnation during C1.16 capture
+
+origin: migrated from attended ledger (Deferred from: Story 27.21 final framed review (2026-10-04)), 2026-11-30
+location: tools/access-telemetry-c1-component-backend.ps1; tests/tooling/access_telemetry_c1/gate_c1_16_test.py
+source_spec: `_bmad-output/implementation-artifacts/spec-pg-onprem-2-approved-profile-adoption.md`
+severity: medium
+reason: B4/E1: the inherited tools/access-telemetry-c1-component-backend.ps1 Pod recheck compares UID/imageID but omits containerID/restartCount; an in-Pod restart retains an observed neutral capture. This predates the PG2 adoption snapshot. Current captures cannot prove unchanged process incarnation. Reopen by comparing typed initial/final containerID and restartCount and executing actual-path restart rejection fixtures while preserving immutable historical packets.
+status: done 2026-11-30
+resolution: 044b811ada2d98e388e5706429a623e02b4c8362 — The C1.16 component and backend collector verifies container IDs and restart counts across reads. Both profiles refused changed or malformed markers in disposable fixtures.
+original-summary: Deployment Adapter Developer owns separately scoped C1 container-incarnation continuity maintenance before evidence relies on uninterrupted processes.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-pg-onprem-2-approved-profile-adoption.md`
   summary: Deployment Adapter Developer owns separately scoped remote metadata-reader bounding before response size is relied on as a remote memory bound.
   evidence: B5/E2: the inherited authenticated wget probe in tools/access-telemetry-c1-component-backend.ps1 buffers the full HTTP response in remote shell command substitution before the local one-megabyte limit; oversized responses can allocate remote memory. This predates PG2 adoption. Reopen with a remote reader bounded before substitution and executed oversized actual-probe rejection evidence, including secret-safe output and preserved historical packets.
+  note: 2026-11-30 — Skipped. Duplicate of DW-814, which updated and verified both collectors.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-pg-onprem-2-approved-profile-adoption.md`
-  summary: Deployment Adapter Developer owns separately scoped complete selected-Pod schema validation before filtering non-Running siblings.
-  evidence: B6: inherited Get-C1StablePods in tools/access-telemetry-c1-component-backend.ps1 accepts any alphabetic phase and filters non-Running observations before validating complete name/UID identity; a malformed non-Running sibling beside a valid Running Pod can be omitted from an observed capture. This predates PG2 adoption. Reopen by validating Kubernetes phase values and complete typed identities for every selected Pod before filtering, with executed Bogus-phase/missing-UID negative fixtures and legitimate Pending-sibling coverage.
+### DW-818: Validate every C1.16 selected Pod before filtering by phase
+
+origin: migrated from attended ledger (Deferred from: Story 27.21 final framed review (2026-10-04)), 2026-11-30
+location: tools/access-telemetry-c1-component-backend.ps1; tests/tooling/access_telemetry_c1/gate_c1_16_test.py
+source_spec: `_bmad-output/implementation-artifacts/spec-pg-onprem-2-approved-profile-adoption.md`
+severity: medium
+reason: B6: inherited Get-C1StablePods in tools/access-telemetry-c1-component-backend.ps1 accepts any alphabetic phase and filters non-Running observations before validating complete name/UID identity; a malformed non-Running sibling beside a valid Running Pod can be omitted from an observed capture. This predates PG2 adoption. Reopen by validating Kubernetes phase values and complete typed identities for every selected Pod before filtering, with executed Bogus-phase/missing-UID negative fixtures and legitimate Pending-sibling coverage.
+status: done 2026-11-30
+resolution: fbd9f915003c67c430e5338f064081e197e16b70 — The C1.16 lifecycle and PostgreSQL selections validate all selected Pod identities on both reads. Valid non-Running siblings leave the Running source projection unchanged.
+original-summary: Deployment Adapter Developer owns separately scoped complete selected-Pod schema validation before filtering non-Running siblings.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity.md`
   summary: Platform Operations must bind and protect the approved kubeconfig context's actual endpoint and cluster trust identity before live C1.16 collection.
   evidence: B6: Existing C1 producers and the new candidate collector trust a context-name mapping, which can be repointed independently of the scope receipt. This inherited operator trust boundary is not live-authorized by offline preparation. Reopen only with retrievable target authority binding the actual endpoint/trust fingerprint and protected configuration throughout the observation window; missing or uncertain binding prohibits contact and leaves C1.16 pending.
+  note: 2026-11-30 — Skipped. The separately protected binding was accepted for the historical C1.16 capture. A new live window requires current operator authority.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity.md`
   summary: Deployment Adapter Developer must execute the emitted session query contract in an isolated PostgreSQL 18.6 environment before live C1.16 collection.
   evidence: V3: The synthetic kubectl fixture manufactures JSON independently of SQL execution, so renaming a SQL output alias does not fail the 16-method suite. The approved slice is synthetic offline preparation. Reopen with an isolated same-version query execution check proving exact fields, role/database, timestamp and TLS shapes without tenant records; the live checkpoint stays pending until this prerequisite is met.
+  note: 2026-11-30 — Skipped. Already resolved by the isolated PostgreSQL 18.6 proof and follow-up acceptance recorded in this ledger.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-2.md`
   summary: V3 remains open after real isolated PostgreSQL 18.6 execution exposed the emitted client-address contract mismatch.
@@ -5071,6 +5118,7 @@ archived: 2026-11-29
 - source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md`
   summary: Deployment Adapter Developer owns separately scoped correction or retirement of the canonical C1.16 EOF-sensitive HTTP transport before relying on it for a future capture.
   evidence: B1: tools/verify-access-telemetry-c1-linkage.ps1:315 pipes completed printf output into BusyBox nc, while Story 27.22's dated actual diagnosis records request cancellation and a reviewed external transport correction. This predates the Story 27.4 resumption. The accepted captured window used separately reviewed external transport, not a repaired canonical packet. Reopen with approved permanent transport scope and executed actual-runtime native-exit/HTTP framing regressions; preserve historical refused packets and neutral gate fields.
+  note: 2026-11-30 — Skipped. The permanent linkage transport requires its own approved scope and a Dapr framing proof. The Production qualification remains parked.
 
 ### DW-754: Deployment Adapter Developer owns binding the disposable SQL-contract lane to its authorized local Docker endpoint before resource creation.
 
@@ -6172,6 +6220,7 @@ reason: The approved live rollout used scoped candidate patches. Align the track
 status: open
 note: Live bypass closed 2026-11-28. The November 22 Blind 1 review observed the unscoped Kubernetes store through sidecar metadata. Platform Operations and the Memories Maintainer added the deny scope to all four live Configurations on November 28. The five running 1.19.2 sidecars returned HTTP 403 to the synthetic built-in-store check, and permitted Vault reads passed. The sole owner accepted C2. See [the rollout evidence](tests/31-2-runtime-secret-store-evidence.md#built-in-kubernetes-store-and-vault-probe-matrix). 2026-11-28 (Epic 31 retro A1): `deploy/kubernetes/overlays/production/kustomization.yaml` is now aligned with live Dapr `1.19.2` digest pins, `{storeName: kubernetes, defaultAccess: deny}` across all four Configurations, and `op: test`-guarded removal of all four residue Secret grants; `deploy/kubernetes/overlays/production-dapr-1.19` is retired. `deploy/kubernetes/base` and `deploy/kubernetes/overlays/qualification` remain unchanged until a PG-ONPREM-2 requalification decision, and CI workflow Dapr `1.19.2` pin alignment stays with `Hexalith.CiCd`.
 note: 2026-11-28 — Skipped. The Production overlay and retired candidate were already addressed in b7d4ff98. The remaining base and qualification changes still require the recorded PG-ONPREM-2 requalification or an overlay-apply decision.
+note: 2026-11-30 — Skipped. The tracked Production overlay is repaired. Base and Qualification still require their recorded requalification or overlay-apply decision.
 
 ### DW-788: Decide Velero backup retention and record storage controls
 
@@ -6201,6 +6250,7 @@ reason: Unverified. The Story 31.2 evidence shows that BusyBox nc half-closes at
 status: open
 note: Moved from the free-form list nested under DW-735, where it had no ID.
 note: 2026-11-29 — Skipped. The linkage collector inherits DW-730’s Production lifecycle enablement trigger, which remains pending.
+note: 2026-11-30 — Skipped. The canonical linkage transport remains parked with Production enablement. The historical external collector correction covers a separate accepted capture.
 
 ### DW-791: Remediate EVAL-01 OpenBao peer-TLS SAN omission on hexalith-keys-1 and hexalith-keys-2
 
@@ -6212,6 +6262,7 @@ reason: The shared live OpenBao leaf certificate in Secret `openbao-server-tls` 
 status: open
 note: Registered in `deferred-work.md` by Epic 31 retrospective A2 so the High-severity live platform finding is visible to deferred-work sweeps.
 note: 2026-11-28 — Skipped. The live OpenBao peer leaf rotation requires an approved remediation spec and a Platform Operations change window. The draft and tracked TLS identities alone cannot close live evidence.
+note: 2026-11-30 — Skipped. The remaining peer certificate rotation needs an approved Platform Operations change and a live verification window.
 
 ### DW-792: Consolidate Epic 31 deployment test structural debt and OpenBao constant duplication
 
@@ -6236,7 +6287,8 @@ origin: Full tooling verification of the tenant data deferred-work batch, 2026-1
 location: tests/tooling/access_telemetry_c1/pg2_runtime_control_plane_identity_test.py; tools/verify-access-telemetry-c1.ps1
 severity: low
 reason: One tooling attempt rejected the retained packet in test_producer_exact_stream_limit_and_aggregate_occurrences_are_bounded with artifact-command-chronology. The first attempt and the final 40-case group on 1dd0c8be18bc4e52306179de39fc1b8c25682a54 passed. Capture the failing command intervals and host clock behavior on recurrence while preserving chronology validation.
-status: open
+status: done 2026-11-30
+resolution: 6e57c64710690c4f534ad5b7a022a225f17bf481 — Three affected fixtures preserve bounded command intervals and host clock samples on refusal. Both readers retained strict chronology under a controlled cross-ledger overlap. A monitored replay observed a backward realtime step, and the historical cause remains undetermined.
 note: 2026-11-29 — Skipped. The exact fixture and five monitored reruns passed. A controlled 2 microsecond overlap captured the command intervals and confirmed the chronology refusal. The historical cause remains unknown. Revisit when a fresh failure preserves its receipt intervals and host clock samples.
 
 ### DW-812: Separate release preparation from the credentialed publisher runner.
@@ -6248,6 +6300,7 @@ severity: high
 reason: The package and container SDK children now exclude publication credentials from their environment. They still run under the same hosted identity and checkout as semantic-release. Separate preparation and publication execution needs a CI/CD-owned design that preserves the source proof and binds prepared artifacts before publication.
 status: open
 note: 2026-11-29 — Skipped. Hexalith.CiCd owns the hosted runner separation and artifact provenance design. The Memories repository has no approved design to implement.
+note: 2026-11-30 — Skipped. The separate publisher runner and provenance contract belong to Hexalith.CiCd.
 
 ### DW-813: Diagnose removal of live AppHost containers during the integration suite.
 
@@ -6257,3 +6310,21 @@ severity: medium
 reason: The initial unfiltered Release run lost its OpenBao, Redis and FalkorDB containers together while the DCP controller was still running. Docker events recorded the removals at 18:28:39 CET. OpenBao recovery and subsequent shared-fixture tests failed. A fresh five-case OpenBao run and the full suite rerun passed. Correlate DCP lifecycle and Docker removal events on recurrence so active fixture resources can be distinguished from abandoned ones.
 status: done 2026-11-29
 resolution: 399a5fb0c30fb5f01b9b9003a7db3e8c45b43975 records a bounded Docker removal timeline scoped to the affected topology’s creator PID and start label, plus the AppHost stopping time and DCP liveness at report time. The nightly project source link was added in ecb64caa3531d897a8998f772b76b631576f0700. The controlled Docker removal, 70 focused fixture checks, five live OpenBao tests, and full Release suite passed. The historical removal initiator remains undetermined.
+
+## Deferred from the C1 evidence collector review (2026-11-30)
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-dw-814-bound-c1-metadata-response.md`
+  summary: Keep authenticated C1 metadata requests on the intended loopback endpoint.
+  evidence: An isolated BusyBox fixture confirmed the inherited transport can send its credential header to a redirect recipient or a configured proxy. Any replacement needs exact command declarations and disposable transport verification.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-dw-814-bound-c1-metadata-response.md`
+  summary: Preserve in-limit C1 metadata body bytes until validation.
+  evidence: A disposable shell replay confirmed that the inherited command substitution removes an embedded NUL before the JSON reader sees it. The response cap has independent byte-count proof.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-dw-815-c1-runtime-container-incarnation.md`
+  summary: Independently verify C1.15 container incarnation from retained Pod streams.
+  evidence: The collector compares both typed incarnation markers. The independent reader implements its existing narrower stable comparison and does not compare the retained markers. Preserve support for historical packets that lack the markers.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-dw-799-c1-command-chronology-diagnostics.md`
+  summary: Isolate scheduler-sensitive PG2 verification fixture deadlines.
+  evidence: The Git deadline, late Git query, and command timeout fixtures failed timing checks during parallel .NET and tooling runs on 5fa5f0d4123e3985e6c9c0f4bb7f93d054368a08. All three passed on a serial retry without changes. Separate collector timing proof from the fixture watchdog and preserve the production deadlines.
