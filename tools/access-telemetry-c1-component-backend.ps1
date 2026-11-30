@@ -207,8 +207,15 @@ function Get-C1StablePods {
     ) -SkipSourceHash
     $payload = ConvertFrom-PodIdentityProjection -Json $raw
     Assert-C1CredentialFields -Value $payload.items
+    # Validate every selected identity before excluding non-Running Pods.
     foreach ($pod in $payload.items) {
-        [void](Get-C1RequiredString $pod.status 'phase' '^[A-Za-z]+$' 'running-pod-phase-invalid')
+        if (-not (Test-C1ExactProperty $pod.status 'phase')) { throw 'running-pod-phase-invalid' }
+        [void](Get-C1RequiredString $pod.status 'phase' '\A(?:Pending|Running|Succeeded|Failed|Unknown)\z' 'running-pod-phase-invalid')
+        if (-not (Test-C1ExactProperty $pod.metadata 'name') -or -not (Test-C1ExactProperty $pod.metadata 'uid')) {
+            throw 'running-pod-identity-invalid'
+        }
+        [void](Get-C1RequiredString $pod.metadata 'name' '\A[a-z0-9][a-z0-9.-]{0,252}\z' 'running-pod-identity-invalid')
+        [void](Get-C1RequiredString $pod.metadata 'uid' '\A[A-Za-z0-9][A-Za-z0-9-]{0,127}\z' 'running-pod-identity-invalid')
     }
     $pods = @($payload.items | Where-Object { $_.status.phase -ceq 'Running' })
     if ($pods.Count -eq 0) { throw 'no-running-target-pod' }
@@ -216,8 +223,8 @@ function Get-C1StablePods {
     $uids = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $identities = [System.Collections.Generic.List[object]]::new()
     foreach ($pod in $pods) {
-        $name = Get-C1RequiredString $pod.metadata 'name' '^[a-z0-9][a-z0-9.-]{0,252}$' 'running-pod-identity-invalid'
-        $uid = Get-C1RequiredString $pod.metadata 'uid' '^[A-Za-z0-9][A-Za-z0-9-]{0,127}$' 'running-pod-identity-invalid'
+        $name = $pod.metadata.name
+        $uid = $pod.metadata.uid
         if (-not $names.Add($name) -or -not $uids.Add($uid)) { throw 'duplicate-running-pod-identity' }
         if ($pod.metadata.labels.'app.kubernetes.io/name' -isnot [string] -or
             $pod.metadata.labels.'app.kubernetes.io/name' -cne $Label -or
@@ -259,8 +266,7 @@ function Get-C1StablePods {
             if ($container -ceq 'postgresql' -and $imageId -cnotmatch $postgresqlPattern) {
                 throw 'backend-image-mismatch'
             }
-            $propertyNames = $status.PSObject.Properties.Name
-            if ($propertyNames -cnotcontains 'containerID' -or $propertyNames -cnotcontains 'restartCount') {
+            if (-not (Test-C1ExactProperty $status 'containerID') -or -not (Test-C1ExactProperty $status 'restartCount')) {
                 throw 'container-incarnation-invalid'
             }
             $containerId = Get-C1RequiredString $status 'containerID' `

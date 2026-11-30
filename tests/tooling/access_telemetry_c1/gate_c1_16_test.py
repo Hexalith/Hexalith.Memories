@@ -703,6 +703,86 @@ class ComponentBackendCaptureTests(unittest.TestCase):
                         pods[0]['metadata']['labels']['app.kubernetes.io/name'] = 'other-tenant'
                     self.assert_blocked(scenario)
 
+    def test_malformed_selected_pod_siblings_block_before_projection(self):
+        mutations = (
+            ('status', 'phase', 'Bogus', 'running-pod-phase-invalid'),
+            ('status', 'phase', ['Pending'], 'running-pod-phase-invalid'),
+            ('metadata', 'name', ['sibling-pod'], 'running-pod-identity-invalid'),
+            ('metadata', 'uid', None, 'running-pod-identity-invalid'),
+        )
+        for profile in ('PG-ONPREM-1', 'PG-ONPREM-2'):
+            for key, purpose in (('pods', 'lifecycle-pods'), ('backendPods', 'backend-pods')):
+                for recheck in (False, True):
+                    for group, field, value, blocker in mutations:
+                        with self.subTest(profile=profile, key=key, recheck=recheck, field=field, value=value):
+                            scenario = copy.deepcopy(self.base) if profile == 'PG-ONPREM-1' else self.successor_scenario()
+                            sibling = {'metadata': {'name': 'sibling-pod', 'uid': 'sibling-uid'},
+                                       'status': {'phase': 'Pending'}}
+                            if value is None:
+                                del sibling[group][field]
+                            else:
+                                sibling[group][field] = value
+                            target = key
+                            source = purpose
+                            if recheck:
+                                target += 'After'
+                                source += '-recheck'
+                                scenario[target] = copy.deepcopy(scenario[key])
+                            scenario[target]['items'].append(sibling)
+
+                            calls = self.assert_blocked(
+                                scenario, blocker, absent_source=f'kubectl:{source}:allowlisted',
+                                profile=profile, opt_in=profile == 'PG-ONPREM-1',
+                            )
+                            if not recheck:
+                                self.assertFalse(any(call[4:5] == ['exec'] for call in calls))
+
+    def test_valid_nonrunning_siblings_do_not_contribute_to_capture(self):
+        for profile in ('PG-ONPREM-1', 'PG-ONPREM-2'):
+            with self.subTest(profile=profile):
+                scenario = copy.deepcopy(self.base) if profile == 'PG-ONPREM-1' else self.successor_scenario()
+                baseline, baseline_packets, _, _ = self.run_gate(
+                    scenario, profile=profile, opt_in=profile == 'PG-ONPREM-1',
+                )
+                self.assertEqual(0, baseline.returncode, baseline.stderr)
+                baseline_sources = {entry['source']: entry['sha256'] for entry in baseline_packets[0]['sources']}
+                expected_pods = []
+                for key in ('pods', 'backendPods'):
+                    expected_pods.append(scenario[key]['items'][0]['metadata']['name'])
+                    for phase in ('Pending', 'Succeeded', 'Failed', 'Unknown'):
+                        suffix = phase.lower()
+                        scenario[key]['items'].append({
+                            'metadata': {'name': f'{key.lower()}-{suffix}', 'uid': f'{key.lower()}-{suffix}-uid'},
+                            'status': {'phase': phase},
+                        })
+                    scenario[key + 'After'] = copy.deepcopy(scenario[key])
+                    scenario[key + 'After']['items'].reverse()
+
+                result, packets, calls, _ = self.run_gate(scenario, profile=profile, opt_in=profile == 'PG-ONPREM-1')
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(1, len(packets))
+                self.assertEqual('observed', packets[0]['producerStatus'])
+                observed = packets[0]['observations']
+                self.assertEqual([expected_pods[0]], [pod['pod'] for pod in observed['lifecyclePods']])
+                self.assertEqual(expected_pods[1], observed['backend']['pod'])
+                self.assertEqual(expected_pods, [call[5] for call in calls if call[4:5] == ['exec']])
+                sources = {entry['source']: entry['sha256'] for entry in packets[0]['sources']}
+                for source in ('lifecycle-pods', 'backend-pods'):
+                    for purpose in (source, source + '-recheck'):
+                        label = f'kubectl:{purpose}:allowlisted'
+                        self.assertEqual(baseline_sources[label], sources[label])
+
+    def test_selected_pod_schema_requires_canonical_property_names(self):
+        for group, field, blocker in (('status', 'phase', 'running-pod-phase-invalid'),
+                                      ('metadata', 'name', 'running-pod-identity-invalid'),
+                                      ('metadata', 'uid', 'running-pod-identity-invalid')):
+            with self.subTest(field=field):
+                scenario = copy.deepcopy(self.base)
+                pod = scenario['pods']['items'][0]
+                pod[group][field.upper()] = pod[group].pop(field)
+                calls = self.assert_blocked(scenario, blocker)
+                self.assertFalse(any(call[4:5] == ['exec'] for call in calls))
+
     def test_json_duplicate_properties_wrong_roots_and_secret_fields_block_before_projection(self):
         for purpose in ('component', 'metadata', 'server', 'pods', 'backendPods'):
             baseline = self.base[purpose][self.pod] if purpose == 'metadata' else self.base[purpose]
