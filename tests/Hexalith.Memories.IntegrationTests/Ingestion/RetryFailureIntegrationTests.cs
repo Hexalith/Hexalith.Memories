@@ -5,10 +5,13 @@
 
 namespace Hexalith.Memories.IntegrationTests.Ingestion;
 
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+
+using Dapr.Workflow;
 
 using Hexalith.EventStore.Client.Queries;
 using Hexalith.Memories.Contracts.V1;
@@ -190,10 +193,191 @@ public sealed class RetryFailureIntegrationTests(AspireIngestionPipelineFixture 
         }
     }
 
-    [Fact(Skip = "26.3-COUNTER-STAGE-BARRIER: Concurrent stage counts require pausing six real workflows at exact durable-workflow stage barriers that the AppHost fixture cannot currently control. Owner: workflow maintainers. Unskip when: test-only stage barriers can pause and release real workflow instances deterministically.")]
-    public void CounterActor_TracksConcurrentInflightWorkflows()
+    [Fact]
+    public async Task CounterActor_TracksConcurrentInflightWorkflows()
     {
-        // AC5, AC6: schedule 3 in Embedding, 2 in Extracting, 1 in Queued. Assert
-        // GET /cases/{caseId}/status returns ExtractingCount=2, EmbeddingCount=3, QueuedCount=1.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(CounterStageBarrierWorker.ObservationSeconds));
+        CancellationToken token = deadline.Token;
+        var driver = new IngestionIntegrationTestDriver(fixture);
+        string tenant = $"tenant-stage-{Guid.NewGuid():N}";
+        string caseId = await driver.CreateTenantAndCaseAsync(tenant, cancellationToken: token);
+        await driver.WaitForCaseProjectionAsync(tenant, caseId, token);
+        string queued = $"queued-{Guid.NewGuid():N}";
+        string[] embeddings = [$"embed-{Guid.NewGuid():N}", $"embed-{Guid.NewGuid():N}", $"embed-{Guid.NewGuid():N}"];
+        string[] extractions = [$"extract-{Guid.NewGuid():N}", $"extract-{Guid.NewGuid():N}"];
+        var worker = await CounterStageBarrierWorker.StartAsync(fixture, queued, embeddings, token);
+        TaskCompletionSource releaseExtraction = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<CancellationToken> firstExtraction = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<CancellationToken> secondExtraction = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ScriptedHttpServer? source = null;
+        bool failed = false;
+        IDatabase redis = fixture.RedisConnection.GetDatabase();
+        var submitted = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
+        Dictionary<string, string> expectedStages = new(StringComparer.Ordinal)
+        {
+            [queued] = "queued",
+            [extractions[0]] = "extracting",
+            [extractions[1]] = "extracting",
+            [embeddings[0]] = "embedding",
+            [embeddings[1]] = "embedding",
+            [embeddings[2]] = "embedding",
+        };
+        try
+        {
+            source = await ScriptedHttpServer.StartAsync(async (request, requestToken) =>
+            {
+                TaskCompletionSource<CancellationToken>? arrival = request.Path.Value switch
+                {
+                    "/extract-first.txt" => firstExtraction,
+                    "/extract-second.txt" => secondExtraction,
+                    _ => null,
+                };
+                if (arrival is not null)
+                {
+                    arrival.TrySetResult(requestToken);
+                    await releaseExtraction.Task.WaitAsync(requestToken);
+                }
+
+                return ScriptedHttpResponse.Text($"Source content for {request.Path}.");
+            });
+
+            await Task.WhenAll(embeddings.Select((id, index) => ScheduleAsync(id, $"/embed-{index}.txt")));
+            await worker.EmbeddingsEntered.WaitAsync(token);
+            await Task.WhenAll(
+                ScheduleAsync(extractions[0], "/extract-first.txt"),
+                ScheduleAsync(extractions[1], "/extract-second.txt"));
+            CancellationToken[] heldRequests = await Task.WhenAll(firstExtraction.Task, secondExtraction.Task).WaitAsync(token);
+            await ScheduleAsync(queued, "/queued.txt");
+            await worker.QueuedEntered.WaitAsync(token);
+
+            // The six activities stay blocked until both observation surfaces have been sampled.
+            await Task.WhenAll(expectedStages.Select(async entry =>
+            {
+                WorkflowState state = await worker.Workflows.GetWorkflowStateAsync(entry.Key, true, token);
+                state.RuntimeStatus.ShouldBe(WorkflowRuntimeStatus.Running);
+                state.ReadCustomStatusAs<string>().ShouldBe(entry.Value);
+            }));
+
+            string statusRoute = $"/api/v1/tenants/{tenant}/cases/{caseId}/status";
+            CaseStatusDetail api = (await fixture.MemoriesClient.GetFromJsonAsync<CaseStatusDetail>(
+                statusRoute, MemoriesJsonContext.Options, token)).ShouldNotBeNull();
+            (api.TenantId, api.Id).ShouldBe((tenant, caseId));
+            (api.QueuedCount, api.ExtractingCount, api.EmbeddingCount, api.IndexingCount).ShouldBe((1, 2, 3, 0));
+
+            using HttpClient dapr = AspireIngestionPipelineFixture.CreateDaprSidecarClient(fixture.DaprSidecarHttpEndpoint);
+            string actorId = Uri.EscapeDataString($"{tenant}:{caseId}");
+            string actorStateRoute = $"/v1.0/actors/{nameof(CaseIngestionCounterActor)}/{actorId}/state/counterState";
+            CaseIngestionCounterState stored = (await dapr.GetFromJsonAsync<CaseIngestionCounterState>(
+                actorStateRoute, token)).ShouldNotBeNull();
+            (stored.Queued, stored.Extracting, stored.Embedding, stored.Indexing).ShouldBe((1, 2, 3, 0));
+            stored.AppliedTransitionSequences.ShouldNotBeNull().OrderBy(entry => entry.Key, StringComparer.Ordinal)
+                .ShouldBe(expectedStages.Select(entry => new KeyValuePair<string, int>(entry.Key, entry.Value switch
+                {
+                    "queued" => 1,
+                    "extracting" => 2,
+                    _ => 3,
+                })).OrderBy(entry => entry.Key, StringComparer.Ordinal));
+            await AssertTrackedAsync(present: true, expectedStages.Keys, token);
+            heldRequests.ShouldAllBe(request => !request.IsCancellationRequested);
+
+            ReleaseAll();
+            await Task.WhenAll(expectedStages.Keys.Select(async id =>
+            {
+                WorkflowState completed = await worker.Workflows.WaitForWorkflowCompletionAsync(id, true, token);
+                completed.RuntimeStatus.ShouldBe(WorkflowRuntimeStatus.Completed);
+                WorkflowState state = (await worker.WorkflowStates.GetWorkflowStateAsync(id, true, token)).ShouldNotBeNull();
+                state.RuntimeStatus.ShouldBe(WorkflowRuntimeStatus.Completed);
+                IngestionResult output = state.ReadOutputAs<IngestionResult>().ShouldNotBeNull();
+                output.MemoryUnitId.ShouldBe(id);
+                output.Status.ShouldBe(MemoryUnitStatus.Indexed);
+                _ = await driver.WaitForMemoryUnitAsync(
+                    tenant, caseId, id, unit => unit.Status == MemoryUnitStatus.Indexed, cancellationToken: token);
+            }));
+
+            CaseIngestionCounterState drained = (await dapr.GetFromJsonAsync<CaseIngestionCounterState>(
+                actorStateRoute, token)).ShouldNotBeNull();
+            (drained.Queued, drained.Extracting, drained.Embedding, drained.Indexing).ShouldBe((0, 0, 0, 0));
+            drained.AppliedTransitionSequences.ShouldNotBeNull().OrderBy(entry => entry.Key, StringComparer.Ordinal)
+                .ShouldBe(expectedStages.Keys.Order(StringComparer.Ordinal).Select(id => new KeyValuePair<string, int>(id, 5)));
+            await AssertTrackedAsync(present: false, expectedStages.Keys, token);
+            CaseStatusDetail final = (await fixture.MemoriesClient.GetFromJsonAsync<CaseStatusDetail>(
+                statusRoute, MemoriesJsonContext.Options, token)).ShouldNotBeNull();
+            (final.QueuedCount, final.ExtractingCount, final.EmbeddingCount, final.IndexingCount).ShouldBe((0, 0, 0, 0));
+            final.IndexedCount.ShouldBe(expectedStages.Count);
+        }
+        catch
+        {
+            failed = true;
+            ReleaseAll();
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(CounterStageBarrierWorker.CleanupSeconds));
+            try
+            {
+                await worker.DrainOwnedWorkflowsAsync(tenant, caseId, submitted.Keys, cleanup.Token);
+                await AssertTrackedAsync(present: false, submitted.Keys, cleanup.Token);
+            }
+            catch (Exception exception)
+            {
+                TestContext.Current.SendDiagnosticMessage($"Counter-stage cleanup failed: {exception.Message}");
+            }
+
+            throw;
+        }
+        finally
+        {
+            ReleaseAll();
+            try
+            {
+                if (source is not null)
+                {
+                    await DisposeOwnedAsync(source);
+                }
+            }
+            finally
+            {
+                await DisposeOwnedAsync(worker);
+            }
+        }
+
+        Task AssertTrackedAsync(bool present, IEnumerable<string> ids, CancellationToken cancellationToken) => Task.WhenAll(ids.Select(async id =>
+        {
+            RedisValue member = RedisIngestionWorkflowInFlightRegistry.CreateMember(tenant, id);
+            RedisValue lookup = await redis.HashGetAsync(RedisIngestionWorkflowInFlightRegistry.InstanceMemberLookupKey, id).WaitAsync(cancellationToken);
+            double? score = await redis.SortedSetScoreAsync(RedisIngestionWorkflowInFlightRegistry.RegistryKey, member).WaitAsync(cancellationToken);
+            lookup.ShouldBe(present ? member : RedisValue.Null);
+            score.HasValue.ShouldBe(present);
+        }));
+
+        Task<string> ScheduleAsync(string id, string path)
+        {
+            submitted.TryAdd(id, 0);
+            return worker.Scheduler.ScheduleAsync(id, new IngestionInput
+            {
+                TenantId = tenant,
+                CaseId = caseId,
+                SourceUri = (source ?? throw new InvalidOperationException("The scripted source has not started.")).GetUri(path).AbsoluteUri,
+                SourceType = SourceType.Url,
+                ContentType = "text/plain",
+                IngestedBy = "integration@test.local",
+            }, token);
+        }
+
+        async Task DisposeOwnedAsync(IAsyncDisposable resource)
+        {
+            try
+            {
+                await resource.DisposeAsync();
+            }
+            catch (Exception exception) when (failed)
+            {
+                TestContext.Current.SendDiagnosticMessage($"Counter-stage teardown failed: {exception.Message}");
+            }
+        }
+
+        void ReleaseAll()
+        {
+            releaseExtraction.TrySetResult();
+            worker.Release();
+        }
     }
 }

@@ -3683,7 +3683,8 @@ archived: 2026-11-29
 origin: migrated from legacy ledger ("Story 26.3 Explicit Integration Deferrals (2026-07-13)"), 2026-09-01
 location: tests/Hexalith.Memories.IntegrationTests/Ingestion/RetryFailureIntegrationTests.cs
 reason: - **26.3-COUNTER-STAGE-BARRIER - accepted.** Exact simultaneous queued/extracting/embedding counts require deterministic workflow stage barriers. - ID: 26.3-COUNTER-STAGE-BARRIER - Status: accepted - Source story: 26-3-integration-stub-closure - Target artifact: tests/Hexalith.Memories.IntegrationTests/Ingestion/RetryFailureIntegrationTests.cs - Re-open trigger: add fixture-scoped extraction and embedding barriers that hold six real workflows at requested stages while the public case-status API and actor state are sampled. - Rationale: Direct actor transitions would not prove concurrent workflow integration, and timing-only delays would be flaky. Owner: workflow test maintainer.
-status: open
+status: done 2026-12-01
+resolution: Six actual Dapr ingestion workflows held deterministic stages. The public case-status route and persisted actor both returned one queued, two extracting, and three embedding. After release, six indexed units, six terminal actor transitions, zero in-flight counts, and registry cleanup were verified. Both live tests passed after independent review. See [the stage-barrier verification](spec-dw-561-counter-stage-barriers.md).
 note: 2026-11-26 — Skipped. The out-of-process fixture cannot inject deterministic barriers at the three real workflow transitions. The shared test topology has no independently controlled worker to provide the required simultaneous-stage proof.
 
 ### DW-562: 26.3-DIRECTORY-CROSS-TENANT-PERF: accepted. The cross-tenant directory latency claim needs a recorded baseline and bounded load harness.
