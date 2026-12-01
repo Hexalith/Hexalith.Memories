@@ -1421,7 +1421,8 @@ note: 2026-11-24 — Skipped. Periodic orphan cleanup needs a guard against raci
 origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing committed-branch (2026-04-24)"), 2026-09-01
 location: n/a
 reason: - **F10 — `IsStubBackfillMigration` atomic gate-write + backfill safety.** Partial-commit risk after backfill if `MERGE SchemaMigration` throws. Defer to ops runbook monitoring; re-open if migration re-runs cause operator friction.
-status: open
+status: done 2026-12-01
+resolution: The graph writer lock serializes the marker check and commits the flag backfill with the completion marker. Five live tests passed on both pinned FalkorDB versions, including rollback, concurrent starts, and the untouched foreign graph. See [the atomic backfill verification](spec-dw-215-atomic-stub-backfill.md).
 note: 2026-11-24 — Skipped. The recorded operator trigger is absent, and changing the graph migration requires an atomicity and retry proof on FalkorDB.
 
 ### DW-216: DataContract/DataMember attributes missing on V1 contracts

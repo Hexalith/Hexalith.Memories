@@ -45,57 +45,40 @@ public sealed partial class IsStubBackfillMigration
 
         FalkorDB falkor = new(_falkorDb.GetDatabase());
 
-        // Gate: check whether the migration ran previously for this graph.
-        ResultSet gateCheck = await falkor.SelectGraph(tenantId).QueryAsync(
-            "MATCH (s:SchemaMigration {id: $id}) RETURN s.id AS id",
-            new Dictionary<string, object> { ["id"] = MigrationId }).ConfigureAwait(false);
-
-        if (gateCheck.Count > 0)
-        {
-            LogAlreadyRan(_logger, tenantId);
-            return 0;
-        }
-
-        // Backfill: for every MemoryUnit lacking an isStub flag but WITH content, set isStub = false.
-        ResultSet backfill = await falkor.SelectGraph(tenantId).QueryAsync(
-            "MATCH (m:MemoryUnit) WHERE m.isStub IS NULL AND m.content IS NOT NULL SET m.isStub = false RETURN count(m) AS backfilled",
-            new Dictionary<string, object>()).ConfigureAwait(false);
-
-        long backfilled = TryGetCount(backfill);
-
-        // Record the migration run.
-        await falkor.SelectGraph(tenantId).QueryAsync(
-            "MERGE (s:SchemaMigration {id: $id}) SET s.ranAt = $ranAt",
+        // Take the graph's writer lock before reading the marker. The unlabeled node is removed
+        // in the same query and a failed backfill rolls back both the temporary node and the marker.
+        ResultSet result = await falkor.SelectGraph(tenantId).QueryAsync(
+            """
+            CREATE (writer)
+            WITH writer
+            OPTIONAL MATCH (prior:SchemaMigration {id: $id})
+            WITH writer, count(prior) > 0 AS alreadyRan
+            FOREACH (_ IN CASE WHEN alreadyRan THEN [] ELSE [1] END |
+                CREATE (:SchemaMigration {id: $id, ranAt: $ranAt}))
+            WITH writer, alreadyRan
+            OPTIONAL MATCH (m:MemoryUnit)
+            WHERE NOT alreadyRan AND m.isStub IS NULL AND m.content IS NOT NULL
+            FOREACH (_ IN CASE WHEN m IS NULL THEN [] ELSE [1] END | SET m.isStub = false)
+            WITH writer, alreadyRan, count(m) AS backfilled
+            DELETE writer
+            RETURN backfilled, alreadyRan
+            """,
             new Dictionary<string, object>
             {
                 ["id"] = MigrationId,
                 ["ranAt"] = DateTimeOffset.UtcNow.ToString("o"),
             }).ConfigureAwait(false);
 
-        LogBackfillCompleted(_logger, tenantId, backfilled);
-        return backfilled;
-    }
-
-    private static long TryGetCount(ResultSet result)
-    {
-        if (result is null || result.Count == 0)
+        Record outcome = result.Single();
+        if (outcome.GetValue<bool>("alreadyRan"))
         {
+            LogAlreadyRan(_logger, tenantId);
             return 0;
         }
 
-        try
-        {
-            foreach (Record r in result)
-            {
-                return r.GetValue<long>("backfilled");
-            }
-        }
-        catch
-        {
-            // Ignore — partial result handling; treat as 0.
-        }
-
-        return 0;
+        long backfilled = outcome.GetValue<long>("backfilled");
+        LogBackfillCompleted(_logger, tenantId, backfilled);
+        return backfilled;
     }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "IsStub backfill already ran for tenant {TenantId} — no-op.")]
