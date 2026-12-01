@@ -6525,3 +6525,29 @@ DW-420 was the eligible Story 15.6 item. A disposable checkout with valid Git me
 | DW-716 | The CI proof feed was retired. The remaining AppHost startup-ordering question needs authority-backed EventStore gateway startup evidence. |
 
 On implementation commit `2db1174fc7aec76b66eb8f84661b90423d567a34`, the full Release solution build and the Debug solution build with source references each passed with zero warnings and errors. The unfiltered Release suite passed 6,762 tests across 12 projects, with four existing skips and zero failures. All six Chromium tests passed, and browser type checking and artifact validation passed. The ledger contains 166 open numbered items and 10 explicitly open legacy items. There are also 49 legacy entries without a status.
+
+## Seven-item deferred-work eligibility screen — 2026-12-01
+
+The severity and eligibility screen at `33cca5e4191b180c97a31fcaea81696d293f5c1c` found no eligible parent subject. Three subagents checked the runtime, release, and ingestion candidates against current source and evidence. The batch completed 0 of 7 items.
+
+| Items screened | Disposition |
+| --- | --- |
+| DW-787 | Production alignment is in `b7d4ff98`. The Base and Qualification overlays still carry the PG-ONPREM-2 inputs pending requalification or an overlay-apply decision. |
+| DW-791 | The OpenBao peer certificate remediation remains a draft pending an approved Platform Operations change window and verification across all three peers. |
+| DW-812 | Hexalith.CiCd owns the split-runner design and the provenance contract for transferring prepared artifacts to the publisher. |
+| Historical Server release warnings and registry tag immutability | Rollback already refuses the affected image tags. The release owner still needs to flag the historical releases. Both registry entries require deployed-policy evidence or an equivalent concurrent-writer fixture. |
+| DW-808 and DW-809 | Release preparation still needs delayed key-to-push evidence and an approved credential response. Recovery already has simulated expiry evidence and needs an approved response or authorized current-run qualification. |
+| Other release prerequisites | Trusted Publishing, the post-switch proof boundary, D2 parity, and live retained-byte recovery need scoped owner decisions or authorized hosted evidence. The shared NuGet cache policy belongs to Hexalith.CiCd. |
+| DW-774 | The pinned Redis client still needs an authorized fresh slot-topology read to distinguish a missing shard from failover. |
+| DW-798 | The Preparing admission lacks the failed record that was deleted. The pinned Dapr workflow history API exposes event IDs, types, and timestamps. Recovery still needs authoritative record bytes and a durable scheduling fence. |
+| DW-237, DW-526, DW-733, DW-735 | Case deletion needs admission shared by all case writers. Registry cleanup needs workflow-generation fencing and a bounded policy that retains unresolved runs. Recovery and capacity evidence await their recorded drill or workload triggers. |
+| DW-781, DW-783–DW-785, DW-788, DW-790 | Hosted probe enrollment belongs to Hexalith.CiCd. Platform Operations owns the sidecar, actor reload, OpenBao metadata, and backup checks. The linkage probe awaits DW-730's lifecycle trigger. |
+| DW-249, DW-412, DW-716 | Local token inputs remain ambient and shared by in-process fixtures. EventStore startup ordering still needs a healthy real gateway and authority-backed retry evidence. The gateway health test remains one of the suite’s existing skips. |
+| DW-739 | The published Redis instrumentation remains prerelease. The stable-release review trigger has not fired. |
+| Legacy C1.15 source labels, projection retention, and evidence retention | Existing PG2 verification covers purpose-and-stream labels and retained source recomputation. External archival requires a retention owner and access to immutable historical bytes. |
+| DW-722, DW-723, DW-523, DW-782, DW-833, DW-420 | The ingestion fixes and regression tests already landed. The probe digest matches the pinned McpCli census. DW-833 and DW-420 were closed before this batch. The current release-dispatch suite passed all 13 tests. |
+| DW-329 | Obsolete. The original workflow-text test was retired with the old inventory suite. |
+
+The full Debug source-reference and Release builds each passed with zero warnings and errors. The unfiltered Release suite passed 6,762 tests across 12 projects, with 4 existing skips and zero failures. All six Chromium tests passed, along with browser type checking and validation of the nine generated evidence artifacts.
+
+The ledger contains 176 explicitly open entries, including 166 numbered and 10 legacy entries. Another 49 legacy entries have no explicit status.
