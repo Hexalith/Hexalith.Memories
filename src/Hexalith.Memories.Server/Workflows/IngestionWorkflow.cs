@@ -28,6 +28,8 @@ public class IngestionWorkflow : Workflow<IngestionInput, IngestionResult>
     private const int _mainRetryAttempts = 5;
     private const string DefaultRetryKey = "__default";
     private const string DedupWorkflowInstancePrefix = "dedup:";
+    private const string ExtractionRetryClassificationPatch = "memories-extraction-retry-classification-v1";
+    private const string ExtractionRetryCount = "ExtractionRetryCount";
 
     /// <inheritdoc/>
     public override async Task<IngestionResult> RunAsync(
@@ -173,8 +175,8 @@ public class IngestionWorkflow : Workflow<IngestionInput, IngestionResult>
 
             currentStage = "extracting";
 
-            ExtractionResult extraction = await context.CallActivityAsync<ExtractionResult>(
-                nameof(ExtractContentActivity),
+            ExtractionResult extraction = await ExtractContentAsync(
+                context,
                 new ExtractionInput(
                     input.SourceUri,
                     contentBytes,
@@ -692,7 +694,7 @@ public class IngestionWorkflow : Workflow<IngestionInput, IngestionResult>
                 ex,
                 memoryUnitId,
                 currentStage,
-                GetRetryCountForStage(currentStage),
+                ex.Data[ExtractionRetryCount] is int retries ? retries : GetRetryCountForStage(currentStage),
                 new DateTimeOffset(context.CurrentUtcDateTime, TimeSpan.Zero),
                 logger);
             await TryRecordIngestionFailedActivityAsync(
@@ -752,6 +754,61 @@ public class IngestionWorkflow : Workflow<IngestionInput, IngestionResult>
 
     private static bool ShouldPersistNaturalLanguageDescription(IngestionWorkflowConfiguration? workflowConfiguration)
         => workflowConfiguration?.NaturalLanguage.PersistInMetadata == true;
+
+    private static async Task<ExtractionResult> ExtractContentAsync(
+        WorkflowContext context,
+        ExtractionInput input,
+        WorkflowTaskOptions retryOptions)
+    {
+        const string activityName = nameof(ExtractContentActivity);
+        if (!context.IsPatched(ExtractionRetryClassificationPatch) || retryOptions.RetryPolicy is not { } retryPolicy)
+        {
+            return await context.CallActivityAsync<ExtractionResult>(activityName, input, retryOptions);
+        }
+
+        WorkflowTaskOptions singleAttemptOptions = retryOptions with { RetryPolicy = null };
+        int attempt = 0;
+        try
+        {
+            while (true)
+            {
+                attempt++;
+                try
+                {
+                    return await context.CallActivityAsync<ExtractionResult>(activityName, input, singleAttemptOptions);
+                }
+                // Dapr stores the exception's full type name without assembly qualification.
+                catch (WorkflowTaskFailedException error) when (attempt < retryPolicy.MaxNumberOfAttempts
+                    && !string.Equals(
+                        error.FailureDetails?.ErrorType,
+                        typeof(Kreuzberg.KreuzbergValidationException).FullName,
+                        StringComparison.Ordinal))
+                {
+                    TimeSpan remaining = DateTime.MaxValue - context.CurrentUtcDateTime;
+                    if (remaining <= TimeSpan.Zero)
+                    {
+                        throw;
+                    }
+
+                    TimeSpan cap = retryPolicy.MaxRetryInterval is { } maximum && maximum < remaining ? maximum : remaining;
+                    double ticks = retryPolicy.FirstRetryInterval.Ticks * Math.Pow(retryPolicy.BackoffCoefficient, attempt - 1);
+                    TimeSpan delay = ticks >= cap.Ticks ? cap : TimeSpan.FromTicks((long)ticks);
+                    await context.CreateTimer(delay, CancellationToken.None);
+
+                    // Reaching the final representable workflow time ends retries even when the timer fires early.
+                    if (delay == remaining)
+                    {
+                        throw;
+                    }
+                }
+            }
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            error.Data[ExtractionRetryCount] = attempt - 1;
+            throw;
+        }
+    }
 
     private static async Task<T> CallEmbeddingActivityWithDurableRateLimitAsync<T>(
         WorkflowContext context,

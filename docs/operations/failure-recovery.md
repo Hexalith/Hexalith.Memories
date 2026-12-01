@@ -27,6 +27,22 @@ Retry behavior is controlled per activity class via `appsettings.json`:
 - Hot-reload is **not supported** in MVP. Config changes require a restart.
 - Compensation retries (cleanup activities) are operationally tuned and not exposed; do not edit.
 
+Patched ingestion workflows stop extraction retries when Kreuzberg rejects the input as invalid.
+OCR and other extraction failures follow the configured retry policy. For all terminal patched
+extraction failures, the failed-unit record counts the retry attempts that ran. Look for
+`KreuzbergValidationException` in the extraction activity diagnostics when investigating an
+`extracting` stage failure. The failed-unit API continues to use `WorkflowTaskFailedException`
+for the Dapr activity failure.
+
+For URL sources, repair the response at the original URL before re-ingesting. Re-ingestion fetches
+the response again. For non-URL sources, submit corrected content as a new ingestion request.
+Failed-unit re-ingestion of a non-URL source reuses its retained bytes.
+
+Pause intake and verify that ingestion workflows have drained before replacing workers during an
+upgrade or rollback. The original extraction path remains available to histories that selected it.
+An older worker can mark a live patched history `Stalled`. Restore a worker that supports the patch
+and verify the instance reaches a terminal state before resuming intake. [Upgrade procedure](./upgrade-migration.md)
+
 ## Failed-Units Registry
 
 Every workflow that reaches its terminal failure path attempts to write a durable

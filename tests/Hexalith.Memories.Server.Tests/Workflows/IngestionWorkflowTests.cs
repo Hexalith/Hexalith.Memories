@@ -1694,6 +1694,125 @@ public class IngestionWorkflowTests
                 && options.RetryPolicy.MaxRetryInterval == TimeSpan.FromSeconds(45)));
     }
 
+    [Theory]
+    [InlineData(true, false, 0)]
+    [InlineData(true, true, 1)]
+    [InlineData(false, false, 5)]
+    public async Task RunAsync_ExtractionValidationFailure_ShouldRecordRetriesForSelectedWorkflowPath(
+        bool patchSelected,
+        bool ocrFailureFirst,
+        int retryCount)
+    {
+        IngestionInput input = IngestionInputFactory.Create();
+        WorkflowContext context = CreateMockContext();
+        SetupPreIndexActivities(context, input);
+        context.IsPatched("memories-extraction-retry-classification-v1").Returns(patchSelected);
+        var validationFailure = new WorkflowTaskFailedException(
+            "extraction failed",
+            new WorkflowTaskFailureDetails("Kreuzberg.KreuzbergValidationException", "invalid source", null));
+        WorkflowTaskFailedException firstFailure = ocrFailureFirst
+            ? new WorkflowTaskFailedException(
+                "extraction failed",
+                new WorkflowTaskFailureDetails("Kreuzberg.KreuzbergOcrException", "OCR failed", null))
+            : validationFailure;
+        context.CallActivityAsync<ExtractionResult>(
+                nameof(ExtractContentActivity), Arg.Any<ExtractionInput>(), Arg.Any<WorkflowTaskOptions>())
+            .Returns(
+                _ => Task.FromException<ExtractionResult>(firstFailure),
+                _ => Task.FromException<ExtractionResult>(validationFailure));
+
+        WorkflowTaskFailedException failure = await Should.ThrowAsync<WorkflowTaskFailedException>(
+            () => new IngestionWorkflow().RunAsync(context, input));
+
+        failure.ShouldBeSameAs(validationFailure);
+        int timerCount = ocrFailureFirst ? 1 : 0;
+        await context.Received(timerCount + 1).CallActivityAsync<ExtractionResult>(
+            nameof(ExtractContentActivity),
+            Arg.Any<ExtractionInput>(),
+            Arg.Is<WorkflowTaskOptions>(options => patchSelected
+                ? options!.RetryPolicy == null
+                : options!.RetryPolicy != null && options.RetryPolicy.MaxNumberOfAttempts == 5));
+        await context.Received(timerCount).CreateTimer(Arg.Any<TimeSpan>(), CancellationToken.None);
+        if (ocrFailureFirst)
+        {
+            await context.Received(1).CreateTimer(TimeSpan.FromSeconds(2), CancellationToken.None);
+        }
+
+        await context.Received(1).CallActivityAsync<bool>(
+            nameof(PersistFailedUnitActivity),
+            Arg.Is<FailedUnitInput>(record => record!.Stage == "extracting"
+                && record.ErrorCode == nameof(WorkflowTaskFailedException)
+                && record.RetryCount == retryCount),
+            Arg.Any<WorkflowTaskOptions>());
+    }
+
+    [Theory]
+    [InlineData("Kreuzberg.KreuzbergOcrException", 3, 5, 3)]
+    [InlineData("OtherProvider.KreuzbergValidationException", 3, 5, 3)]
+    [InlineData("Kreuzberg.KreuzbergOcrException", 400_000_000_000d, 400_000_000_000d, 0)]
+    public async Task RunAsync_PatchedExtraction_ShouldUseCapturedBackoffForOtherFailures(
+        string wireType,
+        double firstIntervalSeconds,
+        double capSeconds,
+        int expectedRetryCount)
+    {
+        var settings = new IngestionSettings
+        {
+            RetryPolicies = new(StringComparer.Ordinal)
+            {
+                [nameof(ExtractContentActivity)] = new ActivityRetryPolicy
+                {
+                    MaxAttempts = 4,
+                    FirstRetryIntervalSeconds = firstIntervalSeconds,
+                    BackoffCoefficient = 2,
+                    MaxRetryIntervalSeconds = capSeconds,
+                },
+            },
+        };
+        IngestionInput input = IngestionInputFactory.Create() with
+        {
+            WorkflowConfiguration = IngestionWorkflowConfigurationCapture.Create(settings, new NaturalLanguageDescriptionOptions()),
+        };
+        WorkflowContext context = CreateMockContext();
+        SetupPreIndexActivities(context, input);
+        context.IsPatched("memories-extraction-retry-classification-v1").Returns(true);
+        var expectedFailure = new WorkflowTaskFailedException(
+            "extraction failed",
+            new WorkflowTaskFailureDetails(wireType, "provider failed", null));
+        context.CallActivityAsync<ExtractionResult>(
+                nameof(ExtractContentActivity), Arg.Any<ExtractionInput>(), Arg.Any<WorkflowTaskOptions>())
+            .Returns(_ => Task.FromException<ExtractionResult>(expectedFailure));
+
+        WorkflowTaskFailedException failure = await Should.ThrowAsync<WorkflowTaskFailedException>(
+            () => new IngestionWorkflow().RunAsync(context, input));
+
+        failure.ShouldBeSameAs(expectedFailure);
+        await context.Received(1).CallActivityAsync<bool>(
+            nameof(PersistFailedUnitActivity),
+            Arg.Is<FailedUnitInput>(record => record!.Stage == "extracting"
+                && record.ErrorCode == nameof(WorkflowTaskFailedException)
+                && record.RetryCount == expectedRetryCount),
+            Arg.Any<WorkflowTaskOptions>());
+        TimeSpan remaining = DateTime.MaxValue - TestTimestamp;
+        if (TimeSpan.FromSeconds(firstIntervalSeconds) >= remaining)
+        {
+            await context.Received(1).CallActivityAsync<ExtractionResult>(
+                nameof(ExtractContentActivity), Arg.Any<ExtractionInput>(), Arg.Any<WorkflowTaskOptions>());
+            await context.Received(1).CreateTimer(remaining, CancellationToken.None);
+            await context.Received(1).CreateTimer(Arg.Any<TimeSpan>(), CancellationToken.None);
+        }
+        else
+        {
+            await context.Received(4).CallActivityAsync<ExtractionResult>(
+                nameof(ExtractContentActivity),
+                Arg.Any<ExtractionInput>(),
+                Arg.Is<WorkflowTaskOptions>(options => options!.RetryPolicy == null));
+            await context.Received(1).CreateTimer(TimeSpan.FromSeconds(firstIntervalSeconds), CancellationToken.None);
+            await context.Received(2).CreateTimer(TimeSpan.FromSeconds(capSeconds), CancellationToken.None);
+            await context.Received(3).CreateTimer(Arg.Any<TimeSpan>(), CancellationToken.None);
+        }
+    }
+
     [Fact]
     public void IngestionWorkflow_CompensationRetryPolicy_ShouldPinIntervalsAndCoefficient()
     {

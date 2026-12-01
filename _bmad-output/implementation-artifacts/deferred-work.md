@@ -1436,7 +1436,8 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Deferred from: code review of 1-3-content-extraction-via-kreuzberg (2026-03-28)"), 2026-09-01
 location: n/a
 reason: - **No transient/permanent exception classification for Kreuzberg errors** — AC4 is met (exceptions propagate for DAPR Workflow retry). However, permanent failures (corrupt files) will be retried indefinitely. Future work: classify KreuzbergValidationException as non-retriable, KreuzbergOcrException as retriable.
-status: open
+status: done 2026-12-01
+resolution: Patched workflows stop after invalid Kreuzberg input and retain configured retries for OCR and other extraction failures. Live Dapr verified one native validation attempt and zero persisted retries, and three OCR attempts and two persisted retries. Earlier histories retain their original retry path. See [the extraction retry verification](spec-dw-217-extraction-retry-classification.md).
 note: 2026-11-24 — Skipped. Changing extraction retry behavior requires classifying provider failures while preserving deterministic workflow replay.
 note: 2026-11-28 — Skipped. Dapr Workflow 1.19.1 offers no typed retry filter. The pinned SDK retried both actual Kreuzberg validation and typed OCR failures five times. The normal rolling Server deployment does not prevent old workers from replaying a new failure branch. A compatible SDK or verified versioned cutover is required.
 
