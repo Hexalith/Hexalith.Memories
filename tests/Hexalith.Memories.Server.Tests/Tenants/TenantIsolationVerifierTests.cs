@@ -1889,6 +1889,82 @@ public class TenantIsolationVerifierTests
     }
 
     [Theory]
+    [InlineData(null)]
+    [InlineData(6380)]
+    [InlineData(6381)]
+    public async Task VerifyAsync_ClusterCoverageCannotBeConfirmed_RefusesBothCursorScanVerdicts(int? advertisedOwnerPort)
+    {
+        EndPoint connectedEndpoint = new DnsEndPoint("localhost", 6379);
+        IReadOnlyList<EndPoint>? topology = advertisedOwnerPort is int port
+            ? [connectedEndpoint, new DnsEndPoint("localhost", port)]
+            : null;
+        (TenantIsolationVerifier verifier, IDatabase redisDb, IDatabase falkorDb, IServer connected, IServer disconnected) =
+            CreateVerifierWithTwoRedisServers(
+                [new TenantInfo("tenant-a", "Tenant A", TenantStatus.Active, DateTimeOffset.UtcNow)],
+                (endpoints, _) =>
+                {
+                    endpoints.ShouldBe([connectedEndpoint]);
+                    return Task.FromResult(topology);
+                });
+        connected.ServerType.Returns(ServerType.Cluster);
+        disconnected.ServerType.Returns(ServerType.Cluster);
+        disconnected.IsConnected.Returns(false);
+        SetupSuccessfulIndexInfo(redisDb, "tenant-a");
+        SetupGraphList(falkorDb, "tenant-a");
+
+        TenantIsolationVerificationResult result = await verifier.VerifyAsync("tenant-a", TestContext.Current.CancellationToken);
+
+        result.AllPassed.ShouldBeFalse();
+        foreach (string checkName in new[] { "SyntacticIsolation", "SemanticIsolation" })
+        {
+            TenantIsolationCheckResult check = result.Checks.Single(check => check.CheckName == checkName);
+            check.Passed.ShouldBeFalse();
+            check.Details.ShouldNotBeNull();
+            check.Details.ShouldContain("Redis cluster key scan coverage is incomplete or unavailable");
+        }
+
+        _ = connected.DidNotReceive().KeysAsync(
+            Arg.Any<int>(), Arg.Any<RedisValue>(), Arg.Any<int>(),
+            Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CommandFlags>());
+        AssertNoMutationDependencyCalls(redisDb, falkorDb);
+    }
+
+    [Fact]
+    public async Task VerifyAsync_ClusterFailoverReplacesDisconnectedSeed_ScansCurrentSlotOwner()
+    {
+        EndPoint currentOwner = new DnsEndPoint("localhost", 6380);
+        CancellationToken token = TestContext.Current.CancellationToken;
+        (TenantIsolationVerifier verifier, IDatabase redisDb, IDatabase falkorDb, IServer formerOwner, IServer promotedOwner) =
+            CreateVerifierWithTwoRedisServers(
+                [new TenantInfo("tenant-a", "Tenant A", TenantStatus.Active, DateTimeOffset.UtcNow)],
+                (endpoints, cancellation) =>
+                {
+                    endpoints.ShouldBe([currentOwner]);
+                    cancellation.ShouldBe(token);
+                    return Task.FromResult<IReadOnlyList<EndPoint>?>([currentOwner]);
+                });
+        formerOwner.ServerType.Returns(ServerType.Cluster);
+        formerOwner.IsConnected.Returns(false);
+        promotedOwner.ServerType.Returns(ServerType.Cluster);
+        SetupSuccessfulIndexInfo(redisDb, "tenant-a");
+        SetupGraphList(falkorDb, "tenant-a");
+        string key = IndexSchemaDefinitions.BuildSyntacticKey("tenant-a", "promoted-owner");
+        SetupRedisKeyScan(promotedOwner, IndexSchemaDefinitions.GetSyntacticKeyPrefix("tenant-a"), key);
+        SetupTenantIdField(redisDb, key, "tenant-a");
+
+        TenantIsolationVerificationResult result = await verifier.VerifyAsync("tenant-a", token);
+
+        result.AllPassed.ShouldBeTrue();
+        TenantIsolationCheckResult syntactic = result.Checks.Single(check => check.CheckName == "SyntacticIsolation");
+        syntactic.Details.ShouldNotBeNull();
+        syntactic.Details.ShouldContain("1 target-prefix hash(es)");
+        _ = formerOwner.DidNotReceive().KeysAsync(
+            Arg.Any<int>(), Arg.Any<RedisValue>(), Arg.Any<int>(),
+            Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CommandFlags>());
+        AssertNoMutationDependencyCalls(redisDb, falkorDb);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task VerifyAsync_RedisReplica_DisregardsReplicaKeysAndRequiresConnectedPrimary(bool primaryConnected)
@@ -2512,10 +2588,11 @@ public class TenantIsolationVerifierTests
     }
 
     private static (TenantIsolationVerifier Verifier, IDatabase RedisDb, IDatabase FalkorDb, IServer FirstRedisServer, IServer SecondRedisServer) CreateVerifierWithTwoRedisServers(
-        IReadOnlyList<TenantInfo> tenants)
+        IReadOnlyList<TenantInfo> tenants,
+        Func<IReadOnlyCollection<EndPoint>, CancellationToken, Task<IReadOnlyList<EndPoint>?>>? readClusterPrimaries = null)
     {
         (TenantIsolationVerifier verifier, IDatabase redisDb, IDatabase falkorDb, IReadOnlyList<IServer> redisServers) =
-            CreateVerifierCore(tenants, redisServerCount: 2);
+            CreateVerifierCore(tenants, redisServerCount: 2, readClusterPrimaries: readClusterPrimaries);
         return (verifier, redisDb, falkorDb, redisServers[0], redisServers[1]);
     }
 
@@ -2525,7 +2602,8 @@ public class TenantIsolationVerifierTests
         ITenantEmbeddingConfigProvider? embeddingConfigProvider = null,
         ILogger<TenantIsolationVerifier>? logger = null,
         TimeProvider? timeProvider = null,
-        DaprClient? daprClient = null)
+        DaprClient? daprClient = null,
+        Func<IReadOnlyCollection<EndPoint>, CancellationToken, Task<IReadOnlyList<EndPoint>?>>? readClusterPrimaries = null)
     {
         // Set up TenantRegistryService with mocked DaprClient
         daprClient ??= Substitute.For<DaprClient>();
@@ -2581,7 +2659,8 @@ public class TenantIsolationVerifierTests
         ITenantEmbeddingConfigProvider effectiveEmbeddingConfigProvider = embeddingConfigProvider
             ?? CreateEmbeddingConfigProvider(EmbeddingProviderDefaults.Google());
         TenantIsolationVerifier verifier = new(
-            registry, effectiveEmbeddingConfigProvider, redis, falkorDb, effectiveLogger, timeProvider ?? TimeProvider.System);
+            registry, effectiveEmbeddingConfigProvider, redis, falkorDb, effectiveLogger,
+            timeProvider ?? TimeProvider.System, readClusterPrimaries);
         return (verifier, redisDb, falkorDatabase, redisServers);
     }
 

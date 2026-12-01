@@ -50,6 +50,7 @@ public sealed partial class TenantIsolationVerifier
     private readonly IConnectionMultiplexer _falkorDb;
     private readonly ILogger<TenantIsolationVerifier> _logger;
     private readonly TimeProvider _timeProvider;
+    private readonly Func<IReadOnlyCollection<EndPoint>, CancellationToken, Task<IReadOnlyList<EndPoint>?>>? _readClusterPrimaries;
 
     /// <summary>Initializes a new instance of the <see cref="TenantIsolationVerifier"/> class.</summary>
     /// <param name="registry">The tenant registry service.</param>
@@ -74,13 +75,15 @@ public sealed partial class TenantIsolationVerifier
     /// <param name="falkorDb">The FalkorDB connection.</param>
     /// <param name="logger">The diagnostic logger.</param>
     /// <param name="timeProvider">The clock used to enforce the lookup deadline.</param>
+    /// <param name="readClusterPrimaries">The optional bounded reader of complete Redis slot ownership.</param>
     internal TenantIsolationVerifier(
         TenantRegistryService registry,
         ITenantEmbeddingConfigProvider embeddingConfigProvider,
         IConnectionMultiplexer redis,
         IConnectionMultiplexer falkorDb,
         ILogger<TenantIsolationVerifier> logger,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        Func<IReadOnlyCollection<EndPoint>, CancellationToken, Task<IReadOnlyList<EndPoint>?>>? readClusterPrimaries = null)
     {
         ArgumentNullException.ThrowIfNull(registry);
         ArgumentNullException.ThrowIfNull(embeddingConfigProvider);
@@ -94,6 +97,7 @@ public sealed partial class TenantIsolationVerifier
         _falkorDb = falkorDb;
         _logger = logger;
         _timeProvider = timeProvider;
+        _readClusterPrimaries = readClusterPrimaries;
     }
 
     /// <summary>Runs all tenant isolation verification checks.</summary>
@@ -541,7 +545,7 @@ public sealed partial class TenantIsolationVerifier
         CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        IReadOnlyList<IServer> servers = GetConnectedPrimaryServers(_redis);
+        IReadOnlyList<IServer> servers = await GetConnectedPrimaryServersAsync(ct).ConfigureAwait(false);
         if (servers.Count == 0)
         {
             throw CreateNoConnectedRedisServerException("tenant key cursor scan");
@@ -598,7 +602,7 @@ public sealed partial class TenantIsolationVerifier
         CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        IReadOnlyList<IServer> servers = GetConnectedPrimaryServers(_redis);
+        IReadOnlyList<IServer> servers = await GetConnectedPrimaryServersAsync(ct).ConfigureAwait(false);
         if (servers.Count == 0)
         {
             throw CreateNoConnectedRedisServerException("semantic tenant key cursor scan");
@@ -937,19 +941,44 @@ public sealed partial class TenantIsolationVerifier
     private static string FormatDocumentCount(int? documentCount)
         => documentCount?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "unknown";
 
-    private static IReadOnlyList<IServer> GetConnectedPrimaryServers(IConnectionMultiplexer redis)
+    private async Task<IReadOnlyList<IServer>> GetConnectedPrimaryServersAsync(CancellationToken ct)
     {
-        List<IServer> servers = [];
-        foreach (EndPoint endpoint in redis.GetEndPoints())
+        var servers = _redis.GetEndPoints()
+            .Select(endpoint => (Endpoint: endpoint, Server: _redis.GetServer(endpoint)))
+            .ToArray();
+        if (!servers.Any(entry => entry.Server.ServerType == ServerType.Cluster))
         {
-            IServer server = redis.GetServer(endpoint);
-            if (server.IsConnected && !server.IsReplica)
-            {
-                servers.Add(server);
-            }
+            return servers.Where(entry => entry.Server.IsConnected && !entry.Server.IsReplica)
+                .Select(entry => entry.Server).ToArray();
         }
 
-        return servers;
+        // Establish cluster coverage at cursor admission. Redis changes may still occur during iteration.
+        EndPoint[] connectedEndpoints = servers.Where(entry => entry.Server.IsConnected && entry.Server.ServerType == ServerType.Cluster)
+            .Select(entry => entry.Endpoint).ToArray();
+        IReadOnlyList<EndPoint>? primaryEndpoints = _readClusterPrimaries is null
+            ? null
+            : await _readClusterPrimaries(connectedEndpoints, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (primaryEndpoints is not { Count: > 0 })
+        {
+            throw new RedisScanCoverageException();
+        }
+
+        List<IServer> primaries = [];
+        // Refuse ambiguous endpoint identities instead of opening a new product scan connection.
+        EndPoint[] knownEndpoints = _redis.GetEndPoints();
+        foreach (EndPoint endpoint in primaryEndpoints)
+        {
+            IServer? server = knownEndpoints.Contains(endpoint) ? _redis.GetServer(endpoint) : null;
+            if (server is not { IsConnected: true, IsReplica: false, ServerType: ServerType.Cluster })
+            {
+                throw new RedisScanCoverageException();
+            }
+
+            primaries.Add(server);
+        }
+
+        return primaries;
     }
 
     private static RedisConnectionException CreateNoConnectedRedisServerException(string scanName)
@@ -994,7 +1023,7 @@ public sealed partial class TenantIsolationVerifier
     }
 
     private static bool IsBackendUnavailable(Exception exception)
-        => exception is RedisConnectionException or RedisServerException or RedisTimeoutException;
+        => exception is RedisConnectionException or RedisServerException or RedisTimeoutException or RedisScanCoverageException;
 
     private static TenantIsolationCheckResult CreateBackendUnavailableResult(string checkName, Exception ex, double durationMs)
     {
@@ -1002,6 +1031,7 @@ public sealed partial class TenantIsolationVerifier
         {
             RedisTimeoutException => "storage command timed out",
             RedisConnectionException => "storage connection failed",
+            RedisScanCoverageException => "Redis cluster key scan coverage is incomplete or unavailable",
             _ => "storage server rejected the command",
         };
         string details = $"Backend unavailable: {reason}";
@@ -1013,7 +1043,9 @@ public sealed partial class TenantIsolationVerifier
         return new(checkName, false, durationMs)
         {
             Details = details,
-            Remediation = "Check Redis/FalkorDB connectivity and retry",
+            Remediation = ex is RedisScanCoverageException
+                ? "Check that every Redis cluster slot has a reachable primary and the diagnostic connection can read the topology, then retry."
+                : "Check Redis/FalkorDB connectivity and retry",
         };
     }
 

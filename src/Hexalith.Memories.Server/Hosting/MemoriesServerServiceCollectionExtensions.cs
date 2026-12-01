@@ -388,7 +388,9 @@ internal static class MemoriesServerServiceCollectionExtensions
                 sp.GetRequiredService<ITenantEmbeddingConfigProvider>(),
                 sp.GetRequiredKeyedService<IConnectionMultiplexer>("redis"),
                 sp.GetRequiredKeyedService<IConnectionMultiplexer>("falkordb"),
-                sp.GetRequiredService<ILogger<TenantIsolationVerifier>>()));
+                sp.GetRequiredService<ILogger<TenantIsolationVerifier>>(),
+                TimeProvider.System,
+                (endpoints, token) => RedisClusterTopologyReader.ReadPrimaryEndpointsAsync(builder.Configuration, endpoints, token)));
 
         builder.Services.AddMemoriesWorkflows();
 

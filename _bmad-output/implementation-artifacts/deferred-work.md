@@ -5947,7 +5947,8 @@ location: src/Hexalith.Memories.Server/Tenants/TenantIsolationVerifier.cs
 source_spec: `_bmad-output/implementation-artifacts/spec-five-deferred-tenant-isolation-diagnostics.md`
 severity: medium
 reason: The scanner proceeds with any connected primary and does not account for expected slot ownership. A cluster-topology check needs to distinguish missing shard coverage from a disconnected seed or a completed failover.
-status: open
+status: done 2026-12-01
+resolution: Cluster scans use a fresh, agreed map and return incomplete coverage when a slot owner, an advertised primary view, or topology evidence is unavailable. The live replay verified failover and idle or importing zero-slot nodes. See [the Redis coverage verification](spec-dw-774-redis-slot-coverage.md).
 note: 2026-11-28 — Skipped. A live three-primary Redis 7.4 test showed StackExchange.Redis 3.4.35 blocks current topology queries with AllowAdmin=false, and ConfigureAsync left a discovered primary’s migrating-slot view stale. A supported fresh read path is required to distinguish healthy, failover, and incomplete coverage.
 note: 2026-11-28 — Skipped. A fresh three-primary Redis 7.4.12 replay confirmed that the pinned client rejects typed and generic CLUSTER topology reads with AllowAdmin=false. ROLE has no slot coverage and ConfigureAsync left the migrated-slot view stale. A supported fresh read or a separately approved diagnostic identity is required.
 
