@@ -6644,3 +6644,32 @@ Four items were completed in recorded severity order, using ledger order within 
 - source_spec: `spec-dw-402-migration-marker-target.md`
   summary: Refuse corrupt Redis hash destinations before writing general embedding migration markers.
   evidence: The shared start and heartbeat writer checks whether Redis executed the transaction without observing both hash writes. Redis can execute the transaction while rejecting one write with WRONGTYPE. The reviewed resume and completion paths have destination and command-result checks. Extend the checks to the general writer and prove both hashes and the tenant lease are preserved on refusal.
+  status: resolved 2026-12-01
+  resolution: Fresh start and heartbeat guard both marker hashes and the lease in the same Redis transaction. All 17 Redis Stack cases and all 53 focused Server cases passed. Tests proved preservation on corruption of either destination and refusal of mismatched lease generations or target dimensions. See [the DW-402 follow-up verification](spec-dw-402-general-marker-write-safety.md).
+
+## Deferred from the DW-402 follow-up review (2026-12-01)
+
+- source_spec: `spec-dw-402-general-marker-write-safety.md`
+
+  summary: Preserve migration abort and rollback state through late cleanup failures.
+  evidence: Operator abort resumes the marker before testing its retained cutover phase. Alias and hash writes, actor configuration, staging cleanup, and lock release need a verified ordering under late failure. Prove restoration of the previous active aliases and configuration before staging is removed. Test refusal of a replacement lease and corruption of either marker destination during cleanup.
+  status: open
+
+## Deferred-work priority pass (2026-12-01)
+
+The pass used recorded severity, then ledger order within each severity. It completed two separately committed items. Other open entries retain their recorded prerequisites and dispositions. The checks below explain why the highest-ranked and newly rechecked items stayed out of this batch.
+
+| Entry | Reason |
+| --- | --- |
+| DW-787, DW-791 | Base and Qualification need the recorded requalification or overlay decision. OpenBao peer rotation needs a Platform Operations change window and verification across all peers. |
+| DW-812, DW-781 | Hexalith.CiCd owns the split publisher runners, prepared-artifact provenance, and hosted probe enrollment. |
+| DW-722, DW-723, DW-782, DW-523 | The existing REST ingestion changes, retry registry changes, and pinned McpCli census already cover these entries. |
+| DW-783–DW-785, DW-788 | Platform Operations owns the live sidecar, actor-reload, OpenBao metadata, and backup-retention decisions and evidence. |
+| DW-798 | A stranded admission lacks the deleted failed-unit record. Recovery still needs authoritative record bytes and a durable fence shared with schedulers. |
+| DW-808, DW-809 | The release and recovery paths still need the recorded credential and ordering decisions. Recovery has simulated expiry evidence. |
+| Historical Server release warnings and recovery tag immutability | Historical release warnings need the release owner. The scoped Zot publisher policy allows updates, so the existing policy readback leaves atomic overwrite refusal unproven. |
+| DW-249, DW-412 | Aspire 17 copies ambient token values to DCP before resource callbacks run. A supported filter or a compatible transition to scoped inputs is still required. |
+| DW-562 | Both fresh 100-file trials verified persisted state. Loaded medians were 2.96× and 2.29× idle against a 2× limit with test-only trace breadcrumbs disabled. The host was shared and CPU pressure rose during the trials. |
+| DW-563 | The fresh run verified all 500 batch files and first probe submission at 87.7 ms. Loaded P50 was 1,568 ms versus 383 ms idle, or 4.10× against the 2× limit. CPU pressure rose with test-only trace breadcrumbs disabled. |
+| DW-739 | The published Redis instrumentation remains prerelease. The stable-release review trigger is still open. [NuGet package history](https://www.nuget.org/packages/OpenTelemetry.Instrumentation.StackExchangeRedis/). |
+| DW-1–DW-11, DW-182, DW-185, DW-224, DW-329 | These entries describe imported schema text, a removed anonymous mode, existing MCP hop evidence, an existing throw-only activity, or a retired workflow-text test. |

@@ -264,6 +264,168 @@ public sealed class EmbeddingVectorMigrationRedisIntegrationTests
         }
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task FreshStartWithCorruptDestination_PreservesBothKeysAndLease(bool activeCorrupt, bool existingLease)
+    {
+        string tenant = $"tenant-mig-start-corrupt-{Guid.NewGuid():N}";
+        const string owner = "migration-owner";
+        TenantEmbeddingConfig current = EmbeddingProviderDefaults.Google();
+        TenantEmbeddingConfig target = EmbeddingProviderDefaults.Ollama();
+        RedisEmbeddingMigrationStore store = CreateStore(CreateTenantConfigurationActor(current));
+        IDatabase db = _redis.Connection.GetDatabase();
+        RedisKey corrupt = activeCorrupt ? ActiveMarkerKey(tenant) : MarkerKey(tenant, target);
+        RedisKey other = activeCorrupt ? MarkerKey(tenant, target) : ActiveMarkerKey(tenant);
+        RedisKey lockKey = LockKey(tenant);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+
+        try
+        {
+            await db.StringSetAsync(corrupt, "unexpected-type");
+            await db.HashSetAsync(other, "retained", "original-value");
+            if (existingLease)
+            {
+                await db.StringSetAsync(lockKey, owner, TimeSpan.FromMinutes(3));
+            }
+
+            DateTime? expiration = await db.KeyExpireTimeAsync(lockKey);
+            await Should.ThrowAsync<InvalidOperationException>(() => store.StartMigrationMarkerAsync(
+                tenant, current, target, owner, TimeSpan.FromMinutes(15), resume: false, recoverStaleLock: false, ct));
+
+            (await db.HashGetAllAsync(other)).ShouldBe([new HashEntry("retained", "original-value")]);
+            (await db.StringGetAsync(corrupt)).ToString().ShouldBe("unexpected-type");
+            (await db.StringGetAsync(lockKey)).ShouldBe(existingLease ? (RedisValue)owner : RedisValue.Null);
+            (await db.KeyExpireTimeAsync(lockKey)).ShouldBe(expiration);
+
+            await db.KeyDeleteAsync(corrupt);
+            EmbeddingMigrationLease lease = await store.StartMigrationMarkerAsync(
+                tenant, current, target, owner, TimeSpan.FromMinutes(15), resume: false, recoverStaleLock: false, ct);
+            lease.ShouldBe(new EmbeddingMigrationLease(owner, owner));
+            (await db.HashGetAsync(other, "status")).ToString().ShouldBe(MigrationMarkerStatus.Started);
+            (await db.HashGetAsync(corrupt, "status")).ToString().ShouldBe(MigrationMarkerStatus.Started);
+            (await db.StringGetAsync(lockKey)).ToString().ShouldBe(owner);
+            (await db.KeyTimeToLiveAsync(lockKey)).ShouldNotBeNull().ShouldBeGreaterThan(TimeSpan.FromMinutes(14));
+        }
+        finally
+        {
+            await CleanupTenantAsync(tenant, owner);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HeartbeatWithCorruptDestination_PreservesBothKeysLeaseAndOtherTenant(bool activeCorrupt)
+    {
+        string tenant = $"tenant-mig-update-corrupt-{Guid.NewGuid():N}";
+        string otherTenant = $"tenant-mig-update-other-{Guid.NewGuid():N}";
+        const string owner = "migration-owner";
+        const string otherOwner = "other-owner";
+        TenantEmbeddingConfig current = EmbeddingProviderDefaults.Google();
+        TenantEmbeddingConfig target = EmbeddingProviderDefaults.Ollama();
+        RedisEmbeddingMigrationStore store = CreateStore(CreateTenantConfigurationActor(current));
+        IDatabase db = _redis.Connection.GetDatabase();
+        RedisKey corrupt = activeCorrupt ? ActiveMarkerKey(tenant) : MarkerKey(tenant, target);
+        RedisKey other = activeCorrupt ? MarkerKey(tenant, target) : ActiveMarkerKey(tenant);
+        RedisKey lockKey = LockKey(tenant);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        TimeSpan shortTtl = TimeSpan.FromMinutes(3);
+        TimeSpan renewedTtl = TimeSpan.FromMinutes(10);
+
+        try
+        {
+            EmbeddingMigrationLease lease = await store.StartMigrationMarkerAsync(
+                tenant, current, target, owner, shortTtl, resume: false, recoverStaleLock: false, ct);
+            await store.StartMigrationMarkerAsync(
+                otherTenant, current, target, otherOwner, shortTtl, resume: false, recoverStaleLock: false, ct);
+            DateTime initialExpiration = (await db.KeyExpireTimeAsync(lockKey)).ShouldNotBeNull();
+            await store.HeartbeatMigrationMarkerAsync(tenant, target, lease, renewedTtl, ct);
+            DateTime renewedExpiration = (await db.KeyExpireTimeAsync(lockKey)).ShouldNotBeNull();
+            renewedExpiration.ShouldBeGreaterThan(initialExpiration);
+            RedisValue heartbeat = await db.HashGetAsync(other, "lastHeartbeatAt");
+            heartbeat.IsNull.ShouldBeFalse();
+            (await db.HashGetAsync(corrupt, "lastHeartbeatAt")).ShouldBe(heartbeat);
+
+            HashEntry[] correctMarker = await ReadOrderedHashAsync(db, corrupt);
+            HashEntry[] retainedMarker = await ReadOrderedHashAsync(db, other);
+            HashEntry[] otherTenantActive = await ReadOrderedHashAsync(db, ActiveMarkerKey(otherTenant));
+            HashEntry[] otherTenantRetained = await ReadOrderedHashAsync(db, MarkerKey(otherTenant, target));
+            DateTime? otherTenantExpiration = await db.KeyExpireTimeAsync(LockKey(otherTenant));
+
+            TenantEmbeddingConfig wrongTarget = target with { Dimensions = target.Dimensions + 1 };
+            await Should.ThrowAsync<InvalidOperationException>(() => store.HeartbeatMigrationMarkerAsync(
+                tenant, wrongTarget, lease, TimeSpan.FromMinutes(15), ct));
+            await Should.ThrowAsync<InvalidOperationException>(() => store.HeartbeatMigrationMarkerAsync(
+                otherTenant, target, lease, TimeSpan.FromMinutes(15), ct));
+            (await ReadOrderedHashAsync(db, corrupt)).ShouldBe(correctMarker);
+            (await ReadOrderedHashAsync(db, other)).ShouldBe(retainedMarker);
+            (await db.KeyExpireTimeAsync(lockKey)).ShouldBe(renewedExpiration);
+
+            await db.StringSetAsync(corrupt, "unexpected-type");
+            await Should.ThrowAsync<RedisServerException>(() => store.HeartbeatMigrationMarkerAsync(
+                tenant, target, lease, TimeSpan.FromMinutes(15), ct));
+
+            (await ReadOrderedHashAsync(db, other)).ShouldBe(retainedMarker);
+            (await db.StringGetAsync(corrupt)).ToString().ShouldBe("unexpected-type");
+            (await db.StringGetAsync(lockKey)).ToString().ShouldBe(owner);
+            (await db.KeyExpireTimeAsync(lockKey)).ShouldBe(renewedExpiration);
+            (await ReadOrderedHashAsync(db, ActiveMarkerKey(otherTenant))).ShouldBe(otherTenantActive);
+            (await ReadOrderedHashAsync(db, MarkerKey(otherTenant, target))).ShouldBe(otherTenantRetained);
+            (await db.StringGetAsync(LockKey(otherTenant))).ToString().ShouldBe(otherOwner);
+            (await db.KeyExpireTimeAsync(LockKey(otherTenant))).ShouldBe(otherTenantExpiration);
+
+        }
+        finally
+        {
+            await CleanupTenantAsync(tenant, owner);
+            await CleanupTenantAsync(otherTenant, otherOwner);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, "migrationVersion", "older-generation")]
+    [InlineData(false, "migrationVersion", "older-generation")]
+    [InlineData(true, "targetDimensions", "1")]
+    [InlineData(false, "targetDimensions", "1")]
+    public async Task HeartbeatWithOneMismatchedMarker_PreservesBothHashesAndLease(bool changeActive, string field, string value)
+    {
+        string tenant = $"tenant-mig-update-mismatch-{Guid.NewGuid():N}";
+        const string owner = "migration-owner";
+        TenantEmbeddingConfig current = EmbeddingProviderDefaults.Google();
+        TenantEmbeddingConfig target = EmbeddingProviderDefaults.Ollama();
+        RedisEmbeddingMigrationStore store = CreateStore(CreateTenantConfigurationActor(current));
+        IDatabase db = _redis.Connection.GetDatabase();
+        RedisKey activeKey = ActiveMarkerKey(tenant);
+        RedisKey retainedKey = MarkerKey(tenant, target);
+        RedisKey lockKey = LockKey(tenant);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+
+        try
+        {
+            EmbeddingMigrationLease lease = await store.StartMigrationMarkerAsync(
+                tenant, current, target, owner, TimeSpan.FromMinutes(3), resume: false, recoverStaleLock: false, ct);
+            await db.HashSetAsync(changeActive ? activeKey : retainedKey, field, value);
+            HashEntry[] activeMarker = await ReadOrderedHashAsync(db, activeKey);
+            HashEntry[] retainedMarker = await ReadOrderedHashAsync(db, retainedKey);
+            DateTime expires = (await db.KeyExpireTimeAsync(lockKey)).ShouldNotBeNull();
+
+            await Should.ThrowAsync<InvalidOperationException>(() => store.HeartbeatMigrationMarkerAsync(
+                tenant, target, lease, TimeSpan.FromMinutes(15), ct));
+
+            (await ReadOrderedHashAsync(db, activeKey)).ShouldBe(activeMarker);
+            (await ReadOrderedHashAsync(db, retainedKey)).ShouldBe(retainedMarker);
+            (await db.StringGetAsync(lockKey)).ToString().ShouldBe(owner);
+            (await db.KeyExpireTimeAsync(lockKey)).ShouldBe(expires);
+        }
+        finally
+        {
+            await CleanupTenantAsync(tenant, owner);
+        }
+    }
+
     [Fact]
     public async Task RollbackUnavailable_MissingPreviousTargets_FailsClosedWithoutAliasOrConfigMutation()
     {
@@ -583,6 +745,9 @@ public sealed class EmbeddingVectorMigrationRedisIntegrationTests
         entries.Length.ShouldBeGreaterThan(0, $"Expected Redis hash '{key}' to exist.");
         return entries.ToDictionary(e => e.Name.ToString(), e => e.Value.ToString(), StringComparer.OrdinalIgnoreCase);
     }
+
+    private static async Task<HashEntry[]> ReadOrderedHashAsync(IDatabase db, RedisKey key)
+        => [.. (await db.HashGetAllAsync(key)).OrderBy(entry => entry.Name.ToString(), StringComparer.Ordinal)];
 
     private async Task<bool> AnyKeyWithPrefixAsync(string prefix)
     {

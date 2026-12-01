@@ -183,7 +183,7 @@ public class RedisEmbeddingMigrationStoreTests
         IConnectionMultiplexer redis = CreateRedis(db, CreateServer([]));
         db.StringGetAsync((RedisKey)"tenant-a:embedding-migration:lock", Arg.Any<CommandFlags>())
             .Returns(RedisValue.Null);
-        db.StringSetAsync(
+        transaction.StringSetAsync(
                 Arg.Any<RedisKey>(),
                 Arg.Any<RedisValue>(),
                 Arg.Any<TimeSpan?>(),
@@ -206,7 +206,7 @@ public class RedisEmbeddingMigrationStoreTests
             CancellationToken.None);
 
         lease.ShouldBe(new EmbeddingMigrationLease("owner-1", "owner-1"));
-        await db.Received(1).StringSetAsync(
+        _ = transaction.Received(1).StringSetAsync(
             (RedisKey)"tenant-a:embedding-migration:lock",
             (RedisValue)"owner-1",
             TimeSpan.FromMinutes(5),
@@ -306,7 +306,7 @@ public class RedisEmbeddingMigrationStoreTests
         List<HashEntry[]> markerWrites = [];
         db.StringGetAsync((RedisKey)"tenant-a:embedding-migration:lock", Arg.Any<CommandFlags>())
             .Returns(RedisValue.Null);
-        db.StringSetAsync(
+        transaction.StringSetAsync(
                 Arg.Any<RedisKey>(),
                 Arg.Any<RedisValue>(),
                 Arg.Any<TimeSpan?>(),
