@@ -6342,7 +6342,8 @@ location: tools/verify-access-telemetry-c1-linkage.ps1
 source_spec: `_bmad-output/implementation-artifacts/spec-31-2-runtime-dapr-secret-store-migration.md`
 severity: medium
 reason: Unverified. The Story 31.2 evidence shows that BusyBox nc half-closes at stdin EOF and that daprd then cancels an in-flight secret-store read. The linkage tool sends state requests the same way, through `printf ... | nc -w 5 127.0.0.1 3500` at line 316. It is parked under DW-730, so nothing runs it today. Settle by replaying its request against a local daprd with an outbound-backed store, or by switching to the `nc -e` transport used by the Story 31.2 probe. Owner: Story 27.3 / Memories Maintainer. Reopen trigger: DW-730's production-enablement trigger fires.
-status: open
+status: done 2026-12-01
+resolution: The collector's exact BusyBox command canceled the disposable PostgreSQL-backed Dapr state read. The same request over a connection held open returned empty HTTP 204 after a verified database lock wait. See [the repeatable verification](spec-dw-790-linkage-half-close-verification.md). The Story 27.4 follow-up retains permanent canonical transport correction and live qualification.
 note: Moved from the free-form list nested under DW-735, where it had no ID.
 note: 2026-11-29 — Skipped. The linkage collector inherits DW-730’s Production lifecycle enablement trigger, which remains pending.
 note: 2026-11-30 — Skipped. The canonical linkage transport remains parked with Production enablement. The historical external collector correction covers a separate accepted capture.
