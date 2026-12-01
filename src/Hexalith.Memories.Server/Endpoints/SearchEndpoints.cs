@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Endpoints;
 
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 
 using Dapr.Actors;
@@ -48,6 +49,9 @@ using static Hexalith.Memories.Server.Endpoints.EndpointValidationHelpers;
 /// <summary>Maps the Memories Server endpoints for this resource area.</summary>
 internal static class SearchEndpoints
 {
+    // Keep the decoded filter bounded independently of a host's request-line settings.
+    private const int MaxMetadataQueryBytes = 8192;
+
     private static readonly TimeSpan ControlPlaneReadTimeout = TimeSpan.FromSeconds(5);
 
     /// <summary>Maps this resource area's endpoints.</summary>
@@ -127,6 +131,7 @@ internal static class SearchEndpoints
             }
 
             string? searchAxisTag = DetermineSearchAxisMetricTag(axis, startNodeId);
+            ErrorResponse? metadataQueryError = ValidateMetadataQuery(metadataQuery);
             IReadOnlyDictionary<string, string>? attributeFilters = ReadAttributeFilters(httpContext.Request.Query);
             Dictionary<string, object?> searchQueryParams = new(System.StringComparer.Ordinal)
             {
@@ -137,7 +142,9 @@ internal static class SearchEndpoints
                 ["offset"] = offset,
                 ["sourceType"] = sourceType,
                 ["subject"] = subject,
-                ["metadataFilterCount"] = string.IsNullOrWhiteSpace(metadataQuery) ? 0 : metadataQuery.Split(',').Length,
+                ["metadataFilterCount"] = metadataQueryError is not null || string.IsNullOrWhiteSpace(metadataQuery)
+                    ? 0
+                    : metadataQuery.AsSpan().Count(',') + 1,
                 ["attributeFilterCount"] = attributeFilters?.Count ?? 0,
                 ["explain"] = explain,
                 ["tokenBudget"] = tokenBudget,
@@ -246,6 +253,11 @@ internal static class SearchEndpoints
                 if (tenantStatusError is not null)
                 {
                     return SearchTenantRejected(tenantStatusError.Code, TenantStatusGuard.ToHttpResult(tenantStatusError));
+                }
+
+                if (metadataQueryError is not null)
+                {
+                    return SearchError(metadataQueryError.Code, Results.BadRequest(metadataQueryError));
                 }
 
                 int pageSize = SearchPaginationOptions.NormalizePageSize(maxResults);
@@ -1096,6 +1108,32 @@ internal static class SearchEndpoints
             GraphWeight = graphWeight ?? defaults.GraphWeight,
             NlWeight = nlWeight ?? defaults.NlWeight,
         };
+    }
+
+    private static ErrorResponse? ValidateMetadataQuery(string? metadataQuery)
+    {
+        if (metadataQuery is null)
+        {
+            return null;
+        }
+
+        if (metadataQuery.Length > MaxMetadataQueryBytes || Encoding.UTF8.GetByteCount(metadataQuery) > MaxMetadataQueryBytes)
+        {
+            return new ErrorResponse(
+                "INVALID_INPUT",
+                "Parameter 'metadataQuery' exceeds 8,192 UTF-8 bytes.",
+                "Provide a shorter metadata filter.");
+        }
+
+        if (metadataQuery.Any(character => char.IsControl(character) && !char.IsWhiteSpace(character)))
+        {
+            return new ErrorResponse(
+                "INVALID_INPUT",
+                "Parameter 'metadataQuery' contains a non-whitespace control character.",
+                "Remove NUL and other non-whitespace control characters from the metadata filter.");
+        }
+
+        return null;
     }
 
     private static IReadOnlyDictionary<string, string>? ReadAttributeFilters(IQueryCollection query)

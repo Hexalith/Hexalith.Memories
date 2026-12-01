@@ -22,6 +22,7 @@ using Dapr.Client;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Actors;
+using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.Search;
 using Hexalith.Memories.Server.Tenants;
@@ -105,6 +106,168 @@ public sealed class SearchEndpointContractTests : IDisposable
     }
 
     [Theory]
+    [InlineData("syntactic", '\0', 1)]
+    [InlineData("syntactic&startNodeId=mu-1", '\u001f', 1)]
+    [InlineData("semantic", '\u007f', 1)]
+    [InlineData("semantic&startNodeId=mu-1", '\u007f', 1)]
+    [InlineData("nl", '\u0081', 1)]
+    [InlineData("graph&startNodeId=mu-1", 'a', 8193)]
+    [InlineData("hybrid&axes=syntactic,graph&graphStartNodeId=mu-1", 'é', 4097)]
+    public async Task SearchRejectsInvalidMetadataQueryBeforeCaseLookupAndRetrieval(string axis, char character, int repeats)
+    {
+        StubTenantActive("acme-search");
+        const string privateFilterValue = "private-metadata,";
+        string submittedFilter = repeats == 1 ? privateFilterValue + character : new string(character, repeats);
+        string metadataQuery = Uri.EscapeDataString(submittedFilter);
+        using HttpClient client = _factory.CreateClient();
+
+        using HttpResponseMessage response = await client.GetAsync(
+            $"/api/v1/search?tenantId=acme-search&query=foo&axis={axis}&caseId=missing-case&metadataQuery={metadataQuery}",
+            TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        ErrorResponse error = await ReadErrorResponseAsync(response);
+        error.Code.ShouldBe("INVALID_INPUT");
+        error.Message.ShouldContain("metadataQuery");
+        error.Message.ShouldNotContain(submittedFilter);
+        error.Suggestion.ShouldNotContain(submittedFilter);
+        (await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).ShouldNotContain(privateFilterValue);
+        await _factory.RedisDatabase.DidNotReceive().HashGetAllAsync("acme-search:case:missing-case", Arg.Any<CommandFlags>());
+        await _factory.RedisDatabase.DidNotReceive().ExecuteAsync("FT.PROFILE", Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>());
+        await _factory.FalkorDbDatabase.DidNotReceive().ExecuteAsync(Arg.Any<string>(), Arg.Any<object[]>());
+        await _factory.FalkorDbDatabase.DidNotReceive().ExecuteAsync(Arg.Any<string>(), Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>());
+        _factory.ActorProxyFactory.DidNotReceiveWithAnyArgs().CreateActorProxy<ITenantConfigurationActor>(default!, default!);
+
+        AccessTelemetryEvent audit = _factory.AuditLogs.AccessTelemetryCaptures.Select(capture => capture.AuditEvent)
+            .OfType<AccessTelemetryEvent>().Single(item => item.OperationType == "search");
+        audit.Outcome.ShouldBe("error");
+        audit.ErrorCode.ShouldBe("INVALID_INPUT");
+        audit.ResultCount.ShouldBeNull();
+        JsonSerializer.Serialize(audit, MemoriesJsonContext.Options).ShouldNotContain(privateFilterValue);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("&sourceType=not-a-source-type")]
+    public async Task SearchRejectsInvalidMetadataQueryWithoutCaseScopeBeforeRetrieval(string sourceTypeQuery)
+    {
+        StubTenantActive("acme-search");
+        using HttpClient client = _factory.CreateClient();
+
+        using HttpResponseMessage response = await client.GetAsync(
+            $"/api/v1/search?tenantId=acme-search&query=foo&metadataQuery=text%00{sourceTypeQuery}",
+            TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        ErrorResponse error = await ReadErrorResponseAsync(response);
+        error.Code.ShouldBe("INVALID_INPUT");
+        error.Message.ShouldContain("metadataQuery");
+        await _factory.RedisDatabase.DidNotReceive().ExecuteAsync("FT.PROFILE", Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>());
+    }
+
+    [Theory]
+    [InlineData("tenant-outside-claims", HttpStatusCode.Forbidden, "TENANT_FORBIDDEN")]
+    [InlineData("acme-search", HttpStatusCode.NotFound, "TENANT_NOT_FOUND")]
+    public async Task SearchPreservesTenantRejectionWhenMetadataQueryIsInvalid(string tenantId, HttpStatusCode expectedStatus, string expectedCode)
+    {
+        using HttpClient client = _factory.CreateClient();
+
+        using HttpResponseMessage response = await client.GetAsync(
+            $"/api/v1/search?tenantId={tenantId}&query=foo&metadataQuery=%00",
+            TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(expectedStatus);
+        (await ReadErrorResponseAsync(response)).Code.ShouldBe(expectedCode);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HybridSearchPassesValidMetadataQueryToBackendWithoutChangingIt(bool atByteLimit)
+    {
+        StubTenantActive("acme-search");
+        StubFusionWeights(new FusionWeights());
+        string metadataQuery = atByteLimit ? new string('é', 4096) : " \tŻółć, 日本語 (v2)?* = café\n";
+        SearchQuery? observedQuery = null;
+        using WebApplicationFactory<Program> factory = _factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<HybridSearchService>();
+            services.AddSingleton(new HybridSearchService(
+                searchQuery =>
+                {
+                    observedQuery = searchQuery;
+                    return Task.FromResult(new SearchResult
+                    {
+                        Results = [],
+                        TotalCount = 0,
+                        HasIndexedMemoryUnits = true,
+                        Query = searchQuery.Query,
+                    });
+                },
+                (_, _, _) => throw new InvalidOperationException("Semantic axis should not run."),
+                (_, _, _, _) => throw new InvalidOperationException("Graph axis should not run."),
+                NullLogger<HybridSearchService>.Instance));
+        }));
+        using HttpClient client = factory.CreateClient();
+
+        using HttpResponseMessage response = await client.GetAsync(
+            $"/api/v1/search?tenantId=acme-search&query=foo&axis=hybrid&axes=syntactic&metadataQuery={Uri.EscapeDataString(metadataQuery)}",
+            TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        observedQuery.ShouldNotBeNull();
+        observedQuery.MetadataQuery.ShouldBe(metadataQuery);
+    }
+
+    [Fact]
+    public async Task DefaultSyntacticSearchAppliesValidMetadataQuery()
+    {
+        StubTenantActive("acme-search");
+        _factory.RedisDatabase.ExecuteAsync("FT.PROFILE", Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>())
+            .Returns(RedisResult.Create([
+                RedisResult.Create([RedisResult.Create(0)]),
+                RedisResult.Create([RedisResult.Create([RedisResult.Create((RedisValue)"Warning")])]),
+            ]));
+        const string metadataQuery = "métadonnées: [v2]";
+        using HttpClient client = _factory.CreateClient();
+
+        using HttpResponseMessage response = await client.GetAsync(
+            $"/api/v1/search?tenantId=acme-search&query=foo&metadataQuery={Uri.EscapeDataString(metadataQuery)}",
+            TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        string expectedFilter = $"@metadataText:({RediSearchQueryEscaper.EscapeText(metadataQuery)})";
+        await _factory.RedisDatabase.Received().ExecuteAsync(
+            "FT.PROFILE",
+            Arg.Is<ICollection<object>>(args => args.Any(arg => arg.ToString()!.Contains(expectedFilter, StringComparison.Ordinal))),
+            Arg.Any<CommandFlags>());
+    }
+
+    [Fact]
+    public async Task GraphSearchAppliesValidMetadataQueryToTraversedCandidates()
+    {
+        StubTenantActive("acme-search");
+        StubTraversedNodes("mu-1", "mu-2");
+        IBatch batch = Substitute.For<IBatch>();
+        _factory.RedisDatabase.CreateBatch(Arg.Any<object>()).Returns(batch);
+        batch.HashGetAsync(IndexSchemaDefinitions.BuildSyntacticKey("acme-search", "mu-1"), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns([(RedisValue)"first", "file:///first.txt", "file", RedisValue.Null, "edition=k, title: café [v2]"]);
+        batch.HashGetAsync(IndexSchemaDefinitions.BuildSyntacticKey("acme-search", "mu-2"), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns([(RedisValue)"second", "file:///second.txt", "file", RedisValue.Null, "edition=k, unrelated metadata"]);
+        const string metadataQuery = "café [v2]";
+        using HttpClient client = _factory.CreateClient();
+
+        using HttpResponseMessage response = await client.GetAsync(
+            $"/api/v1/search?tenantId=acme-search&axis=graph&startNodeId=mu-1&metadataQuery={Uri.EscapeDataString(metadataQuery)}",
+            TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        SearchResult? result = await response.Content.ReadFromJsonAsync<SearchResult>(MemoriesJsonContext.Options, TestContext.Current.CancellationToken);
+        result.ShouldNotBeNull();
+        result.Results.ShouldHaveSingleItem().MemoryUnitId.ShouldBe("mu-1");
+    }
+
+    [Theory]
     [InlineData("FiLe")]
     [InlineData("0")]
     public async Task SyntacticSearchReportsClampedPageWindowEvenWhenEmpty(string sourceType)
@@ -165,16 +328,7 @@ public sealed class SearchEndpointContractTests : IDisposable
                 ? RedisResult.Create([RedisResult.Create([RedisResult.Create(0)]), RedisResult.Create([
                     RedisResult.Create([RedisResult.Create((RedisValue)"Warning"), RedisResult.Create((RedisValue)"Timeout limit was reached")])])])
                 : RedisResult.Create([RedisResult.Create((RedisValue)"missing-completion-profile")]));
-        // One compact scalar row lets the actual graph-scoped endpoint reach its inner search.
-        _factory.FalkorDbDatabase.ExecuteAsync(Arg.Any<string>(), Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>())
-            .Returns(RedisResult.Create([
-                RedisResult.Create([
-                    RedisResult.Create([RedisResult.Create(1), RedisResult.Create((RedisValue)"nodeId")]),
-                    RedisResult.Create([RedisResult.Create(1), RedisResult.Create((RedisValue)"hopDistance")])]),
-                RedisResult.Create([RedisResult.Create([
-                    RedisResult.Create([RedisResult.Create(2), RedisResult.Create((RedisValue)"mu-1")]),
-                    RedisResult.Create([RedisResult.Create(3), RedisResult.Create(0)])])]),
-                RedisResult.Create(Array.Empty<RedisResult>())]));
+        StubTraversedNodes("mu-1");
         using HttpClient client = _factory.CreateClient();
 
         using HttpResponseMessage response = await client.GetAsync($"/api/v1/search?tenantId=acme-search&query=qualification&axis={axis}");
@@ -728,6 +882,23 @@ public sealed class SearchEndpointContractTests : IDisposable
                 Arg.Any<IReadOnlyDictionary<string, string>?>(),
                 Arg.Any<CancellationToken>())
             .Returns(entry);
+    }
+
+    private void StubTraversedNodes(params string[] nodeIds)
+    {
+        RedisResult[] nodes = nodeIds.Select((nodeId, distance) => RedisResult.Create([
+            RedisResult.Create([RedisResult.Create(2), RedisResult.Create((RedisValue)nodeId)]),
+            RedisResult.Create([RedisResult.Create(3), RedisResult.Create(distance)]),
+        ])).ToArray();
+        _factory.FalkorDbDatabase.ExecuteAsync(Arg.Any<string>(), Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>())
+            .Returns(RedisResult.Create([
+                RedisResult.Create([
+                    RedisResult.Create([RedisResult.Create(1), RedisResult.Create((RedisValue)"nodeId")]),
+                    RedisResult.Create([RedisResult.Create(1), RedisResult.Create((RedisValue)"hopDistance")]),
+                ]),
+                RedisResult.Create(nodes),
+                RedisResult.Create(Array.Empty<RedisResult>()),
+            ]));
     }
 
     private void StubSemanticConfigFailure(Exception exception)

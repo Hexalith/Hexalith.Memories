@@ -91,6 +91,11 @@ recovery contract in [Directory Ingestion Operations](./directory-ingestion.md).
 
 **Experimental diagnostics (`HXL002`).** The two `Handlers` rows are an experimental surface: each emits the `X-Memories-API-Experimental: HXL002` response header on every 2xx response, and SDK callers see the compile-time `[Experimental("HXL002")]` attribute. See [`../dev/experimental-apis.md`](../dev/experimental-apis.md). They are real, mapped routes today and are part of the ACL-verifiable surface; treat them as provisional rather than absent.
 
+The optional `metadataQuery` on `GET /api/v1/search` accepts up to 8,192 UTF-8 bytes after URL decoding.
+The filter accepts whitespace, Unicode, and punctuation. For every search axis, the endpoint returns
+HTTP 400 with `INVALID_INPUT` for NUL, other non-whitespace control characters, or values over the byte limit.
+The web server and proxies can apply their own size limits to the encoded URL before it reaches the endpoint.
+
 ### Graph isolation evidence boundary
 
 The `GraphIsolation` result returned by `POST /api/v1/tenants/{tenantId}/verify` is

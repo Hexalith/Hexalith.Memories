@@ -1598,7 +1598,8 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Deferred from: code review of 3-4-case-scoped-and-cross-case-search (2026-04-12)"), 2026-09-01
 location: n/a
 reason: - **metadataQuery no length/content validation** — The `metadataQuery` query parameter has no length limit or format validation at the endpoint level, unlike `sourceType` (enum-validated) and `caseId` (existence-checked). General input validation concern across all query parameters. [Program.cs:436]
-status: open
+status: done 2026-12-01
+resolution: REST search validates decoded metadata filters before case lookup or retrieval and preserves valid free text across the search paths. Sixty-six focused tests and the tenant-isolation evidence check passed. See [the metadata-query verification](spec-dw-239-metadata-query-validation.md).
 note: 2026-11-24 — Skipped. The metadata filter is free text and has no agreed format or compatible length limit.
 note: 2026-11-30 — Skipped during the bounded retrieval batch. The current metadata filter is free text. An agreed compatible bound or grammar is still needed.
 
