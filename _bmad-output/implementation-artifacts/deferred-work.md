@@ -2761,7 +2761,8 @@ archived: 2026-11-29
 origin: migrated from legacy ledger ("Deferred from: code review of 15-6-scaffolding-hardening-sweep (2026-05-18)"), 2026-09-01
 location: Directory.Build.props
 reason: - **15.6-CR2. Submodule guard `.git`-existence check does not detect partially-cloned submodules.** `Exists('{path}/.git')` passes as long as a `.git` file or directory is present at that path; it does not verify `HEAD` validity or that `git submodule update --init` actually populated content. - ID: 15.6-CR2 - Status: accepted - Source story: 15-6-scaffolding-hardening-sweep - Target artifact: Directory.Build.props - Re-open trigger: A developer reports a fresh clone that "passes the submodule guard" but actually has missing content, traced to a network failure mid `git submodule update`. - Rationale: Story 15.6 only expanded the *count* of checked submodules (Story 1.1's pre-existing guard pattern); tightening the predicate to verify `HEAD` validity is a separate, broader scope and would require shelling out to git.
-status: open
+status: done 2026-12-01
+resolution: `2db1174fc7aec76b66eb8f84661b90423d567a34` requires the Git marker and a tracked dependency file in the same checkout, validates an explicitly selected root, and preserves complete fallback layouts. All 19 isolated guard regressions passed, along with the full Debug source and Release builds and the unfiltered Release suite.
 note: 2026-11-24 — Skipped. A partially populated submodule still fails the build loudly at its first missing file. A stricter guard needs a per-submodule sentinel or a git call in the shared build configuration across the standalone, sibling, superproject and resolved-root layouts, and no such partial checkout has been reported.
 note: 2026-11-28 — Skipped. No partially populated checkout has reproduced the recorded guard failure.
 
@@ -6502,3 +6503,25 @@ DW-833 was the one eligible implementation after the Builds approval. The group 
 | Shared CI pin intent, OCI base-image labels, and producer proof enrollment | Prior changes already establish the shared pin policy, the SDK 11 OCI labels, and DW-731’s producer proof enrollment. The renewed pin drift is covered by DW-833. |
 
 The Release solution build passed with zero warnings and errors. The unfiltered Release suite passed 6,746 tests across 12 projects, with five skips and zero failures. Chromium passed six tests. The ledger contains 167 open numbered items and 10 explicitly open legacy items. Another 49 legacy entries have no explicit status.
+
+## Scaffolding hardening sibling batch — 2026-12-01
+
+DW-420 was the eligible Story 15.6 item. A disposable checkout with valid Git metadata reproduced the missing working-tree files that the build guard had accepted. The batch completed one item and fell six items short because the other three items in this sibling group were already complete.
+
+| Item | Disposition |
+| --- | --- |
+| DW-419 | Already complete. `RedisReadinessBackoff` adds capped, jittered delays between readiness probes. |
+| DW-421 | Already complete. The generated Dapr component files are installed atomically. |
+| DW-422 | Already complete. Current AppHost integration tests verify that sidecar startup observes the complete files for the current Redis generation. |
+| DW-787 | Base and Qualification still await PG-ONPREM-2 requalification or an overlay-apply decision. |
+| DW-791 | The live OpenBao leaf certificate rotation awaits Platform Operations approval and a change window. |
+| DW-812 | Hexalith.CiCd owns the runner isolation and prepared-artifact provenance design. |
+| Legacy release tag immutability and affected Server releases | The registry findings need deployed-policy evidence or an equivalent competing-writer fixture. The historical release warnings need the release owner. |
+| DW-722, DW-723, DW-782 | Already implemented in `f11ce839` for the ingestion items and McpCli census amendment 1.0.22 for the probe. |
+| DW-774, DW-798 | Redis coverage needs a supported fresh slot view. Stranded retry recovery needs an authoritative copy of the deleted failed record and a scheduling fence. |
+| DW-781, DW-783–DW-785, DW-788, DW-790 | Hosted probe enrollment belongs to Hexalith.CiCd. The live rollout and backup items belong to Platform Operations. The linkage probe awaits DW-730's lifecycle trigger. |
+| DW-808, DW-809 | Publication still needs delayed-prepare timing. Recovery has simulated expiry evidence. Both paths need an approved credential refresh or ordering policy. |
+| DW-249, DW-412 | Resource-scoped annotations are available. The retained AppHost inputs are still ambient, and closure requires verified isolation compatible with existing operators and in-process fixtures. |
+| DW-716 | The CI proof feed was retired. The remaining AppHost startup-ordering question needs authority-backed EventStore gateway startup evidence. |
+
+On implementation commit `2db1174fc7aec76b66eb8f84661b90423d567a34`, the full Release solution build and the Debug solution build with source references each passed with zero warnings and errors. The unfiltered Release suite passed 6,762 tests across 12 projects, with four existing skips and zero failures. All six Chromium tests passed, and browser type checking and artifact validation passed. The ledger contains 166 open numbered items and 10 explicitly open legacy items. There are also 49 legacy entries without a status.
