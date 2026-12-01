@@ -247,15 +247,20 @@ public sealed partial class RedisEmbeddingMigrationStore(
             }
 
             EnsureTargetMatches(tenantId, existing, targetConfig);
-            string existingVersion = RequireMarkerField(existing, "migrationVersion", tenantId);
+            EmbeddingMigrationLease lease = new(ownerId, RequireMarkerField(existing, "migrationVersion", tenantId));
+            // HLEN accepts an absent legacy active marker and refuses a non-hash destination.
+            _ = await db.HashLengthAsync(activeMarkerKey, CommandFlags.DemandMaster).WaitAsync(ct).ConfigureAwait(false);
             await AcquireOrRenewLockAsync(db, lockKey, ownerId, lockTtl, recoverStaleLock, ct).ConfigureAwait(false);
-            await WriteMarkerHashesAtomicallyAsync(
-                db,
+            ITransaction transaction = CreateOwnedMarkerTransaction(db, key, lockKey, lease, existing);
+            _ = transaction.AddCondition(Condition.HashLengthGreaterThan(activeMarkerKey, -1));
+            await CommitOwnedMarkerUpdateAsync(
+                transaction,
                 key,
                 activeMarkerKey,
-                BuildResumeMarkerEntries(ownerId, existingVersion, lockTtl),
+                targetConfig,
+                BuildResumeMarkerEntries(lease.OwnerId, lease.Version, lockTtl),
                 ct).ConfigureAwait(false);
-            return new EmbeddingMigrationLease(ownerId, existingVersion);
+            return lease;
         }
 
         await AcquireOrRenewLockAsync(db, lockKey, ownerId, lockTtl, recoverStaleLock, ct).ConfigureAwait(false);
@@ -376,25 +381,29 @@ public sealed partial class RedisEmbeddingMigrationStore(
         ArgumentNullException.ThrowIfNull(targetConfig);
         ArgumentNullException.ThrowIfNull(lease);
         IDatabase db = redis.GetDatabase();
-        await EnsureOwnedLockAsync(db, GetLockKey(tenantId), lease.OwnerId, TimeSpan.FromMinutes(15), ct).ConfigureAwait(false);
         string key = GetMarkerKey(tenantId, targetConfig);
-        HashEntry[] entries =
-        [
-            new("status", MigrationMarkerStatus.Completed),
-            new("ownerId", lease.OwnerId),
-            new("migrationVersion", lease.Version),
-            new("completedAt", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture)),
-        ];
+        string activeMarkerKey = EmbeddingMigrationMarkerReader.GetActiveMarkerKey(tenantId);
+        string lockKey = GetLockKey(tenantId);
+        Dictionary<string, string> marker = await ReadHashAsync(db, key, ct).ConfigureAwait(false);
+        EnsureTargetMatches(tenantId, marker, targetConfig);
 
-        // F3: atomic two-key write so completion cannot leave the active marker in an inconsistent state
-        // relative to the per-target marker.
-        await WriteMarkerHashesAtomicallyAsync(
-            db,
+        ITransaction transaction = CreateOwnedMarkerTransaction(db, key, lockKey, lease, marker);
+        _ = transaction.AddCondition(Condition.HashEqual(key, "ownerId", lease.OwnerId));
+        _ = transaction.AddCondition(Condition.HashEqual(activeMarkerKey, "ownerId", lease.OwnerId));
+        _ = transaction.AddCondition(Condition.HashEqual(activeMarkerKey, "migrationVersion", lease.Version));
+        await CommitOwnedMarkerUpdateAsync(
+            transaction,
             key,
-            EmbeddingMigrationMarkerReader.GetActiveMarkerKey(tenantId),
-            entries,
-            ct).ConfigureAwait(false);
-        await db.KeyDeleteAsync(GetLockKey(tenantId)).WaitAsync(ct).ConfigureAwait(false);
+            activeMarkerKey,
+            targetConfig,
+            [
+                new("status", MigrationMarkerStatus.Completed),
+                new("ownerId", lease.OwnerId),
+                new("migrationVersion", lease.Version),
+                new("completedAt", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture)),
+            ],
+            ct,
+            lockToRelease: lockKey).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -490,6 +499,49 @@ public sealed partial class RedisEmbeddingMigrationStore(
             throw new InvalidOperationException(
                 "Failed to atomically write embedding migration marker hashes; transaction was discarded by Redis.");
         }
+    }
+
+    private static ITransaction CreateOwnedMarkerTransaction(
+        IDatabase db,
+        RedisKey perTargetKey,
+        RedisKey lockKey,
+        EmbeddingMigrationLease lease,
+        IReadOnlyDictionary<string, string> retainedMarker)
+    {
+        ITransaction transaction = db.CreateTransaction();
+        _ = transaction.AddCondition(Condition.StringEqual(lockKey, lease.OwnerId));
+        _ = transaction.AddCondition(Condition.HashEqual(perTargetKey, "migrationVersion", lease.Version));
+        _ = transaction.AddCondition(Condition.HashEqual(perTargetKey, "targetProvider", retainedMarker["targetProvider"]));
+        _ = transaction.AddCondition(Condition.HashEqual(perTargetKey, "targetModel", retainedMarker["targetModel"]));
+        _ = transaction.AddCondition(Condition.HashEqual(perTargetKey, "targetDimensions", retainedMarker["targetDimensions"]));
+        return transaction;
+    }
+
+    private static async Task CommitOwnedMarkerUpdateAsync(
+        ITransaction transaction,
+        RedisKey perTargetKey,
+        RedisKey activeMarkerKey,
+        TenantEmbeddingConfig activeTarget,
+        HashEntry[] entries,
+        CancellationToken ct,
+        RedisKey? lockToRelease = null)
+    {
+        // Refresh the active target while preserving the original per-target metadata.
+        Task perTargetWrite = transaction.HashSetAsync(perTargetKey, entries);
+        Task activeWrite = transaction.HashSetAsync(activeMarkerKey,
+        [
+            .. entries,
+            new("targetProvider", activeTarget.Provider),
+            new("targetModel", activeTarget.Model),
+            new("targetDimensions", activeTarget.Dimensions),
+        ]);
+        Task release = lockToRelease is RedisKey lockKey ? transaction.KeyDeleteAsync(lockKey) : Task.CompletedTask;
+        if (!await transaction.ExecuteAsync().WaitAsync(ct).ConfigureAwait(false))
+        {
+            throw new InvalidOperationException("The run no longer owns the embedding migration lock or the retained marker changed.");
+        }
+
+        await Task.WhenAll(perTargetWrite, activeWrite, release).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -831,11 +883,12 @@ public sealed partial class RedisEmbeddingMigrationStore(
         string model = RequireMarkerField(marker, "targetModel", tenantId);
         string dimensionsText = RequireMarkerField(marker, "targetDimensions", tenantId);
         if (!int.TryParse(dimensionsText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int dimensions)
+            || dimensions <= 0
             || !string.Equals(provider, targetConfig.Provider, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(model, targetConfig.Model, StringComparison.OrdinalIgnoreCase)
             || dimensions != targetConfig.Dimensions)
         {
-            throw new InvalidOperationException("Resume target does not match the active embedding migration marker.");
+            throw new InvalidOperationException("Requested target does not match the retained embedding migration marker.");
         }
     }
 

@@ -353,8 +353,10 @@ public class RedisEmbeddingMigrationStoreTests
     {
         IDatabase db = Substitute.For<IDatabase>();
         IConnectionMultiplexer redis = CreateRedis(db, CreateServer([]));
-        db.StringGetAsync((RedisKey)"tenant-a:embedding-migration:lock", Arg.Any<CommandFlags>())
-            .Returns((RedisValue)"owner-2");
+        ITransaction transaction = Substitute.For<ITransaction>();
+        db.HashGetAllAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(CompletionTargetMarker());
+        db.CreateTransaction(Arg.Any<object>()).Returns(transaction);
+        transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(false);
         RedisEmbeddingMigrationStore store = new(redis, null!, Substitute.For<IActorProxyFactory>());
 
         InvalidOperationException ex = await Should.ThrowAsync<InvalidOperationException>(() =>
@@ -375,10 +377,7 @@ public class RedisEmbeddingMigrationStoreTests
         ITransaction transaction = Substitute.For<ITransaction>();
         IConnectionMultiplexer redis = CreateRedis(db, CreateServer([]));
         List<HashEntry[]> markerWrites = [];
-        db.StringGetAsync((RedisKey)"tenant-a:embedding-migration:lock", Arg.Any<CommandFlags>())
-            .Returns((RedisValue)"owner-1");
-        db.KeyExpireAsync((RedisKey)"tenant-a:embedding-migration:lock", Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>())
-            .Returns(Task.FromResult(true));
+        db.HashGetAllAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(CompletionTargetMarker());
         db.CreateTransaction(Arg.Any<object>()).Returns(transaction);
         transaction.HashSetAsync(
                 Arg.Any<RedisKey>(),
@@ -397,7 +396,8 @@ public class RedisEmbeddingMigrationStoreTests
         markerWrites.Count.ShouldBe(2);
         markerWrites.ShouldAllBe(entries => HasEntry(entries, "status", MigrationMarkerStatus.Completed));
         markerWrites.ShouldAllBe(entries => HasEntry(entries, "ownerId", "owner-1"));
-        await db.Received(1).KeyDeleteAsync((RedisKey)"tenant-a:embedding-migration:lock", Arg.Any<CommandFlags>());
+        await transaction.Received(1).KeyDeleteAsync((RedisKey)"tenant-a:embedding-migration:lock", Arg.Any<CommandFlags>());
+        await db.DidNotReceive().KeyDeleteAsync((RedisKey)"tenant-a:embedding-migration:lock", Arg.Any<CommandFlags>());
     }
 
     [Fact]
@@ -445,6 +445,19 @@ public class RedisEmbeddingMigrationStoreTests
         markerWrites.Count.ShouldBe(2);
         markerWrites.ShouldAllBe(entries => HasEntry(entries, "status", MigrationMarkerStatus.Aborted));
         await db.Received(1).KeyDeleteAsync((RedisKey)"tenant-a:embedding-migration:lock", Arg.Any<CommandFlags>());
+    }
+
+    private static HashEntry[] CompletionTargetMarker()
+    {
+        TenantEmbeddingConfig target = EmbeddingProviderDefaults.Ollama();
+        return
+        [
+            new("targetProvider", target.Provider),
+            new("targetModel", target.Model),
+            new("targetDimensions", target.Dimensions),
+            new("ownerId", "owner-1"),
+            new("migrationVersion", "version-1"),
+        ];
     }
 
     private static bool ContainsArgument(IEnumerable<object?> args, string expected)

@@ -125,6 +125,146 @@ public sealed class EmbeddingVectorMigrationRedisIntegrationTests
     }
 
     [Fact]
+    public async Task ResumeEarlierTarget_RepublishesItsGuardAndCompletionWithoutChangingOtherMarkers()
+    {
+        string tenant = $"tenant-mig-resume-{Guid.NewGuid():N}";
+        string otherTenant = $"tenant-mig-other-{Guid.NewGuid():N}";
+        const string firstOwner = "first-owner";
+        const string secondOwner = "second-owner";
+        const string resumedOwner = "resumed-owner";
+        TenantEmbeddingConfig firstTarget = EmbeddingProviderDefaults.Ollama();
+        TenantEmbeddingConfig secondTarget = EmbeddingProviderDefaults.Google();
+        RedisEmbeddingMigrationStore store = CreateStore(CreateTenantConfigurationActor(secondTarget));
+        IDatabase db = _redis.Connection.GetDatabase();
+        TimeSpan lockTtl = TimeSpan.FromMinutes(5);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+
+        try
+        {
+            EmbeddingMigrationLease firstLease = await store.StartMigrationMarkerAsync(
+                tenant, secondTarget, firstTarget, firstOwner, lockTtl, resume: false, recoverStaleLock: false, ct);
+            await store.CompleteMigrationMarkerAsync(tenant, firstTarget, firstLease, ct);
+            EmbeddingMigrationLease secondLease = await store.StartMigrationMarkerAsync(
+                tenant, firstTarget, secondTarget, secondOwner, lockTtl, resume: false, recoverStaleLock: false, ct);
+            await store.CompleteMigrationMarkerAsync(tenant, secondTarget, secondLease, ct);
+
+            EmbeddingMigrationLease otherLease = await store.StartMigrationMarkerAsync(
+                otherTenant, firstTarget, secondTarget, secondOwner, lockTtl, resume: false, recoverStaleLock: false, ct);
+            Dictionary<string, string> otherMarker = await ReadHashAsync(db, ActiveMarkerKey(otherTenant));
+            Dictionary<string, string> secondMarker = await ReadHashAsync(db, MarkerKey(tenant, secondTarget));
+
+            EmbeddingMigrationLease resumedLease = await store.StartMigrationMarkerAsync(
+                tenant, secondTarget, firstTarget, resumedOwner, lockTtl, resume: true, recoverStaleLock: false, ct);
+            resumedLease.Version.ShouldBe(firstLease.Version);
+            EmbeddingMigrationMarker? active = await store.GetActiveMigrationMarkerAsync(tenant, ct);
+            active.ShouldNotBeNull();
+            active.Status.ShouldBe(MigrationMarkerStatus.Resumed);
+            EmbeddingMigrationMarkerReader.EnsureWriteMatchesMarker(active, firstTarget.Provider, firstTarget.Model, firstTarget.Dimensions);
+            Should.Throw<EmbeddingMigrationWriteBlockedException>(() => EmbeddingMigrationMarkerReader.EnsureWriteMatchesMarker(
+                active, secondTarget.Provider, secondTarget.Model, secondTarget.Dimensions));
+
+            // A previous tool can leave the other target in this row while resuming this lease.
+            await db.HashSetAsync(ActiveMarkerKey(tenant),
+            [
+                new HashEntry("targetProvider", secondTarget.Provider),
+                new HashEntry("targetModel", secondTarget.Model),
+                new HashEntry("targetDimensions", secondTarget.Dimensions),
+            ]);
+            Dictionary<string, string> staleActive = await ReadHashAsync(db, ActiveMarkerKey(tenant));
+            Dictionary<string, string> retainedTarget = await ReadHashAsync(db, MarkerKey(tenant, firstTarget));
+            await Should.ThrowAsync<InvalidOperationException>(() => store.CompleteMigrationMarkerAsync(
+                tenant, firstTarget, resumedLease with { OwnerId = secondOwner }, ct));
+            await Should.ThrowAsync<InvalidOperationException>(() => store.CompleteMigrationMarkerAsync(
+                tenant, firstTarget, resumedLease with { Version = secondLease.Version }, ct));
+            await Should.ThrowAsync<InvalidOperationException>(() => store.CompleteMigrationMarkerAsync(
+                tenant, secondTarget, resumedLease, ct));
+            await Should.ThrowAsync<InvalidOperationException>(() => store.CompleteMigrationMarkerAsync(
+                tenant, firstTarget with { Dimensions = secondTarget.Dimensions }, resumedLease, ct));
+            (await ReadHashAsync(db, ActiveMarkerKey(tenant))).OrderBy(entry => entry.Key)
+                .ShouldBe(staleActive.OrderBy(entry => entry.Key));
+            (await ReadHashAsync(db, MarkerKey(tenant, firstTarget))).OrderBy(entry => entry.Key)
+                .ShouldBe(retainedTarget.OrderBy(entry => entry.Key));
+            (await db.StringGetAsync(LockKey(tenant))).ToString().ShouldBe(resumedOwner);
+
+            // A successor can hold the lock before it has published its own marker.
+            await db.StringSetAsync(LockKey(tenant), secondOwner, lockTtl);
+            await Should.ThrowAsync<InvalidOperationException>(() => store.CompleteMigrationMarkerAsync(tenant, firstTarget, resumedLease, ct));
+            (await ReadHashAsync(db, ActiveMarkerKey(tenant))).OrderBy(entry => entry.Key)
+                .ShouldBe(staleActive.OrderBy(entry => entry.Key));
+            (await ReadHashAsync(db, MarkerKey(tenant, firstTarget))).OrderBy(entry => entry.Key)
+                .ShouldBe(retainedTarget.OrderBy(entry => entry.Key));
+            (await db.StringGetAsync(LockKey(tenant))).ToString().ShouldBe(secondOwner);
+
+            await db.StringSetAsync(LockKey(tenant), resumedOwner, lockTtl);
+            await store.CompleteMigrationMarkerAsync(tenant, firstTarget, resumedLease, ct);
+            Dictionary<string, string> completed = await ReadHashAsync(db, ActiveMarkerKey(tenant));
+            Dictionary<string, string> completedTarget = await ReadHashAsync(db, MarkerKey(tenant, firstTarget));
+            foreach (Dictionary<string, string> marker in new[] { completed, completedTarget })
+            {
+                marker["status"].ShouldBe(MigrationMarkerStatus.Completed);
+                marker["migrationVersion"].ShouldBe(firstLease.Version);
+                marker["targetProvider"].ShouldBe(firstTarget.Provider);
+                marker["targetModel"].ShouldBe(firstTarget.Model);
+                marker["targetDimensions"].ShouldBe(firstTarget.Dimensions.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+
+            (await store.GetActiveMigrationMarkerAsync(tenant, ct)).ShouldBeNull();
+            (await db.KeyExistsAsync(LockKey(tenant))).ShouldBeFalse();
+            (await ReadHashAsync(db, MarkerKey(tenant, secondTarget))).OrderBy(entry => entry.Key)
+                .ShouldBe(secondMarker.OrderBy(entry => entry.Key));
+            (await ReadHashAsync(db, ActiveMarkerKey(otherTenant))).OrderBy(entry => entry.Key)
+                .ShouldBe(otherMarker.OrderBy(entry => entry.Key));
+            (await db.StringGetAsync(LockKey(otherTenant))).ToString().ShouldBe(otherLease.OwnerId);
+        }
+        finally
+        {
+            await CleanupTenantAsync(tenant, firstOwner);
+            await CleanupTenantAsync(otherTenant, secondOwner);
+        }
+    }
+
+    [Fact]
+    public async Task CorruptActiveMarker_RefusesOwnedWritesAndCanResumeWithoutActiveHash()
+    {
+        string tenant = $"tenant-mig-corrupt-{Guid.NewGuid():N}";
+        const string owner = "migration-owner";
+        TenantEmbeddingConfig current = EmbeddingProviderDefaults.Google();
+        TenantEmbeddingConfig target = EmbeddingProviderDefaults.Ollama();
+        RedisEmbeddingMigrationStore store = CreateStore(CreateTenantConfigurationActor(current));
+        IDatabase db = _redis.Connection.GetDatabase();
+        TimeSpan lockTtl = TimeSpan.FromMinutes(5);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+
+        try
+        {
+            EmbeddingMigrationLease lease = await store.StartMigrationMarkerAsync(
+                tenant, current, target, owner, lockTtl, resume: false, recoverStaleLock: false, ct);
+            Dictionary<string, string> retained = await ReadHashAsync(db, MarkerKey(tenant, target));
+            await db.StringSetAsync(ActiveMarkerKey(tenant), "unexpected-type");
+
+            await Should.ThrowAsync<RedisServerException>(() => store.StartMigrationMarkerAsync(
+                tenant, current, target, owner, lockTtl, resume: true, recoverStaleLock: false, ct));
+            await Should.ThrowAsync<InvalidOperationException>(() => store.CompleteMigrationMarkerAsync(tenant, target, lease, ct));
+            (await ReadHashAsync(db, MarkerKey(tenant, target))).OrderBy(entry => entry.Key)
+                .ShouldBe(retained.OrderBy(entry => entry.Key));
+            (await db.StringGetAsync(ActiveMarkerKey(tenant))).ToString().ShouldBe("unexpected-type");
+            (await db.StringGetAsync(LockKey(tenant))).ToString().ShouldBe(owner);
+
+            await db.KeyDeleteAsync(ActiveMarkerKey(tenant));
+            (await store.StartMigrationMarkerAsync(
+                tenant, current, target, owner, lockTtl, resume: true, recoverStaleLock: false, ct)).ShouldBe(lease);
+            EmbeddingMigrationMarker? active = await store.GetActiveMigrationMarkerAsync(tenant, ct);
+            active.ShouldNotBeNull();
+            active.Status.ShouldBe(MigrationMarkerStatus.Resumed);
+            EmbeddingMigrationMarkerReader.EnsureWriteMatchesMarker(active, target.Provider, target.Model, target.Dimensions);
+        }
+        finally
+        {
+            await CleanupTenantAsync(tenant, owner);
+        }
+    }
+
+    [Fact]
     public async Task RollbackUnavailable_MissingPreviousTargets_FailsClosedWithoutAliasOrConfigMutation()
     {
         string tenantId = $"tenant-mig-rb-missing-{Guid.NewGuid():N}";

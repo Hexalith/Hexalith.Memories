@@ -2645,7 +2645,8 @@ note: 2026-11-24 — Skipped. StackExchange.Redis commands take no cancellation 
 origin: migrated from legacy ledger ("Deferred from: code review of 15-3-live-migration-coordination-policy (2026-05-14)"), 2026-09-01
 location: targetProvider/Model/Dimensions
 reason: - **15.3-RV10. `CompleteMigrationMarkerAsync` leaves stale `targetProvider/Model/Dimensions` on the active-marker key after `status=completed`.** `src/Hexalith.Memories.Server/Migration/RedisEmbeddingMigrationStore.cs:217-223` — reader short-circuits on `status == completed` so no functional issue today; debugging hygiene only. Re-open trigger: a future code path reading the active-marker hash without checking `status` first, or an operator complaint that completed markers show contradictory target metadata.
-status: open
+status: done 2026-12-01
+resolution: Resume and completion write the selected target with the active marker status under the current Redis lease and preserve per-target history. The Redis Stack regressions confirmed the target guard, owner and generation refusal, tenant isolation and completed marker fields. See [the DW-402 verification](spec-dw-402-migration-marker-target.md).
 note: 2026-11-24 — Skipped. Removing the target fields from a completed active marker would break resume: a resume writes only owner, version, status and timestamp fields to the active marker, and the fail-closed reader rejects a non-completed marker without target fields. The only active-marker reader already ignores completed markers.
 
 ### DW-403: 15.3-RV13. `OrdinalIgnoreCase` provider/model comparison vs case-sensitive downstream Redis hash keys.
@@ -6636,3 +6637,9 @@ Four items were completed in recorded severity order, using ledger order within 
 | DW-562 | Three live 100-file rounds verified 300 persisted files. Median single-file latency rose from 0.563 s idle to 1.773 s loaded, 3.15× against the 2× limit. The disposable application ran on a shared host. |
 | DW-563 | The live 500-file batch passed persistence and actor checks. Single-file P50 rose from 0.289 s idle to 0.878 s loaded, 3.04× against the 2× limit on the shared host. |
 | DW-739 | The published Redis instrumentation remains prerelease. The stable-release review trigger remains open. [NuGet package](https://www.nuget.org/packages/OpenTelemetry.Instrumentation.StackExchangeRedis/). |
+
+## Deferred from the DW-402 migration marker review (2026-12-01)
+
+- source_spec: `spec-dw-402-migration-marker-target.md`
+  summary: Refuse corrupt Redis hash destinations before writing general embedding migration markers.
+  evidence: The shared start and heartbeat writer checks whether Redis executed the transaction without observing both hash writes. Redis can execute the transaction while rejecting one write with WRONGTYPE. The reviewed resume and completion paths have destination and command-result checks. Extend the checks to the general writer and prove both hashes and the tenant lease are preserved on refusal.
