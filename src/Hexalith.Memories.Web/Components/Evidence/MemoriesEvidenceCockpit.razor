@@ -57,8 +57,7 @@
                                  @bind-Expanded="_isEvidenceExpanded"
                                  data-testid="mem-evidence-result-item">
                 <section class="mem-evidence-result"
-                         data-testid="mem-evidence-result"
-                         aria-label="@Localizer[EvidenceResourceKeys.ResultLabel]">
+                         data-testid="mem-evidence-result">
                     <FluentText data-testid="mem-evidence-query">
                         <strong>@Localizer[EvidenceResourceKeys.QueryLabel]:</strong>
                         @EvidenceDisplay.SafeText(EffectivePacket.Result.Query, Localizer[EvidenceResourceKeys.NoQuery])
@@ -91,15 +90,15 @@
             {
                 <FluentAccordionItem Header="@Localizer[EvidenceResourceKeys.SourcesSection]"
                                      data-testid="mem-evidence-sources-item">
-                    <MemoriesSourceCitationStack Packet="EffectivePacket" />
+                    <MemoriesSourceCitationStack Packet="EffectivePacket" LabelRegion="false" />
                 </FluentAccordionItem>
                 <FluentAccordionItem Header="@Localizer[EvidenceResourceKeys.AxesSection]"
                                      data-testid="mem-evidence-axes-item">
-                    <MemoriesRetrievalAxisBreakdown Packet="EffectivePacket" />
+                    <MemoriesRetrievalAxisBreakdown Packet="EffectivePacket" LabelRegion="false" />
                 </FluentAccordionItem>
                 <FluentAccordionItem Header="@Localizer[EvidenceResourceKeys.GraphSection]"
                                      data-testid="mem-evidence-graph-item">
-                    <MemoriesGraphPathSummary Packet="EffectivePacket" />
+                    <MemoriesGraphPathSummary Packet="EffectivePacket" LabelRegion="false" />
                 </FluentAccordionItem>
             }
         </FluentAccordion>

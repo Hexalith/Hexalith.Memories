@@ -3,7 +3,7 @@
 
 <section class="mem-evidence-section"
          data-testid="mem-source-stack"
-         aria-label="@Localizer[EvidenceResourceKeys.SourcesSection]">
+         aria-label="@(LabelRegion ? Localizer[EvidenceResourceKeys.SourcesSection].Value : null)">
     <FluentText data-testid="mem-source-order-basis">
         @Localizer[EvidenceResourceKeys.OrderBasis, OrderBasisText]
     </FluentText>
@@ -59,6 +59,10 @@
     [Parameter]
     [EditorRequired]
     public EvidencePacket Packet { get; set; } = default!;
+
+    /// <summary>Gets or sets whether the section has its own landmark label.</summary>
+    [Parameter]
+    public bool LabelRegion { get; set; } = true;
 
     private IReadOnlyList<EvidencePacketSource> Sources => Packet.Sources;
 

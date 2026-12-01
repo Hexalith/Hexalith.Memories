@@ -3,7 +3,7 @@
 
 <section class="mem-evidence-section"
          data-testid="mem-graph-summary"
-         aria-label="@Localizer[EvidenceResourceKeys.GraphSection]">
+         aria-label="@(LabelRegion ? Localizer[EvidenceResourceKeys.GraphSection].Value : null)">
     <FluentText data-testid="mem-graph-order-basis">
         @Localizer[EvidenceResourceKeys.OrderBasis, OrderBasisText]
     </FluentText>
@@ -49,6 +49,10 @@
     [Parameter]
     [EditorRequired]
     public EvidencePacket Packet { get; set; } = default!;
+
+    /// <summary>Gets or sets whether the section has its own landmark label.</summary>
+    [Parameter]
+    public bool LabelRegion { get; set; } = true;
 
     private bool IsRestricted => EvidenceDisplay.IsRestrictiveScope(Packet.Scope.IsolationStatus)
         || Packet.State == EvidencePacketState.Unauthorized;

@@ -94,3 +94,45 @@ test('cockpit exposes loading, degradation and recovery during keyboard interact
   await expect(cockpit.getByTestId('mem-evidence-result-counts')).toBeVisible();
   await expect(page.getByTestId('mem-specimen-callback-log')).toContainText('recovery:InspectBackendHealth:health');
 });
+
+test('cockpit uses the accordion landmarks and standalone evidence keeps its own landmarks', async ({ page }) => {
+  await page.goto('/__memories/specimens/evidence-cockpit');
+  await expect(page.getByTestId('mem-specimen-route')).toHaveAttribute('data-interactive', 'true');
+  const cockpit = page.getByTestId('mem-evidence-cockpit');
+  const evidenceSections = [
+    { item: 'sources', name: 'Sources', content: 'mem-source-stack', route: 'source-citation-stack', sample: 'https://docs.example/source-a' },
+    { item: 'axes', name: 'Retrieval axes', content: 'mem-axis-breakdown', route: 'retrieval-axis-breakdown', sample: 'semantic vector match' },
+    { item: 'graph', name: 'Graph context', content: 'mem-graph-summary', route: 'graph-path-summary', sample: 'missing-parent' },
+  ];
+
+  for (const section of [
+    { item: 'result', name: 'Evidence', content: 'mem-evidence-result', sample: 'find policy context' },
+    { item: 'recovery', name: 'Recovery and feedback' },
+    ...evidenceSections,
+  ]) {
+    const item = cockpit.getByTestId(`mem-evidence-${section.item}-item`);
+    const button = item.getByRole('button', { name: section.name, exact: true });
+    if (await button.getAttribute('aria-expanded') === 'false') {
+      await button.press('Enter');
+    }
+    await expect(button).toHaveAttribute('aria-expanded', 'true');
+    const snapshot = await item.ariaSnapshot();
+    expect(snapshot).toContain(`heading "${section.name}" [level=2]`);
+    expect(snapshot).toContain(`button "${section.name}" [expanded]`);
+    const regions = snapshot.split('\n').filter(line => /^\s*- region\b/u.test(line));
+    expect(regions).toHaveLength(1);
+    expect(regions[0]).toContain(`region "${section.name}"`);
+    if (section.content) {
+      await expect(item.getByTestId(section.content)).toBeVisible();
+      expect(snapshot).toContain(section.sample);
+    }
+  }
+
+  await expect(cockpit.getByRole('region', { name: 'Evidence trust summary' })).toBeVisible();
+
+  for (const section of evidenceSections) {
+    await page.goto(`/__memories/specimens/${section.route}`);
+    await expect(page.getByTestId(section.content)
+      .and(page.getByRole('region', { name: section.name, exact: true }))).toBeVisible();
+  }
+});

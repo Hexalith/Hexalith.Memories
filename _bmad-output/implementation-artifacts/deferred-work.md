@@ -3061,7 +3061,8 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Deferred from: code review of 17-1-evidence-cockpit-and-trust-components (2026-05-20)"), 2026-09-01
 location: n/a
 reason: - **17.1-CR11. `<article>` + nested `<section aria-label>` creates a verbose landmark list under assistive tech** (`MemoriesEvidenceCockpit.razor:1-2` and children). Rationale: a11y refinement after primary leakage / precedence findings settle; not blocking AC2.
-status: open
+status: done 2026-12-01
+resolution: Evidence accordion items expose a single named landmark while standalone components retain their labels. The actual Chromium specimen verified keyboard, headings, landmarks, and standalone behavior. See [the cockpit verification](spec-dw-468-evidence-cockpit-landmarks.md).
 note: 2026-11-25 — Skipped. The current cockpit has named sections inside its accordion. Changing their shared semantics requires the screen-reader landmark audit tracked by DW-486.
 
 ### DW-469: 17.1-CR12. Source citation order test asserts `data-source-rank` attribute values rather than DOM iteration order

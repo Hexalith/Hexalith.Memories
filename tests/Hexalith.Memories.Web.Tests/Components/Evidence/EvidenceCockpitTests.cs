@@ -110,11 +110,39 @@ public sealed class EvidenceCockpitTests : FrontComposerTestBase
     }
 
     [Fact]
+    public void MemoriesEvidenceCockpit_AccordionContentUsesThePanelLandmark()
+    {
+        IRenderedComponent<MemoriesEvidenceCockpit> component = Render<MemoriesEvidenceCockpit>(parameters => parameters
+            .Add(p => p.Packet, EvidencePacketFixtures.CompletePacket()));
+
+        foreach (string contentId in new[] { "mem-evidence-result", "mem-source-stack", "mem-axis-breakdown", "mem-graph-summary" })
+        {
+            component.Find($"section[data-testid='{contentId}']").GetAttribute("aria-label").ShouldBeNull();
+        }
+
+        component.Find("[data-testid='mem-trust-strip']").GetAttribute("aria-label").ShouldBe("Evidence trust summary");
+    }
+
+    [Fact]
+    public void EvidenceComponents_RenderNamedLandmarksWhenUsedOnTheirOwn()
+    {
+        EvidencePacket packet = EvidencePacketFixtures.CompletePacket();
+
+        Render<MemoriesSourceCitationStack>(parameters => parameters.Add(p => p.Packet, packet))
+            .Find("section[data-testid='mem-source-stack']").GetAttribute("aria-label").ShouldBe("Sources");
+        Render<MemoriesRetrievalAxisBreakdown>(parameters => parameters.Add(p => p.Packet, packet))
+            .Find("section[data-testid='mem-axis-breakdown']").GetAttribute("aria-label").ShouldBe("Retrieval axes");
+        Render<MemoriesGraphPathSummary>(parameters => parameters.Add(p => p.Packet, packet))
+            .Find("section[data-testid='mem-graph-summary']").GetAttribute("aria-label").ShouldBe("Graph context");
+    }
+
+    [Fact]
     public void MemoriesEvidenceCockpit_IdleState_ShouldNotAnnounceAnError()
     {
         IRenderedComponent<MemoriesEvidenceCockpit> component = Render<MemoriesEvidenceCockpit>();
 
         component.Find("[data-testid='mem-evidence-unavailable']").TextContent.ShouldContain("Unavailable");
+        component.Find("section[data-testid='mem-evidence-result']").GetAttribute("aria-label").ShouldBe("Evidence result");
         component.FindAll("[data-testid='mem-evidence-error']").ShouldBeEmpty();
         component.FindAll("[role='alert']").ShouldBeEmpty();
     }
