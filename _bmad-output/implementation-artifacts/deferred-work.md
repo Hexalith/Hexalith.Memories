@@ -1861,7 +1861,8 @@ note: 2026-11-24 — Skipped. The current CloudEvent mapper does not propagate c
 origin: migrated from legacy ledger ("Deferred from: 9-2-dual-embedding-and-causal-chain-indexing (2026-04-24)"), 2026-09-01
 location: n/a
 reason: - **Task 9.5 — `IngestionWorkflowReplaySafetyTests` (Tier 1).** Simulates a 9.1-shape history replaying under 9.2 code. Requires fabricating a `durable-task` state snapshot — the SDK surface for this is undocumented. Document the failure mode as deterministic (it is) and rely on the runbook quiesce (AC #11) + `WorkflowReplaySafetyHostedService` startup gate (Task 5.9) as the combined mitigation.
-status: open
+status: done 2026-12-01
+resolution: Exact Story 9.1 and 9.2 workflow sources ran with Dapr Workflow SDK 1.17.6 on disposable Dapr 1.19.1. Same-version replay and fresh 9.2 ingestion completed. The sidecar refused the 9.2 replay at the committed IndexSemanticActivity operation 9, preserved the historical event digests and dispatched no new task. Restoring 9.1 completed the same instance. See [the DW-279 verification](spec-dw-279-historical-ingestion-replay.md).
 note: 2026-11-24 — Skipped. There is no captured pre-9.2 durable-task history that can verify replay against the current workflow. A fabricated mock transcript cannot establish compatibility.
 
 ### DW-280: Per-tenant LLM provider configuration (Phase 2 per architecture L1254).

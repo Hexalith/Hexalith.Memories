@@ -575,24 +575,25 @@ R itself has no `CORRELATED_WITH` self-edge — the self-edge guard suppressed i
 
 Story 9.2 adds new activities to `IngestionWorkflow` (`GenerateNaturalLanguageDescriptionActivity`,
 `IndexNaturalLanguageSemanticActivity`, `QueueNaturalLanguageEmbeddingRetryActivity`). DAPR Workflow
-replay is deterministic — an in-flight 9.1-shape `IngestionWorkflow` history will fail replay under
-9.2 code if its next activity call doesn't match the new code path.
+replay is deterministic. A Story 9.1 event workflow already at the raw indexing fan-out can
+no longer advance when Story 9.2 replays the history through its new natural-language activity.
+On Dapr 1.19.1 with the historical Dapr Workflow SDK 1.17.6, the sidecar refused repeated
+incompatible turns while the instance remained `Running`. Restoring the Story 9.1 worker
+let the same instance complete. Run the fixture with Git history containing both revisions,
+Python 3.9 or later, the .NET 10 SDK or later, a local Docker engine, and the Dapr 1.19.1
+sidecar binary (`~/.dapr/bin/daprd` or `DAPR_RUNTIME_BIN`). The fixture restores the historical
+Workflow SDK from NuGet and uses pinned Dapr and Redis images from Docker Hub. Cached dependencies
+can satisfy those prerequisites. Invoke `run-with-temp python3 tests/tooling/workflow-replay-9-2/verify.py`.
 
-**Mitigation (dual-layer):**
-
-1. **Runbook (operator-side discipline):** before deploying 9.2, pause `SourceType.Event` ingestion
-   for **≥2 minutes**. File / URL ingestion is unaffected — the SourceType-gated block never enters
-   the new code path for those sources.
-2. **Code-level gate (fail-safe):** `WorkflowReplaySafetyHostedService` (`IHostedLifecycleService`
-   implementation — runs before any other hosted service) reads the app-owned
-   `ingestion-workflow:in-flight` registry populated by the ingestion scheduler. It checks only
-   those tracked DAPR instance ids, prunes missing or terminal entries after a DAPR status read, and
-   delays startup by 5s polls until count reaches 0, with a 5-min total timeout. Once tracked work
-   drains, the gate enumerates DAPR instances if no legacy drain has been confirmed. It records
-   confirmation only after a complete scan finds no active ingestion workflows. The older marker
-   written by the ingestion scheduler is ignored. Events `9171` (per-poll Warning),
-   `9172` (single-shot Critical on timeout), `9173` (registry/sidecar unreachable — fail open per
-   Improvement Z).
+1. Pause `SourceType.Event` ingestion for **at least two minutes** before deploying 9.2. Verify in
+   Dapr that all in-flight workflows running the old event-ingestion code have settled. If any
+   remain active, keep the old workers available and delay the rollout until you confirm the drain.
+2. The current `WorkflowReplaySafetyHostedService` delays startup while tracked ingestion work is
+   active and polls every five seconds. It prunes missing or terminal registry entries after a
+   Dapr status read, then checks legacy untracked instances until a complete scan confirms the
+   drain. Startup proceeds if the drain takes longer than five minutes (`9172`) or the registry or
+   sidecar cannot supply a count (`9173`). Treat either event as an unverified drain and verify
+   the workflow state directly before continuing the rollout.
 
 ## Local dev — `conversation.echo`
 
