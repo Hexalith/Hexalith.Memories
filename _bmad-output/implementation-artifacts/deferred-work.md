@@ -3625,7 +3625,8 @@ note: 2026-11-26 — Skipped. Production deploy and recovery currently consume r
 origin: migrated from legacy ledger ("Deferred from: code review of spec-26-1-production-deployment-artifacts (2026-07-12)"), 2026-09-01
 location: _bmad-output/implementation-artifacts/spec-26-1-production-deployment-artifacts.md
 reason: - source_spec: `_bmad-output/implementation-artifacts/spec-26-1-production-deployment-artifacts.md` summary: [LOW — unverified] `readOnlyRootFilesystem: true` with only `/tmp` writable may fault ASP.NET Core Data Protection. evidence: The default Data Protection key ring path (`~/.aspnet/DataProtection-Keys`) is not under the single writable `emptyDir` at `/tmp`; if antiforgery/cookie/ephemeral key material is ever touched, the app faults or warns. Unverified — no gate that ran boots the app under the read-only rootfs. Re-open trigger: the disposable-cluster rollout running, or adding any Data-Protection-dependent feature.
-status: open
+status: done 2026-12-01
+resolution: The pinned read-only non-root runtime verifies same-process inventory cursor protection and foreign-scope rejection without writing key files. Deployment guidance records first-page recovery after a cross-process rejection and the separate key custody decision. See [the read-only runtime verification](spec-dw-553-read-only-data-protection.md).
 note: 2026-11-26 — Skipped. The current Server and MCP APIs are bearer-authenticated and have no data-protection key-ring consumer. Read-only-root startup is covered by the production verification path.
 
 ### DW-554: [LOW] Case-scoped restore does not enforce per-record case membership.

@@ -58,6 +58,14 @@ The default DAPR trust domain is `public` and the production namespace is `hexal
 
 The `memories-config` and `memories-access-telemetry-config` DAPR configurations explicitly disable the DAPR 1.18 `HotReload` feature. Both workloads use actor state stores, which DAPR cannot reload in place. After changing `statestore`, `access-telemetry-store`, or another component visible to either workload, apply the reviewed component manifest and run `kubectl rollout restart deployment/memories -n hexalith-memories`; when lifecycle replicas are enabled, also restart `deployment/memories-access-telemetry`. Wait for each rollout and require the structured `/ready` response to return top-level `status: Healthy`. Do not treat the DAPR log message that rejects an actor-state-store hot reload as evidence that a changed component was accepted.
 
+### Source inventory cursor key storage
+
+The Server's non-root container uses a read-only root filesystem and a writable `/tmp`. In this profile, ASP.NET Core Data Protection reports an in-memory key repository and no configured XML encryptor. The EventStore cursor codec can issue and read inventory continuations in the same Server process, and rejects continuations presented with a different tenant, source, or inventory version. The probe found no Data Protection key files in the home or temporary directory.
+
+Each Server process has its own key ring in this profile. A continuation can fail after a restart or if the next request reaches another replica. The Server's inventory endpoint maps a rejected cursor to `409 INVENTORY_INCOMPLETE`. Retain the obligations already discovered and retry from the first page. Continuity across processes requires a separate key custody and rotation decision.
+
+Run `bash tests/tooling/read-only-data-protection/verify.sh` from the repository root with Docker, the pinned .NET SDK, and `run-with-temp` on `PATH`. The fixture loads the Server's real service registration on the pinned Alpine runtime and exercises the codec in two isolated containers. It checks cursor protection and filesystem behavior without starting the HTTP listener or contacting Dapr, Redis, or a Kubernetes cluster.
+
 ### Redis Stack and FalkorDB volume permissions
 
 The StatefulSets run as UID and GID 1654. Use a storage class that supports Kubernetes
