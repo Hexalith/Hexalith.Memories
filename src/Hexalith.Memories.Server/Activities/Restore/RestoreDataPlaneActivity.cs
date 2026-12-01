@@ -412,8 +412,12 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
         // exported case (dangling target) — MERGE a stub so the edge MATCH resolves.
         await MergeStubIfMissingAsync(falkor, tenantId, edge.SourceId, edge.CreatedAt).ConfigureAwait(false);
         await MergeStubIfMissingAsync(falkor, tenantId, edge.TargetId, edge.CreatedAt).ConfigureAwait(false);
-        await TenantIngestionOwnership.GraphWriteAsync(_redis.GetDatabase(), tenantId,
-            () => falkor.SelectGraph(tenantId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout), CancellationToken.None).ConfigureAwait(false);
+        await TenantIngestionOwnership.GraphWriteAsync(
+            _redis.GetDatabase(),
+            tenantId,
+            () => falkor.SelectGraph(tenantId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout),
+            CancellationToken.None,
+            restoreRelationship: GraphQueryBuilder.ToUpperSnakeCase(edgeType)).ConfigureAwait(false);
         return RestoreEdgeOutcome.Restored;
     }
 

@@ -499,12 +499,33 @@ expected hashes, graph edges, and searchable vectors. An independently provision
 kept its original contents and indexes. A fresh upload to the now populated target returned
 `RESTORE_TARGET_NOT_CLEAN`. [Restore integration fixture](../../tests/Hexalith.Memories.IntegrationTests/Restore/BackupRestoreFidelityIntegrationTests.cs)
 
-The failed graph write also left an unsettled ownership record, even though the restore
-completed. Unsettled writes can block a later tenant erasure. Keep the tenant offline and
-escalate to the recovery owner if graph write settlement is uncertain, the lease is lost, the
-workflow ends unsuccessfully, or verification fails. Production resumption requires the recovery
-owner to verify both data-plane recovery and ownership settlement. Preserve the erasure fence and
-the partial state during that review.
+When FalkorDB reports rollback of a single restore-edge command because its relationship is
+missing a mandatory property, the activity settles that command's ownership record before
+propagating the error for retry. The original rehearsal predated this settlement and left an
+unresolved record. A successful retry cannot establish the outcome of an older unresolved
+command, a timeout, or a lost graph reply.
+
+Once the original workflow is terminal and intake is still paused, check the exact ownership
+set for the target tenant in the deployment's Redis Stack database. Confirm `NAMESPACE`
+and `TENANT` against the original restore before running this read-only check.
+
+```bash
+: "${NAMESPACE:?set the verified restore namespace}"
+: "${TENANT:?set the verified target tenant}"
+ownership_digest="$(printf '%s' "$TENANT" | sha256sum | awk '{print $1}')"
+kubectl --request-timeout=25s -n "$NAMESPACE" exec redis-stack-0 -- sh -ec '
+  export REDISCLI_AUTH="$(printf "%s" "${REDIS_PASSWORD}")"
+  redis-cli -e --no-auth-warning --raw SCARD "$1"
+' sh "ingestion-tenant-writes:$ownership_digest"
+```
+
+A successful reply of `0` confirms no outstanding write authority at that read. A positive
+count, unreadable reply, or command error leaves settlement unverified. Keep the tenant offline
+and preserve all retained records, including historical opaque operation IDs. Do not remove
+them based on a later successful workflow. Escalate to the recovery owner if settlement is
+uncertain, the lease is lost, the workflow ends unsuccessfully, or data verification fails.
+Production resumption requires the recovery owner to verify both data-plane recovery and
+ownership settlement. Preserve the erasure fence and the partial state during that review.
 
 ### Client errors
 

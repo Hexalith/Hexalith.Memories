@@ -5,11 +5,13 @@
 
 namespace Hexalith.Memories.IntegrationTests.Restore;
 
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 using Dapr.Workflow;
@@ -18,6 +20,7 @@ using Dapr.Workflow.Registration;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
+using Hexalith.Memories.Server.Activities.Restore;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Ingestion;
 
@@ -206,13 +209,13 @@ public sealed class BackupRestoreFidelityIntegrationTests
         IDatabase db = _fixture.RedisConnection.GetDatabase();
         string targetOperations = TenantIngestionOwnership.Operations(tenantId);
         (await db.SetMembersAsync(targetOperations)).ShouldBeEmpty();
+        RedisValue unrelatedWrite = await TenantIngestionOwnership.BeginOperationAsync(db, tenantId, token);
         IDatabase graphDb = _fixture.FalkorDbConnection.GetDatabase();
         var graph = new FalkorDB(graphDb).SelectGraph(tenantId);
         const string requiredProperty = "restoreRehearsalRequired";
         RedisResult creation = await graphDb.ExecuteAsync(
             "GRAPH.CONSTRAINT", "CREATE", tenantId, "MANDATORY", "RELATIONSHIP", "REFERENCES", "PROPERTIES", 1, requiredProperty);
         RestoreAcceptedResponse accepted;
-        RedisValue unresolvedWrite;
         try
         {
             creation.ToString().ShouldBe("PENDING");
@@ -224,12 +227,26 @@ public sealed class BackupRestoreFidelityIntegrationTests
             }
 
             accepted = await SubmitRestoreAsync(tenantId, exportJson, logStartIndex);
+            string rejection = $"mandatory constraint violation: edge with relationship-type REFERENCES missing property {requiredProperty}";
             while (!(await workflow.GetInstanceHistoryAsync(accepted.InstanceId, token))
-                .Any(item => item.EventType == WorkflowHistoryEventType.TaskFailed))
+                .Any(item => item.EventType == WorkflowHistoryEventType.TaskFailed)
+                || !_fixture.GetLogEntriesSince(logStartIndex).Any(entry => IsRestoreConstraintFailure(entry, accepted.InstanceId, rejection)))
             {
                 await Task.Delay(TimeSpan.FromMilliseconds(50), token);
             }
 
+            // A retry can briefly hold a new operation. The original authority is settled when only the
+            // independently seeded member remains. A leaked attempt cannot reach that state.
+            long observationStart = Stopwatch.GetTimestamp();
+            RedisValue[] operations = await db.SetMembersAsync(targetOperations).WaitAsync(token);
+            while (operations.Length > 1 && Stopwatch.GetElapsedTime(observationStart) < TimeSpan.FromSeconds(5))
+            {
+                operations.ShouldContain(unrelatedWrite);
+                await Task.Delay(TimeSpan.FromMilliseconds(25), token);
+                operations = await db.SetMembersAsync(targetOperations).WaitAsync(token);
+            }
+
+            operations.ShouldBe([unrelatedWrite]);
             WorkflowState original = await workflow.GetWorkflowStateAsync(accepted.InstanceId, getInputsAndOutputs: true, token);
             original.RuntimeStatus.ShouldBe(WorkflowRuntimeStatus.Running);
             RestoreWorkflowInput? input = original.ReadInputAs<RestoreWorkflowInput>();
@@ -245,7 +262,6 @@ public sealed class BackupRestoreFidelityIntegrationTests
                 "MATCH ()-[r:REFERENCES]->() RETURN count(r) AS cnt", new Dictionary<string, object>());
             ReadCount(partialEdges).ShouldBe(0);
             (await SnapshotVectorsAsync($"{tenantId}:vec:*")).ShouldBeEmpty();
-            unresolvedWrite = (await db.SetMembersAsync(targetOperations)).ShouldHaveSingleItem();
         }
         finally
         {
@@ -257,7 +273,8 @@ public sealed class BackupRestoreFidelityIntegrationTests
         RestoreStatusResponse completed = await WaitForRestoreAsync(tenantId, accepted.InstanceId, logStartIndex);
         completed.InstanceId.ShouldBe(accepted.InstanceId);
         (await db.KeyExistsAsync($"{tenantId}:restore:lease")).ShouldBeFalse();
-        (await db.SetMembersAsync(targetOperations)).ShouldBe([unresolvedWrite]);
+        (await db.SetMembersAsync(targetOperations)).ShouldBe([unrelatedWrite]);
+        (await TenantIngestionOwnership.CompleteOperationAsync(db, tenantId, unrelatedWrite.ToString(), token)).ShouldBeTrue();
         using var repeat = new StringContent(exportJson + "\n", Encoding.UTF8, "application/json");
         using HttpResponseMessage refused = await _fixture.MemoriesClient.PostAsync($"/api/v1/tenants/{tenantId}/import", repeat, TestContext.Current.CancellationToken);
         refused.StatusCode.ShouldBe(HttpStatusCode.Conflict);
@@ -272,6 +289,34 @@ public sealed class BackupRestoreFidelityIntegrationTests
         await AssertIndexKeysAsync(IndexSchemaDefinitions.GetSyntacticIndexName(controlTenant), controlHashes.Keys);
         await AssertIndexKeysAsync(IndexSchemaDefinitions.GetSemanticActiveAliasName(controlTenant), controlVectors.Keys);
         return completed;
+    }
+
+    private static bool IsRestoreConstraintFailure(
+        AspireIngestionPipelineFixture.CapturedLogEntry entry,
+        string instanceId,
+        string rejection)
+    {
+        if (!entry.Message.Contains(rejection, StringComparison.Ordinal)
+            || !entry.Message.Contains("Dapr.Workflow.Worker.WorkflowWorker", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        int jsonStart = entry.Message.IndexOf('{', StringComparison.Ordinal);
+        if (jsonStart < 0)
+        {
+            return false;
+        }
+
+        using JsonDocument log = JsonDocument.Parse(entry.Message.AsMemory(jsonStart));
+        JsonElement record = log.RootElement;
+        return record.TryGetProperty("Category", out JsonElement category)
+            && category.GetString() == "Dapr.Workflow.Worker.WorkflowWorker"
+            && record.TryGetProperty("State", out JsonElement state)
+            && state.GetProperty("ActivityName").GetString() == nameof(RestoreDataPlaneActivity)
+            && state.GetProperty("InstanceId").GetString() == instanceId
+            && record.GetProperty("Exception").GetString() is string failure
+            && failure.Split('\n', 2)[0].TrimEnd('\r') == $"StackExchange.Redis.RedisServerException: {rejection}";
     }
 
     private async Task AssertIndexKeysAsync(string indexName, IEnumerable<string> expectedKeys)

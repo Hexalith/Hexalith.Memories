@@ -646,7 +646,7 @@ public sealed class GraphQueryBuilder : IGraphQueryBuilder
     /// Converts an <see cref="EdgeType"/> enum value to UPPER_SNAKE_CASE Cypher relationship label.
     /// Uses an explicit switch expression on the closed set — no regex, no ToString interpolation.
     /// </summary>
-    private static string ToUpperSnakeCase(EdgeType edgeType) => edgeType switch
+    internal static string ToUpperSnakeCase(EdgeType edgeType) => edgeType switch
     {
         EdgeType.CausedBy => "CAUSED_BY",
         EdgeType.CorrelatedWith => "CORRELATED_WITH",

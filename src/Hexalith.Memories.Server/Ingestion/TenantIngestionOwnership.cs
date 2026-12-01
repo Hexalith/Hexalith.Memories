@@ -51,12 +51,22 @@ internal static class TenantIngestionOwnership
         return writeId;
     }
 
-    /// <summary>Settles only an independently acknowledged graph write, including after deletion admission closes.</summary>
+    /// <summary>Settles one acknowledged or definitively rejected write, including after deletion admission closes.</summary>
     internal static Task<bool> CompleteOperationAsync(IDatabase db, string tenant, string writeId, CancellationToken token)
         => db.SetRemoveAsync(Operations(tenant), writeId).WaitAsync(token);
 
-    /// <summary>Runs one graph command with durable authority, settling only acknowledgement or definite command non-execution.</summary>
-    internal static async Task GraphWriteAsync(IDatabase db, string tenant, Func<Task> write, CancellationToken token)
+    /// <summary>Runs one graph command with durable authority and settles only a known outcome.</summary>
+    /// <param name="db">The Redis database that persists write authority.</param>
+    /// <param name="tenant">The owner of the graph and operation record.</param>
+    /// <param name="write">The command issued to the graph backend.</param>
+    /// <param name="token">The operation cancellation token.</param>
+    /// <param name="restoreRelationship">The relationship of a single FalkorDB restore-edge command, when applicable.</param>
+    internal static async Task GraphWriteAsync(
+        IDatabase db,
+        string tenant,
+        Func<Task> write,
+        CancellationToken token,
+        string? restoreRelationship = null)
     {
         string writeId = await BeginOperationAsync(db, tenant, token).ConfigureAwait(false);
         try { await write().WaitAsync(token).ConfigureAwait(false); }
@@ -65,6 +75,21 @@ internal static class TenantIngestionOwnership
             await CompleteOperationAsync(db, tenant, writeId, token).ConfigureAwait(false);
             throw;
         }
+        catch (RedisServerException error) when (restoreRelationship is not null && IsMandatoryRelationshipRollback(error, restoreRelationship))
+        {
+            try
+            {
+                await CompleteOperationAsync(db, tenant, writeId, token).ConfigureAwait(false);
+            }
+            catch (Exception settlementError)
+            {
+                throw new AggregateException("FalkorDB rejected the restore edge and ownership settlement could not be confirmed.",
+                    error, settlementError);
+            }
+
+            throw;
+        }
+
         await CompleteOperationAsync(db, tenant, writeId, token).ConfigureAwait(false);
     }
 
@@ -98,6 +123,19 @@ internal static class TenantIngestionOwnership
             await db.KeyDeleteAsync(batch.Select(key => (RedisKey)key.ToString()).ToArray()).WaitAsync(token).ConfigureAwait(false);
         }
         await db.KeyDeleteAsync(Key(tenant)).WaitAsync(token).ConfigureAwait(false);
+    }
+
+    private static bool IsMandatoryRelationshipRollback(RedisServerException error, string relationship)
+    {
+        // FalkorDB rolls back the single GRAPH.QUERY before replying with this constraint error.
+        string prefix = $"mandatory constraint violation: edge with relationship-type {relationship} missing property ";
+        if (!error.Message.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> property = error.Message.AsSpan(prefix.Length);
+        return !property.IsWhiteSpace() && property.IndexOfAny('\r', '\n') < 0;
     }
 
     private static string Digest(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));

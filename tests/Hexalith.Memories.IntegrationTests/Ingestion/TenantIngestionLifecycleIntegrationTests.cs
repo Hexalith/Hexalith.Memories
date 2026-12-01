@@ -193,6 +193,80 @@ public sealed class TenantIngestionLifecycleIntegrationTests(RedisStackFixture r
     }
 
     [Theory]
+    [InlineData("timeout", "REFERENCES")]
+    [InlineData("lost-reply", "REFERENCES")]
+    [InlineData("mandatory constraint violation: edge with relationship-type ANNOTATES missing property required", "REFERENCES")]
+    [InlineData("mandatory constraint violation: edge with relationship-type REFERENCES missing property ", "REFERENCES")]
+    [InlineData("ERR unexpected graph write failure", "REFERENCES")]
+    [InlineData("mandatory constraint violation: edge with relationship-type REFERENCES missing property required", null)]
+    public async Task UnconfirmedGraphWriteKeepsOwnershipAndBlocksErasure(string failure, string? restoreRelationship)
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        string tenant = $"tenant-restore-unconfirmed-{Guid.NewGuid():N}";
+        IDatabase db = redis.Connection.GetDatabase();
+        Exception error = failure switch
+        {
+            "timeout" => new TimeoutException("Timed out waiting for the graph reply."),
+            "lost-reply" => new RedisConnectionException(ConnectionFailureType.SocketFailure, "The graph reply was lost."),
+            _ => new RedisServerException(failure),
+        };
+
+        Exception? observed = await Record.ExceptionAsync(() => TenantIngestionOwnership.GraphWriteAsync(
+            db, tenant, () => Task.FromException(error), token, restoreRelationship));
+        observed.ShouldBeSameAs(error);
+        RedisValue ownedOperation = (await db.SetMembersAsync(TenantIngestionOwnership.Operations(tenant))).ShouldHaveSingleItem();
+        await AssertUnresolvedWriteBlocksErasureAsync(db, tenant, ownedOperation, token);
+    }
+
+    [Fact]
+    public async Task CallerCancellationRetainsOwnershipAfterTheDispatchedWriteCompletesLate()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        string tenant = $"tenant-restore-canceled-{Guid.NewGuid():N}";
+        IDatabase db = redis.Connection.GetDatabase();
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var dispatched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task write = TenantIngestionOwnership.GraphWriteAsync(
+            db, tenant, () =>
+            {
+                dispatched.SetResult();
+                return reply.Task;
+            }, caller.Token, restoreRelationship: "REFERENCES");
+
+        await dispatched.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        RedisValue ownedOperation = (await db.SetMembersAsync(TenantIngestionOwnership.Operations(tenant))).ShouldHaveSingleItem();
+        caller.Cancel();
+        await Should.ThrowAsync<OperationCanceledException>(() => write);
+        reply.SetResult();
+        await reply.Task;
+        await AssertUnresolvedWriteBlocksErasureAsync(db, tenant, ownedOperation, token);
+    }
+
+    [Fact]
+    public async Task RestoreRollbackSettlementFailurePreservesBothErrorsAndUnresolvedOwnership()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        string tenant = $"tenant-restore-settlement-failure-{Guid.NewGuid():N}";
+        IDatabase db = redis.Connection.GetDatabase();
+        IDatabase settlementUnavailable = Substitute.For<IDatabase>();
+        settlementUnavailable.ScriptEvaluateAsync(
+                Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(call => db.ScriptEvaluateAsync(
+                call.Arg<string>(), call.Arg<RedisKey[]>(), call.Arg<RedisValue[]>(), call.Arg<CommandFlags>()));
+        var settlementError = new RedisConnectionException(ConnectionFailureType.SocketFailure, "Ownership settlement unavailable.");
+        settlementUnavailable.SetRemoveAsync(TenantIngestionOwnership.Operations(tenant), Arg.Any<RedisValue>())
+            .Returns(Task.FromException<bool>(settlementError));
+        var rejection = new RedisServerException("mandatory constraint violation: edge with relationship-type REFERENCES missing property required");
+
+        AggregateException observed = await Should.ThrowAsync<AggregateException>(() => TenantIngestionOwnership.GraphWriteAsync(
+            settlementUnavailable, tenant, () => Task.FromException(rejection), token, restoreRelationship: "REFERENCES"));
+        observed.InnerExceptions.ShouldBe([rejection, settlementError]);
+        RedisValue ownedOperation = (await db.SetMembersAsync(TenantIngestionOwnership.Operations(tenant))).ShouldHaveSingleItem();
+        await AssertUnresolvedWriteBlocksErasureAsync(db, tenant, ownedOperation, token);
+    }
+
+    [Theory]
     [InlineData("tenant")]
     [InlineData("case")]
     [InlineData("source")]
@@ -253,6 +327,26 @@ public sealed class TenantIngestionLifecycleIntegrationTests(RedisStackFixture r
         var sdk = new MemoriesClient(http, Options.Create(new MemoriesClientOptions()), NullLogger<MemoriesClient>.Instance);
         SourceInventoryEntry entry = (await sdk.GetSourceInventoryAsync(tenant, source, ct: token)).Entries.ShouldHaveSingleItem();
         entry.CaseId.ShouldBe(caseId); entry.WorkflowInstanceId.ShouldBe(workflow); entry.MemoryUnitId.ShouldBe(unit); entry.CandidateMemoryUnitId.ShouldBe(unit);
+    }
+
+    private async Task AssertUnresolvedWriteBlocksErasureAsync(IDatabase db, string tenant, RedisValue ownedOperation, CancellationToken token)
+    {
+        InvalidOperationException unresolved = await Should.ThrowAsync<InvalidOperationException>(
+            () => TenantIngestionOwnership.PurgeAsync(redis.Connection, tenant, payloads: null, token));
+        unresolved.Message.ShouldBe("tenant-ingestion-write-completion-unresolved");
+        (await db.KeyExistsAsync(TenantIngestionOwnership.Fence(tenant))).ShouldBeTrue();
+
+        bool dispatched = false;
+        InvalidOperationException erased = await Should.ThrowAsync<InvalidOperationException>(
+            () => TenantIngestionOwnership.GraphWriteAsync(
+                db, tenant, () =>
+                {
+                    dispatched = true;
+                    return Task.CompletedTask;
+                }, token, restoreRelationship: "REFERENCES"));
+        erased.Message.ShouldEndWith("tenant-ingestion-erased");
+        dispatched.ShouldBeFalse();
+        (await db.SetMembersAsync(TenantIngestionOwnership.Operations(tenant))).ShouldBe([ownedOperation]);
     }
 
     private static IngestionInput Input(string tenant) => new() { TenantId = tenant, CaseId = "case", SourceUri = "urn:synthetic:tenant-purge",

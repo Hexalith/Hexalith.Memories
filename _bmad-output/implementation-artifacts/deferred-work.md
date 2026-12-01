@@ -6602,6 +6602,8 @@ One subagent implemented each item. The commit order follows recorded severity, 
 - source_spec: `spec-dw-733-partial-restore-rehearsal.md`
   summary: Resolve the ownership record left by a failed graph write after restore retry.
   evidence: The original workflow recovered the target contents and released the lease, but the original failed graph operation remained in the ownership registry. A future change needs to prove settlement against durable end state without weakening the tenant erasure fence.
+  status: resolved 2026-12-01
+  resolution: The restore activity settles its exact operation when FalkorDB confirms rollback of the single edge command. Live Dapr, FalkorDB, and Redis verification covered original-workflow retry, exact target recovery, and independent ownership and tenant data. Ambiguous failures and pre-existing opaque records retain ownership for operator review. See [the DW-733 follow-up verification](spec-dw-733-restore-graph-ownership-settlement.md).
 
 ## Deferred-work priority screening follow-up (2026-12-01)
 
