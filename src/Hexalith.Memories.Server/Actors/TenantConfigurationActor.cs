@@ -11,25 +11,35 @@ using Dapr.Actors.Runtime;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Ingestion;
+using Hexalith.Memories.Server.Migration;
 using Hexalith.Memories.Server.Serialization;
 
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
+using StackExchange.Redis;
+
 /// <summary>DAPR Actor that stores per-tenant embedding provider configuration. Actor ID = tenant ID.</summary>
-internal sealed class TenantConfigurationActor : Actor, ITenantConfigurationActor
+internal sealed class TenantConfigurationActor : Actor, ITenantConfigurationActor, IEmbeddingMigrationConfigurationActor
 {
     private const string StateName = "embeddingConfig";
     private const string FusionWeightsStateName = "fusionWeights";
 
     private readonly ILogger<TenantConfigurationActor> _logger;
+    private readonly IConnectionMultiplexer? _migrationRedis;
 
     /// <summary>Initializes a new instance of the <see cref="TenantConfigurationActor"/> class.</summary>
     /// <param name="host">The actor host provided by the DAPR runtime.</param>
     /// <param name="logger">The logger.</param>
-    public TenantConfigurationActor(ActorHost host, ILogger<TenantConfigurationActor> logger)
+    /// <param name="migrationRedis">The tenant migration marker connection.</param>
+    public TenantConfigurationActor(
+        ActorHost host,
+        ILogger<TenantConfigurationActor> logger,
+        [FromKeyedServices("redis")] IConnectionMultiplexer? migrationRedis = null)
         : base(host)
     {
         _logger = logger;
+        _migrationRedis = migrationRedis;
     }
 
     /// <inheritdoc/>
@@ -51,6 +61,15 @@ internal sealed class TenantConfigurationActor : Actor, ITenantConfigurationActo
     {
         ArgumentNullException.ThrowIfNull(config);
         EmbeddingProviderDefaults.Validate(config);
+        if (_migrationRedis is not null)
+        {
+            RedisValue phase = await _migrationRedis.GetDatabase().HashGetAsync(
+                EmbeddingMigrationMarkerReader.GetActiveMarkerKey(Id.GetId()), "status", CommandFlags.DemandMaster).ConfigureAwait(false);
+            if (phase == MigrationMarkerStatus.Recovering)
+            {
+                throw new InvalidOperationException("Finish recovering the active embedding migration before changing tenant embedding configuration.");
+            }
+        }
 
         TenantEmbeddingConfig? current = await TryGetStoredEmbeddingConfigAsync().ConfigureAwait(false);
         if (current is null)
@@ -77,6 +96,17 @@ internal sealed class TenantConfigurationActor : Actor, ITenantConfigurationActo
         bool reindexRequired = current.ReindexRequired || (affectedFields.Length > 0 && forceReindex);
         TenantEmbeddingConfig configToStore = config with { ReindexRequired = reindexRequired };
         await StateManager.SetStateAsync(StateName, PersistenceModelMapper.ToStored(configToStore)).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
+    public async Task ApplyEmbeddingMigrationConfigAsync(EmbeddingMigrationConfigurationChange change)
+    {
+        IDatabase db = (_migrationRedis ?? throw new InvalidOperationException("Embedding migration authority is unavailable.")).GetDatabase();
+        TenantEmbeddingConfig config = await RedisEmbeddingMigrationStore.AuthorizeActorConfigurationChangeAsync(
+            db, Id.GetId(), change, CancellationToken.None).ConfigureAwait(false);
+        EmbeddingProviderDefaults.Validate(config);
+        await StateManager.SetStateAsync(StateName, PersistenceModelMapper.ToStored(config)).ConfigureAwait(false);
+        await StateManager.SaveStateAsync().ConfigureAwait(false);
     }
 
     /// <inheritdoc/>

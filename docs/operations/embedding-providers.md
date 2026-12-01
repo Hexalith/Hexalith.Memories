@@ -252,6 +252,7 @@ they run with the target configuration.
 | Marker active, stale ingestion has old config or old embedding result | Generation is blocked before the provider call when observed in time; raw/NL semantic writes are always blocked before Redis persistence. | Let workflow retry after target config is visible, or rerun ingestion after migration if retries are exhausted. |
 | Live migration aborts, is cancelled, or records tenant/unit failures before cutover | Marker and owner lock remain protective; active search aliases still point at the old vector set. | Fix the underlying failure and resume, or run `--abort` to clean staging state. |
 | Cutover begins and then fails | Marker remains protective and previous active targets are retained. | Run `--rollback` or `--abort`; both are owner-checked and fail closed on owner mismatch. |
+| Abort or rollback is recovering its previous state | Semantic writes pause for the recovering tenant until its previous aliases and configuration are restored and the terminal marker is durable. | If recovery fails, correct the reported cause and rerun the same command for the same target after the prior lease expires. Start a new migration only after recovery succeeds. |
 | Resume succeeds and migration finishes cleanly | Staging is verified, raw and NL aliases switch together, tenant config is updated, marker is stamped completed, and the lock is cleared. | Run dry-run verification and canary ingestion. |
 
 Resume after an interruption:
@@ -301,9 +302,16 @@ dotnet run --project tools\MigrateEmbeddingVectors -- --abort --tenant {TENANT_I
 ```
 
 Abort is the operator recovery path for interrupted runs. Before cutover it clears owned or stale staging
-state and stamps the marker aborted. If cutover had begun, abort first restores the retained previous
-active targets, then cleans staging. Deleted tenants sweep marker, lock, staging, previous, and vector
-keys through the tenant-scoped cleanup patterns.
+state and stamps the marker aborted. If cutover had begun, abort restores the retained previous active
+aliases and tenant embedding configuration before it removes staging. If a failure leaves the marker
+in recovery, correct the failure and repeat the same command for the retained target. The CLI creates a new
+owner for each invocation, so wait for the prior lease to expire before retrying. If a legacy marker and
+multiple retained staging generations leave the prior active indexes ambiguous, stop and verify the actual
+previous index pair before making an operator correction. The runtime keeps semantic writes paused for
+that tenant until recovery has verified completion. Repeating the successful command acknowledges its
+recorded result. Switching recovery commands for a completed generation is refused. Other tenants
+continue independently. Deleted tenants sweep marker, lock, staging, previous, and vector keys through
+the tenant-scoped cleanup patterns.
 
 ## Troubleshooting
 

@@ -42,6 +42,16 @@ public static class EmbeddingMigrationMarkerReader
         IDatabase db,
         string tenantId,
         CancellationToken ct)
+        => ParseMarker(tenantId, await ReadMarkerValuesAsync(db, tenantId, ct).ConfigureAwait(false));
+
+    /// <summary>Reads the guard and exact row identity for verification at semantic write time.</summary>
+    internal static async Task<EmbeddingMigrationWriteAuthority> ReadWriteAuthorityAsync(IDatabase db, string tenantId, CancellationToken ct)
+    {
+        Dictionary<string, string>? values = await ReadMarkerValuesAsync(db, tenantId, ct).ConfigureAwait(false);
+        return new(ParseMarker(tenantId, values), values?.GetValueOrDefault("status"), values?.GetValueOrDefault("migrationVersion"), values is not null);
+    }
+
+    private static async Task<Dictionary<string, string>?> ReadMarkerValuesAsync(IDatabase db, string tenantId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
@@ -49,15 +59,17 @@ public static class EmbeddingMigrationMarkerReader
 
         // F9: DemandMaster avoids replica-lag fail-open between cutover write and replica catch-up.
         HashEntry[]? entries = await db.HashGetAllAsync(GetActiveMarkerKey(tenantId), CommandFlags.DemandMaster).WaitAsync(ct).ConfigureAwait(false);
-        if (entries is null || entries.Length == 0)
+        return entries is { Length: > 0 }
+            ? entries.ToDictionary(e => e.Name.ToString(), e => e.Value.ToString(), StringComparer.OrdinalIgnoreCase)
+            : null;
+    }
+
+    private static EmbeddingMigrationMarker? ParseMarker(string tenantId, Dictionary<string, string>? values)
+    {
+        if (values is null)
         {
             return null;
         }
-
-        Dictionary<string, string> values = entries.ToDictionary(
-            e => e.Name.ToString(),
-            e => e.Value.ToString(),
-            StringComparer.OrdinalIgnoreCase);
 
         // F5: fail-closed — a present-but-malformed marker hash must not silently disable the guard.
         if (!values.TryGetValue("status", out string? status))
@@ -65,7 +77,8 @@ public static class EmbeddingMigrationMarkerReader
             throw new EmbeddingMigrationMarkerCorruptException(tenantId, "missing status field");
         }
 
-        if (string.Equals(status, MigrationMarkerStatus.Completed, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(status, MigrationMarkerStatus.Completed, StringComparison.OrdinalIgnoreCase)
+            || (status is MigrationMarkerStatus.Aborted or MigrationMarkerStatus.RolledBack && values.GetValueOrDefault("cleanupVerified") == "1"))
         {
             return null;
         }
@@ -106,6 +119,11 @@ public static class EmbeddingMigrationMarkerReader
         if (marker is null)
         {
             return;
+        }
+
+        if (marker.Status == MigrationMarkerStatus.Recovering)
+        {
+            throw new EmbeddingMigrationWriteBlockedException(marker.TenantId);
         }
 
         // F12: normalise both sides identically so case, colon-composite, or leading-colon variants do not silently

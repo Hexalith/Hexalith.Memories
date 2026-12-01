@@ -115,7 +115,8 @@ public sealed class EmbeddingVectorMigrationRedisIntegrationTests
             (await db.KeyExistsAsync(ActiveMarkerKey(tenantB))).ShouldBeFalse();
             (await AnyKeyWithPrefixAsync(IndexSchemaDefinitions.GetSemanticStagingKeyPrefix(tenantB, ownerId))).ShouldBeFalse();
             (await AnyKeyWithPrefixAsync(IndexSchemaDefinitions.GetNaturalLanguageSemanticStagingKeyPrefix(tenantB, ownerId))).ShouldBeFalse();
-            await actor.Received(1).SetEmbeddingConfigAsync(Arg.Is<TenantEmbeddingConfig>(c => c!.Dimensions == target.Dimensions), forceReindex: false);
+            await ((IEmbeddingMigrationConfigurationActor)actor).Received(1).ApplyEmbeddingMigrationConfigAsync(
+                Arg.Is<EmbeddingMigrationConfigurationChange>(change => change!.Target.Dimensions == target.Dimensions && change.RecoveryAttempt == null));
         }
         finally
         {
@@ -479,7 +480,8 @@ public sealed class EmbeddingVectorMigrationRedisIntegrationTests
             result.Message.ShouldContain("Rollback failed closed");
             AssertIndexDimensions(db, IndexSchemaDefinitions.GetSemanticActiveAliasName(tenantId), 768);
             AssertIndexDimensions(db, IndexSchemaDefinitions.GetNaturalLanguageSemanticActiveAliasName(tenantId), 768);
-            await actor.DidNotReceive().SetEmbeddingConfigAsync(Arg.Any<TenantEmbeddingConfig>(), Arg.Any<bool>());
+            await ((IEmbeddingMigrationConfigurationActor)actor).DidNotReceive().ApplyEmbeddingMigrationConfigAsync(
+                Arg.Any<EmbeddingMigrationConfigurationChange>());
         }
         finally
         {
@@ -535,7 +537,8 @@ public sealed class EmbeddingVectorMigrationRedisIntegrationTests
             (await db.KeyExistsAsync(LockKey(tenantId))).ShouldBeFalse();
             Dictionary<string, string> marker = await ReadHashAsync(db, ActiveMarkerKey(tenantId));
             marker["status"].ShouldBe(MigrationMarkerStatus.Aborted);
-            await actor.DidNotReceive().SetEmbeddingConfigAsync(Arg.Any<TenantEmbeddingConfig>(), Arg.Any<bool>());
+            await ((IEmbeddingMigrationConfigurationActor)actor).DidNotReceive().ApplyEmbeddingMigrationConfigAsync(
+                Arg.Any<EmbeddingMigrationConfigurationChange>());
         }
         finally
         {
@@ -594,8 +597,10 @@ public sealed class EmbeddingVectorMigrationRedisIntegrationTests
             (await db.KeyExistsAsync(LockKey(tenantId))).ShouldBeFalse();
             Dictionary<string, string> marker = await ReadHashAsync(db, ActiveMarkerKey(tenantId));
             marker["status"].ShouldBe(MigrationMarkerStatus.Aborted);
-            await actor.Received(1).SetEmbeddingConfigAsync(Arg.Is<TenantEmbeddingConfig>(c => c!.Dimensions == target.Dimensions), forceReindex: false);
-            await actor.Received(1).SetEmbeddingConfigAsync(Arg.Is<TenantEmbeddingConfig>(c => c!.Dimensions == 768), forceReindex: false);
+            await ((IEmbeddingMigrationConfigurationActor)actor).Received(1).ApplyEmbeddingMigrationConfigAsync(
+                Arg.Is<EmbeddingMigrationConfigurationChange>(change => change!.Target.Dimensions == target.Dimensions && change.RecoveryAttempt == null));
+            await ((IEmbeddingMigrationConfigurationActor)actor).Received(1).ApplyEmbeddingMigrationConfigAsync(
+                Arg.Is<EmbeddingMigrationConfigurationChange>(change => change!.Target.Dimensions == target.Dimensions && change.RecoveryAttempt != null));
         }
         finally
         {
@@ -651,8 +656,10 @@ public sealed class EmbeddingVectorMigrationRedisIntegrationTests
             (await db.KeyExistsAsync(LockKey(tenantId))).ShouldBeFalse();
             Dictionary<string, string> marker = await ReadHashAsync(db, ActiveMarkerKey(tenantId));
             marker["status"].ShouldBe(MigrationMarkerStatus.RolledBack);
-            await actor.Received(1).SetEmbeddingConfigAsync(Arg.Is<TenantEmbeddingConfig>(c => c!.Dimensions == target.Dimensions), forceReindex: false);
-            await actor.Received(1).SetEmbeddingConfigAsync(Arg.Is<TenantEmbeddingConfig>(c => c!.Dimensions == 768), forceReindex: false);
+            await ((IEmbeddingMigrationConfigurationActor)actor).Received(1).ApplyEmbeddingMigrationConfigAsync(
+                Arg.Is<EmbeddingMigrationConfigurationChange>(change => change!.Target.Dimensions == target.Dimensions && change.RecoveryAttempt == null));
+            await ((IEmbeddingMigrationConfigurationActor)actor).Received(1).ApplyEmbeddingMigrationConfigAsync(
+                Arg.Is<EmbeddingMigrationConfigurationChange>(change => change!.Target.Dimensions == target.Dimensions && change.RecoveryAttempt != null));
         }
         finally
         {
@@ -660,19 +667,261 @@ public sealed class EmbeddingVectorMigrationRedisIntegrationTests
         }
     }
 
-    private RedisEmbeddingMigrationStore CreateStore(ITenantConfigurationActor actor)
+    [Theory]
+    [InlineData("actor")]
+    [InlineData("replacement")]
+    [InlineData("active-marker")]
+    [InlineData("target-marker")]
+    [InlineData("cleanup-scan")]
+    public async Task OperatorAbort_LateFailureRetainsRecoveryAndStagingUntilSafeRetry(string failure)
+    {
+        string tenant = $"tenant-cleanup-{Guid.NewGuid():N}";
+        string other = $"tenant-control-{Guid.NewGuid():N}";
+        const string owner = "original-owner";
+        const string retryOwner = "retry-owner";
+        const string unit = "staged-unit";
+        TenantEmbeddingConfig previous = EmbeddingProviderDefaults.Google();
+        TenantEmbeddingConfig target = EmbeddingProviderDefaults.Ollama();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        IDatabase db = _redis.Connection.GetDatabase();
+        ITenantConfigurationActor actor = CreateTenantConfigurationActor(previous);
+        var migrationActor = (IEmbeddingMigrationConfigurationActor)actor;
+        bool failCleanupScan = false;
+        IConnectionMultiplexer? scanningConnection = failure == "cleanup-scan"
+            ? WithInterceptedScans(_redis.Connection, pattern => failCleanupScan && pattern.Contains(":staging:", StringComparison.Ordinal))
+            : null;
+        RedisEmbeddingMigrationStore store = CreateStore(actor, scanningConnection);
+        EmbeddingVectorMigrationService service = new(store, Substitute.For<IEmbeddingMigrationVectorGenerator>());
+        RedisKey active = ActiveMarkerKey(tenant);
+        RedisKey selected = MarkerKey(tenant, target);
+        RedisKey stagingRaw = IndexSchemaDefinitions.BuildSemanticStagingKey(tenant, owner, unit);
+        RedisKey stagingNl = IndexSchemaDefinitions.BuildNaturalLanguageSemanticStagingKey(tenant, owner, unit);
+
+        try
+        {
+            CreateActiveVectorIndexes(db, tenant, previous.Dimensions);
+            CreateActiveVectorIndexes(db, other, previous.Dimensions);
+            EmbeddingMigrationLease lease = await store.StartMigrationMarkerAsync(
+                tenant, previous, target, owner, TimeSpan.FromMinutes(5), resume: false, recoverStaleLock: false, ct);
+            _ = await store.StartMigrationMarkerAsync(
+                other, previous, target, owner, TimeSpan.FromMinutes(5), resume: false, recoverStaleLock: false, ct);
+            await store.PrepareStagingSemanticIndexesAsync(tenant, target, lease.Version, ct);
+            await db.HashSetAsync(stagingRaw, "control", "retained-raw");
+            await db.HashSetAsync(stagingNl, "control", "retained-nl");
+            await db.StringSetAsync(IndexSchemaDefinitions.BuildSemanticStagingKey(other, owner, unit), "other-raw");
+            await store.CutoverStagingSemanticIndexesAsync(tenant, previous, target, lease, ct);
+            AssertIndexDimensions(db, IndexSchemaDefinitions.GetSemanticActiveAliasName(tenant), target.Dimensions);
+            AssertIndexDimensions(db, IndexSchemaDefinitions.GetNaturalLanguageSemanticActiveAliasName(tenant), target.Dimensions);
+
+            Dictionary<string, string> otherMarker = await ReadHashAsync(db, ActiveMarkerKey(other));
+            Dictionary<string, string> otherSelected = await ReadHashAsync(db, MarkerKey(other, target));
+            DateTime? otherExpiry = await db.KeyExpireTimeAsync(LockKey(other));
+            HashEntry[]? replacedMarker = null;
+            migrationActor.ApplyEmbeddingMigrationConfigAsync(Arg.Is<EmbeddingMigrationConfigurationChange>(change => change!.RecoveryAttempt != null))
+                .Returns(async _ =>
+                {
+                    AssertIndexDimensions(db, IndexSchemaDefinitions.GetSemanticActiveAliasName(tenant), previous.Dimensions);
+                    AssertIndexDimensions(db, IndexSchemaDefinitions.GetNaturalLanguageSemanticActiveAliasName(tenant), previous.Dimensions);
+                    (await db.HashGetAsync(stagingRaw, "control")).ToString().ShouldBe("retained-raw");
+                    (await db.HashGetAsync(stagingNl, "control")).ToString().ShouldBe("retained-nl");
+                    EmbeddingMigrationMarker marker = (await store.GetActiveMigrationMarkerAsync(tenant, ct)).ShouldNotBeNull();
+                    marker.Status.ShouldBe(MigrationMarkerStatus.Recovering);
+                    Should.Throw<EmbeddingMigrationWriteBlockedException>(() => EmbeddingMigrationMarkerReader.EnsureWriteMatchesMarker(
+                        marker, target.Provider, target.Model, target.Dimensions));
+                    string lateKey = IndexSchemaDefinitions.BuildSemanticKey(tenant, "late-unit");
+                    await Should.ThrowAsync<EmbeddingMigrationWriteBlockedException>(() => SourcePublicationVisibility.WriteAsync(
+                        db, tenant, "late-unit", lateKey, [new HashEntry("embedding", "late-vector")], tracked: true,
+                        migrationAuthority: new(null, MigrationMarkerStatus.Cutover, lease.Version, Exists: true)));
+                    (await db.KeyExistsAsync(lateKey)).ShouldBeFalse();
+                    await Should.ThrowAsync<InvalidOperationException>(() => store.WriteRawSemanticAsync(
+                        tenant, target, lease, new RawSemanticMigrationWrite(unit, "case", null, CreateVector(target.Dimensions, 0.1f)), ct));
+                    await Should.ThrowAsync<InvalidOperationException>(() => store.PrepareStagingSemanticIndexesAsync(tenant, target, lease, ct));
+                    if (failure == "actor")
+                    {
+                        throw new InvalidOperationException("synthetic pending actor save");
+                    }
+
+                    if (failure == "cleanup-scan")
+                    {
+                        failCleanupScan = true;
+                    }
+                    else if (failure == "replacement")
+                    {
+                        await db.StringSetAsync(LockKey(tenant), retryOwner, TimeSpan.FromMinutes(5));
+                    }
+                    else
+                    {
+                        RedisKey corrupt = failure == "active-marker" ? active : selected;
+                        replacedMarker = await db.HashGetAllAsync(corrupt);
+                        await db.StringSetAsync(corrupt, "corrupt-marker");
+                    }
+                });
+
+            EmbeddingMigrationOptions options = new()
+            {
+                Mode = EmbeddingMigrationMode.Abort,
+                TenantId = tenant,
+                Yes = true,
+                OwnerId = owner,
+                TargetProvider = target.Provider,
+                TargetModel = target.Model,
+                TargetDimensions = target.Dimensions,
+            };
+            EmbeddingMigrationResult refused = await service.RunAsync(options, ct);
+            refused.ExitCode.ShouldBe(EmbeddingMigrationExitCodes.DomainError);
+            (await db.HashGetAsync(stagingRaw, "control")).ToString().ShouldBe("retained-raw");
+            (await db.HashGetAsync(stagingNl, "control")).ToString().ShouldBe("retained-nl");
+            if (failure == "cleanup-scan")
+            {
+                refused.Message.ShouldContain("synthetic cleanup scan failure");
+                AssertIndexMissing(db, IndexSchemaDefinitions.GetSemanticStagingIndexName(tenant, owner));
+                AssertIndexMissing(db, IndexSchemaDefinitions.GetNaturalLanguageSemanticStagingIndexName(tenant, owner));
+            }
+            else
+            {
+                AssertIndexDimensions(db, IndexSchemaDefinitions.GetSemanticStagingIndexName(tenant, owner), target.Dimensions);
+                AssertIndexDimensions(db, IndexSchemaDefinitions.GetNaturalLanguageSemanticStagingIndexName(tenant, owner), target.Dimensions);
+            }
+
+            if (failure == "actor")
+            {
+                refused.Message.ShouldContain("synthetic pending actor save");
+            }
+            (await db.StringGetAsync(LockKey(tenant))).ToString().ShouldBe(failure == "replacement" ? retryOwner : owner);
+
+            if (replacedMarker is not null)
+            {
+                RedisKey corrupt = failure == "active-marker" ? active : selected;
+                RedisKey surviving = failure == "active-marker" ? selected : active;
+                (await db.StringGetAsync(corrupt)).ToString().ShouldBe("corrupt-marker");
+                (await db.HashGetAsync(surviving, "status")).ToString().ShouldBe(MigrationMarkerStatus.Recovering);
+                await db.KeyDeleteAsync(corrupt);
+                await db.HashSetAsync(corrupt, replacedMarker);
+            }
+
+            await Should.ThrowAsync<InvalidOperationException>(() => store.StartMigrationMarkerAsync(
+                tenant, previous, target, owner, TimeSpan.FromMinutes(5), resume: true, recoverStaleLock: false, ct));
+            await Should.ThrowAsync<InvalidOperationException>(() => store.StartMigrationMarkerAsync(
+                tenant, previous, target, owner, TimeSpan.FromMinutes(5), resume: false, recoverStaleLock: false, ct));
+            await Should.ThrowAsync<InvalidOperationException>(() => store.CompleteMigrationMarkerAsync(tenant, target, lease, ct));
+
+            options.Mode = EmbeddingMigrationMode.Rollback;
+            (await service.RunAsync(options, ct)).ExitCode.ShouldBe(EmbeddingMigrationExitCodes.DomainError);
+            options.Mode = EmbeddingMigrationMode.Abort;
+            failCleanupScan = false;
+            migrationActor.ApplyEmbeddingMigrationConfigAsync(Arg.Any<EmbeddingMigrationConfigurationChange>()).Returns(Task.CompletedTask);
+            options.OwnerId = failure == "replacement" ? retryOwner : owner;
+            EmbeddingMigrationResult recovered = await service.RunAsync(options, ct);
+            recovered.ExitCode.ShouldBe(EmbeddingMigrationExitCodes.Success, recovered.Message);
+            AssertIndexDimensions(db, IndexSchemaDefinitions.GetSemanticActiveAliasName(tenant), previous.Dimensions);
+            AssertIndexDimensions(db, IndexSchemaDefinitions.GetNaturalLanguageSemanticActiveAliasName(tenant), previous.Dimensions);
+            AssertIndexMissing(db, IndexSchemaDefinitions.GetSemanticStagingIndexName(tenant, owner));
+            AssertIndexMissing(db, IndexSchemaDefinitions.GetNaturalLanguageSemanticStagingIndexName(tenant, owner));
+            (await db.KeyExistsAsync(stagingRaw)).ShouldBeFalse();
+            (await db.KeyExistsAsync(stagingNl)).ShouldBeFalse();
+            (await db.HashGetAsync(active, "status")).ToString().ShouldBe(MigrationMarkerStatus.Aborted);
+            (await db.HashGetAsync(selected, "status")).ToString().ShouldBe(MigrationMarkerStatus.Aborted);
+            (await store.GetActiveMigrationMarkerAsync(tenant, ct)).ShouldBeNull();
+            (await db.KeyExistsAsync(LockKey(tenant))).ShouldBeFalse();
+            await Should.ThrowAsync<InvalidOperationException>(() => store.WriteRawSemanticAsync(
+                tenant, target, lease, new RawSemanticMigrationWrite(unit, "case", null, CreateVector(target.Dimensions, 0.1f)), ct));
+            await Should.ThrowAsync<InvalidOperationException>(() => store.WriteNaturalLanguageSemanticAsync(
+                tenant, target, lease, new NaturalLanguageSemanticMigrationWrite(unit, "case", "late vector", null, null, null,
+                    CreateVector(target.Dimensions, 0.1f)), ct));
+
+            (await ReadHashAsync(db, ActiveMarkerKey(other))).OrderBy(entry => entry.Key).ShouldBe(otherMarker.OrderBy(entry => entry.Key));
+            (await ReadHashAsync(db, MarkerKey(other, target))).OrderBy(entry => entry.Key).ShouldBe(otherSelected.OrderBy(entry => entry.Key));
+            (await db.KeyExpireTimeAsync(LockKey(other))).ShouldBe(otherExpiry);
+            (await db.StringGetAsync(IndexSchemaDefinitions.BuildSemanticStagingKey(other, owner, unit))).ToString().ShouldBe("other-raw");
+            AssertIndexDimensions(db, IndexSchemaDefinitions.GetSemanticActiveAliasName(other), previous.Dimensions);
+            AssertIndexDimensions(db, IndexSchemaDefinitions.GetNaturalLanguageSemanticActiveAliasName(other), previous.Dimensions);
+        }
+        finally
+        {
+            await CleanupTenantAsync(tenant, owner);
+            await CleanupTenantAsync(other, owner);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SemanticPublication_RefusesStaleMarkerAbsenceOrGeneration(bool absence)
+    {
+        string tenant = $"tenant-publication-{Guid.NewGuid():N}";
+        const string owner = "publication-owner";
+        const string unit = "late-semantic";
+        TenantEmbeddingConfig previous = EmbeddingProviderDefaults.Google();
+        TenantEmbeddingConfig target = EmbeddingProviderDefaults.Ollama();
+        RedisEmbeddingMigrationStore store = CreateStore(CreateTenantConfigurationActor(previous));
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        IDatabase db = _redis.Connection.GetDatabase();
+        string key = IndexSchemaDefinitions.BuildSemanticKey(tenant, unit);
+        HashEntry[] vector = [new("embedding", "canary")];
+
+        try
+        {
+            EmbeddingMigrationWriteAuthority absent = await EmbeddingMigrationMarkerReader.ReadWriteAuthorityAsync(db, tenant, ct);
+            _ = await store.StartMigrationMarkerAsync(tenant, previous, target, owner, TimeSpan.FromMinutes(5),
+                resume: false, recoverStaleLock: false, ct);
+            EmbeddingMigrationWriteAuthority current = await EmbeddingMigrationMarkerReader.ReadWriteAuthorityAsync(db, tenant, ct);
+            EmbeddingMigrationWriteAuthority stale = absence ? absent : current with { Version = "prior-generation" };
+            await Should.ThrowAsync<EmbeddingMigrationWriteBlockedException>(() => SourcePublicationVisibility.WriteAsync(
+                db, tenant, unit, key, vector, tracked: true, migrationAuthority: stale));
+            (await db.KeyExistsAsync(key)).ShouldBeFalse();
+
+            await SourcePublicationVisibility.WriteAsync(db, tenant, unit, key, vector, tracked: true, migrationAuthority: current);
+            (await db.HashGetAsync(key, "embedding")).ToString().ShouldBe("canary");
+        }
+        finally
+        {
+            await db.KeyDeleteAsync([key, SourcePublicationVisibility.Keys(tenant, unit), TenantIngestionOwnership.Key(tenant)]);
+            await CleanupTenantAsync(tenant, owner);
+        }
+    }
+
+    private RedisEmbeddingMigrationStore CreateStore(ITenantConfigurationActor actor, IConnectionMultiplexer? connection = null)
     {
         IActorProxyFactory actorProxyFactory = Substitute.For<IActorProxyFactory>();
         actorProxyFactory.CreateActorProxy<ITenantConfigurationActor>(Arg.Any<ActorId>(), Arg.Any<string>())
             .Returns(actor);
-        return new RedisEmbeddingMigrationStore(_redis.Connection, null!, actorProxyFactory);
+        actorProxyFactory.CreateActorProxy<IEmbeddingMigrationConfigurationActor>(Arg.Any<ActorId>(), Arg.Any<string>())
+            .Returns((IEmbeddingMigrationConfigurationActor)actor);
+        return new RedisEmbeddingMigrationStore(connection ?? _redis.Connection, null!, actorProxyFactory);
+    }
+
+    private static IConnectionMultiplexer WithInterceptedScans(IConnectionMultiplexer connection, Func<string, bool> fail)
+    {
+        EndPoint endpoint = connection.GetEndPoints()[0];
+        IServer actual = connection.GetServer(endpoint);
+        IServer server = Substitute.For<IServer>();
+        server.IsConnected.Returns(true);
+        server.KeysAsync(Arg.Any<int>(), Arg.Any<RedisValue>(), Arg.Any<int>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CommandFlags>())
+            .Returns(call =>
+            {
+                RedisValue pattern = call.ArgAt<RedisValue>(1);
+                if (fail(pattern.ToString()))
+                {
+                    throw new InvalidOperationException("synthetic cleanup scan failure");
+                }
+
+                return actual.KeysAsync(call.ArgAt<int>(0), pattern, call.ArgAt<int>(2), call.ArgAt<long>(3),
+                    call.ArgAt<int>(4), call.ArgAt<CommandFlags>(5));
+            });
+        IConnectionMultiplexer relay = Substitute.For<IConnectionMultiplexer>();
+        relay.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(connection.GetDatabase());
+        relay.GetEndPoints(Arg.Any<bool>()).Returns([endpoint]);
+        relay.GetServer(Arg.Any<EndPoint>(), Arg.Any<object>()).Returns(server);
+        return relay;
     }
 
     private static ITenantConfigurationActor CreateTenantConfigurationActor(TenantEmbeddingConfig current)
     {
-        ITenantConfigurationActor actor = Substitute.For<ITenantConfigurationActor>();
+        ITenantConfigurationActor actor = (ITenantConfigurationActor)Substitute.For(
+            [typeof(ITenantConfigurationActor), typeof(IEmbeddingMigrationConfigurationActor)], []);
         actor.GetEmbeddingConfigAsync().Returns(Task.FromResult(current));
-        actor.SetEmbeddingConfigAsync(Arg.Any<TenantEmbeddingConfig>(), Arg.Any<bool>()).Returns(Task.CompletedTask);
+        ((IEmbeddingMigrationConfigurationActor)actor).ApplyEmbeddingMigrationConfigAsync(Arg.Any<EmbeddingMigrationConfigurationChange>())
+            .Returns(Task.CompletedTask);
         return actor;
     }
 

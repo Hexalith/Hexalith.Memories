@@ -463,6 +463,10 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
     public ITenantConfigurationActor CreateTenantConfigurationActorProxy(string tenantId)
         => CreateActorProxy<ITenantConfigurationActor>(tenantId, nameof(TenantConfigurationActor));
 
+    /// <summary>Creates a migration configuration actor proxy against the test DAPR sidecar endpoint.</summary>
+    internal IEmbeddingMigrationConfigurationActor CreateEmbeddingMigrationConfigurationActorProxy(string tenantId)
+        => CreateActorProxy<IEmbeddingMigrationConfigurationActor>(tenantId, nameof(TenantConfigurationActor));
+
     /// <summary>Creates a corpus-statistics actor proxy against the test DAPR sidecar endpoint.</summary>
     /// <param name="tenantId">Tenant identifier.</param>
     /// <returns>The actor proxy.</returns>

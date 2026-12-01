@@ -5,7 +5,12 @@
 
 namespace Hexalith.Memories.Server.Migration;
 
+using System.Runtime.Serialization;
+
 /// <summary>Identifies the owner-locked blue/green migration run.</summary>
 /// <param name="OwnerId">The owner id that must hold the Redis lock for mutable operations.</param>
 /// <param name="Version">The deterministic version id used for staging and previous targets.</param>
-public sealed record EmbeddingMigrationLease(string OwnerId, string Version);
+[DataContract]
+public sealed record EmbeddingMigrationLease(
+    [property: DataMember(Name = "OwnerId")] string OwnerId,
+    [property: DataMember(Name = "Version")] string Version);

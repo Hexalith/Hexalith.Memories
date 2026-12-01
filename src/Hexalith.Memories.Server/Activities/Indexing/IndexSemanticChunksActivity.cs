@@ -69,11 +69,11 @@ public sealed class IndexSemanticChunksActivity : WorkflowTraceLinkedActivity<Se
         }
 
         IDatabase db = _redis.GetDatabase();
-        EmbeddingMigrationMarker? marker = await EmbeddingMigrationMarkerReader
-            .ReadActiveMarkerAsync(db, input.TenantId, CancellationToken.None)
+        EmbeddingMigrationWriteAuthority migrationAuthority = await EmbeddingMigrationMarkerReader
+            .ReadWriteAuthorityAsync(db, input.TenantId, CancellationToken.None)
             .ConfigureAwait(false);
         EmbeddingMigrationMarkerReader.EnsureWriteMatchesMarker(
-            marker,
+            migrationAuthority.Marker,
             input.EmbeddingProvider,
             input.EmbeddingModel,
             input.EmbeddingDimensions);
@@ -114,7 +114,7 @@ public sealed class IndexSemanticChunksActivity : WorkflowTraceLinkedActivity<Se
                 hashEntries.Add(new HashEntry("cloudeventSubject", cloudEventSubject));
             }
 
-            await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, hashKey, [.. hashEntries], input.SourceInventoryTracked).ConfigureAwait(false);
+            await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, hashKey, [.. hashEntries], input.SourceInventoryTracked, migrationAuthority: migrationAuthority).ConfigureAwait(false);
         }
 
         _logger.LogInformation(

@@ -20,7 +20,7 @@ using Hexalith.Memories.Server.Actors;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Tenants;
 
-using NRedisStack.RedisStackCommands;
+using NRedisStack;
 
 using StackExchange.Redis;
 
@@ -161,53 +161,62 @@ public sealed partial class RedisEmbeddingMigrationStore(
     /// <inheritdoc/>
     public async Task PrepareStagingSemanticIndexesAsync(string tenantId, TenantEmbeddingConfig targetConfig, string version, CancellationToken ct)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
-        ArgumentNullException.ThrowIfNull(targetConfig);
-        ArgumentException.ThrowIfNullOrWhiteSpace(version);
-        ct.ThrowIfCancellationRequested();
-        IDatabase db = redis.GetDatabase();
-        string rawIndex = IndexSchemaDefinitions.GetSemanticStagingIndexName(tenantId, version);
-        string nlIndex = IndexSchemaDefinitions.GetNaturalLanguageSemanticStagingIndexName(tenantId, version);
+        EmbeddingMigrationLease lease = await ReadCurrentStagingLeaseAsync(redis.GetDatabase(), tenantId, ct).ConfigureAwait(false);
+        if (lease.Version != version)
+        {
+            throw new InvalidOperationException("The selected staging version no longer owns the embedding migration.");
+        }
 
+        await PrepareStagingSemanticIndexesAsync(tenantId, targetConfig, lease, ct).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
+    public async Task PrepareStagingSemanticIndexesAsync(string tenantId, TenantEmbeddingConfig targetConfig, EmbeddingMigrationLease lease, CancellationToken ct)
+    {
+        IDatabase db = redis.GetDatabase();
+        OwnedEmbeddingMigrationMarker marker = await ReadStagingMarkerAsync(db, tenantId, targetConfig, lease, ct).ConfigureAwait(false);
         await RedisNaturalLanguageNamespaceMigrator
             .MigrateAsync(db, GetAnyServer(), tenantId, ct)
             .ConfigureAwait(false);
 
-        var ft = db.FT();
-        bool rawCreated = false;
+        ITransaction transaction = CreateRecoveryTransaction(db, marker, lease);
+        var search = new SearchCommandsAsync(transaction);
+        Task<bool> raw = search.CreateAsync(
+            IndexSchemaDefinitions.GetSemanticStagingIndexName(tenantId, lease.Version),
+            IndexSchemaDefinitions.CreateSemanticStagingParams(tenantId, lease.Version),
+            IndexSchemaDefinitions.CreateSemanticSchema(targetConfig.Dimensions));
+        Task<bool> naturalLanguage = search.CreateAsync(
+            IndexSchemaDefinitions.GetNaturalLanguageSemanticStagingIndexName(tenantId, lease.Version),
+            IndexSchemaDefinitions.CreateNaturalLanguageSemanticStagingParams(tenantId, lease.Version),
+            IndexSchemaDefinitions.CreateNaturalLanguageSemanticSchema(targetConfig.Dimensions));
+        await ExecuteRecoveryTransactionAsync(transaction, ct).ConfigureAwait(false);
+        bool[] created = await Task.WhenAll(ObserveIndexCreateAsync(raw), ObserveIndexCreateAsync(naturalLanguage)).ConfigureAwait(false);
+        if (!created[0] || !created[1])
+        {
+            VerifyStagingIndexes(db, tenantId, targetConfig, lease.Version);
+        }
+    }
+
+    private static async Task<bool> ObserveIndexCreateAsync(Task<bool> command)
+    {
         try
         {
-            ft.Create(
-                rawIndex,
-                IndexSchemaDefinitions.CreateSemanticStagingParams(tenantId, version),
-                IndexSchemaDefinitions.CreateSemanticSchema(targetConfig.Dimensions));
-            rawCreated = true;
-
-            ct.ThrowIfCancellationRequested();
-
-            ft.Create(
-                nlIndex,
-                IndexSchemaDefinitions.CreateNaturalLanguageSemanticStagingParams(tenantId, version),
-                IndexSchemaDefinitions.CreateNaturalLanguageSemanticSchema(targetConfig.Dimensions));
-        }
-        catch (RedisServerException ex) when (ex.Message.Contains("Index already exists", StringComparison.OrdinalIgnoreCase))
-        {
-            VerifyStagingIndexes(db, tenantId, targetConfig, version);
-        }
-        catch
-        {
-            if (rawCreated)
+            if (!await command.ConfigureAwait(false))
             {
-                DropIndexIfExists(db, rawIndex);
+                throw new InvalidOperationException("Redis did not confirm the embedding migration staging index.");
             }
 
-            throw;
+            return true;
         }
-
+        catch (RedisServerException exception) when (exception.Message.Contains("Index already exists", StringComparison.OrdinalIgnoreCase))
+        {
+            // A previous attempt can leave the destination. Its schema is verified after both commands.
+            return false;
+        }
     }
 
     /// <inheritdoc/>
-    public async Task<EmbeddingMigrationLease> StartMigrationMarkerAsync(
+    public Task<EmbeddingMigrationLease> StartMigrationMarkerAsync(
         string tenantId,
         TenantEmbeddingConfig currentConfig,
         TenantEmbeddingConfig targetConfig,
@@ -215,6 +224,30 @@ public sealed partial class RedisEmbeddingMigrationStore(
         TimeSpan lockTtl,
         bool resume,
         bool recoverStaleLock,
+        CancellationToken ct)
+        => StartMigrationMarkerCoreAsync(tenantId, currentConfig, targetConfig, ownerId, lockTtl, resume, recoverStaleLock, recovery: null, ct);
+
+    /// <inheritdoc/>
+    public Task<EmbeddingMigrationLease> ResumeMigrationRecoveryAsync(
+        string tenantId,
+        TenantEmbeddingConfig currentConfig,
+        TenantEmbeddingConfig targetConfig,
+        string ownerId,
+        TimeSpan lockTtl,
+        bool recoverStaleLock,
+        EmbeddingMigrationMode mode,
+        CancellationToken ct)
+        => StartMigrationMarkerCoreAsync(tenantId, currentConfig, targetConfig, ownerId, lockTtl, resume: true, recoverStaleLock, recovery: mode, ct);
+
+    private async Task<EmbeddingMigrationLease> StartMigrationMarkerCoreAsync(
+        string tenantId,
+        TenantEmbeddingConfig currentConfig,
+        TenantEmbeddingConfig targetConfig,
+        string ownerId,
+        TimeSpan lockTtl,
+        bool resume,
+        bool recoverStaleLock,
+        EmbeddingMigrationMode? recovery,
         CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
@@ -249,18 +282,65 @@ public sealed partial class RedisEmbeddingMigrationStore(
 
             EnsureTargetMatches(tenantId, existing, targetConfig);
             EmbeddingMigrationLease lease = new(ownerId, RequireMarkerField(existing, "migrationVersion", tenantId));
-            // HLEN accepts an absent legacy active marker and refuses a non-hash destination.
-            _ = await db.HashLengthAsync(activeMarkerKey, CommandFlags.DemandMaster).WaitAsync(ct).ConfigureAwait(false);
-            await AcquireOrRenewLockAsync(db, lockKey, ownerId, lockTtl, recoverStaleLock, ct).ConfigureAwait(false);
-            ITransaction transaction = CreateOwnedMarkerTransaction(db, key, lockKey, lease, existing);
+            Dictionary<string, string> activeMarker = await ReadHashAsync(db, activeMarkerKey, ct).ConfigureAwait(false);
+            bool recovering = existing.GetValueOrDefault("status") == MigrationMarkerStatus.Recovering;
+            if (recovering && recovery is null)
+            {
+                throw new InvalidOperationException("Finish recovery for the retained embedding migration generation before resuming migration.");
+            }
+
+            if (recovery is not null)
+            {
+                ValidateRecoveryResume(tenantId, targetConfig, lease, existing, activeMarker, recovery.Value);
+                if (IsVerifiedRecovery(existing, activeMarker, recovery.Value))
+                {
+                    return lease;
+                }
+            }
+            else if (activeMarker.GetValueOrDefault("status") == MigrationMarkerStatus.Recovering || existing.GetValueOrDefault("cleanupVerified") == "1"
+                || (activeMarker.GetValueOrDefault("status") == MigrationMarkerStatus.Cutover
+                    && activeMarker.GetValueOrDefault("migrationVersion") != lease.Version))
+            {
+                throw new InvalidOperationException("The retained embedding migration generation is recovering or already closed.");
+            }
+
+            RedisValue retainedOwner = await db.StringGetAsync(lockKey, CommandFlags.DemandMaster).WaitAsync(ct).ConfigureAwait(false);
+            bool acquire = retainedOwner.IsNull;
+            if (!acquire && retainedOwner != ownerId)
+            {
+                throw new InvalidOperationException(recoverStaleLock
+                    ? "Embedding migration lock could not be acquired; another owner holds the tenant lock."
+                    : "Embedding migration lock is already owned by another active run.");
+            }
+
+            ITransaction transaction = db.CreateTransaction();
+            _ = transaction.AddCondition(acquire ? Condition.KeyNotExists(lockKey) : Condition.StringEqual(lockKey, ownerId));
             _ = transaction.AddCondition(Condition.HashLengthGreaterThan(activeMarkerKey, -1));
+            AddRetainedMarkerConditions(transaction, key, existing);
+            AddRetainedMarkerConditions(transaction, activeMarkerKey, activeMarker);
+            Task<bool> takeLease = transaction.StringSetAsync(lockKey, ownerId, lockTtl, when: acquire ? When.NotExists : When.Always);
+            string retainedPhase = recovering ? MigrationMarkerStatus.Recovering
+                : CutoverBegan(existing) ? MigrationMarkerStatus.Cutover : MigrationMarkerStatus.Resumed;
+            HashEntry[] resumeEntries = BuildResumeMarkerEntries(lease, lockTtl, retainedPhase);
+            if (recovering)
+            {
+                resumeEntries =
+                [
+                    .. resumeEntries,
+                    new("recoveryAttempt", RequireMarkerField(existing, "recoveryAttempt", tenantId)),
+                    new("recoveryMode", RequireMarkerField(existing, "recoveryMode", tenantId)),
+                    new("recoveryRestore", RequireMarkerField(existing, "recoveryRestore", tenantId)),
+                ];
+            }
+
             await CommitOwnedMarkerUpdateAsync(
                 transaction,
                 key,
                 activeMarkerKey,
                 targetConfig,
-                BuildResumeMarkerEntries(lease.OwnerId, lease.Version, lockTtl),
-                ct).ConfigureAwait(false);
+                resumeEntries,
+                ct,
+                leaseAcquisition: takeLease).ConfigureAwait(false);
             return lease;
         }
 
@@ -278,11 +358,21 @@ public sealed partial class RedisEmbeddingMigrationStore(
         // HLEN succeeds on a hash or absent key. WATCH prevents a destination type change before EXEC.
         _ = start.AddCondition(Condition.HashLengthGreaterThan(key, -1));
         _ = start.AddCondition(Condition.HashLengthGreaterThan(activeMarkerKey, -1));
+        _ = start.AddCondition(Condition.HashNotEqual(activeMarkerKey, "status", MigrationMarkerStatus.Recovering));
+        _ = start.AddCondition(Condition.HashNotEqual(key, "status", MigrationMarkerStatus.Recovering));
+        _ = start.AddCondition(Condition.HashNotEqual(activeMarkerKey, "status", MigrationMarkerStatus.Cutover));
+        _ = start.AddCondition(Condition.HashNotEqual(key, "status", MigrationMarkerStatus.Cutover));
         Task<bool> setLock = start.StringSetAsync(lockKey, ownerId, lockTtl, when: newLock ? When.NotExists : When.Always);
         string version = ownerId;
         HashEntry[] entries = BuildMarkerEntries(tenantId, currentConfig, targetConfig, ownerId, version, MigrationMarkerStatus.Started);
 
+        // These hashes can contain earlier runs for the same target. Clear only fields that
+        // carry a previous generation's recovery authority in the same start transaction.
+        RedisValue[] phaseFields = ["cutoverAt", "previousTargetsCaptured", "recoveryAttempt", "recoveryMode", "recoveryRestore", "cleanupVerified"];
+        Task<long> clearTargetPhase = start.HashDeleteAsync(key, phaseFields);
+        Task<long> clearActivePhase = start.HashDeleteAsync(activeMarkerKey, phaseFields);
         await CommitMarkerAndLeaseAsync(start, key, activeMarkerKey, entries, setLock, ct).ConfigureAwait(false);
+        await Task.WhenAll(clearTargetPhase, clearActivePhase).ConfigureAwait(false);
         return new EmbeddingMigrationLease(ownerId, version);
     }
 
@@ -314,6 +404,8 @@ public sealed partial class RedisEmbeddingMigrationStore(
         _ = transaction.AddCondition(Condition.HashEqual(key, "ownerId", lease.OwnerId));
         _ = transaction.AddCondition(Condition.HashEqual(activeMarkerKey, "ownerId", lease.OwnerId));
         _ = transaction.AddCondition(Condition.HashEqual(activeMarkerKey, "migrationVersion", lease.Version));
+        _ = transaction.AddCondition(Condition.HashNotEqual(key, "status", MigrationMarkerStatus.Recovering));
+        _ = transaction.AddCondition(Condition.HashNotEqual(activeMarkerKey, "status", MigrationMarkerStatus.Recovering));
         AddMarkerTargetConditions(transaction, activeMarkerKey, activeMarker);
         string heartbeat = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
         HashEntry[] entries =
@@ -352,42 +444,48 @@ public sealed partial class RedisEmbeddingMigrationStore(
         ArgumentNullException.ThrowIfNull(targetConfig);
         ArgumentNullException.ThrowIfNull(lease);
         IDatabase db = redis.GetDatabase();
-        await EnsureOwnedLockAsync(db, GetLockKey(tenantId), lease.OwnerId, TimeSpan.FromMinutes(15), ct).ConfigureAwait(false);
-        VerifyStagingIndexes(db, tenantId, targetConfig, lease.Version);
-
-        string rawActiveAlias = IndexSchemaDefinitions.GetSemanticActiveAliasName(tenantId);
-        string nlActiveAlias = IndexSchemaDefinitions.GetNaturalLanguageSemanticActiveAliasName(tenantId);
-        EnsureActiveAlias(db, rawActiveAlias, IndexSchemaDefinitions.GetSemanticIndexName(tenantId));
-        EnsureActiveAlias(db, nlActiveAlias, IndexSchemaDefinitions.GetNaturalLanguageSemanticIndexName(tenantId));
-
-        ITransaction transaction = db.CreateTransaction();
-        _ = transaction.ExecuteAsync("FT.ALIASUPDATE", rawActiveAlias, IndexSchemaDefinitions.GetSemanticStagingIndexName(tenantId, lease.Version));
-        _ = transaction.ExecuteAsync("FT.ALIASUPDATE", nlActiveAlias, IndexSchemaDefinitions.GetNaturalLanguageSemanticStagingIndexName(tenantId, lease.Version));
-        _ = transaction.HashSetAsync(
-            GetMarkerKey(tenantId, targetConfig),
-            [
-                new HashEntry("status", MigrationMarkerStatus.Cutover),
-                new HashEntry("previousProvider", previousConfig.Provider),
-                new HashEntry("previousModel", previousConfig.Model),
-                new HashEntry("previousDimensions", previousConfig.Dimensions),
-                new HashEntry("cutoverAt", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture)),
-            ]);
-        _ = transaction.HashSetAsync(
-            EmbeddingMigrationMarkerReader.GetActiveMarkerKey(tenantId),
-            [
-                new HashEntry("status", MigrationMarkerStatus.Cutover),
-                new HashEntry("previousProvider", previousConfig.Provider),
-                new HashEntry("previousModel", previousConfig.Model),
-                new HashEntry("previousDimensions", previousConfig.Dimensions),
-                new HashEntry("cutoverAt", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture)),
-            ]);
-        bool committed = await transaction.ExecuteAsync().WaitAsync(ct).ConfigureAwait(false);
-        if (!committed)
+        OwnedEmbeddingMigrationMarker marker = await ReadOwnedMarkerAsync(db, tenantId, targetConfig, lease, ct).ConfigureAwait(false);
+        if (marker.Target["status"] == MigrationMarkerStatus.Recovering)
         {
-            throw new InvalidOperationException("Failed to atomically update blue/green embedding migration aliases.");
+            throw new InvalidOperationException("Finish recovery for the retained embedding migration generation before cutover.");
         }
 
-        await SetEmbeddingConfigAsync(tenantId, targetConfig, forceReindex: false, ct).ConfigureAwait(false);
+        VerifyStagingIndexes(db, tenantId, targetConfig, lease.Version);
+        string rawAlias = IndexSchemaDefinitions.GetSemanticActiveAliasName(tenantId);
+        string naturalLanguageAlias = IndexSchemaDefinitions.GetNaturalLanguageSemanticActiveAliasName(tenantId);
+        string rawStaging = IndexSchemaDefinitions.GetSemanticStagingIndexName(tenantId, lease.Version);
+        string naturalLanguageStaging = IndexSchemaDefinitions.GetNaturalLanguageSemanticStagingIndexName(tenantId, lease.Version);
+        bool continuingCutover = CutoverBegan(marker.Target);
+        if (continuingCutover)
+        {
+            await VerifyLegacyPreviousTargetsAsync(db, tenantId, lease.Version, marker.Target, ct).ConfigureAwait(false);
+        }
+
+        string previousRaw = continuingCutover ? RequireMarkerField(marker.Target, "previousRawTarget", tenantId)
+            : await ReadIndexNameAsync(db, rawAlias, ct).ConfigureAwait(false) ?? IndexSchemaDefinitions.GetSemanticIndexName(tenantId);
+        string previousNaturalLanguage = continuingCutover ? RequireMarkerField(marker.Target, "previousNaturalLanguageTarget", tenantId)
+            : await ReadIndexNameAsync(db, naturalLanguageAlias, ct).ConfigureAwait(false) ?? IndexSchemaDefinitions.GetNaturalLanguageSemanticIndexName(tenantId);
+        await VerifyPreviousIndexesAsync(db, tenantId, lease.Version, previousRaw, previousNaturalLanguage,
+            ReadPreviousConfig(tenantId, marker.Target).Dimensions, ct).ConfigureAwait(false);
+
+        ITransaction transaction = CreateRecoveryTransaction(db, marker, lease);
+        Task<RedisResult> raw = transaction.ExecuteAsync("FT.ALIASUPDATE", rawAlias, rawStaging);
+        Task<RedisResult> naturalLanguage = transaction.ExecuteAsync("FT.ALIASUPDATE", naturalLanguageAlias, naturalLanguageStaging);
+        HashEntry[] phase =
+        [
+            new("status", MigrationMarkerStatus.Cutover),
+            new("cutoverAt", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture)),
+            new("previousRawTarget", previousRaw),
+            new("previousNaturalLanguageTarget", previousNaturalLanguage),
+            new("previousTargetsCaptured", "1"),
+        ];
+        // If a server command refuses during EXEC, keep the cutover phase so the operator can
+        // converge any partial alias updates against the original previous targets.
+        await CommitOwnedMarkerUpdateAsync(transaction, marker.TargetKey, marker.ActiveKey, targetConfig, phase, ct).ConfigureAwait(false);
+        await Task.WhenAll(raw, naturalLanguage).ConfigureAwait(false);
+
+        await CreateMigrationConfigurationActor(tenantId)
+            .ApplyEmbeddingMigrationConfigAsync(new(targetConfig, lease)).WaitAsync(ct).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -407,6 +505,8 @@ public sealed partial class RedisEmbeddingMigrationStore(
         _ = transaction.AddCondition(Condition.HashEqual(key, "ownerId", lease.OwnerId));
         _ = transaction.AddCondition(Condition.HashEqual(activeMarkerKey, "ownerId", lease.OwnerId));
         _ = transaction.AddCondition(Condition.HashEqual(activeMarkerKey, "migrationVersion", lease.Version));
+        _ = transaction.AddCondition(Condition.HashNotEqual(key, "status", MigrationMarkerStatus.Recovering));
+        _ = transaction.AddCondition(Condition.HashNotEqual(activeMarkerKey, "status", MigrationMarkerStatus.Recovering));
         await CommitOwnedMarkerUpdateAsync(
             transaction,
             key,
@@ -420,101 +520,6 @@ public sealed partial class RedisEmbeddingMigrationStore(
             ],
             ct,
             lockToRelease: lockKey).ConfigureAwait(false);
-    }
-
-    /// <inheritdoc/>
-    public async Task RollbackMigrationAsync(string tenantId, TenantEmbeddingConfig targetConfig, EmbeddingMigrationLease lease, CancellationToken ct)
-        => await RollbackMigrationAsync(tenantId, targetConfig, lease, releaseLock: true, ct).ConfigureAwait(false);
-
-    private async Task RollbackMigrationAsync(
-        string tenantId,
-        TenantEmbeddingConfig targetConfig,
-        EmbeddingMigrationLease lease,
-        bool releaseLock,
-        CancellationToken ct)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
-        ArgumentNullException.ThrowIfNull(targetConfig);
-        ArgumentNullException.ThrowIfNull(lease);
-        IDatabase db = redis.GetDatabase();
-        await EnsureOwnedLockAsync(db, GetLockKey(tenantId), lease.OwnerId, TimeSpan.FromMinutes(15), ct).ConfigureAwait(false);
-        Dictionary<string, string> marker = await ReadHashAsync(db, GetMarkerKey(tenantId, targetConfig), ct).ConfigureAwait(false);
-        TenantEmbeddingConfig previous = ReadPreviousConfig(tenantId, marker);
-        string rawPrevious = RequireMarkerField(marker, "previousRawTarget", tenantId);
-        string nlPrevious = RequireMarkerField(marker, "previousNaturalLanguageTarget", tenantId);
-
-        ITransaction transaction = db.CreateTransaction();
-        _ = transaction.ExecuteAsync("FT.ALIASUPDATE", IndexSchemaDefinitions.GetSemanticActiveAliasName(tenantId), rawPrevious);
-        _ = transaction.ExecuteAsync("FT.ALIASUPDATE", IndexSchemaDefinitions.GetNaturalLanguageSemanticActiveAliasName(tenantId), nlPrevious);
-        _ = transaction.HashSetAsync(
-            GetMarkerKey(tenantId, targetConfig),
-            [
-                new HashEntry("status", MigrationMarkerStatus.RolledBack),
-                new HashEntry("rolledBackAt", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture)),
-            ]);
-        _ = transaction.HashSetAsync(
-            EmbeddingMigrationMarkerReader.GetActiveMarkerKey(tenantId),
-            [
-                new HashEntry("status", MigrationMarkerStatus.RolledBack),
-                new HashEntry("rolledBackAt", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture)),
-            ]);
-        bool committed = await transaction.ExecuteAsync().WaitAsync(ct).ConfigureAwait(false);
-        if (!committed)
-        {
-            throw new InvalidOperationException("Failed to atomically roll back blue/green embedding migration aliases.");
-        }
-
-        await SetEmbeddingConfigAsync(tenantId, previous, forceReindex: false, ct).ConfigureAwait(false);
-        if (releaseLock)
-        {
-            await db.KeyDeleteAsync(GetLockKey(tenantId)).WaitAsync(ct).ConfigureAwait(false);
-        }
-    }
-
-    /// <inheritdoc/>
-    public async Task AbortMigrationAsync(string tenantId, TenantEmbeddingConfig targetConfig, EmbeddingMigrationLease lease, CancellationToken ct)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
-        ArgumentNullException.ThrowIfNull(targetConfig);
-        ArgumentNullException.ThrowIfNull(lease);
-        IDatabase db = redis.GetDatabase();
-        await EnsureOwnedLockAsync(db, GetLockKey(tenantId), lease.OwnerId, TimeSpan.FromMinutes(15), ct).ConfigureAwait(false);
-        Dictionary<string, string> marker = await ReadHashAsync(db, GetMarkerKey(tenantId, targetConfig), ct).ConfigureAwait(false);
-        if (marker.TryGetValue("status", out string? status)
-            && string.Equals(status, MigrationMarkerStatus.Cutover, StringComparison.OrdinalIgnoreCase))
-        {
-            await RollbackMigrationAsync(tenantId, targetConfig, lease, releaseLock: false, ct).ConfigureAwait(false);
-        }
-
-        await DropStagingIndexesAsync(db, tenantId, lease.Version, ct).ConfigureAwait(false);
-        await WriteMarkerHashesAtomicallyAsync(
-            db,
-            GetMarkerKey(tenantId, targetConfig),
-            EmbeddingMigrationMarkerReader.GetActiveMarkerKey(tenantId),
-            [
-                new HashEntry("status", MigrationMarkerStatus.Aborted),
-                new HashEntry("abortedAt", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture)),
-            ],
-            ct).ConfigureAwait(false);
-        await db.KeyDeleteAsync(GetLockKey(tenantId)).WaitAsync(ct).ConfigureAwait(false);
-    }
-
-    private static async Task WriteMarkerHashesAtomicallyAsync(
-        IDatabase db,
-        RedisKey perTargetKey,
-        RedisKey activeMarkerKey,
-        HashEntry[] entries,
-        CancellationToken ct)
-    {
-        ITransaction tran = db.CreateTransaction();
-        _ = tran.HashSetAsync(perTargetKey, entries);
-        _ = tran.HashSetAsync(activeMarkerKey, entries);
-        bool committed = await tran.ExecuteAsync().WaitAsync(ct).ConfigureAwait(false);
-        if (!committed)
-        {
-            throw new InvalidOperationException(
-                "Failed to atomically write embedding migration marker hashes; transaction was discarded by Redis.");
-        }
     }
 
     private static async Task CommitMarkerAndLeaseAsync(
@@ -571,7 +576,8 @@ public sealed partial class RedisEmbeddingMigrationStore(
         TenantEmbeddingConfig activeTarget,
         HashEntry[] entries,
         CancellationToken ct,
-        RedisKey? lockToRelease = null)
+        RedisKey? lockToRelease = null,
+        Task<bool>? leaseAcquisition = null)
     {
         // Refresh the active target while preserving the original per-target metadata.
         Task perTargetWrite = transaction.HashSetAsync(perTargetKey, entries);
@@ -582,13 +588,19 @@ public sealed partial class RedisEmbeddingMigrationStore(
             new("targetModel", activeTarget.Model),
             new("targetDimensions", activeTarget.Dimensions),
         ]);
-        Task release = lockToRelease is RedisKey lockKey ? transaction.KeyDeleteAsync(lockKey) : Task.CompletedTask;
+        Task<bool>? release = lockToRelease is RedisKey lockKey ? transaction.KeyDeleteAsync(lockKey) : null;
+        ct.ThrowIfCancellationRequested();
         if (!await transaction.ExecuteAsync().WaitAsync(ct).ConfigureAwait(false))
         {
             throw new InvalidOperationException("The run no longer owns the embedding migration lock or the retained marker changed.");
         }
 
-        await Task.WhenAll(perTargetWrite, activeWrite, release).ConfigureAwait(false);
+        await Task.WhenAll(perTargetWrite, activeWrite, release ?? Task.CompletedTask, leaseAcquisition ?? Task.CompletedTask).ConfigureAwait(false);
+        if ((leaseAcquisition is not null && !await leaseAcquisition.ConfigureAwait(false))
+            || (release is not null && !await release.ConfigureAwait(false)))
+        {
+            throw new InvalidOperationException("Redis did not apply the embedding migration lease change.");
+        }
     }
 
     /// <inheritdoc/>
@@ -696,6 +708,18 @@ public sealed partial class RedisEmbeddingMigrationStore(
         RawSemanticMigrationWrite write,
         CancellationToken ct)
     {
+        EmbeddingMigrationLease lease = await ReadCurrentStagingLeaseAsync(redis.GetDatabase(), tenantId, ct).ConfigureAwait(false);
+        await WriteRawSemanticAsync(tenantId, targetConfig, lease, write, ct).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
+    public async Task WriteRawSemanticAsync(
+        string tenantId,
+        TenantEmbeddingConfig targetConfig,
+        EmbeddingMigrationLease lease,
+        RawSemanticMigrationWrite write,
+        CancellationToken ct)
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         ArgumentNullException.ThrowIfNull(targetConfig);
         ArgumentNullException.ThrowIfNull(write);
@@ -715,22 +739,27 @@ public sealed partial class RedisEmbeddingMigrationStore(
             entries.Add(new HashEntry("cloudeventSubject", write.CloudEventSubject));
         }
 
-        string version = await GetActiveMigrationVersionAsync(db, tenantId, ct).ConfigureAwait(false);
-        RedisKey key = IndexSchemaDefinitions.BuildSemanticStagingKey(tenantId, version, write.MemoryUnitId);
-        ITransaction transaction = db.CreateTransaction();
-        _ = transaction.KeyDeleteAsync(key);
-        _ = transaction.HashSetAsync(key, [.. entries]);
-        if (!await transaction.ExecuteAsync().WaitAsync(ct).ConfigureAwait(false))
-        {
-            throw new InvalidOperationException(
-                $"Failed to atomically replace raw semantic hash for memory unit '{write.MemoryUnitId}'.");
-        }
+        OwnedEmbeddingMigrationMarker marker = await ReadStagingMarkerAsync(db, tenantId, targetConfig, lease, ct).ConfigureAwait(false);
+        RedisKey key = IndexSchemaDefinitions.BuildSemanticStagingKey(tenantId, lease.Version, write.MemoryUnitId);
+        await ReplaceStagingHashAsync(db, marker, lease, key, [.. entries], ct).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
     public async Task WriteNaturalLanguageSemanticAsync(
         string tenantId,
         TenantEmbeddingConfig targetConfig,
+        NaturalLanguageSemanticMigrationWrite write,
+        CancellationToken ct)
+    {
+        EmbeddingMigrationLease lease = await ReadCurrentStagingLeaseAsync(redis.GetDatabase(), tenantId, ct).ConfigureAwait(false);
+        await WriteNaturalLanguageSemanticAsync(tenantId, targetConfig, lease, write, ct).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
+    public async Task WriteNaturalLanguageSemanticAsync(
+        string tenantId,
+        TenantEmbeddingConfig targetConfig,
+        EmbeddingMigrationLease lease,
         NaturalLanguageSemanticMigrationWrite write,
         CancellationToken ct)
     {
@@ -764,16 +793,46 @@ public sealed partial class RedisEmbeddingMigrationStore(
             entries.Add(new HashEntry("descriptionConfidenceSource", write.DescriptionConfidenceSource));
         }
 
-        string version = await GetActiveMigrationVersionAsync(db, tenantId, ct).ConfigureAwait(false);
-        RedisKey key = IndexSchemaDefinitions.BuildNaturalLanguageSemanticStagingKey(tenantId, version, write.MemoryUnitId);
-        ITransaction transaction = db.CreateTransaction();
-        _ = transaction.KeyDeleteAsync(key);
-        _ = transaction.HashSetAsync(key, [.. entries]);
-        if (!await transaction.ExecuteAsync().WaitAsync(ct).ConfigureAwait(false))
+        OwnedEmbeddingMigrationMarker marker = await ReadStagingMarkerAsync(db, tenantId, targetConfig, lease, ct).ConfigureAwait(false);
+        RedisKey key = IndexSchemaDefinitions.BuildNaturalLanguageSemanticStagingKey(tenantId, lease.Version, write.MemoryUnitId);
+        await ReplaceStagingHashAsync(db, marker, lease, key, [.. entries], ct).ConfigureAwait(false);
+    }
+
+    private static async Task ReplaceStagingHashAsync(
+        IDatabase db,
+        OwnedEmbeddingMigrationMarker marker,
+        EmbeddingMigrationLease lease,
+        RedisKey key,
+        HashEntry[] entries,
+        CancellationToken ct)
+    {
+        ITransaction transaction = CreateRecoveryTransaction(db, marker, lease);
+        Task<bool> delete = transaction.KeyDeleteAsync(key);
+        Task replace = transaction.HashSetAsync(key, entries);
+        await ExecuteRecoveryTransactionAsync(transaction, ct).ConfigureAwait(false);
+        await Task.WhenAll(delete, replace).ConfigureAwait(false);
+    }
+
+    private static async Task<EmbeddingMigrationLease> ReadCurrentStagingLeaseAsync(IDatabase db, string tenantId, CancellationToken ct)
+    {
+        Dictionary<string, string> marker = await ReadHashAsync(db, EmbeddingMigrationMarkerReader.GetActiveMarkerKey(tenantId), ct).ConfigureAwait(false);
+        return new(RequireMarkerField(marker, "ownerId", tenantId), RequireMarkerField(marker, "migrationVersion", tenantId));
+    }
+
+    private static async Task<OwnedEmbeddingMigrationMarker> ReadStagingMarkerAsync(
+        IDatabase db,
+        string tenantId,
+        TenantEmbeddingConfig targetConfig,
+        EmbeddingMigrationLease lease,
+        CancellationToken ct)
+    {
+        OwnedEmbeddingMigrationMarker marker = await ReadOwnedMarkerAsync(db, tenantId, targetConfig, lease, ct).ConfigureAwait(false);
+        if (marker.Target["status"] is not (MigrationMarkerStatus.Started or MigrationMarkerStatus.Resumed or MigrationMarkerStatus.Cutover))
         {
-            throw new InvalidOperationException(
-                $"Failed to atomically replace NL semantic hash for memory unit '{write.MemoryUnitId}'.");
+            throw new InvalidOperationException("The retained embedding migration phase does not permit staging changes.");
         }
+
+        return marker;
     }
 
     /// <inheritdoc/>
@@ -844,68 +903,18 @@ public sealed partial class RedisEmbeddingMigrationStore(
         ];
     }
 
-    private static HashEntry[] BuildResumeMarkerEntries(string ownerId, string version, TimeSpan lockTtl)
+    private static HashEntry[] BuildResumeMarkerEntries(EmbeddingMigrationLease lease, TimeSpan lockTtl, string status)
     {
         string now = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
         return
         [
-            new("ownerId", ownerId),
-            new("migrationVersion", version),
-            new("status", MigrationMarkerStatus.Resumed),
+            new("ownerId", lease.OwnerId),
+            new("migrationVersion", lease.Version),
+            new("status", status),
             new("updatedAt", now),
             new("lastHeartbeatAt", now),
             new("expiresAt", DateTimeOffset.UtcNow.Add(lockTtl).ToString("O", CultureInfo.InvariantCulture)),
         ];
-    }
-
-    private static async Task AcquireOrRenewLockAsync(
-        IDatabase db,
-        RedisKey lockKey,
-        string ownerId,
-        TimeSpan lockTtl,
-        bool recoverStaleLock,
-        CancellationToken ct)
-    {
-        RedisValue currentOwner = await db.StringGetAsync(lockKey).WaitAsync(ct).ConfigureAwait(false);
-        if (!currentOwner.IsNullOrEmpty && string.Equals(currentOwner.ToString(), ownerId, StringComparison.Ordinal))
-        {
-            await db.KeyExpireAsync(lockKey, lockTtl).WaitAsync(ct).ConfigureAwait(false);
-            return;
-        }
-
-        if (!currentOwner.IsNullOrEmpty && !recoverStaleLock)
-        {
-            throw new InvalidOperationException("Embedding migration lock is already owned by another active run.");
-        }
-
-        bool acquired = await db.StringSetAsync(lockKey, ownerId, lockTtl, When.NotExists).WaitAsync(ct).ConfigureAwait(false);
-        if (!acquired)
-        {
-            RedisValue ownerAfterAttempt = await db.StringGetAsync(lockKey).WaitAsync(ct).ConfigureAwait(false);
-            if (string.Equals(ownerAfterAttempt.ToString(), ownerId, StringComparison.Ordinal))
-            {
-                await db.KeyExpireAsync(lockKey, lockTtl).WaitAsync(ct).ConfigureAwait(false);
-                return;
-            }
-
-            throw new InvalidOperationException("Embedding migration lock could not be acquired; another owner holds the tenant lock.");
-        }
-    }
-
-    private static async Task EnsureOwnedLockAsync(
-        IDatabase db,
-        RedisKey lockKey,
-        string ownerId,
-        TimeSpan lockTtl,
-        CancellationToken ct)
-    {
-        RedisValue currentOwner = await db.StringGetAsync(lockKey).WaitAsync(ct).ConfigureAwait(false);
-        if (currentOwner.IsNullOrEmpty || !string.Equals(currentOwner.ToString(), ownerId, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException("Embedding migration lock heartbeat failed because the run no longer owns the tenant lock.");
-        }
-
-        await db.KeyExpireAsync(lockKey, lockTtl).WaitAsync(ct).ConfigureAwait(false);
     }
 
     private static async Task<Dictionary<string, string>> ReadHashAsync(IDatabase db, RedisKey key, CancellationToken ct)
@@ -1035,40 +1044,10 @@ public sealed partial class RedisEmbeddingMigrationStore(
         }
     }
 
-    private static void EnsureActiveAlias(IDatabase db, string aliasName, string physicalIndexName)
-    {
-        try
-        {
-            _ = db.Execute("FT.ALIASADD", aliasName, physicalIndexName);
-        }
-        catch (RedisServerException ex) when (ex.Message.Contains("alias already exists", StringComparison.OrdinalIgnoreCase)
-            || ex.Message.Contains("already exists", StringComparison.OrdinalIgnoreCase))
-        {
-        }
-    }
-
-    private async Task DropStagingIndexesAsync(IDatabase db, string tenantId, string version, CancellationToken ct)
-    {
-        DropIndexIfExists(db, IndexSchemaDefinitions.GetSemanticStagingIndexName(tenantId, version));
-        ct.ThrowIfCancellationRequested();
-        DropIndexIfExists(db, IndexSchemaDefinitions.GetNaturalLanguageSemanticStagingIndexName(tenantId, version));
-        await DeleteKeysByPrefixAsync(db, IndexSchemaDefinitions.GetSemanticStagingKeyPrefix(tenantId, version), ct).ConfigureAwait(false);
-        await DeleteKeysByPrefixAsync(db, IndexSchemaDefinitions.GetNaturalLanguageSemanticStagingKeyPrefix(tenantId, version), ct).ConfigureAwait(false);
-    }
-
-    private async Task DeleteKeysByPrefixAsync(IDatabase db, string prefix, CancellationToken ct)
-    {
-        List<RedisKey> keys = [];
-        await foreach (RedisKey key in ScanKeysAsync(prefix, ct).ConfigureAwait(false))
-        {
-            keys.Add(key);
-        }
-
-        if (keys.Count > 0)
-        {
-            await db.KeyDeleteAsync([.. keys]).WaitAsync(ct).ConfigureAwait(false);
-        }
-    }
+    private IEmbeddingMigrationConfigurationActor CreateMigrationConfigurationActor(string tenantId)
+        => actorProxyFactory.CreateActorProxy<IEmbeddingMigrationConfigurationActor>(
+            new ActorId(tenantId),
+            nameof(TenantConfigurationActor));
 
     private ITenantConfigurationActor CreateTenantConfigActor(string tenantId)
         => actorProxyFactory.CreateActorProxy<ITenantConfigurationActor>(
@@ -1156,17 +1135,6 @@ public sealed partial class RedisEmbeddingMigrationStore(
         catch (RedisServerException ex) when (ex.Message.Contains("Unknown index", StringComparison.OrdinalIgnoreCase))
         {
             return false;
-        }
-    }
-
-    private static void DropIndexIfExists(IDatabase db, string indexName)
-    {
-        try
-        {
-            db.Execute("FT.DROPINDEX", indexName);
-        }
-        catch (RedisServerException ex) when (ex.Message.Contains("Unknown index", StringComparison.OrdinalIgnoreCase))
-        {
         }
     }
 

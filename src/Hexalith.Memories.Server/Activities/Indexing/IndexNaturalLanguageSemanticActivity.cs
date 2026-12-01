@@ -81,11 +81,11 @@ public sealed class IndexNaturalLanguageSemanticActivity : WorkflowTraceLinkedAc
 
         // Migration marker safety is per-write and independent of index-readiness memoization (AC8): it must run on
         // every invocation before any hash write, never skipped by the readiness cache.
-        EmbeddingMigrationMarker? marker = await EmbeddingMigrationMarkerReader
-            .ReadActiveMarkerAsync(db, input.TenantId, CancellationToken.None)
+        EmbeddingMigrationWriteAuthority migrationAuthority = await EmbeddingMigrationMarkerReader
+            .ReadWriteAuthorityAsync(db, input.TenantId, CancellationToken.None)
             .ConfigureAwait(false);
         EmbeddingMigrationMarkerReader.EnsureWriteMatchesMarker(
-            marker,
+            migrationAuthority.Marker,
             input.EmbeddingProvider,
             input.EmbeddingModel,
             input.EmbeddingDimensions);
@@ -116,7 +116,7 @@ public sealed class IndexNaturalLanguageSemanticActivity : WorkflowTraceLinkedAc
             new HashEntry("embeddingDimensions", input.EmbeddingDimensions),
         ];
 
-        await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, hashKey, [.. hashEntries], input.SourceInventoryTracked, expectedRetryPayload: expectedPayload).ConfigureAwait(false);
+        await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, hashKey, [.. hashEntries], input.SourceInventoryTracked, expectedRetryPayload: expectedPayload, migrationAuthority: migrationAuthority).ConfigureAwait(false);
 
         _logger.LogInformation(
             "Indexed memory unit {MemoryUnitId} in NL semantic index for tenant {TenantId}",

@@ -63,11 +63,11 @@ public sealed class IndexSemanticActivity : WorkflowTraceLinkedActivity<IndexInp
 
         // Migration marker safety is per-write and independent of index-readiness memoization (AC8): it must run on
         // every invocation before any hash write, never skipped by the readiness cache.
-        EmbeddingMigrationMarker? marker = await EmbeddingMigrationMarkerReader
-            .ReadActiveMarkerAsync(db, input.TenantId, CancellationToken.None)
+        EmbeddingMigrationWriteAuthority migrationAuthority = await EmbeddingMigrationMarkerReader
+            .ReadWriteAuthorityAsync(db, input.TenantId, CancellationToken.None)
             .ConfigureAwait(false);
         EmbeddingMigrationMarkerReader.EnsureWriteMatchesMarker(
-            marker,
+            migrationAuthority.Marker,
             input.EmbeddingProvider,
             input.EmbeddingModel,
             input.EmbeddingDimensions);
@@ -97,7 +97,7 @@ public sealed class IndexSemanticActivity : WorkflowTraceLinkedActivity<IndexInp
             hashEntries.Add(new HashEntry("cloudeventSubject", cloudEventSubject));
         }
 
-        await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, hashKey, [.. hashEntries], input.SourceInventoryTracked, input.CaseId, input.SourceUri).ConfigureAwait(false);
+        await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, hashKey, [.. hashEntries], input.SourceInventoryTracked, input.CaseId, input.SourceUri, migrationAuthority: migrationAuthority).ConfigureAwait(false);
 
         _logger.LogInformation(
             "Indexed memory unit {MemoryUnitId} in Redis Vector for tenant {TenantId}",

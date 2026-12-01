@@ -28,6 +28,10 @@ public interface IEmbeddingMigrationStore
     /// <summary>Creates blue/green staging indexes without dropping active search targets.</summary>
     Task PrepareStagingSemanticIndexesAsync(string tenantId, TenantEmbeddingConfig targetConfig, string version, CancellationToken ct);
 
+    /// <summary>Applies this staging operation only for the selected migration lease.</summary>
+    Task PrepareStagingSemanticIndexesAsync(string tenantId, TenantEmbeddingConfig targetConfig, EmbeddingMigrationLease lease, CancellationToken ct)
+        => PrepareStagingSemanticIndexesAsync(tenantId, targetConfig, lease.Version, ct);
+
     /// <summary>Starts or resumes an owner-locked durable migration marker.</summary>
     Task<EmbeddingMigrationLease> StartMigrationMarkerAsync(
         string tenantId,
@@ -38,6 +42,18 @@ public interface IEmbeddingMigrationStore
         bool resume,
         bool recoverStaleLock,
         CancellationToken ct);
+
+    /// <summary>Acquires the existing migration lease without discarding its retained recovery phase.</summary>
+    Task<EmbeddingMigrationLease> ResumeMigrationRecoveryAsync(
+        string tenantId,
+        TenantEmbeddingConfig currentConfig,
+        TenantEmbeddingConfig targetConfig,
+        string ownerId,
+        TimeSpan lockTtl,
+        bool recoverStaleLock,
+        EmbeddingMigrationMode mode,
+        CancellationToken ct)
+        => StartMigrationMarkerAsync(tenantId, currentConfig, targetConfig, ownerId, lockTtl, resume: true, recoverStaleLock, ct);
 
     /// <summary>Reads the durable active migration marker for a tenant when one protects runtime writes.</summary>
     Task<EmbeddingMigrationMarker?> GetActiveMigrationMarkerAsync(string tenantId, CancellationToken ct);
@@ -80,8 +96,16 @@ public interface IEmbeddingMigrationStore
     /// <summary>Writes a raw semantic hash using the existing indexing shape plus target metadata.</summary>
     Task WriteRawSemanticAsync(string tenantId, TenantEmbeddingConfig targetConfig, RawSemanticMigrationWrite write, CancellationToken ct);
 
+    /// <summary>Applies this staging operation only for the selected migration lease.</summary>
+    Task WriteRawSemanticAsync(string tenantId, TenantEmbeddingConfig targetConfig, EmbeddingMigrationLease lease, RawSemanticMigrationWrite write, CancellationToken ct)
+        => WriteRawSemanticAsync(tenantId, targetConfig, write, ct);
+
     /// <summary>Writes a natural-language semantic hash using the existing indexing shape.</summary>
     Task WriteNaturalLanguageSemanticAsync(string tenantId, TenantEmbeddingConfig targetConfig, NaturalLanguageSemanticMigrationWrite write, CancellationToken ct);
+
+    /// <summary>Applies this staging operation only for the selected migration lease.</summary>
+    Task WriteNaturalLanguageSemanticAsync(string tenantId, TenantEmbeddingConfig targetConfig, EmbeddingMigrationLease lease, NaturalLanguageSemanticMigrationWrite write, CancellationToken ct)
+        => WriteNaturalLanguageSemanticAsync(tenantId, targetConfig, write, ct);
 
     /// <summary>Returns whether explicitly retained previous-version Path B indexes exist.</summary>
     Task<bool> HasRetainedPreviousVersionIndexesAsync(string tenantId, CancellationToken ct);

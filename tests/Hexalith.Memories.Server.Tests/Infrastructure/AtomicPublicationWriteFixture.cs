@@ -14,7 +14,10 @@ internal static class AtomicPublicationWriteFixture
         {
             RedisKey[] keys = call.Arg<RedisKey[]>();
             RedisValue[] values = call.Arg<RedisValue[]>();
-            HashEntry[] fields = [.. Enumerable.Range(0, (values.Length - 3) / 2)
+            string script = call.Arg<string>();
+            // Redis removes the phase, generation and row-existence arguments before HSET.
+            int authorityCount = script.Contains("embedding-migration-phase-changed", StringComparison.Ordinal) ? 3 : 0;
+            HashEntry[] fields = [.. Enumerable.Range(0, (values.Length - 3 - authorityCount) / 2)
                 .Select(index => new HashEntry(values[3 + 2 * index], values[4 + 2 * index]))];
             await database.HashSetAsync(keys[0], fields, call.Arg<CommandFlags>()).ConfigureAwait(false);
             return RedisResult.Create((RedisValue)1);

@@ -16,7 +16,7 @@ internal static class TenantIngestionOwnership
 
     /// <summary>Retains exact key ownership and checks the deletion fence in the same atomic operation as each write.</summary>
     internal static async Task<RedisResult> WriteAsync(IDatabase db, string tenant, string script, RedisKey[] keys,
-        RedisValue[] arguments, CancellationToken token = default, string? precondition = null)
+        RedisValue[] arguments, CancellationToken token = default, string? precondition = null, RedisKey? readOnlyKey = null)
     {
         IngestionIdentityGuard.Handle(tenant, 128);
         int registry = keys.Length + 1, fence = keys.Length + 2;
@@ -33,8 +33,14 @@ internal static class TenantIngestionOwnership
             """;
         try
         {
+            RedisKey[] scriptKeys = [.. keys, (RedisKey)Key(tenant), (RedisKey)Fence(tenant)];
+            if (readOnlyKey is RedisKey extra)
+            {
+                scriptKeys = [.. scriptKeys, extra];
+            }
+
             return await db.ScriptEvaluateAsync((precondition is null ? string.Empty : precondition + "\n") + retain + "\n" + script,
-                [.. keys, (RedisKey)Key(tenant), (RedisKey)Fence(tenant)], arguments).WaitAsync(token).ConfigureAwait(false);
+                scriptKeys, arguments).WaitAsync(token).ConfigureAwait(false);
         }
         catch (RedisServerException error) when (error.Message.Contains("tenant-ingestion-", StringComparison.Ordinal))
         {

@@ -140,11 +140,11 @@ internal sealed class RestoreReindexUnitActivity : WorkflowActivity<RestoreReind
             .EnsureReadyAsync(db, input.TenantId, TenantIndexFamily.Semantic, config.Dimensions, CancellationToken.None)
             .ConfigureAwait(false);
 
-        EmbeddingMigrationMarker? marker = await EmbeddingMigrationMarkerReader
-            .ReadActiveMarkerAsync(db, input.TenantId, CancellationToken.None)
+        EmbeddingMigrationWriteAuthority migrationAuthority = await EmbeddingMigrationMarkerReader
+            .ReadWriteAuthorityAsync(db, input.TenantId, CancellationToken.None)
             .ConfigureAwait(false);
         EmbeddingMigrationMarkerReader.EnsureWriteMatchesMarker(
-            marker,
+            migrationAuthority.Marker,
             config.Provider,
             config.Model,
             config.Dimensions);
@@ -172,7 +172,7 @@ internal sealed class RestoreReindexUnitActivity : WorkflowActivity<RestoreReind
         for (int i = 0; i < chunks.Count; i++)
         {
             EmbeddingMigrationMarkerReader.EnsureWriteMatchesMarker(
-                marker,
+                migrationAuthority.Marker,
                 config.Provider,
                 config.Model,
                 config.Dimensions);
@@ -207,7 +207,7 @@ internal sealed class RestoreReindexUnitActivity : WorkflowActivity<RestoreReind
                 hashEntries.Add(new HashEntry("cloudeventSubject", cloudEventSubject));
             }
 
-            await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, chunkKey, [.. hashEntries], false).ConfigureAwait(false);
+            await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, chunkKey, [.. hashEntries], false, migrationAuthority: migrationAuthority).ConfigureAwait(false);
         }
 
         _logger.LogInformation(

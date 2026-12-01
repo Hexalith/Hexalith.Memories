@@ -223,12 +223,13 @@ public sealed class EmbeddingVectorMigrationService(
                 ct).ConfigureAwait(false);
             markerStarted = true;
 
-            await store.PrepareStagingSemanticIndexesAsync(tenantId, targetConfig, lease.Version, ct).ConfigureAwait(false);
+            await store.PrepareStagingSemanticIndexesAsync(tenantId, targetConfig, lease, ct).ConfigureAwait(false);
             await store.HeartbeatMigrationMarkerAsync(tenantId, targetConfig, lease, options.MarkerLockTtl, ct).ConfigureAwait(false);
 
             raw = await MigrateRawAsync(
                 options,
                 targetConfig,
+                lease,
                 tenantId,
                 stopwatch,
                 failures,
@@ -240,6 +241,7 @@ public sealed class EmbeddingVectorMigrationService(
             naturalLanguage = await MigrateNaturalLanguageAsync(
                 options,
                 targetConfig,
+                lease,
                 tenantId,
                 stopwatch,
                 failures,
@@ -319,14 +321,14 @@ public sealed class EmbeddingVectorMigrationService(
         string tenantId = options.TenantId!;
         try
         {
-            EmbeddingMigrationLease lease = await store.StartMigrationMarkerAsync(
+            EmbeddingMigrationLease lease = await store.ResumeMigrationRecoveryAsync(
                 tenantId,
                 await store.GetEmbeddingConfigAsync(tenantId, ct).ConfigureAwait(false),
                 targetConfig,
                 options.OwnerId,
                 options.MarkerLockTtl,
-                resume: true,
                 recoverStaleLock: options.RecoverStaleLock,
+                EmbeddingMigrationMode.Rollback,
                 ct).ConfigureAwait(false);
             await store.RollbackMigrationAsync(tenantId, targetConfig, lease, ct).ConfigureAwait(false);
 
@@ -367,14 +369,14 @@ public sealed class EmbeddingVectorMigrationService(
         string tenantId = options.TenantId!;
         try
         {
-            EmbeddingMigrationLease lease = await store.StartMigrationMarkerAsync(
+            EmbeddingMigrationLease lease = await store.ResumeMigrationRecoveryAsync(
                 tenantId,
                 await store.GetEmbeddingConfigAsync(tenantId, ct).ConfigureAwait(false),
                 targetConfig,
                 options.OwnerId,
                 options.MarkerLockTtl,
-                resume: true,
                 recoverStaleLock: true,
+                EmbeddingMigrationMode.Abort,
                 ct).ConfigureAwait(false);
             await store.AbortMigrationAsync(tenantId, targetConfig, lease, ct).ConfigureAwait(false);
 
@@ -431,6 +433,7 @@ public sealed class EmbeddingVectorMigrationService(
     private async Task<EmbeddingMigrationUnitCounters> MigrateRawAsync(
         EmbeddingMigrationOptions options,
         TenantEmbeddingConfig targetConfig,
+        EmbeddingMigrationLease lease,
         string tenantId,
         Stopwatch stopwatch,
         List<EmbeddingMigrationUnitFailure> failures,
@@ -461,6 +464,7 @@ public sealed class EmbeddingVectorMigrationService(
                     await store.WriteRawSemanticAsync(
                         tenantId,
                         targetConfig,
+                        lease,
                         new RawSemanticMigrationWrite(unit.MemoryUnitId, unit.CaseId, unit.CloudEventSubject, vector),
                         ct).ConfigureAwait(false);
                     counters = counters.AddProcessed();
@@ -491,6 +495,7 @@ public sealed class EmbeddingVectorMigrationService(
     private async Task<EmbeddingMigrationUnitCounters> MigrateNaturalLanguageAsync(
         EmbeddingMigrationOptions options,
         TenantEmbeddingConfig targetConfig,
+        EmbeddingMigrationLease lease,
         string tenantId,
         Stopwatch stopwatch,
         List<EmbeddingMigrationUnitFailure> failures,
@@ -525,6 +530,7 @@ public sealed class EmbeddingVectorMigrationService(
                     await store.WriteNaturalLanguageSemanticAsync(
                         tenantId,
                         targetConfig,
+                        lease,
                         new NaturalLanguageSemanticMigrationWrite(
                             unit.MemoryUnitId,
                             nl.CaseId,

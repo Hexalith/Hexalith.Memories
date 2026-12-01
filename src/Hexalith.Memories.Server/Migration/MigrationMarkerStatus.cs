@@ -20,6 +20,9 @@ public static class MigrationMarkerStatus
     /// <summary>Migration has switched active aliases but has not yet been completed.</summary>
     public const string Cutover = "cutover";
 
+    /// <summary>Recovery holds semantic writes while restoring the previous active state.</summary>
+    public const string Recovering = "recovering";
+
     /// <summary>Migration was aborted by an operator recovery command.</summary>
     public const string Aborted = "aborted";
 

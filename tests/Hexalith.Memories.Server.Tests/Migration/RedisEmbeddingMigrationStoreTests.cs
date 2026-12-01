@@ -28,6 +28,9 @@ public class RedisEmbeddingMigrationStoreTests
         List<string> operations = [];
         List<object[]> ftCreateCalls = [];
         IDatabase db = Substitute.For<IDatabase>();
+        ITransaction transaction = Substitute.For<ITransaction>();
+        db.CreateTransaction(Arg.Any<object>()).Returns(transaction);
+        transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
         IServer server = CreateServer([IndexSchemaDefinitions.BuildLegacyNaturalLanguageSemanticKey("tenant-a", "mu-1")]);
         IConnectionMultiplexer redis = CreateRedis(db, server);
         HashEntry[] legacyEntries = CreateNaturalLanguageHashEntries();
@@ -53,15 +56,7 @@ public class RedisEmbeddingMigrationStoreTests
             });
         db.Execute(Arg.Is<string>(command => command == "FT.DROPINDEX"), Arg.Do<object[]>(args => operations.Add($"drop:{args[0]}")))
             .Returns(RedisResult.Create(new RedisValue("OK")));
-        db.Execute(
-                Arg.Is<string>(command => command == "FT.CREATE"),
-                Arg.Do<object[]>(args =>
-                {
-                    operations.Add($"create:{args[0]}");
-                    ftCreateCalls.Add(args);
-                }))
-            .Returns(RedisResult.Create(new RedisValue("OK")));
-        db.Execute(
+        transaction.ExecuteAsync(
                 Arg.Is<string>(command => command == "FT.CREATE"),
                 Arg.Do<ICollection<object>>(args =>
                 {
@@ -79,6 +74,8 @@ public class RedisEmbeddingMigrationStoreTests
             1536,
             60,
             "embedding-secret");
+
+        SetUpStartedMarkers(db, targetConfig, "version-1");
 
         await store.PrepareStagingSemanticIndexesAsync("tenant-a", targetConfig, "version-1", CancellationToken.None);
 
@@ -128,10 +125,8 @@ public class RedisEmbeddingMigrationStoreTests
         ITransaction transaction = Substitute.For<ITransaction>();
         IConnectionMultiplexer redis = CreateRedis(db, CreateServer([]));
         List<(RedisKey Key, HashEntry[] Entries)> stagingWrites = [];
-        db.HashGetAllAsync(
-                (RedisKey)"tenant-a:embedding-migration:active",
-                CommandFlags.DemandMaster)
-            .Returns([new HashEntry("migrationVersion", "run-1")]);
+        TenantEmbeddingConfig targetConfig = EmbeddingProviderDefaults.Google();
+        SetUpStartedMarkers(db, targetConfig, "run-1");
         db.CreateTransaction(Arg.Any<object>()).Returns(transaction);
         transaction.HashSetAsync(
                 Arg.Do<RedisKey>(key => stagingWrites.Add((key, []))),
@@ -140,8 +135,6 @@ public class RedisEmbeddingMigrationStoreTests
             .Returns(Task.FromResult(true));
         transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
         RedisEmbeddingMigrationStore store = new(redis, null!, Substitute.For<IActorProxyFactory>());
-        TenantEmbeddingConfig targetConfig = EmbeddingProviderDefaults.Google();
-
         await store.WriteRawSemanticAsync(
             "tenant-a",
             targetConfig,
@@ -264,7 +257,7 @@ public class RedisEmbeddingMigrationStoreTests
             ]);
         db.StringGetAsync((RedisKey)"tenant-a:embedding-migration:lock", Arg.Any<CommandFlags>())
             .Returns(RedisValue.Null);
-        db.StringSetAsync(
+        transaction.StringSetAsync(
                 Arg.Any<RedisKey>(),
                 Arg.Any<RedisValue>(),
                 Arg.Any<TimeSpan?>(),
@@ -385,6 +378,7 @@ public class RedisEmbeddingMigrationStoreTests
                 Arg.Any<CommandFlags>())
             .Returns(Task.FromResult(true));
         transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
+        transaction.KeyDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(true);
         RedisEmbeddingMigrationStore store = new(redis, null!, Substitute.For<IActorProxyFactory>());
 
         await store.CompleteMigrationMarkerAsync(
@@ -401,50 +395,39 @@ public class RedisEmbeddingMigrationStoreTests
     }
 
     [Fact]
-    public async Task AbortMigrationAsync_StartedMarkerDropsStagingWritesAbortedAndDeletesLock()
+    public async Task AbortMigrationAsync_IncompleteMarkerRefusesStagingCleanup()
     {
         IDatabase db = Substitute.For<IDatabase>();
-        ITransaction transaction = Substitute.For<ITransaction>();
-        RedisKey rawStagingKey = IndexSchemaDefinitions.BuildSemanticStagingKey("tenant-a", "version-1", "mu-1");
-        RedisKey naturalLanguageStagingKey = IndexSchemaDefinitions.BuildNaturalLanguageSemanticStagingKey("tenant-a", "version-1", "mu-1");
-        IConnectionMultiplexer redis = CreateRedis(db, CreateServer([rawStagingKey, naturalLanguageStagingKey]));
-        List<HashEntry[]> markerWrites = [];
-        db.StringGetAsync((RedisKey)"tenant-a:embedding-migration:lock", Arg.Any<CommandFlags>())
-            .Returns((RedisValue)"owner-1");
-        db.KeyExpireAsync((RedisKey)"tenant-a:embedding-migration:lock", Arg.Any<TimeSpan?>(), Arg.Any<CommandFlags>())
-            .Returns(Task.FromResult(true));
+        IConnectionMultiplexer redis = CreateRedis(db, CreateServer([]));
         db.HashGetAllAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
             .Returns([new HashEntry("status", MigrationMarkerStatus.Started)]);
-        db.Execute(Arg.Is<string>(command => command == "FT.DROPINDEX"), Arg.Any<object[]>())
-            .Returns(RedisResult.Create(new RedisValue("OK")));
-        db.KeyDeleteAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>())
-            .Returns(Task.FromResult(1L));
-        db.CreateTransaction(Arg.Any<object>()).Returns(transaction);
-        transaction.HashSetAsync(
-                Arg.Any<RedisKey>(),
-                Arg.Do<HashEntry[]>(entries => markerWrites.Add(entries)),
-                Arg.Any<CommandFlags>())
-            .Returns(Task.FromResult(true));
-        transaction.ExecuteAsync(Arg.Any<CommandFlags>()).Returns(true);
         RedisEmbeddingMigrationStore store = new(redis, null!, Substitute.For<IActorProxyFactory>());
 
-        await store.AbortMigrationAsync(
+        await Should.ThrowAsync<EmbeddingMigrationMarkerCorruptException>(() => store.AbortMigrationAsync(
             "tenant-a",
             EmbeddingProviderDefaults.Ollama(),
             new EmbeddingMigrationLease("owner-1", "version-1"),
-            CancellationToken.None);
+            CancellationToken.None));
 
-        db.Received(1).Execute("FT.DROPINDEX", IndexSchemaDefinitions.GetSemanticStagingIndexName("tenant-a", "version-1"));
-        db.Received(1).Execute("FT.DROPINDEX", IndexSchemaDefinitions.GetNaturalLanguageSemanticStagingIndexName("tenant-a", "version-1"));
-        await db.Received(1).KeyDeleteAsync(
-            Arg.Is<RedisKey[]>(keys => keys!.Contains(rawStagingKey)),
-            Arg.Any<CommandFlags>());
-        await db.Received(1).KeyDeleteAsync(
-            Arg.Is<RedisKey[]>(keys => keys!.Contains(naturalLanguageStagingKey)),
-            Arg.Any<CommandFlags>());
-        markerWrites.Count.ShouldBe(2);
-        markerWrites.ShouldAllBe(entries => HasEntry(entries, "status", MigrationMarkerStatus.Aborted));
-        await db.Received(1).KeyDeleteAsync((RedisKey)"tenant-a:embedding-migration:lock", Arg.Any<CommandFlags>());
+        db.DidNotReceive().CreateTransaction(Arg.Any<object>());
+    }
+
+    private static void SetUpStartedMarkers(IDatabase db, TenantEmbeddingConfig targetConfig, string version)
+    {
+        HashEntry[] entries =
+        [
+            new("targetProvider", targetConfig.Provider),
+            new("targetModel", targetConfig.Model),
+            new("targetDimensions", targetConfig.Dimensions),
+            new("tenantId", "tenant-a"),
+            new("ownerId", "owner"),
+            new("migrationVersion", version),
+            new("status", MigrationMarkerStatus.Started),
+        ];
+        db.HashGetAllAsync(
+                Arg.Is<RedisKey>(key => key.ToString().StartsWith("tenant-a:embedding-migration:", StringComparison.Ordinal)),
+                CommandFlags.DemandMaster)
+            .Returns(entries);
     }
 
     private static HashEntry[] CompletionTargetMarker()

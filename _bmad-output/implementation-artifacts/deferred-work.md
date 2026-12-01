@@ -6653,7 +6653,8 @@ Four items were completed in recorded severity order, using ledger order within 
 
   summary: Preserve migration abort and rollback state through late cleanup failures.
   evidence: Operator abort resumes the marker before testing its retained cutover phase. Alias and hash writes, actor configuration, staging cleanup, and lock release need a verified ordering under late failure. Prove restoration of the previous active aliases and configuration before staging is removed. Test refusal of a replacement lease and corruption of either marker destination during cleanup.
-  status: open
+  status: resolved 2026-12-01
+  resolution: Recovery preserves the lease and marker state across refusal, restores the exact prior aliases and actor configuration before staging cleanup, and safely retries late failure. Twenty-four Redis cases, four live Dapr actor cases, and 146 Server cases passed. See [the DW-402 cleanup verification](spec-dw-402-migration-cleanup-recovery.md).
 
 ## Deferred-work priority pass (2026-12-01)
 
@@ -6673,3 +6674,23 @@ The pass used recorded severity, then ledger order within each severity. It comp
 | DW-563 | The fresh run verified all 500 batch files and first probe submission at 87.7 ms. Loaded P50 was 1,568 ms versus 383 ms idle, or 4.10× against the 2× limit. CPU pressure rose with test-only trace breadcrumbs disabled. |
 | DW-739 | The published Redis instrumentation remains prerelease. The stable-release review trigger is still open. [NuGet package history](https://www.nuget.org/packages/OpenTelemetry.Instrumentation.StackExchangeRedis/). |
 | DW-1–DW-11, DW-182, DW-185, DW-224, DW-329 | These entries describe imported schema text, a removed anonymous mode, existing MCP hop evidence, an existing throw-only activity, or a retired workflow-text test. |
+
+## Ten-item deferred-work selection (2026-12-01)
+
+The pass completed one of ten requested items, the DW-402 cleanup follow-up.
+
+Selection followed recorded severity and then ledger order. The earlier entries and priority passes retain their item-specific dispositions. This pass rechecked the following prerequisites against the current source, fixtures, and package feed.
+
+| Items screened | Reason for skipping |
+| --- | --- |
+| DW-787, DW-791 | Base and Qualification need the recorded requalification or overlay decision. OpenBao peer rotation needs a Platform Operations change window and verification across all peers. |
+| DW-812, DW-781, DW-696 | Split publisher runners, prepared-artifact provenance, hosted probe enrollment, and nightly lane selection belong to Hexalith.CiCd. |
+| DW-808, DW-809 and legacy release qualification entries | Delayed credential qualification still needs the release owner's ordering decision. Hosted publication, recovery, release warnings, and deployed registry overwrite evidence need the recorded owners and live prerequisites. |
+| DW-783–DW-785, DW-788 | Platform Operations owns the sidecar rollout, actor-reload evidence, metadata and consumer checks, and backup-retention decision. |
+| DW-798, DW-237, DW-526 | Stranded retry recovery lacks the original failed-record data. Case deletion and replay-registry cleanup need shared writer or workflow-generation fencing. |
+| DW-203 | The old smoke test assumes a retired Redis representation, the fault matrix needs running-Server injection, and its mandatory CLI test expects an unavailable `--no-wrap` option. |
+| DW-713, DW-716 | The shipped domain-service project still needs an approved authority-backed AppHost composition for full-stack proof. The isolated baseline again finished the EventStore process without a healthy gateway. |
+| DW-475, DW-482, DW-486, DW-493 | The pinned component packages lack a description-list primitive. Accessibility closure still needs the product route, target devices, and operating-system assistive technology. DW-486 duplicates the addressed landmark finding. |
+| DW-593, DW-596, DW-730 | The disabled lifecycle deployment still needs approved UTC authorities and the Production enablement and qualification prerequisites. |
+| DW-562, DW-563 | The available host is shared, and the recent persisted-data trials exceeded the required 2× latency bound. |
+| DW-739 | The published Redis instrumentation remains prerelease. [NuGet package history](https://www.nuget.org/packages/OpenTelemetry.Instrumentation.StackExchangeRedis/). |
