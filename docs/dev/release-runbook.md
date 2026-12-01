@@ -242,6 +242,31 @@ On 2026-11-10 both receipts matched their packets, and read-only registry reads 
 packets' exact index and child manifest bytes. Anonymous `/v2/` and manifest reads return HTTP 401
 with `Basic realm="zot-distribution"`, so registry reads need the scoped credentials.
 
+Story 30.4 E5 verified the retained registry policy. The authenticated November 28, 2026 readback
+for `registry.hexalith.com` binds the organization secrets named by the release workflow to
+`hexalith-legacy-publish`. The scoped principal held `read`, `create` and `update` on all five
+Memories image repositories. ConfigMap resource version `52580667` recorded these SHA-256 values.
+
+- `config.json` · `c3ae1f4da8fbe2f956f0217aa7cf950a81b30674a54fd3a1f7cbf6a8af9534c8`
+- Canonical `accessControl` · `36efc76666756ab917ac87812a11ea39cd3709733dd00f25896248c923812ac5`
+
+[Authenticated cutover readback](https://github.com/Hexalith/Hexalith.CiCd/blob/95deeacbb6601f67d8f78d2bcded6392fd1cbba4/_bmad-output/specs/spec-cicd/evidence/13/ad21-cutover-and-scan-check-20261128.md#L13-L43)
+· [Secret binding](https://github.com/Hexalith/Hexalith.CiCd/blob/95deeacbb6601f67d8f78d2bcded6392fd1cbba4/_bmad-output/specs/spec-cicd/evidence/13/ad21-cutover-and-scan-check-20261128.md#L61-L67)
+· [Registry host](https://github.com/Hexalith/Hexalith.CiCd/blob/95deeacbb6601f67d8f78d2bcded6392fd1cbba4/_bmad-output/specs/spec-cicd/evidence/13/ad21-cutover-and-scan-check-20261128.md#L68-L76)
+
+The November 30 deployment and pod inventory records the Zot image
+`sha256:95a837a0afacf5b7edc0c92493f04beee6891989b8d2fd50a00cf65a1e6d4fd5`.
+[Registry inventory](https://github.com/Hexalith/Hexalith.Platform/blob/e1be7961807b90743f46f5cb88c44540e200e258/_bmad-output/implementation-artifacts/evidence/epic-4/4-1/20261130t1955z-hop2-preparation/live-inventory.json#L674-L687)
+· [Running Zot image](https://github.com/Hexalith/Hexalith.Platform/blob/e1be7961807b90743f46f5cb88c44540e200e258/_bmad-output/implementation-artifacts/evidence/epic-4/4-1/20261130t1955z-hop2-preparation/live-inventory.json#L5094-L5115)
+
+Ordinary publication checks tag absence before copying and verifies the expected OCI digest
+after the copy. Each check establishes the tag state at the time of its read. The recorded
+`update` grant leaves atomic exclusion dependent on server policy. A release run can use a
+registry override or a different effective secret binding, so identify its effective host and
+principal before applying this evidence. Treat published tags as immutable in release operations.
+[Release registry and secrets](../../.github/workflows/release.yml#L177-L189)
+· [Ordinary publication transport](../../tools/container-publication-contract.py#L481-L504)
+
 **Do not deploy the v3.0.20 through v3.0.25 Server images.** Read-only registry reads on
 2026-11-10 show that each of v3.0.20, v3.0.21, v3.0.22, v3.0.23, v3.0.24 and v3.0.25 holds all five
 two-platform image indexes, and both Server children of every one carry `PATH=/app` instead of the
@@ -249,7 +274,7 @@ declared `PATH`. The Production overlay's `wget` exec startup, readiness and liv
 therefore exit 127 and can never pass. The v3.0.20 and v3.0.21 Server children also keep the
 relative `dotnet` entrypoint, which `PATH=/app` cannot resolve, so they cannot start at all.
 v3.0.19 pushed no image. No packet check compared child runtime config with the deployment archive
-before this check existed. Published tags are immutable: never retag, overwrite or delete them.
+before this check existed. Preserve every published tag and its original digest.
 The corrected [v3.0.26 release](https://github.com/Hexalith/Hexalith.Memories/releases/tag/v3.0.26)
 from source `f807701e45297064f3968bcc8052e8002eac6d34` carries the fix. Authorized run
 `43018206370` passed all five two-platform OCI graphs, digest-bound Development health and
@@ -955,7 +980,9 @@ tag read.
   dispatch **Recover Partial Release** from live `main` with `version` (without `v`) and
   `release-run-id` (the failed `release.yml` run). Preserve the incident and the
   `release-recovery-bundle` artifact.
-  Recovery never moves a tag or overwrites an occupied package, image or Release asset.
+  Recovery preserves the source tag. Its destination checks reuse matching existing members and
+  refuse conflicting packages, images or Release assets. The terminal image check records the
+  registry state at the time of the read.
   Do not rerun the failed `release.yml` run: a rerun increments `run_attempt`, while the frozen
   bundle remains bound to its original attempt. An attempt mismatch refuses recovery; preserve
   the original run and escalate it to Jérôme Piquot rather than editing its identity.
@@ -1037,10 +1064,9 @@ tag read.
   The always-uploaded `partial-release-completion-v<version>` artifact retains plans, diagnostics,
   health and the completion summary. Fixture success proves the refusal and orchestration logic;
   it supplies no live NuGet, registry or production authorization proof.
-- Open registry follow-ups (owner: Jérôme Piquot): registry immutability/race policy remains unverified
-  until authoritative policy readback or an isolated concurrent-writer registry fixture.
-  When a release copy fails, the publisher uses an authenticated read at the exact target tag and
-  records the expected digest and any observed digest in the failed member's `postCopyObservation`
+- Registry interruption follow-up (owner: Jérôme Piquot). When a release copy fails, the publisher
+  uses an authenticated read at the exact target tag and records both the expected and observed
+  digests in the failed member's `postCopyObservation`
   and its `post-copy-observation.json` diagnostic. A validated prepared index
   counts as transported, and the member still requires recovery to verify health and completion.
   An absent, differing or unreadable destination has no transport credit. The offline
@@ -1057,8 +1083,9 @@ tag read.
     diagnostics; the owner reviews the recorded identity and approved helper bytes before retrying.
   - Present-different package/image/asset or ambiguous destination response: preserve plan/progress
     and the incident; the owner investigates the destination. Never overwrite or delete the member.
-  - Registry immutability/race policy: obtain authoritative server-policy evidence before claiming
-    protection against a concurrent writer; the terminal client probe cannot prove atomic exclusion.
+  - Registry immutability. A claim of atomic refusal requires authoritative server-policy
+    evidence for the effective registry and publisher. The terminal client probe supplies the
+    point-in-time observation used by recovery admission.
 - `tools/publish-release.ps1` writes the cross-family audit record to
   `artifacts/release/publish-summary.json`. The release workflow uploads that aggregate summary and
   its child summaries even on failure, and creates one reconciliation issue for an aggregate

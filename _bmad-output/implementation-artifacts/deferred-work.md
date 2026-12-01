@@ -5538,6 +5538,8 @@ retarget: 2026-11-15 — Story 30.6 D4; target and reopen trigger are `epic-30-r
   evidence: Review E5 identifies an absence-check/copy race if another writer can mutate a tag; actual deployed policy is unknown. Owner: Jérôme Piquot; consequence: no race-free registry credit; reopen trigger: authorized immutability-policy readback or an isolated competing-writer registry fixture. No registry setting or publication was changed.
   Follow-up 2026-11-10: authorized credentialed runs 42108808279 (v3.0.24) and 42134622308 (v3.0.25) published through skopeo with no immutability-policy readback and no competing writer, so this trigger has not fired. The entry stays open.
   note: 2026-11-29 — Skipped. Server-side policy depends on the deployed Zot repository permissions. No authoritative deployed policy or equivalent owner-provided fixture was available.
+  status: resolved 2026-12-01
+  resolution: Authenticated registry policy readback identified the scoped publisher and update grant for the five Memories repositories. The release runbook records the dated policy and image evidence, points of verification, and the separate server evidence required for an atomic-refusal claim. See [the E5 verification](spec-30-4-e5-registry-immutability-verification.md).
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
   summary: Reconcile the independently advanced dependency cohort with the approved CI qualification profile and source-build references.
