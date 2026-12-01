@@ -486,6 +486,26 @@ Review any nonzero skipped count before declaring the restore complete.
 An identical upload can reuse the active restore workflow once Dapr confirms it exists.
 If the first request is still validating the target or scheduling the workflow, retry the same upload after a short delay.
 
+### Same-workflow retry after partial writes
+
+Keep intake paused and follow the original workflow's status location if it still owns the
+restore lease. Its bounded automatic activity retry uses the original staging data and can
+continue after the recovery owner resolves the underlying fault. Keep the workflow ID and
+the last observed status with the verification evidence.
+
+A disposable tenant rehearsal forced a graph relationship write to fail after Redis case and
+memory-unit writes. After the simulated fault was removed, the original workflow restored the
+expected hashes, graph edges, and searchable vectors. An independently provisioned control tenant
+kept its original contents and indexes. A fresh upload to the now populated target returned
+`RESTORE_TARGET_NOT_CLEAN`. [Restore integration fixture](../../tests/Hexalith.Memories.IntegrationTests/Restore/BackupRestoreFidelityIntegrationTests.cs)
+
+The failed graph write also left an unsettled ownership record, even though the restore
+completed. Unsettled writes can block a later tenant erasure. Keep the tenant offline and
+escalate to the recovery owner if graph write settlement is uncertain, the lease is lost, the
+workflow ends unsuccessfully, or verification fails. Production resumption requires the recovery
+owner to verify both data-plane recovery and ownership settlement. Preserve the erasure fence and
+the partial state during that review.
+
 ### Client errors
 
 | HTTP | Code | Meaning |

@@ -5919,7 +5919,8 @@ dotnet tests/Hexalith.Memories.IntegrationTests/bin/Debug/net11.0/Hexalith.Memor
 ### DW-733: Demonstrate recovery after partial writes for a live tenant
 
 - ID: AUDIT-20261120-LIVE-RESTORE
-- Status: open
+- Status: resolved
+- Resolution: 2026-12-01. The disposable Aspire rehearsal observed partial durable writes and verified the original workflow restored hashes, graph, and both indexes with an unaffected control tenant. The runbook records the unsettled graph ownership and production stop conditions. See [the partial-restore rehearsal](spec-dw-733-partial-restore-rehearsal.md).
 note: 2026-11-27 — Skipped. No claim of safe partial logical restore retry or production drill relying on it triggered the required live recovery rehearsal.
 - Source story: Repository audit and [audit course correction](../planning-artifacts/sprint-change-proposal-2026-11-20.md), finding 3
 - Target artifact: `docs/operations/backup-restore.md` and `tests/Hexalith.Memories.IntegrationTests/Restore/`

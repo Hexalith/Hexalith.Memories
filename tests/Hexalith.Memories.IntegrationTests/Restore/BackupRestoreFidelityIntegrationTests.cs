@@ -10,11 +10,20 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text;
+using System.Text.RegularExpressions;
+
+using Dapr.Workflow;
+using Dapr.Workflow.Client;
+using Dapr.Workflow.Registration;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
+using Hexalith.Memories.Server.Infrastructure;
+using Hexalith.Memories.Server.Ingestion;
 
 using NFalkorDB;
+using NRedisStack.RedisStackCommands;
+using NRedisStack.Search;
 
 using Shouldly;
 
@@ -28,11 +37,7 @@ using CaseRecord = Hexalith.Memories.Contracts.V1.Case;
 /// provisioned indexes), restore the export, then assert every syntactic memory-unit hash field, every case +
 /// members hash, and every graph edge round-trips, and that a re-derived semantic vector exists (byte-equal
 /// under the fixture's deterministic embedding provider) for every restored unit.
-/// <para>
-/// This tier is Docker-dependent; it cannot run in the sandbox (no container runtime) and is validated in CI /
-/// an operator cluster. The Docker-free contract tests in Hexalith.Memories.Server.Tests cover the same
-/// schema-version / scope / edge-identity / dangling-stub / idempotency logic.
-/// </para>
+/// Exercises the Docker-backed topology, including the same-workflow retry after a partial restore write.
 /// </summary>
 [Collection("AspireIngestionPipeline")]
 [Trait("Category", "Integration")]
@@ -48,8 +53,11 @@ public sealed class BackupRestoreFidelityIntegrationTests
     /// Ingest ≥3 units across ≥2 cases with a non-CONTAINS edge, snapshot, export, wipe, restore, and assert
     /// every hash and every edge round-trips with re-derived vectors present.
     /// </summary>
-    [Fact]
-    public async Task ExportThenImport_RestoresEveryHashAndEdge()
+    /// <param name="interruptDataPlane">Whether to force a live graph write to fail during the first activity attempt.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExportThenImport_RestoresEveryHashAndEdge(bool interruptDataPlane)
     {
         string tenantId = await _fixture.ProvisionActiveTenantAsync($"tenant-restore-{Guid.NewGuid():N}");
         string firstCaseId = await CreateCaseAsync(tenantId, "Restore fidelity case one");
@@ -138,7 +146,9 @@ public sealed class BackupRestoreFidelityIntegrationTests
         (await SnapshotEdgesAsync(tenantId)).ShouldBeEmpty();
 
         // --- Restore ---
-        RestoreStatusResponse completed = await RestoreTenantAsync(tenantId, exportJson);
+        RestoreStatusResponse completed = interruptDataPlane
+            ? await RestoreTenantAfterPartialWriteAsync(tenantId, exportJson, firstCaseId, firstCaseUnits[0])
+            : await RestoreTenantAsync(tenantId, exportJson);
         completed.RestoredMemoryUnits.ShouldBe(muSnapshot.Count);
         completed.RestoredCases.ShouldBe(2);
         completed.RestoredEdges.ShouldBe(edgeSnapshot.Count(static edge => !edge.StartsWith("CONTAINS|", StringComparison.Ordinal)));
@@ -161,6 +171,135 @@ public sealed class BackupRestoreFidelityIntegrationTests
         Dictionary<string, (byte[] Embedding, Dictionary<string, string> Fields)> vecRestored =
             await SnapshotVectorsAsync($"{tenantId}:vec:*");
         AssertVectorSnapshotsEqual(vecSnapshot, vecRestored);
+        await AssertIndexKeysAsync(IndexSchemaDefinitions.GetSyntacticIndexName(tenantId), muSnapshot.Keys);
+        await AssertIndexKeysAsync(IndexSchemaDefinitions.GetSemanticActiveAliasName(tenantId), vecSnapshot.Keys);
+    }
+
+    private async Task<RestoreStatusResponse> RestoreTenantAfterPartialWriteAsync(
+        string tenantId,
+        string exportJson,
+        string restoredCaseId,
+        string restoredUnitId)
+    {
+        string controlTenant = await _fixture.ProvisionActiveTenantAsync($"tenant-restore-control-{Guid.NewGuid():N}");
+        string controlCase = await CreateCaseAsync(controlTenant, "Independent restore control");
+        var ingestion = new IngestionIntegrationTestDriver(_fixture);
+        await ingestion.WaitForCaseProjectionAsync(controlTenant, controlCase);
+        string controlIngestion = await ingestion.PostInlineIngestionAsync(
+            controlTenant, controlCase, $"file:///{Guid.NewGuid():N}.txt", "Independent control content");
+        _ = await ingestion.WaitForWorkflowRuntimeStatusAsync(controlTenant, controlIngestion, "Completed");
+        await WaitForContainsEdgeAsync(controlTenant, controlCase, expectedCount: 1);
+        var controlHashes = await SnapshotHashesAsync($"{controlTenant}:mu:*");
+        var controlCases = await SnapshotHashesAsync($"{controlTenant}:case:*");
+        var controlVectors = await SnapshotVectorsAsync($"{controlTenant}:vec:*");
+        HashSet<string> controlEdges = await SnapshotEdgesAsync(controlTenant);
+        controlHashes.Count.ShouldBe(1);
+        controlCases.Count.ShouldBe(1);
+        controlVectors.ShouldNotBeEmpty();
+        controlEdges.ShouldHaveSingleItem();
+
+        int logStartIndex = _fixture.LogEntryCount;
+        using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        CancellationToken token = deadline.Token;
+        await using DaprWorkflowClient workflow = CreateWorkflowClient();
+        IDatabase db = _fixture.RedisConnection.GetDatabase();
+        string targetOperations = TenantIngestionOwnership.Operations(tenantId);
+        (await db.SetMembersAsync(targetOperations)).ShouldBeEmpty();
+        IDatabase graphDb = _fixture.FalkorDbConnection.GetDatabase();
+        var graph = new FalkorDB(graphDb).SelectGraph(tenantId);
+        const string requiredProperty = "restoreRehearsalRequired";
+        RedisResult creation = await graphDb.ExecuteAsync(
+            "GRAPH.CONSTRAINT", "CREATE", tenantId, "MANDATORY", "RELATIONSHIP", "REFERENCES", "PROPERTIES", 1, requiredProperty);
+        RestoreAcceptedResponse accepted;
+        RedisValue unresolvedWrite;
+        try
+        {
+            creation.ToString().ShouldBe("PENDING");
+            while (!(await graph.QueryAsync("CALL db.constraints()", new Dictionary<string, object>())
+                .WaitAsync(token)).Any(record => record.GetValue<string>("label") == "REFERENCES"
+                    && record.GetValue<string>("status") == "OPERATIONAL"))
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(50), token);
+            }
+
+            accepted = await SubmitRestoreAsync(tenantId, exportJson, logStartIndex);
+            while (!(await workflow.GetInstanceHistoryAsync(accepted.InstanceId, token))
+                .Any(item => item.EventType == WorkflowHistoryEventType.TaskFailed))
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(50), token);
+            }
+
+            WorkflowState original = await workflow.GetWorkflowStateAsync(accepted.InstanceId, getInputsAndOutputs: true, token);
+            original.RuntimeStatus.ShouldBe(WorkflowRuntimeStatus.Running);
+            RestoreWorkflowInput? input = original.ReadInputAs<RestoreWorkflowInput>();
+            input.ShouldNotBeNull();
+            input.TenantId.ShouldBe(tenantId);
+            RedisValue originalLease = await db.StringGetAsync($"{tenantId}:restore:lease");
+            originalLease.ToString().ShouldStartWith(accepted.InstanceId + "|");
+            (await db.HashGetAsync(input.StagingKey, "started")).ShouldBe((RedisValue)"1");
+            (await db.HashGetAsync(input.StagingKey, "leaseValue")).ShouldBe(originalLease);
+            (await db.HashGetAsync($"{tenantId}:case:{restoredCaseId}", "id")).ShouldBe((RedisValue)restoredCaseId);
+            (await db.HashGetAsync($"{tenantId}:mu:{restoredUnitId}", "id")).ShouldBe((RedisValue)restoredUnitId);
+            ResultSet partialEdges = await graph.QueryAsync(
+                "MATCH ()-[r:REFERENCES]->() RETURN count(r) AS cnt", new Dictionary<string, object>());
+            ReadCount(partialEdges).ShouldBe(0);
+            (await SnapshotVectorsAsync($"{tenantId}:vec:*")).ShouldBeEmpty();
+            unresolvedWrite = (await db.SetMembersAsync(targetOperations)).ShouldHaveSingleItem();
+        }
+        finally
+        {
+            RedisResult removed = await graphDb.ExecuteAsync(
+                "GRAPH.CONSTRAINT", "DROP", tenantId, "MANDATORY", "RELATIONSHIP", "REFERENCES", "PROPERTIES", 1, requiredProperty);
+            removed.ToString().ShouldBe("OK");
+        }
+
+        RestoreStatusResponse completed = await WaitForRestoreAsync(tenantId, accepted.InstanceId, logStartIndex);
+        completed.InstanceId.ShouldBe(accepted.InstanceId);
+        (await db.KeyExistsAsync($"{tenantId}:restore:lease")).ShouldBeFalse();
+        (await db.SetMembersAsync(targetOperations)).ShouldBe([unresolvedWrite]);
+        using var repeat = new StringContent(exportJson + "\n", Encoding.UTF8, "application/json");
+        using HttpResponseMessage refused = await _fixture.MemoriesClient.PostAsync($"/api/v1/tenants/{tenantId}/import", repeat, TestContext.Current.CancellationToken);
+        refused.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        ErrorResponse? problem = await refused.Content.ReadFromJsonAsync<ErrorResponse>(MemoriesJsonContext.Options);
+        problem.ShouldNotBeNull();
+        problem.Code.ShouldBe("RESTORE_TARGET_NOT_CLEAN");
+
+        AssertHashSnapshotsEqual(controlHashes, await SnapshotHashesAsync($"{controlTenant}:mu:*"), "control memory unit");
+        AssertHashSnapshotsEqual(controlCases, await SnapshotHashesAsync($"{controlTenant}:case:*"), "control case");
+        AssertVectorSnapshotsEqual(controlVectors, await SnapshotVectorsAsync($"{controlTenant}:vec:*"));
+        (await SnapshotEdgesAsync(controlTenant)).SetEquals(controlEdges).ShouldBeTrue();
+        await AssertIndexKeysAsync(IndexSchemaDefinitions.GetSyntacticIndexName(controlTenant), controlHashes.Keys);
+        await AssertIndexKeysAsync(IndexSchemaDefinitions.GetSemanticActiveAliasName(controlTenant), controlVectors.Keys);
+        return completed;
+    }
+
+    private async Task AssertIndexKeysAsync(string indexName, IEnumerable<string> expectedKeys)
+    {
+        string[] expected = expectedKeys.Order(StringComparer.Ordinal).ToArray();
+        NRedisStack.Search.SearchResult result = await _fixture.RedisConnection.GetDatabase().FT()
+            .SearchAsync(indexName, new Query("*").Limit(0, expected.Length));
+        result.TotalResults.ShouldBe(expected.Length);
+        result.Documents.Select(static document => document.Id).Order(StringComparer.Ordinal).ShouldBe(expected);
+    }
+
+    private DaprWorkflowClient CreateWorkflowClient()
+    {
+        Match? listener = _fixture.GetLogEntriesSince(0)
+            .Where(entry => AspireIngestionPipelineFixture.IsExactDaprSidecarLogCategory(entry.Category, "memories-dapr-cli"))
+            .Select(entry => Regex.Match(entry.Message, @"API gRPC server is running on port (?<port>\d+)"))
+            .LastOrDefault(match => match.Success);
+        listener.ShouldNotBeNull("The fixture's Memories sidecar must report its direct gRPC API port.");
+        int port = int.Parse(listener.Groups["port"].Value, CultureInfo.InvariantCulture);
+        port.ShouldBeInRange(1, ushort.MaxValue);
+        var builder = new DaprWorkflowClientBuilder();
+        builder.UseGrpcEndpoint($"http://127.0.0.1:{port}");
+        if (Environment.GetEnvironmentVariable("DAPR_API_TOKEN") is { Length: > 0 } apiToken)
+        {
+            builder.UseDaprApiToken(apiToken);
+        }
+
+        return builder.Build();
     }
 
     private async Task<string> CreateCaseAsync(string tenantId, string caseName)
@@ -368,6 +507,12 @@ public sealed class BackupRestoreFidelityIntegrationTests
     private async Task<RestoreStatusResponse> RestoreTenantAsync(string tenantId, string exportJson)
     {
         int logStartIndex = _fixture.LogEntryCount;
+        RestoreAcceptedResponse accepted = await SubmitRestoreAsync(tenantId, exportJson, logStartIndex);
+        return await WaitForRestoreAsync(tenantId, accepted.InstanceId, logStartIndex);
+    }
+
+    private async Task<RestoreAcceptedResponse> SubmitRestoreAsync(string tenantId, string exportJson, int logStartIndex)
+    {
         using StringContent content = new(exportJson, Encoding.UTF8, "application/json");
         using HttpResponseMessage response = await _fixture.MemoriesClient.PostAsync($"/api/v1/tenants/{tenantId}/import", content);
         string responseBody = await response.Content.ReadAsStringAsync();
@@ -390,13 +535,17 @@ public sealed class BackupRestoreFidelityIntegrationTests
             responseBody,
             MemoriesJsonContext.Options);
         accepted.ShouldNotBeNull();
+        return accepted;
+    }
 
+    private async Task<RestoreStatusResponse> WaitForRestoreAsync(string tenantId, string instanceId, int logStartIndex)
+    {
         DateTimeOffset deadline = DateTimeOffset.UtcNow.AddMinutes(3);
         string lastStatusResponse = "No restore status response was received.";
         while (DateTimeOffset.UtcNow < deadline)
         {
             using HttpResponseMessage statusResponse = await _fixture.MemoriesClient.GetAsync(
-                $"/api/v1/tenants/{tenantId}/restore/{accepted.InstanceId}");
+                $"/api/v1/tenants/{tenantId}/restore/{instanceId}");
             string statusBody = await statusResponse.Content.ReadAsStringAsync();
             lastStatusResponse = $"HTTP {(int)statusResponse.StatusCode}: {statusBody}";
             if (statusResponse.StatusCode == HttpStatusCode.OK)
