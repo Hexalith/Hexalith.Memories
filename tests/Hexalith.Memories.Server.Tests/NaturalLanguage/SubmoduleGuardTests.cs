@@ -6,41 +6,43 @@
 namespace Hexalith.Memories.Server.Tests.NaturalLanguage;
 
 using System.Diagnostics;
-using System.IO;
-using System.Text;
 using System.Text.RegularExpressions;
-using System.Threading;
 using System.Xml.Linq;
+
+using Hexalith.Memories.TestHelpers.Documentation;
 
 using Shouldly;
 
-/// <summary>
-/// Story 15.6 AC #3 / #7 — behavioral regression guard for the root-declared submodule check defined in
-/// <c>Directory.Build.props</c>. The earlier implementation introspected XML and asserted text patterns
-/// without ever invoking MSBuild (Story 15.6 code review patch); this rewrite invokes the
-/// <c>CheckSubmodules</c> target directly with one submodule's <c>.git</c> marker temporarily renamed
-/// so the test fails iff the MSBuild error path actually fires.
-/// </summary>
-/// <remarks>
-/// The runtime test is intentionally non-parallel with the rest of this assembly: it mutates the
-/// shared workspace by renaming <c>references/Hexalith.AI.Tools/.git</c> for the duration of one
-/// <c>dotnet msbuild</c> invocation, restores it in <c>finally</c>, and guards against concurrent
-/// invocations via a named mutex. The XML-introspection fallback remains as a cheap smoke check.
-/// </remarks>
-[Collection(SubmoduleGuardCollection.Name)]
+/// <summary>Exercises the source checkout guard in disposable MSBuild projects.</summary>
 public sealed partial class SubmoduleGuardTests
 {
-    private const string TargetSubmoduleName = "Hexalith.AI.Tools";
-    private static readonly string TargetSubmodulePath = Path.Combine("references", TargetSubmoduleName);
-    private const string GitMarkerName = ".git";
-    private const string BackupSuffix = ".15-6-test-backup";
+    private const string _aiToolsName = "Hexalith.AI.Tools";
+    private const string _aiToolsFile = "hexalith-llm-instructions.md";
+    private const string _eventStoreName = "Hexalith.EventStore";
+    private const string _eventStoreFile = "src/Hexalith.EventStore.Aspire/Hexalith.EventStore.Aspire.csproj";
+    private const string _frontComposerName = "Hexalith.FrontComposer";
+    private const string _frontComposerFile = "src/Hexalith.FrontComposer.Contracts/Hexalith.FrontComposer.Contracts.csproj";
+    private const string _platformName = "Hexalith.Platform";
+    private const string _platformFile = "Hexalith.Platform.slnx";
+    private const string _gitMarker = ".git";
+
+    private static readonly (string Name, string RequiredFile)[] _dependencies =
+    [
+        ("Hexalith.Commons", "src/libraries/Hexalith.Commons/Hexalith.Commons.csproj"),
+        (_eventStoreName, _eventStoreFile),
+        (_aiToolsName, _aiToolsFile),
+        ("Hexalith.Tenants", "src/Hexalith.Tenants.Contracts/Hexalith.Tenants.Contracts.csproj"),
+        (_frontComposerName, _frontComposerFile),
+        ("Hexalith.Builds", "Props/Directory.Packages.props"),
+        ("Hexalith.McpCli", "src/Hexalith.McpCli.Abstractions/Hexalith.McpCli.Abstractions.csproj"),
+        (_platformName, _platformFile),
+    ];
 
     [Fact]
     public void DirectoryBuildProps_CheckSubmodulesIncludesEveryRequiredGitmodulePath()
     {
-        string repoRoot = LocateRepoRoot();
-        string gitmodules = File.ReadAllText(Path.Combine(repoRoot, ".gitmodules"));
-        XDocument props = XDocument.Load(Path.Combine(repoRoot, "Directory.Build.props"));
+        string gitmodules = File.ReadAllText(Path.Combine(TestRepository.Root, ".gitmodules"));
+        XDocument props = XDocument.Load(Path.Combine(TestRepository.Root, "Directory.Build.props"));
 
         string[] modulePaths = [.. GitmodulePathRegex()
             .Matches(gitmodules)
@@ -57,173 +59,339 @@ public sealed partial class SubmoduleGuardTests
             customMessage: "CheckSubmodules must guard every required path; PolymorphicSerializations and CiCd have no source build dependency.");
     }
 
-    [Fact]
-    public void DirectoryBuildProps_CheckSubmodulesUsesItemDrivenErrorMessage()
+    [Theory]
+    [InlineData("Memories/references", false)]
+    [InlineData("references", false)]
+    [InlineData(".", true)]
+    public async Task CheckSubmodulesTarget_AcceptsCompleteCheckoutsInSupportedLayoutsAsync(string relativeCheckoutDirectory, bool directoryMarkers)
     {
-        string content = File.ReadAllText(Path.Combine(LocateRepoRoot(), "Directory.Build.props"));
-
-        content.ShouldContain(
-            "%(RequiredRootSubmodule.Identity)/.git",
-            Case.Sensitive,
-            "The guard should iterate RequiredRootSubmodule items instead of hard-coding one Error per module.");
-        content.ShouldContain(
-            "Git submodule '%(RequiredRootSubmodule.Identity)' is missing",
-            Case.Sensitive,
-            "Missing-submodule failures should name the exact root-declared submodule path.");
-    }
-
-    [Fact]
-    public void DirectoryBuildProps_CheckSubmodulesAcceptsResolvedEventStoreRepository()
-    {
-        XDocument props = XDocument.Load(Path.Combine(LocateRepoRoot(), "Directory.Build.props"));
-        XElement eventStore = props
-            .Descendants("RequiredRootSubmodule")
-            .Single(element => element.Attribute("Include")?.Value == "references/Hexalith.EventStore");
-        XElement error = props
-            .Descendants("Target")
-            .Single(element => element.Attribute("Name")?.Value == "CheckSubmodules")
-            .Element("Error")!;
-
-        eventStore.Element("ResolvedRoot")?.Value.ShouldBe("$(HexalithEventStoreRoot)");
-        error.Attribute("Condition")?.Value.ShouldContain(
-            "%(RequiredRootSubmodule.ResolvedRoot)/.git",
-            Case.Sensitive,
-            "The guard should accept the resolved enclosing or sibling EventStore repository when the nested submodule is absent.");
-    }
-
-    [RunnableSkippedFact("Story 15.6 AC #7 behavioral guard — invokes `dotnet msbuild` against a workspace with a renamed submodule .git marker. Disabled by default because it mutates the shared worktree and depends on `dotnet` being on PATH; unskip manually or in the dedicated regression lane.")]
-    public void CheckSubmodulesTarget_FailsBuildWhenSubmoduleGitMarkerIsMissing()
-    {
-        string repoRoot = LocateRepoRoot();
-        string submodulePath = Path.Combine(repoRoot, TargetSubmodulePath);
-        string gitMarker = Path.Combine(submodulePath, GitMarkerName);
-        string backup = gitMarker + BackupSuffix;
-
-        // Concurrency guard. Two parallel test runs that both rename `.git` would corrupt each other;
-        // a single named mutex serializes the dangerous window across processes on the same machine.
-        using Mutex testMutex = new(initiallyOwned: false, name: $"Hexalith.Memories.Tests.{nameof(SubmoduleGuardTests)}.{TargetSubmoduleName}");
-        bool acquired = false;
+        DirectoryInfo workspace = Directory.CreateTempSubdirectory("memories-submodule-guard-");
         try
         {
-            acquired = testMutex.WaitOne(TimeSpan.FromMinutes(2));
-            acquired.ShouldBeTrue("Concurrent submodule-guard test invocation timed out.");
+            string project = CreateProject(workspace.FullName);
+            PopulateCheckouts(Path.Combine(workspace.FullName, relativeCheckoutDirectory), directoryMarkers);
 
-            File.Exists(gitMarker).ShouldBeTrue(
-                $"Test precondition: {gitMarker} must exist before the rename so it can be restored.");
-
-            File.Move(gitMarker, backup);
-
-            (int exitCode, string output) = RunMsBuildCheckSubmodules(repoRoot);
-
-            exitCode.ShouldNotBe(0,
-                $"`dotnet msbuild` exited 0 despite the missing {TargetSubmodulePath}/.git marker; the CheckSubmodules target failed to fire. Output:\n{output}");
-            output.ShouldContain(
-                $"Git submodule '{TargetSubmodulePath.Replace(Path.DirectorySeparatorChar, '/')}' is missing",
-                Case.Sensitive,
-                $"The MSBuild error did not name the renamed submodule. Output:\n{output}");
+            (int exitCode, string output) = await RunGuardAsync(project);
+            exitCode.ShouldBe(0, output);
         }
         finally
         {
-            if (File.Exists(backup))
-            {
-                if (File.Exists(gitMarker))
-                {
-                    File.Delete(gitMarker);
-                }
+            workspace.Delete(recursive: true);
+        }
+    }
 
-                File.Move(backup, gitMarker);
+    [Theory]
+    [InlineData("missing marker")]
+    [InlineData("missing file")]
+    [InlineData("directory in place of file")]
+    [InlineData("file in different checkout")]
+    public async Task CheckSubmodulesTarget_RejectsIncompleteCheckoutAsync(string missingContent)
+    {
+        DirectoryInfo workspace = Directory.CreateTempSubdirectory("memories-submodule-guard-");
+        try
+        {
+            string project = CreateProject(workspace.FullName);
+            string directCheckouts = Path.Combine(workspace.FullName, "Memories", "references");
+            PopulateCheckouts(directCheckouts);
+            string aiTools = Path.Combine(directCheckouts, _aiToolsName);
+            string requiredFile = Path.Combine(aiTools, _aiToolsFile);
+
+            switch (missingContent)
+            {
+                case "missing marker":
+                    File.Delete(Path.Combine(aiTools, _gitMarker));
+                    break;
+                case "missing file":
+                    File.Delete(requiredFile);
+                    break;
+                case "directory in place of file":
+                    File.Delete(requiredFile);
+                    _ = Directory.CreateDirectory(requiredFile);
+                    break;
+                case "file in different checkout":
+                    string sibling = Path.Combine(workspace.FullName, _aiToolsName);
+                    _ = Directory.CreateDirectory(sibling);
+                    File.Move(requiredFile, Path.Combine(sibling, _aiToolsFile));
+                    break;
             }
 
-            if (acquired)
+            (int exitCode, string output) = await RunGuardAsync(project);
+            exitCode.ShouldNotBe(0, output);
+            if (missingContent == "missing marker")
             {
-                testMutex.ReleaseMutex();
+                output.ShouldContain($"Git submodule 'references/{_aiToolsName}' is missing.");
+                output.ShouldContain($"git submodule update --init references/{_aiToolsName}");
+            }
+            else
+            {
+                output.ShouldContain($"Git submodule 'references/{_aiToolsName}' is incomplete (expected file '{_aiToolsFile}')");
+                output.ShouldContain("Check git status in the checkout");
+                output.ShouldNotContain("git submodule update --init");
+            }
+        }
+        finally
+        {
+            workspace.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task CheckSubmodulesTarget_UsesCompleteSiblingWhenPreferredCheckoutIsIncompleteAsync()
+    {
+        DirectoryInfo workspace = Directory.CreateTempSubdirectory("memories-submodule-guard-");
+        try
+        {
+            string project = CreateProject(workspace.FullName);
+            PopulateCheckouts(workspace.FullName);
+            string directCheckouts = Path.Combine(workspace.FullName, "Memories", "references");
+            foreach ((string name, string requiredFile) in new[] { (_eventStoreName, _eventStoreFile), (_frontComposerName, _frontComposerFile) })
+            {
+                string checkout = Path.Combine(directCheckouts, name);
+                _ = Directory.CreateDirectory(Path.Combine(checkout, Path.GetDirectoryName(requiredFile)!));
+                File.WriteAllText(Path.Combine(checkout, _gitMarker), "");
+            }
+
+            (int exitCode, string output) = await RunGuardAsync(project);
+            exitCode.ShouldBe(0, output);
+            output.ShouldContain($"EventStore source: {Path.Combine(workspace.FullName, _eventStoreName)}");
+            output.ShouldContain($"FrontComposer source: {Path.Combine(workspace.FullName, _frontComposerName)}");
+        }
+        finally
+        {
+            workspace.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task CheckSubmodulesTarget_AcceptsExplicitlyResolvedRootsAsync()
+    {
+        DirectoryInfo workspace = Directory.CreateTempSubdirectory("memories-submodule-guard-");
+        try
+        {
+            string project = CreateProject(workspace.FullName);
+            string directCheckouts = Path.Combine(workspace.FullName, "Memories", "references");
+            PopulateCheckouts(directCheckouts);
+            string eventStoreRoot = Path.Combine(workspace.FullName, "resolved-eventstore");
+            string frontComposerRoot = Path.Combine(workspace.FullName, "resolved-frontcomposer");
+            string platformRoot = Path.Combine(workspace.FullName, "resolved-platform");
+            Directory.Move(Path.Combine(directCheckouts, _eventStoreName), eventStoreRoot);
+            Directory.Move(Path.Combine(directCheckouts, _frontComposerName), frontComposerRoot);
+            Directory.Move(Path.Combine(directCheckouts, _platformName), platformRoot);
+
+            (int exitCode, string output) = await RunGuardAsync(
+                project,
+                fromSource: true,
+                "-p:HexalithEventStoreRoot=../resolved-eventstore",
+                $"-p:HexalithFrontComposerRoot={frontComposerRoot}",
+                $"-p:HexalithPlatformRoot={platformRoot}");
+            exitCode.ShouldBe(0, output);
+            output.ShouldContain($"EventStore source: {eventStoreRoot}");
+            output.ShouldContain($"FrontComposer source: {frontComposerRoot}");
+        }
+        finally
+        {
+            workspace.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(_eventStoreName, "HexalithEventStoreRoot", false)]
+    [InlineData(_eventStoreName, "HexalithEventStoreRoot", true)]
+    [InlineData(_frontComposerName, "HexalithFrontComposerRoot", true)]
+    [InlineData(_platformName, "HexalithPlatformRoot", false)]
+    public async Task CheckSubmodulesTarget_RejectsIncompleteResolvedRootDespiteCompleteDefaultAsync(
+        string dependencyName,
+        string rootProperty,
+        bool fileIsDirectory)
+    {
+        DirectoryInfo workspace = Directory.CreateTempSubdirectory("memories-submodule-guard-");
+        try
+        {
+            string project = CreateProject(workspace.FullName);
+            PopulateCheckouts(Path.Combine(workspace.FullName, "Memories", "references"));
+            string resolvedRoot = Path.Combine(workspace.FullName, "selected-root");
+            _ = Directory.CreateDirectory(resolvedRoot);
+            File.WriteAllText(Path.Combine(resolvedRoot, _gitMarker), "");
+            if (fileIsDirectory)
+            {
+                string dependencyFile = _dependencies.Single(dependency => dependency.Name == dependencyName).RequiredFile;
+                _ = Directory.CreateDirectory(Path.Combine(resolvedRoot, dependencyFile));
+            }
+
+            (int exitCode, string output) = await RunGuardAsync(project, fromSource: true, $"-p:{rootProperty}={resolvedRoot}");
+            exitCode.ShouldNotBe(0, output);
+            output.ShouldContain($"Git submodule 'references/{dependencyName}' is incomplete at selected root '{resolvedRoot}'");
+            output.ShouldContain("Check git status in that checkout");
+        }
+        finally
+        {
+            workspace.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(_eventStoreName, _eventStoreFile)]
+    [InlineData(_platformName, _platformFile)]
+    [InlineData(_frontComposerName, _frontComposerFile)]
+    [InlineData("Hexalith.Tenants", null)]
+    public async Task CheckSubmodulesTarget_AcceptsEnclosingSourceAndHostedExemptionsAsync(string owner, string? requiredFile)
+    {
+        DirectoryInfo workspace = Directory.CreateTempSubdirectory("memories-submodule-guard-");
+        try
+        {
+            string project = CreateProject(workspace.FullName, "references/Memories");
+            string directCheckouts = Path.Combine(Path.GetDirectoryName(project)!, "references");
+            PopulateCheckouts(directCheckouts);
+            Directory.Delete(Path.Combine(directCheckouts, owner), recursive: true);
+            WriteFixtureFile(Path.Combine(workspace.FullName, $"{owner}.slnx"));
+            if (requiredFile is not null)
+            {
+                WriteFixtureFile(Path.Combine(workspace.FullName, requiredFile));
+                WriteFixtureFile(Path.Combine(workspace.FullName, _gitMarker));
+            }
+
+            if (owner == _frontComposerName)
+            {
+                Directory.Delete(Path.Combine(directCheckouts, "Hexalith.McpCli"), recursive: true);
+                Directory.Delete(Path.Combine(directCheckouts, _platformName), recursive: true);
+            }
+
+            (int exitCode, string output) = await RunGuardAsync(project);
+            exitCode.ShouldBe(0, output);
+            if (owner == _eventStoreName)
+            {
+                output.ShouldContain($"EventStore source: {workspace.FullName}");
+            }
+            else if (owner == _frontComposerName)
+            {
+                output.ShouldContain($"FrontComposer source: {workspace.FullName}");
+            }
+        }
+        finally
+        {
+            workspace.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task CheckSubmodulesTarget_DoesNotRequireSourceCheckoutsForPackageBuildsAsync()
+    {
+        DirectoryInfo workspace = Directory.CreateTempSubdirectory("memories-submodule-guard-");
+        try
+        {
+            string project = CreateProject(workspace.FullName);
+
+            (int exitCode, string output) = await RunGuardAsync(project, fromSource: false);
+            exitCode.ShouldBe(0, output);
+        }
+        finally
+        {
+            workspace.Delete(recursive: true);
+        }
+    }
+
+    private static string CreateProject(string workspace, string relativeProjectDirectory = "Memories")
+    {
+        string projectDirectory = Path.Combine(workspace, relativeProjectDirectory);
+        _ = Directory.CreateDirectory(projectDirectory);
+        foreach (string file in new[] { "Directory.Build.props", "global.json" })
+        {
+            File.Copy(Path.Combine(TestRepository.Root, file), Path.Combine(projectDirectory, file));
+        }
+
+        string project = Path.Combine(projectDirectory, "Check.proj");
+        File.WriteAllText(project, """
+            <Project>
+              <Import Project="Directory.Build.props" />
+              <Target Name="ReportSourceRoots" AfterTargets="CheckSubmodules">
+                <Message Condition="'$(HexalithEventStoreFromSource)' == 'true'" Text="EventStore source: $([MSBuild]::NormalizePath('$(HexalithEventStoreRoot)'))" Importance="high" />
+                <Message Condition="'$(HexalithFrontComposerFromSource)' == 'true'" Text="FrontComposer source: $([MSBuild]::NormalizePath('$(HexalithFrontComposerRoot)'))" Importance="high" />
+              </Target>
+            </Project>
+            """);
+        return project;
+    }
+
+    private static void PopulateCheckouts(string checkoutDirectory, bool directoryMarkers = false)
+    {
+        foreach ((string name, string requiredFile) in _dependencies)
+        {
+            string checkout = Path.Combine(checkoutDirectory, name);
+            WriteFixtureFile(Path.Combine(checkout, requiredFile));
+            string marker = Path.Combine(checkout, _gitMarker);
+            if (directoryMarkers)
+            {
+                _ = Directory.CreateDirectory(marker);
+            }
+            else
+            {
+                File.WriteAllText(marker, "");
             }
         }
     }
 
-    private static (int ExitCode, string Output) RunMsBuildCheckSubmodules(string repoRoot)
+    private static void WriteFixtureFile(string path)
     {
-        // Run only the CheckSubmodules target on the ServiceDefaults csproj — it inherits the
-        // repo-root Directory.Build.props and is small/fast. -t:CheckSubmodules skips Restore and
-        // Build so the test does not depend on a NuGet feed or compile any code.
-        ProcessStartInfo psi = new("dotnet")
+        _ = Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, "");
+    }
+
+    private static async Task<(int ExitCode, string Output)> RunGuardAsync(
+        string project,
+        bool fromSource = true,
+        params string[] additionalArguments)
+    {
+        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
         {
-            WorkingDirectory = repoRoot,
+            WorkingDirectory = Path.GetDirectoryName(project)!,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
         };
-
-        psi.ArgumentList.Add("msbuild");
-        psi.ArgumentList.Add(Path.Combine("src", "Hexalith.Memories.ServiceDefaults", "Hexalith.Memories.ServiceDefaults.csproj"));
-        psi.ArgumentList.Add("-t:CheckSubmodules");
-        psi.ArgumentList.Add("-p:UseHexalithProjectReferences=true");
-        psi.ArgumentList.Add("-p:UseNuGetDeps=false");
-        psi.ArgumentList.Add("-nologo");
-        psi.ArgumentList.Add("-v:minimal");
-
-        using Process process = Process.Start(psi)
-            ?? throw new InvalidOperationException("Failed to start `dotnet msbuild`.");
-
-        StringBuilder output = new();
-        process.OutputDataReceived += (_, e) =>
+        string[] sourceSelectionProperties =
+        [
+            "HexalithEventStoreRoot",
+            "HexalithFrontComposerRoot",
+            "HexalithPlatformRoot",
+            "HexalithMemoriesHostedInTenantsRepo",
+            "HexalithMemoriesHostedInFrontComposerRepo",
+            "HexalithEventStoreFromSource",
+            "HexalithFrontComposerFromSource",
+        ];
+        foreach (string key in start.Environment.Keys.Where(key => sourceSelectionProperties.Contains(key, StringComparer.OrdinalIgnoreCase)).ToArray())
         {
-            if (e.Data is not null)
-            {
-                lock (output)
-                {
-                    _ = output.AppendLine(e.Data);
-                }
-            }
-        };
-        process.ErrorDataReceived += (_, e) =>
-        {
-            if (e.Data is not null)
-            {
-                lock (output)
-                {
-                    _ = output.AppendLine(e.Data);
-                }
-            }
-        };
-
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
-        process.WaitForExit((int)TimeSpan.FromMinutes(2).TotalMilliseconds);
-        return (process.ExitCode, output.ToString());
-    }
-
-    private static string LocateRepoRoot()
-    {
-        DirectoryInfo? current = new(AppContext.BaseDirectory);
-
-        while (current is not null)
-        {
-            string gitMarker = Path.Combine(current.FullName, ".git");
-            if (File.Exists(Path.Combine(current.FullName, ".gitmodules"))
-                && (File.Exists(gitMarker) || Directory.Exists(gitMarker)))
-            {
-                return current.FullName;
-            }
-
-            current = current.Parent;
+            start.Environment.Remove(key);
         }
 
-        throw new DirectoryNotFoundException(
-            $"Could not locate the repository root by walking up from '{AppContext.BaseDirectory}'.");
+        start.ArgumentList.Add("msbuild");
+        start.ArgumentList.Add(project);
+        start.ArgumentList.Add("-t:CheckSubmodules");
+        start.ArgumentList.Add("-nologo");
+        start.ArgumentList.Add(fromSource ? "-p:Configuration=Debug" : "-p:Configuration=Release");
+        start.ArgumentList.Add(fromSource ? "-p:UseHexalithProjectReferences=true" : "-p:UseHexalithProjectReferences=false");
+        foreach (string argument in additionalArguments)
+        {
+            start.ArgumentList.Add(argument);
+        }
+
+        using Process process = Process.Start(start) ?? throw new InvalidOperationException("Failed to start dotnet msbuild.");
+        Task<string> output = process.StandardOutput.ReadToEndAsync();
+        Task<string> error = process.StandardError.ReadToEndAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        try
+        {
+            await process.WaitForExitAsync(timeout.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync();
+            throw;
+        }
+
+        return (process.ExitCode, await output + await error);
     }
 
     [GeneratedRegex(@"^\s*path\s*=\s*(?<path>[^\r\n]+)", RegexOptions.Multiline | RegexOptions.CultureInvariant)]
     private static partial Regex GitmodulePathRegex();
-}
-
-/// <summary>
-/// xUnit collection definition that serializes <see cref="SubmoduleGuardTests"/> with itself so the
-/// (skipped) MSBuild-invocation test cannot run concurrently with another instance of the same test
-/// (e.g., across multiple test framework invocations on the same agent).
-/// </summary>
-[CollectionDefinition(Name, DisableParallelization = true)]
-public sealed class SubmoduleGuardCollection
-{
-    public const string Name = nameof(SubmoduleGuardCollection);
 }

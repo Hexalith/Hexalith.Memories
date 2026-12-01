@@ -22,21 +22,22 @@
   </PropertyGroup>
 
   <PropertyGroup>
-    <!-- Resolve dependent submodules under references/ when initialized, otherwise to the
-         sibling checkout in the parent repository (mirrors the Hexalith*Root pattern). -->
-    <HexalithFrontComposerRoot Condition="'$(HexalithFrontComposerRoot)' == '' and Exists('$(MSBuildThisFileDirectory)references\Hexalith.FrontComposer\src\Hexalith.FrontComposer.Contracts')">$(MSBuildThisFileDirectory)references\Hexalith.FrontComposer</HexalithFrontComposerRoot>
-    <HexalithFrontComposerRoot Condition="'$(HexalithFrontComposerRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\references\Hexalith.FrontComposer\src\Hexalith.FrontComposer.Contracts')">$(MSBuildThisFileDirectory)..\references\Hexalith.FrontComposer</HexalithFrontComposerRoot>
-    <HexalithFrontComposerRoot Condition="'$(HexalithFrontComposerRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\Hexalith.FrontComposer\src\Hexalith.FrontComposer.Contracts')">$(MSBuildThisFileDirectory)..\Hexalith.FrontComposer</HexalithFrontComposerRoot>
-    <HexalithFrontComposerRoot Condition="'$(HexalithFrontComposerRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\Hexalith.FrontComposer.slnx') and Exists('$(MSBuildThisFileDirectory)..\src\Hexalith.FrontComposer.Contracts')">$(MSBuildThisFileDirectory)..</HexalithFrontComposerRoot>
-    <HexalithFrontComposerRoot Condition="'$(HexalithFrontComposerRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\..\Hexalith.FrontComposer.slnx') and Exists('$(MSBuildThisFileDirectory)..\..\src\Hexalith.FrontComposer.Contracts')">$(MSBuildThisFileDirectory)..\..</HexalithFrontComposerRoot>
-    <HexalithEventStoreRoot Condition="'$(HexalithEventStoreRoot)' == '' and Exists('$(MSBuildThisFileDirectory)references\Hexalith.EventStore\src\Hexalith.EventStore.Aspire')">$(MSBuildThisFileDirectory)references\Hexalith.EventStore</HexalithEventStoreRoot>
-    <HexalithEventStoreRoot Condition="'$(HexalithEventStoreRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\references\Hexalith.EventStore\src\Hexalith.EventStore.Aspire')">$(MSBuildThisFileDirectory)..\references\Hexalith.EventStore</HexalithEventStoreRoot>
-    <HexalithEventStoreRoot Condition="'$(HexalithEventStoreRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\Hexalith.EventStore\src\Hexalith.EventStore.Aspire')">$(MSBuildThisFileDirectory)..\Hexalith.EventStore</HexalithEventStoreRoot>
-    <HexalithEventStoreRoot Condition="'$(HexalithEventStoreRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\Hexalith.EventStore.slnx') and Exists('$(MSBuildThisFileDirectory)..\src\Hexalith.EventStore.Aspire')">$(MSBuildThisFileDirectory)..</HexalithEventStoreRoot>
-    <HexalithEventStoreRoot Condition="'$(HexalithEventStoreRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\..\Hexalith.EventStore.slnx') and Exists('$(MSBuildThisFileDirectory)..\..\src\Hexalith.EventStore.Aspire')">$(MSBuildThisFileDirectory)..\..</HexalithEventStoreRoot>
+    <!-- Resolve a populated checkout before falling back to another source layout. -->
+    <_MemoriesFrontComposerProject>src/Hexalith.FrontComposer.Contracts/Hexalith.FrontComposer.Contracts.csproj</_MemoriesFrontComposerProject>
+    <_MemoriesEventStoreProject>src/Hexalith.EventStore.Aspire/Hexalith.EventStore.Aspire.csproj</_MemoriesEventStoreProject>
+    <HexalithFrontComposerRoot Condition="'$(HexalithFrontComposerRoot)' == '' and Exists('$(MSBuildThisFileDirectory)references/Hexalith.FrontComposer/.git') and $([System.IO.File]::Exists('$(MSBuildThisFileDirectory)references/Hexalith.FrontComposer/$(_MemoriesFrontComposerProject)'))">$(MSBuildThisFileDirectory)references\Hexalith.FrontComposer</HexalithFrontComposerRoot>
+    <HexalithFrontComposerRoot Condition="'$(HexalithFrontComposerRoot)' == '' and Exists('$(MSBuildThisFileDirectory)../references/Hexalith.FrontComposer/.git') and $([System.IO.File]::Exists('$(MSBuildThisFileDirectory)../references/Hexalith.FrontComposer/$(_MemoriesFrontComposerProject)'))">$(MSBuildThisFileDirectory)..\references\Hexalith.FrontComposer</HexalithFrontComposerRoot>
+    <HexalithFrontComposerRoot Condition="'$(HexalithFrontComposerRoot)' == '' and Exists('$(MSBuildThisFileDirectory)../Hexalith.FrontComposer/.git') and $([System.IO.File]::Exists('$(MSBuildThisFileDirectory)../Hexalith.FrontComposer/$(_MemoriesFrontComposerProject)'))">$(MSBuildThisFileDirectory)..\Hexalith.FrontComposer</HexalithFrontComposerRoot>
+    <HexalithFrontComposerRoot Condition="'$(HexalithFrontComposerRoot)' == '' and Exists('$(MSBuildThisFileDirectory)../Hexalith.FrontComposer.slnx') and Exists('$(MSBuildThisFileDirectory)../.git') and $([System.IO.File]::Exists('$(MSBuildThisFileDirectory)../$(_MemoriesFrontComposerProject)'))">$(MSBuildThisFileDirectory)..</HexalithFrontComposerRoot>
+    <HexalithFrontComposerRoot Condition="'$(HexalithFrontComposerRoot)' == '' and Exists('$(MSBuildThisFileDirectory)../../Hexalith.FrontComposer.slnx') and Exists('$(MSBuildThisFileDirectory)../../.git') and $([System.IO.File]::Exists('$(MSBuildThisFileDirectory)../../$(_MemoriesFrontComposerProject)'))">$(MSBuildThisFileDirectory)..\..</HexalithFrontComposerRoot>
+    <HexalithEventStoreRoot Condition="'$(HexalithEventStoreRoot)' == '' and Exists('$(MSBuildThisFileDirectory)references/Hexalith.EventStore/.git') and $([System.IO.File]::Exists('$(MSBuildThisFileDirectory)references/Hexalith.EventStore/$(_MemoriesEventStoreProject)'))">$(MSBuildThisFileDirectory)references\Hexalith.EventStore</HexalithEventStoreRoot>
+    <HexalithEventStoreRoot Condition="'$(HexalithEventStoreRoot)' == '' and Exists('$(MSBuildThisFileDirectory)../references/Hexalith.EventStore/.git') and $([System.IO.File]::Exists('$(MSBuildThisFileDirectory)../references/Hexalith.EventStore/$(_MemoriesEventStoreProject)'))">$(MSBuildThisFileDirectory)..\references\Hexalith.EventStore</HexalithEventStoreRoot>
+    <HexalithEventStoreRoot Condition="'$(HexalithEventStoreRoot)' == '' and Exists('$(MSBuildThisFileDirectory)../Hexalith.EventStore/.git') and $([System.IO.File]::Exists('$(MSBuildThisFileDirectory)../Hexalith.EventStore/$(_MemoriesEventStoreProject)'))">$(MSBuildThisFileDirectory)..\Hexalith.EventStore</HexalithEventStoreRoot>
+    <HexalithEventStoreRoot Condition="'$(HexalithEventStoreRoot)' == '' and Exists('$(MSBuildThisFileDirectory)../Hexalith.EventStore.slnx') and Exists('$(MSBuildThisFileDirectory)../.git') and $([System.IO.File]::Exists('$(MSBuildThisFileDirectory)../$(_MemoriesEventStoreProject)'))">$(MSBuildThisFileDirectory)..</HexalithEventStoreRoot>
+    <HexalithEventStoreRoot Condition="'$(HexalithEventStoreRoot)' == '' and Exists('$(MSBuildThisFileDirectory)../../Hexalith.EventStore.slnx') and Exists('$(MSBuildThisFileDirectory)../../.git') and $([System.IO.File]::Exists('$(MSBuildThisFileDirectory)../../$(_MemoriesEventStoreProject)'))">$(MSBuildThisFileDirectory)..\..</HexalithEventStoreRoot>
     <!-- In the supported Platform source workspace, this repository is the
          references/Hexalith.Memories owner and Platform is the enclosing root. -->
-    <HexalithPlatformRoot Condition="'$(HexalithPlatformRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\..\Hexalith.Platform.slnx') and Exists('$(MSBuildThisFileDirectory)..\..\.git')">$(MSBuildThisFileDirectory)..\..</HexalithPlatformRoot>
+    <HexalithPlatformRoot Condition="'$(HexalithPlatformRoot)' == '' and $([System.IO.File]::Exists('$(MSBuildThisFileDirectory)../../Hexalith.Platform.slnx')) and Exists('$(MSBuildThisFileDirectory)../../.git')">$(MSBuildThisFileDirectory)..\..</HexalithPlatformRoot>
   </PropertyGroup>
 
   <PropertyGroup>
@@ -50,8 +51,8 @@
     <UseHexalithProjectReferences Condition="'$(UseHexalithProjectReferences)' == ''">false</UseHexalithProjectReferences>
     <UseNuGetDeps Condition="'$(UseNuGetDeps)' == '' and '$(UseHexalithProjectReferences)' == 'true'">false</UseNuGetDeps>
     <UseNuGetDeps Condition="'$(UseNuGetDeps)' == ''">true</UseNuGetDeps>
-    <HexalithFrontComposerFromSource Condition="'$(UseHexalithProjectReferences)' == 'true' and Exists('$(HexalithFrontComposerRoot)\src\Hexalith.FrontComposer.Contracts\Hexalith.FrontComposer.Contracts.csproj')">true</HexalithFrontComposerFromSource>
-    <HexalithEventStoreFromSource Condition="'$(UseHexalithProjectReferences)' == 'true' and Exists('$(HexalithEventStoreRoot)\src\Hexalith.EventStore.Aspire\Hexalith.EventStore.Aspire.csproj')">true</HexalithEventStoreFromSource>
+    <HexalithFrontComposerFromSource Condition="'$(UseHexalithProjectReferences)' == 'true' and '$(HexalithFrontComposerRoot)' != '' and $([System.IO.File]::Exists($([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(HexalithFrontComposerRoot)/$(_MemoriesFrontComposerProject)'))))">true</HexalithFrontComposerFromSource>
+    <HexalithEventStoreFromSource Condition="'$(UseHexalithProjectReferences)' == 'true' and '$(HexalithEventStoreRoot)' != '' and $([System.IO.File]::Exists($([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(HexalithEventStoreRoot)/$(_MemoriesEventStoreProject)'))))">true</HexalithEventStoreFromSource>
   </PropertyGroup>
 
   <PropertyGroup>
@@ -71,36 +72,64 @@
   <ItemGroup>
     <RequiredRootSubmodule Include="references/Hexalith.Commons">
       <RootName>Hexalith.Commons</RootName>
+      <RequiredFile>src/libraries/Hexalith.Commons/Hexalith.Commons.csproj</RequiredFile>
     </RequiredRootSubmodule>
     <RequiredRootSubmodule Include="references/Hexalith.EventStore">
       <RootName>Hexalith.EventStore</RootName>
+      <RequiredFile>$(_MemoriesEventStoreProject)</RequiredFile>
       <ResolvedRoot>$(HexalithEventStoreRoot)</ResolvedRoot>
     </RequiredRootSubmodule>
     <RequiredRootSubmodule Include="references/Hexalith.AI.Tools">
       <RootName>Hexalith.AI.Tools</RootName>
+      <RequiredFile>hexalith-llm-instructions.md</RequiredFile>
     </RequiredRootSubmodule>
     <RequiredRootSubmodule Include="references/Hexalith.Tenants" Condition="'$(HexalithMemoriesHostedInTenantsRepo)' != 'true'">
       <RootName>Hexalith.Tenants</RootName>
+      <RequiredFile>src/Hexalith.Tenants.Contracts/Hexalith.Tenants.Contracts.csproj</RequiredFile>
     </RequiredRootSubmodule>
-    <RequiredRootSubmodule Include="references/Hexalith.FrontComposer" Condition="'$(HexalithMemoriesHostedInFrontComposerRepo)' != 'true'">
+    <RequiredRootSubmodule Include="references/Hexalith.FrontComposer" Condition="'$(HexalithMemoriesHostedInFrontComposerRepo)' != 'true' or '$(HexalithFrontComposerRoot)' != ''">
       <RootName>Hexalith.FrontComposer</RootName>
+      <RequiredFile>$(_MemoriesFrontComposerProject)</RequiredFile>
+      <ResolvedRoot>$(HexalithFrontComposerRoot)</ResolvedRoot>
     </RequiredRootSubmodule>
     <RequiredRootSubmodule Include="references/Hexalith.Builds">
       <RootName>Hexalith.Builds</RootName>
+      <RequiredFile>Props/Directory.Packages.props</RequiredFile>
     </RequiredRootSubmodule>
     <RequiredRootSubmodule Include="references/Hexalith.McpCli" Condition="'$(HexalithMemoriesHostedInFrontComposerRepo)' != 'true'">
       <RootName>Hexalith.McpCli</RootName>
+      <RequiredFile>src/Hexalith.McpCli.Abstractions/Hexalith.McpCli.Abstractions.csproj</RequiredFile>
     </RequiredRootSubmodule>
-    <RequiredRootSubmodule Include="references/Hexalith.Platform" Condition="'$(HexalithMemoriesHostedInFrontComposerRepo)' != 'true'">
+    <RequiredRootSubmodule Include="references/Hexalith.Platform" Condition="'$(HexalithMemoriesHostedInFrontComposerRepo)' != 'true' or '$(HexalithPlatformRoot)' != ''">
       <RootName>Hexalith.Platform</RootName>
+      <RequiredFile>Hexalith.Platform.slnx</RequiredFile>
       <ResolvedRoot>$(HexalithPlatformRoot)</ResolvedRoot>
     </RequiredRootSubmodule>
   </ItemGroup>
 
   <Target Name="CheckSubmodules" BeforeTargets="Restore;Build" Condition="'$(UseHexalithProjectReferences)' == 'true'">
+    <!-- A selected source root is authoritative for the projects that consume it. -->
     <Error
-      Condition="!Exists('$(MSBuildThisFileDirectory)%(RequiredRootSubmodule.Identity)/.git') and !Exists('$(MSBuildThisFileDirectory)../%(RequiredRootSubmodule.Identity)/.git') and !Exists('$(MSBuildThisFileDirectory)../%(RequiredRootSubmodule.RootName)/.git') and ('%(RequiredRootSubmodule.ResolvedRoot)' == '' or !Exists('%(RequiredRootSubmodule.ResolvedRoot)/.git'))"
+      Condition="'%(RequiredRootSubmodule.ResolvedRoot)' != ''
+        and !Exists('%(RequiredRootSubmodule.ResolvedRoot)/.git')"
+      Text="Git submodule '%(RequiredRootSubmodule.Identity)' is missing at selected root '%(RequiredRootSubmodule.ResolvedRoot)'. Check the configured source root or initialize the root-declared submodule and select that checkout." />
+    <Error
+      Condition="'%(RequiredRootSubmodule.ResolvedRoot)' != ''
+        and !$([System.IO.File]::Exists('%(RequiredRootSubmodule.ResolvedRoot)/%(RequiredRootSubmodule.RequiredFile)'))"
+      Text="Git submodule '%(RequiredRootSubmodule.Identity)' is incomplete at selected root '%(RequiredRootSubmodule.ResolvedRoot)' (expected file '%(RequiredRootSubmodule.RequiredFile)'). Check git status in that checkout and review local changes before restoring the missing file." />
+    <Error
+      Condition="'%(RequiredRootSubmodule.ResolvedRoot)' == ''
+        and !Exists('$(MSBuildThisFileDirectory)%(RequiredRootSubmodule.Identity)/.git')
+        and !Exists('$(MSBuildThisFileDirectory)../%(RequiredRootSubmodule.Identity)/.git')
+        and !Exists('$(MSBuildThisFileDirectory)../%(RequiredRootSubmodule.RootName)/.git')"
       Text="Git submodule '%(RequiredRootSubmodule.Identity)' is missing. Run: git submodule update --init %(RequiredRootSubmodule.Identity) from the repository root." />
+    <!-- Require the marker and working-tree file from the same candidate checkout. -->
+    <Error
+      Condition="'%(RequiredRootSubmodule.ResolvedRoot)' == ''
+        and !(Exists('$(MSBuildThisFileDirectory)%(RequiredRootSubmodule.Identity)/.git') and $([System.IO.File]::Exists('$(MSBuildThisFileDirectory)%(RequiredRootSubmodule.Identity)/%(RequiredRootSubmodule.RequiredFile)')))
+        and !(Exists('$(MSBuildThisFileDirectory)../%(RequiredRootSubmodule.Identity)/.git') and $([System.IO.File]::Exists('$(MSBuildThisFileDirectory)../%(RequiredRootSubmodule.Identity)/%(RequiredRootSubmodule.RequiredFile)')))
+        and !(Exists('$(MSBuildThisFileDirectory)../%(RequiredRootSubmodule.RootName)/.git') and $([System.IO.File]::Exists('$(MSBuildThisFileDirectory)../%(RequiredRootSubmodule.RootName)/%(RequiredRootSubmodule.RequiredFile)')))"
+      Text="Git submodule '%(RequiredRootSubmodule.Identity)' is incomplete (expected file '%(RequiredRootSubmodule.RequiredFile)'). Check git status in the checkout and review local changes before restoring the missing file." />
   </Target>
 
   <Target Name="FailReleaseWithHexalithProjectReferences" BeforeTargets="Restore;Build" Condition="'$(Configuration)' != 'Debug' and '$(UseHexalithProjectReferences)' == 'true'">
