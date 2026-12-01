@@ -31,6 +31,24 @@ patches:
         value: memories
       - op: remove
         path: /scopes/0
+  # Keep the Server's explicit deny scope for the lifecycle store without any allowed secrets.
+  - target:
+      group: dapr.io
+      version: v1alpha1
+      kind: Configuration
+      name: memories-config
+    patch: |-
+      - op: test
+        path: /spec/secrets/scopes/1/storeName
+        value: access-telemetry-secrets
+      - op: test
+        path: /spec/secrets/scopes/1/defaultAccess
+        value: deny
+      - op: test
+        path: /spec/secrets/scopes/1/allowedSecrets
+        value: [access-telemetry-marker-key]
+      - op: remove
+        path: /spec/secrets/scopes/1/allowedSecrets
   - target:
       group: dapr.io
       version: v1alpha1

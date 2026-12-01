@@ -406,8 +406,8 @@ public sealed class ProductionDeploymentArtifactsTests
             deployment.ShouldContain("memories.hexalith.io/access-telemetry-status: disabled-pending-dw-730");
         }
 
-        GetDocument(rendered, "Deployment", "memories")
-            .ShouldContain("memories.hexalith.io/access-telemetry-provider: disabled-pending-dw-730");
+        string server = GetDocument(rendered, "Deployment", "memories");
+        server.ShouldContain("memories.hexalith.io/access-telemetry-provider: disabled-pending-dw-730");
         rendered.ShouldNotContain("disabled-pending-story-27-3");
 
         // No lifecycle component is loaded by the Server app-id; each still serves its lifecycle apps.
@@ -427,11 +427,15 @@ public sealed class ProductionDeploymentArtifactsTests
         ReadYamlSequence(GetDocument(rendered, "Component", "access-telemetry-config"), "scopes")
             .ShouldBe(["memories-access-telemetry"]);
 
-        // The Server Role keeps its own secrets but not the lifecycle bootstrap secret.
+        // The Server Role keeps its runtime secrets while the lifecycle bootstrap grant is absent.
         IReadOnlyList<string> serverSecrets = ReadYamlSequence(GetDocument(rendered, "Role", "memories-dapr-secret-reader"), "resourceNames");
         serverSecrets.ShouldNotContain("openbao-access-telemetry-bootstrap");
         serverSecrets.ShouldContain("openbao-runtime-bootstrap");
         serverSecrets.ShouldContain("redis-secret");
+
+        YamlMappingNode serverLifecycleScope = ReadLifecycleSecretScope(rendered, server);
+        serverLifecycleScope["defaultAccess"].ToString().ShouldBe("deny");
+        serverLifecycleScope.Children.ContainsKey(new YamlScalarNode("allowedSecrets")).ShouldBeFalse();
     }
 
     [Fact]
@@ -448,6 +452,11 @@ public sealed class ProductionDeploymentArtifactsTests
             .ShouldBe(["memories", "memories-access-telemetry"]);
         ReadYamlSequence(GetDocument(rendered, "Role", "memories-dapr-secret-reader"), "resourceNames")
             .ShouldContain("openbao-access-telemetry-bootstrap");
+
+        string server = GetDocument(rendered, "Deployment", "memories");
+        YamlMappingNode serverLifecycleScope = ReadLifecycleSecretScope(rendered, server);
+        serverLifecycleScope["defaultAccess"].ToString().ShouldBe("deny");
+        ReadSequence(serverLifecycleScope["allowedSecrets"]).ShouldBe(["access-telemetry-marker-key"]);
 
         string postgresql = GetDocument(rendered, "StatefulSet", "access-telemetry-postgresql");
         ReadIntegerField(postgresql, "spec", "replicas").ShouldBe(1);
@@ -819,6 +828,14 @@ public sealed class ProductionDeploymentArtifactsTests
         rules.ShouldNotBeEmpty("pg_hba.conf declared no authentication rules.");
 
         return rules;
+    }
+
+    private static YamlMappingNode ReadLifecycleSecretScope(string rendered, string deployment)
+    {
+        string configName = ParseDocuments(deployment).Single()["spec"]["template"]["metadata"]["annotations"]["dapr.io/config"].ToString();
+        string configuration = GetDocument(rendered, "Configuration", configName);
+        var scopes = (YamlSequenceNode)ParseDocuments(configuration).Single()["spec"]["secrets"]["scopes"];
+        return (YamlMappingNode)scopes.Single(static scope => scope["storeName"].ToString() == "access-telemetry-secrets");
     }
 
     private static IReadOnlyList<string> ReadYamlSequence(string document, string key)

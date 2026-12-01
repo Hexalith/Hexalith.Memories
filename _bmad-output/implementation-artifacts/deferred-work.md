@@ -5388,6 +5388,8 @@ original-summary: Sprint-status retro items 65 and 68 describe a state this chan
 - source_spec: `_bmad-output/implementation-artifacts/spec-epic-27-retro-63-64-inert-disabled-lifecycle.md`
   summary: While the lifecycle is disabled, the Server Role `memories-dapr-secret-reader` still grants `get` on the Kubernetes Secret `access-telemetry-marker-key`, and `memories-config` still allow-lists that name for `access-telemetry-secrets`; neither grant is used by any component the Server loads.
   evidence: Review finding EC5 (low; pre-existing). The intent limited this change to removing the Server's grant on `openbao-access-telemetry-bootstrap`. In the Production render, no component scoped to `memories` references `access-telemetry-marker-key`, and the marker itself is read from OpenBao through `access-telemetry-secrets`, which the Server no longer loads. Removing both is one more JSON6902 test+remove pair each (`/rules/0/resourceNames/6`, `/spec/secrets/scopes/1`) plus render assertions. Owner: Jérôme Piquot. Reopen with the DW-730 pre-enablement register (retro item 67) or the next Production least-privilege pass.
+  status: resolved 2026-12-01
+  resolution: The Production least-privilege pass removed the Kubernetes Role grant. The Server Dapr lifecycle store now denies all secrets, and the Qualification Server and lifecycle sidecar retain their required grants. All 24 deployment artifact tests passed. See [the EC5 verification](spec-epic-27-ec5-server-marker-secret-denial.md).
 
 ## Deferred from: Story 30.3 review — Production protection readback (2026-11-02)
 
