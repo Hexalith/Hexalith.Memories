@@ -44,16 +44,8 @@ public sealed class PublicContractSerializationCoverageTests
             return false;
         }
 
+        // The CLR represents static helpers as abstract types and exposes the converter as an open generic.
         if (type.IsAbstract || type.ContainsGenericParameters)
-        {
-            return false;
-        }
-
-        if (type == typeof(MemoriesJsonContext)
-            || type.Name.StartsWith("CamelCaseStringEnumConverter", StringComparison.Ordinal)
-            || type.Name.EndsWith("Validator", StringComparison.Ordinal)
-            || type.Name.EndsWith("Defaults", StringComparison.Ordinal)
-            || type.Name.EndsWith("Taxonomy", StringComparison.Ordinal))
         {
             return false;
         }

@@ -2182,7 +2182,8 @@ archived: 2026-11-29
 origin: migrated from legacy ledger ("Deferred from: code review of stories 11-1 + 11-2 (2026-04-26)"), 2026-09-01
 location: tests/Hexalith.Memories.Contracts.Tests/V1/PublicContractSerializationCoverageTests.cs:54-58
 reason: - **W22. `PublicContractSerializationCoverageTests` uses name-suffix filter (`Validator`/`Defaults`/`Taxonomy`).** Fragile but works today; replace with `[ExcludeFromContractCoverage]` attribute when a false-positive is observed. (`tests/Hexalith.Memories.Contracts.Tests/V1/PublicContractSerializationCoverageTests.cs:54-58`)
-status: open
+status: done 2026-12-01
+resolution: Serialization coverage discovers eligible public types by their CLR shape. All 618 contract tests passed, with all four disposable payloads bearing formerly excluded names detected by the mutation check. See [the coverage verification](spec-dw-328-public-contract-coverage.md).
 note: 2026-11-24 — Skipped. No observed false positive meets the recorded trigger for changing the public contract coverage exclusions.
 
 ### DW-329: W23. `CiTestInventoryTests` uses `Contains` for workflow text.
