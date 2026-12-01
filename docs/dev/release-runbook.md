@@ -64,7 +64,7 @@ aggregate, required-check semantics and remote branch-protection settings.
 
 | Previous owner | Current owner and check | Evidence / retained behavior | Rollback |
 | --- | --- | --- | --- |
-| Local Release portion of `build` | `shared-ci / build-and-test`, Builds `domain-ci.yml@229e194ea7aa030dd86ce072fac30704f80247cb` | Release restore/build with warnings as errors and an explicit Contracts MTP shard. `blocking-test-results` retained for seven days | Restore local Release steps from the baseline below |
+| Local Release portion of `build` | `shared-ci / build-and-test`, Builds `domain-ci.yml@28c6d245bcb1584efbb6e8e1cbbcb12b7feeb250` | Release restore/build with warnings as errors and an explicit Contracts MTP shard. `blocking-test-results` retained for seven days | Restore local Release steps from the baseline below |
 | Local Debug/source portion of `build` | `source-debug` | Debug source graph; at least three catalog tests, none failed/errors/skipped/not-run; `source-catalog-verification` XML uploaded even after test failure | Restore the original combined build job |
 | Required `build` status | Always-run local aggregate | Requires success from both shared and source jobs; unsuccessful/skipped/cancelled/unknown dependencies fail | Restore the original combined build job, preserving the `build` name |
 | Unit/contract and package validation | Local `test-unit-contract` | Nine per-project Coverlet reports, 76.5% line coverage gate and package topology validation. `test-unit-contract-results` retained for 14 days | Retain unchanged |
@@ -98,7 +98,7 @@ settings observed at the time. Story 30.1 made no remote settings changes.
 ## Current Release Contract
 
 - An operator dispatches `.github/workflows/release.yml` from the current `main` tip. Normal pushes run CI and never publish. The source job proves the selected SHA is the live main tip with a successful completed `ci.yml` push run for that exact SHA, and checks that the production environment has required reviewers and a branch deployment policy. Administrator approval bypass is permitted when enabled in the environment settings. The protected `production` job runs only after that proof succeeds; it reads back protection again before publication.
-- The production job calls pinned `prepare-domain-release@229e194ea7aa030dd86ce072fac30704f80247cb` with the identical `builds-execution-sha` and `expected-package-count: 10`. It restores and builds; only when publication is enabled does it then repeat the exact-source CI proof, because a frozen run exits its publish gate before that repeat. The caller validates the package manifest, checks local/remote tag and every versioned package/image destination, then reproves source immediately before OIDC login and `npx semantic-release`. Application tests are owned by exact-source CI and are not repeated in release. Semantic-release then drives the prepare, publish, and post-publish
+- The production job calls pinned `prepare-domain-release@28c6d245bcb1584efbb6e8e1cbbcb12b7feeb250` with the identical `builds-execution-sha` and `expected-package-count: 10`. It restores and builds; only when publication is enabled does it then repeat the exact-source CI proof, because a frozen run exits its publish gate before that repeat. The caller validates the package manifest, checks local/remote tag and every versioned package/image destination, then reproves source immediately before OIDC login and `npx semantic-release`. Application tests are owned by exact-source CI and are not repeated in release. Semantic-release then drives the prepare, publish, and post-publish
   phases through its plugin chain —
   `pack-release.ps1` and
   `publish-release.ps1` are not invoked as separate workflow steps; they are invoked by
@@ -305,7 +305,7 @@ workflow contract tests in the same pull request.
 full-SHA identity. The same rule covers any job, in any workflow, that holds `contents: write`,
 `id-token: write` or `write-all`, whether declared on the job, inherited from the workflow, or
 received from the repository default token. Hexalith.Builds actions run at the approved execution
-pin `229e194ea7aa030dd86ce072fac30704f80247cb`, never `@main`. Each third-party action runs at the
+pin `28c6d245bcb1584efbb6e8e1cbbcb12b7feeb250`, never `@main`. Each third-party action runs at the
 commit its major tag resolved to on 2026-11-16, and the line carries that tag as a comment:
 
 | Action | Tag | Pinned SHA |
@@ -317,10 +317,9 @@ commit its major tag resolved to on 2026-11-16, and the line carries that tag as
 | `docker/setup-qemu-action` | v3.7.0 | `c7c53464625b32c7a7e944ae62b3e17d2b600130` |
 | `NuGet/login` | v1.2.0 | `8d196754b4036150537f80ac539e15c2f1028841` |
 
-`Workflows_ExternalActions_UseAllowedRefs` in `CiTestInventoryTests.cs` enforces the rule and names
-the workflow, job and reference it refuses. Unprivileged `ci.yml` jobs keep the major-tag and
-Builds `@main` policy. A Dependabot `github-actions` update to one of these pins fails until the
-reviewed table in that test changes in the same pull request. Resolve a replacement with
+Review the affected workflow, job permissions and full action reference when changing a
+pin, including Dependabot updates. Unprivileged `ci.yml` jobs keep the major-tag and
+Builds `@main` policy. Resolve a replacement with
 `git ls-remote https://github.com/<owner>/<repo>.git 'refs/tags/<tag>' 'refs/tags/<tag>^{}'`, taking
 the peeled `^{}` commit for an annotated tag, and never move a version inside an unrelated change.
 Every checkout in both workflows sets `persist-credentials: false`. semantic-release pushes the
@@ -331,9 +330,6 @@ An action-pin refresh changes all of these in one pull request:
 
 - every matching `uses:` line and its `# vX.Y.Z` comment in `release.yml` and
   `recover-partial-release.yml`;
-- `ReviewedPinnedActions`, and `NuGetLoginAction` for `NuGet/login`, in
-  `tests/Hexalith.Memories.Cli.Tests/Ci/CiTestInventoryTests.cs`;
-- the `NuGet/login` pin in `tests/tooling/release_dispatch/release_dispatch_test.py`;
 - the table above.
 
 `Directory.Build.targets` digest-pins the container base image as
@@ -347,8 +343,8 @@ docker buildx imagetools inspect mcr.microsoft.com/dotnet/aspnet:11.0-alpine
 ```
 
 Take the top-level `Digest`, not a platform child's. In one pull request, update the
-`ContainerBaseImage` value in `Directory.Build.targets`, the `ReviewedContainerBaseImage` constant in
-`CiTestInventoryTests.cs` and the reference in this section. Then require green push CI (including
+`ContainerBaseImage` value in `Directory.Build.targets` and the reference in this section. Then
+require green push CI (including
 `ContainerBaseImage_IsDigestPinnedAndInheritedByEveryProject`) before the next dispatch.
 SDK 11 keeps the full pinned reference in each child's `org.opencontainers.image.base.name` label;
 the approved Builds validators compare only the provenance labels.
@@ -994,6 +990,8 @@ tag read.
   approved `81c88b34d09d34260b92d7f0928dbbc1c7446baa` and
   `ae77d5690a9411a2154fa4ed5231edc373942573` for recovery on 2026-11-15. The 2026-11-18
   dependency update adds `38e038d1179b1c829ba47a45bfa0a4683ea5e2a5` for new releases.
+  On 2026-12-01, the release maintainer approved `28c6d245bcb1584efbb6e8e1cbbcb12b7feeb250`
+  for qualification. Its recovery allowlist entry applies to releases produced with that revision.
   Subsequent SHAs require recorded owner approval and an explicit allowlist edit before recovery can write.
 - Before the first destination write, `artifacts/recovery/current/recovery-plan.json` records all
   fifteen members as present-identical (skip), absent (publish retained bytes), present-different

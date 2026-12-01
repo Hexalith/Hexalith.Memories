@@ -162,12 +162,12 @@ jobs:
         run: python3 tools/check-story-review-readiness.py --branch-name "$BRANCH_NAME" --commit-message-file "$COMMIT_MESSAGE_FILE" --changed-files-file "$CHANGED_FILES_FILE"
 
   shared-ci:
-    uses: Hexalith/Hexalith.Builds/.github/workflows/domain-ci.yml@229e194ea7aa030dd86ce072fac30704f80247cb
+    uses: Hexalith/Hexalith.Builds/.github/workflows/domain-ci.yml@28c6d245bcb1584efbb6e8e1cbbcb12b7feeb250
     with:
       solution: Hexalith.Memories.slnx
       dotnet-global-json: global.json
       package-prepare-script: tools/ensure-dotnet11.sh
-      builds-execution-sha: 229e194ea7aa030dd86ce072fac30704f80247cb
+      builds-execution-sha: 28c6d245bcb1584efbb6e8e1cbbcb12b7feeb250
       test-platform: microsoft-testing-platform
       # The shared shard has no integration-exclusion input. Keep the full
       # Docker-free inventory and its canonical Coverlet reports in the local lane.
@@ -464,7 +464,7 @@ jobs:
         working-directory: tests/Hexalith.Memories.Web.E2E
 
       - name: Initialize Ubuntu APT mirrors
-        uses: Hexalith/Hexalith.Builds/Github/initialize-apt@229e194ea7aa030dd86ce072fac30704f80247cb
+        uses: Hexalith/Hexalith.Builds/Github/initialize-apt@28c6d245bcb1584efbb6e8e1cbbcb12b7feeb250
 
       - name: Install Chromium browser
         run: npx playwright install --with-deps chromium

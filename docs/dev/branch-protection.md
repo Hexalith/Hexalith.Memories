@@ -46,10 +46,10 @@ environment variables to the shell check. No remote branch-protection settings c
 this adoption. Preserve any additional required checks already configured, including `story-file-scope`;
 this migration removes none.
 
-`shared-ci / build-and-test` comes from the Builds `domain-ci.yml` workflow pinned to
-`f0feeb234cbc16f88c2886a6ffae7122e05dd64b`; `source-debug` retains the Debug/source build and
-source-selected catalog evidence. These dependency identities do not replace the required `build`
-check. See [lane ownership and rollback](release-runbook.md#shared-ci-adoption-and-rollback).
+The `shared-ci` job in [the CI workflow](../../.github/workflows/ci.yml) pins the Builds
+`domain-ci.yml` workflow that supplies `shared-ci / build-and-test`. The `source-debug` job
+runs the Debug/source build and collects source-selected catalog evidence. Both jobs feed the
+required `build` check. See [lane ownership and rollback](release-runbook.md#shared-ci-adoption-and-rollback).
 
 The historical API output below records the settings observed in April; it is not a fresh settings
 readback or release-qualification claim.

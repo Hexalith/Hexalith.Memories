@@ -1,6 +1,6 @@
 {
   "schemaVersion": "hexalith.memories.container-publication.v1",
-  "buildsSha": "229e194ea7aa030dd86ce072fac30704f80247cb",
+  "buildsSha": "28c6d245bcb1584efbb6e8e1cbbcb12b7feeb250",
   "platforms": ["linux/amd64", "linux/arm64"],
   "images": [
     {"name": "server", "project": "src/Hexalith.Memories.Server/Hexalith.Memories.Server.csproj", "repository": "memories", "health": "liveness"},

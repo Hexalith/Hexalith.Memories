@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 
-APPROVED_BUILDS_SHA = "229e194ea7aa030dd86ce072fac30704f80247cb"
+APPROVED_BUILDS_SHA = "28c6d245bcb1584efbb6e8e1cbbcb12b7feeb250"
 EXPECTED_PACKAGE_COUNT = 10
 IMAGE_REPOSITORIES = (
     "memories",

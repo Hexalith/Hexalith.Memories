@@ -49,7 +49,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Hexalith/Hexalith.Builds
-          ref: 229e194ea7aa030dd86ce072fac30704f80247cb
+          ref: 28c6d245bcb1584efbb6e8e1cbbcb12b7feeb250
           path: .hexalith/builds-execution
           persist-credentials: false
           submodules: false
@@ -91,10 +91,10 @@ jobs:
 
       - name: Prepare guarded release from pinned Builds
         id: prepare
-        uses: Hexalith/Hexalith.Builds/Github/prepare-domain-release@229e194ea7aa030dd86ce072fac30704f80247cb
+        uses: Hexalith/Hexalith.Builds/Github/prepare-domain-release@28c6d245bcb1584efbb6e8e1cbbcb12b7feeb250
         with:
           solution: Hexalith.Memories.slnx
-          builds-execution-sha: 229e194ea7aa030dd86ce072fac30704f80247cb
+          builds-execution-sha: 28c6d245bcb1584efbb6e8e1cbbcb12b7feeb250
           expected-package-count: '10'
           package-manifest: tools/release-packages.json
           source-ci-workflow: ci.yml

@@ -24,9 +24,10 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 
-APPROVED_BUILDS_SHA = "229e194ea7aa030dd86ce072fac30704f80247cb"
+APPROVED_BUILDS_SHA = "28c6d245bcb1584efbb6e8e1cbbcb12b7feeb250"
 BUILDS_SHAS_WITH_OCI_ATTESTATION = {
     APPROVED_BUILDS_SHA,
+    "229e194ea7aa030dd86ce072fac30704f80247cb",
     "aebabdadadffa108801992253c7910f37437b115",
 }
 # Keep previous release revisions available for recovery of their retained artifacts.
