@@ -111,6 +111,45 @@ The ordinary units contributed 11,651 bytes each of source, extracted text and c
 
 **Capacity decision still owed.** Platform Operations and the Administrator need the supported profile’s concurrent tenant count, representative retained workload over its retention window, allocatable storage and reserved headroom. Compare peak physical demand with that usable budget using the procedure below, then publish the per-tenant logical byte limit in the PRD. The 1 MiB input boundary, 100K-unit reference workload, per-unit ledger ceilings, and bootstrap PVC sizes each measure something different.
 
+### Ingestion ownership capacity · 1 December 2026
+
+The disposable Redis Stack fixture loaded independent three-byte file sources through
+`SourceInventoryStore.AdmitAsync`. The completed-source shape also called
+`CompleteAsync` with the workflow ID as the unit ID, which retained an output alias.
+Each source had a distinct URI. The test read the ownership set and counted which of
+its members had actual Redis keys. Reserved key names consume ownership capacity
+even before the corresponding store writes a key. [Measurement test](../../tests/Hexalith.Memories.IntegrationTests/Ingestion/TenantIngestionOwnershipCapacityTests.cs)
+· [Ownership writer](../../src/Hexalith.Memories.Server/Ingestion/TenantIngestionOwnership.cs)
+
+| Source inventory shape | Accepted sources | Ownership set members | Materialized member keys | First refused admission |
+| --- | ---: | ---: | ---: | ---: |
+| Admission only | 8,192 | 65,536 | 8,192 | 8,193 |
+| Admission and completion | 7,281 | 65,529 | 14,562 | 7,282 |
+
+A new admission required eight ownership members. The 7,282nd completed-shape
+input hit the 65,536-member limit with seven places left. In both shapes, the refused
+admission left the ownership set and materialized keys intact. Purge removed those
+keys and their registry and retained the tenant fence. An independent tenant with
+matching case, source and unit IDs retained its source record and both materialized
+keys.
+
+Reproduce the two cases from the repository root with the pinned Redis Stack
+Testcontainers fixture.
+
+```bash
+run-with-temp bash -c '
+  dotnet build tests/Hexalith.Memories.IntegrationTests/Hexalith.Memories.IntegrationTests.csproj \
+    --configuration Release --artifacts-path "$TMPDIR/dw735" -m:1 --nologo -v:q &&
+  MEMORIES_TEST_OWNED_NATIVE=0 dotnet \
+    "$TMPDIR/dw735/bin/Hexalith.Memories.IntegrationTests/release/Hexalith.Memories.IntegrationTests.dll" \
+    -class Hexalith.Memories.IntegrationTests.Ingestion.TenantIngestionOwnershipCapacityTests
+'
+```
+
+These counts apply to two source inventory shapes on a disposable instance. Certification of
+the 100K-unit reference workload needs representative full-workflow inputs, payload and index
+writes, and concurrent load on the qualified profile.
+
 ## Signals and evidence
 
 Capture a timestamped, access-controlled evidence bundle with secrets and content redacted:

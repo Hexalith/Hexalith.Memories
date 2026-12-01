@@ -5940,7 +5940,8 @@ note: 2026-11-27 — Skipped. No claim of safe partial logical restore retry or 
 ### DW-735: Measure per-tenant ingestion ownership capacity
 
 - ID: AUDIT-20261120-OWNERSHIP-CAPACITY
-- Status: open
+- Status: resolved
+- Resolution: 2026-12-01. Live Redis tests measured admission refusal at 8,193 pending sources and 7,282 completed sources for the two recorded shapes. Purge removed owned keys and kept the fence without changing the control tenant. See [the ownership measurement](spec-dw-735-ownership-capacity-measurement.md).
 note: 2026-11-27 — Skipped. The 100K-unit workload certification, Story 34.39 sizing exercise, and observed ownership-capacity refusal triggers remain unmet.
 - Source story: Repository audit and [audit course correction](../planning-artifacts/sprint-change-proposal-2026-11-20.md), finding 8
 - Target artifact: `src/Hexalith.Memories.Server/Ingestion/TenantIngestionOwnership.cs` and `docs/operations/capacity-planning.md`
@@ -6561,3 +6562,36 @@ The severity and eligibility screen at `33cca5e4191b180c97a31fcaea81696d293f5c1c
 The full Debug source-reference and Release builds each passed with zero warnings and errors. The unfiltered Release suite passed 6,762 tests across 12 projects, with 4 existing skips and zero failures. All six Chromium tests passed, along with browser type checking and validation of the nine generated evidence artifacts.
 
 The ledger contains 176 explicitly open entries, including 166 numbered and 10 legacy entries. Another 49 legacy entries have no explicit status.
+
+## Ten-item deferred-work batch — 2026-12-01
+
+One subagent implemented each item. The commit order follows recorded severity, then ledger order within each severity, with unrated items after rated entries. The item resolutions and linked specs record the checks and remaining evidence limits.
+
+| Skipped item | Reason |
+| --- | --- |
+| DW-787 | Production alignment is already in place. Base and Qualification await the recorded requalification or overlay-apply decision. |
+| DW-791 | The live OpenBao rotation requires Platform Operations approval and a change window. |
+| DW-812 | Hexalith.CiCd owns the separated runners and prepared-artifact provenance. |
+| Historical Server release warnings and recovery tag immutability | The release owner owns the historical warnings. Recovery still needs evidence of registry-side atomic refusal. |
+| DW-722, DW-723, DW-782, DW-523 | Existing ingestion changes and the pinned McpCli census already cover these entries. |
+| DW-808, DW-809 | Delayed credential timing and the appropriate owner-approved release response remain open. |
+| DW-781, DW-783–DW-785, DW-788, DW-790 | Hosted CI enrollment and live operational checks have separate owners. The linkage probe is parked until Production lifecycle activation. |
+| DW-798 | Stranded historical claims need authoritative deleted record bytes and a durable scheduling fence. |
+| DW-549, DW-551, DW-552 | Production-wide network policy, publisher cleanup, and digest promotion need coordinated platform or release decisions. |
+| DW-558, DW-1–DW-11, DW-224, DW-329 | These records describe historical hygiene, imported schema rules, an existing throw-only activity contract, or a retired workflow-text test. |
+| DW-57, DW-58 | The accepted preflight entries retain their release-owner decisions for transient retries and semantic-release classification. |
+| DW-249, DW-412 | Aspire still inherits the supplied ambient token settings into child processes. The supported fixtures and operators need a compatible scoped input. |
+| DW-267, DW-402 | Classification has no approved export producer. Removing completed migration target fields would break older resume paths. |
+| DW-237, DW-526, DW-580, DW-691, DW-694 | Safe changes need ownership, generation, or atomic persistence guarantees across all relevant writers. |
+| DW-482, DW-486 | The broader accessibility item needs product-route and real-device proof. DW-486 duplicates the landmark issue addressed by DW-468. |
+| DW-739 | The official package feed still lists the Redis instrumentation as prerelease. The stable-release review trigger remains open. [Official package history](https://www.nuget.org/packages/OpenTelemetry.Instrumentation.StackExchangeRedis/). |
+
+### Follow-ups from the batch
+
+- source_spec: `spec-dw-553-read-only-data-protection.md`
+  summary: Qualify source inventory cursor key custody across Server replicas.
+  evidence: The read-only runtime probe verified process-local cursor protection and a controlled refusal on another replica. A shared key ring requires approved custody and rotation before operators can rely on cross-replica continuations.
+
+- source_spec: `spec-dw-733-partial-restore-rehearsal.md`
+  summary: Resolve the ownership record left by a failed graph write after restore retry.
+  evidence: The original workflow recovered the target contents and released the lease, but the original failed graph operation remained in the ownership registry. A future change needs to prove settlement against durable end state without weakening the tenant erasure fence.
