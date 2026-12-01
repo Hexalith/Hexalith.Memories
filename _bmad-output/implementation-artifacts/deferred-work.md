@@ -4312,7 +4312,8 @@ archived: 2026-11-29
 origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-12)"), 2026-09-01
 location: tests/Hexalith.Memories.IntegrationTests/Tenants/TenantIsolationIntegrationTests.cs
 reason: - **Graph proof coverage is one bounded edge/origin/source/depth shape.** - ID: 24.6-CR-W4 - Status: carried-forward - Source story: spec-24-6-graph-content-level-tenant-isolation-evidence - Target artifact: tests/Hexalith.Memories.IntegrationTests/Tenants/TenantIsolationIntegrationTests.cs - Rationale: Story 24.6 proves the required `EdgeType.CausedBy`, `EdgeOrigin.Explicit`, `SourceType.File`, depth-one collision fixture; additional relationship variants and traversal depths are useful expansion coverage but not part of the accepted NFR8 slice. - Re-open trigger: A new edge type, origin, source type, or deeper traversal path changes tenant-routing behavior or a leakage defect appears outside the proven fixture.
-status: open
+status: done 2026-12-01
+resolution: The actual Aspire fixture now proves tenant-local graph payloads across a two-hop mixed path, two relationship origins, and a URL source. Both foreign route requests refused and payload swaps were detected. See [the expanded graph verification](spec-dw-655-graph-isolation-coverage.md).
 note: 2026-11-27 — Skipped. The bounded NFR8 proof still covers the accepted shape. Tenant graph selection precedes edge, origin, source, and depth processing, and no routing change or leakage outside that fixture was identified.
 note: 2026-11-30 — Skipped during the bounded retrieval batch. The current work does not introduce a new routing shape outside the accepted graph boundary fixture. The recorded reopen trigger remains unmet.
 

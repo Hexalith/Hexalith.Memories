@@ -28,7 +28,7 @@ using StackExchange.Redis;
 /// Required before Gate 2 sign-off — NFR8 (zero cross-tenant data leakage) is a hard gate.</summary>
 [Collection("AspireIngestionPipeline")]
 [Trait("Category", "Integration")]
-public sealed class TenantIsolationIntegrationTests
+public sealed partial class TenantIsolationIntegrationTests
 {
     private const long GraphQueryTimeoutMilliseconds = 30_000;
     // Below the fixture Redis client's 5-second default asynchronous timeout.
@@ -542,14 +542,13 @@ public sealed class TenantIsolationIntegrationTests
         return values;
     }
 
-    private async Task<TraversalResult> TraverseAuthenticatedAsync(string tenantId)
+    private async Task<TraversalResult> TraverseAuthenticatedAsync(string tenantId, int depth = 1, string? edgeTypes = null)
     {
         using CancellationTokenSource requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(
             TestContext.Current.CancellationToken);
         requestTimeout.CancelAfter(HttpOperationTimeout);
         using HttpResponseMessage response = await _fixture.MemoriesClient.GetAsync(
-            $"/api/v1/tenants/{tenantId}/traverse?startNodeId={CollisionSourceNodeId}&depth=1",
-            requestTimeout.Token);
+            BuildCollisionTraversalPath(tenantId, depth, edgeTypes), requestTimeout.Token);
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
 
         using CancellationTokenSource readTimeout = CancellationTokenSource.CreateLinkedTokenSource(
@@ -576,6 +575,12 @@ public sealed class TenantIsolationIntegrationTests
         TraversalResult? result = root.Deserialize<TraversalResult>(MemoriesJsonContext.Options);
         result.ShouldNotBeNull();
         return result;
+    }
+
+    private static string BuildCollisionTraversalPath(string tenantId, int depth, string? edgeTypes)
+    {
+        string path = $"/api/v1/tenants/{tenantId}/traverse?startNodeId={CollisionSourceNodeId}&depth={depth}";
+        return edgeTypes is null ? path : $"{path}&edgeTypes={edgeTypes}";
     }
 
     private static JsonElement AssertJsonArray(JsonElement container, string member)
