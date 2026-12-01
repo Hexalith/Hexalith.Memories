@@ -249,6 +249,38 @@ def verify_replacement(work, worker, replacement, endpoint, instance, mismatch):
     print(f"{instance} Story 9.1 resumed the retained history and completed", flush=True)
 
 
+def verify_legacy_embedding_replay(work, worker, replacement, endpoint):
+    instance = "story-9-2-legacy-embedding"
+    progress = work / f"{instance}-before.log"
+    with child(progress, "dotnet", worker, "hold-embedding", endpoint, abrupt=True):
+        command("dotnet", worker, "start", endpoint, instance, "file", env=runtime_environment())
+        wait_for("the historical embedding activity to be held",
+                 lambda: f"HOLD EMBEDDING {instance}" in progress.read_text(encoding="utf-8"))
+        before = state(worker, endpoint, instance)
+        scheduled = [item for item in before["History"] if item["Kind"] == "TaskScheduled"]
+        embedding = scheduled[-1]
+        if (before["Status"] != "Running" or embedding["Activity"] != "GenerateEmbeddingActivity"
+                or json.loads(embedding["EmbeddingInputJson"]) != {
+                    "tenantId": "workflow-replay-fixture", "contentText": "synthetic event",
+                }
+                or any(item["ActivityCompletionId"] == embedding["EventId"] for item in before["History"])):
+            raise AssertionError(f"Expected a pending task with the original embedding wire shape: {before}")
+
+    replay_log = work / f"{instance}-after.log"
+    with child(replay_log, "dotnet", replacement, "serve", endpoint):
+        after = wait_for_terminal(replacement, endpoint, instance)
+    assert_indexed(after, instance)
+    remaining = after["History"][len(before["History"]):]
+    if (after["History"][:len(before["History"])] != before["History"]
+            or f"LEGACY EMBEDDING {instance} Payload" not in replay_log.read_text(encoding="utf-8")
+            or after["Output"]["NaturalLanguageStatus"] != "NotApplicable"
+            or any(item["Activity"] and "NaturalLanguage" in item["Activity"] for item in remaining)
+            or sum(item["ActivityCompletionId"] == embedding["EventId"] for item in remaining) != 1
+            or any(item["Activity"] == "GenerateEmbeddingActivity" for item in remaining)):
+        raise AssertionError(f"Story 9.2 did not complete the exact retained embedding task: {after}")
+    print(f"{instance} deserialized the Story 9.1 payload and completed its retained task", flush=True)
+
+
 def main():
     work = Path(os.environ["TMPDIR"]) / "dw-279"
     work.mkdir()
@@ -294,6 +326,7 @@ spec:
             wait_for("owned Dapr sidecar health", lambda: sidecar_ready(http))
             endpoint = f"http://127.0.0.1:{grpc}"
             verify_new_workflow(work, replacement, endpoint)
+            verify_legacy_embedding_replay(work, worker, replacement, endpoint)
             verify_replacement(work, worker, worker, endpoint, "same-version-control", False)
             verify_replacement(work, worker, replacement, endpoint, "story-9-2-upgrade", True)
     except (subprocess.CalledProcessError, RuntimeError, AssertionError) as error:

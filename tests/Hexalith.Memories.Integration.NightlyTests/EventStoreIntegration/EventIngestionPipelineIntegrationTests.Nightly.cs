@@ -16,42 +16,86 @@ using Hexalith.Memories.EventStore;
 using Hexalith.Memories.IntegrationTests.Fixtures;
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Infrastructure;
+using Hexalith.Memories.Server.Ingestion;
 
 using NFalkorDB;
+
+using NRedisStack.RedisStackCommands;
 
 using Shouldly;
 
 using StackExchange.Redis;
 
+using RedisQuery = NRedisStack.Search.Query;
+
 /// <summary>Contains the nightly integration cases for EventIngestionPipelineIntegrationTests.</summary>
 public sealed partial class EventIngestionPipelineIntegrationTests
 {
+    private static readonly TimeSpan VectorProbeInterval = TimeSpan.FromMilliseconds(20);
+
     [Fact]
     [Trait("Category", "IntegrationSlow")]
     public async Task PublishViaDaprPubSub_IndexesRawAndNaturalLanguageEmbeddingsWithinSevenSeconds()
     {
         string tenantId = _fixture.EventStoreMappedTenantId;
         await EnsureTenantActiveAsync(tenantId, $"Tenant {tenantId}");
+        using HttpClient daprClient = AspireIngestionPipelineFixture.CreateDaprSidecarClient(_fixture.DaprSidecarHttpEndpoint);
+        await VerifyDualEmbeddingAsync(daprClient, tenantId, TimeSpan.FromSeconds(7));
+    }
+
+    /// <summary>Measures raw and natural-language vector visibility in the disposable Dapr conversation topology.</summary>
+    [Fact]
+    [Trait("Category", "IntegrationSlow")]
+    public async Task PublishViaDaprPubSub_MeetsDualEmbeddingFreshnessPercentiles()
+    {
+        const int SampleCount = 50;
+        string tenantId = _fixture.EventStoreMappedTenantId;
+        await EnsureTenantActiveAsync(tenantId, $"Tenant {tenantId}");
+        using HttpClient daprClient = AspireIngestionPipelineFixture.CreateDaprSidecarClient(_fixture.DaprSidecarHttpEndpoint);
+        TimeSpan sampleTimeout = TimeSpan.FromSeconds(15);
+        double[] elapsedMilliseconds = new double[SampleCount];
+        for (int i = 0; i < elapsedMilliseconds.Length; i++)
+        {
+            elapsedMilliseconds[i] = await VerifyDualEmbeddingAsync(daprClient, tenantId, sampleTimeout);
+        }
+
+        Array.Sort(elapsedMilliseconds);
+        double median = elapsedMilliseconds[(int)Math.Ceiling(SampleCount * 0.50) - 1];
+        double p95 = elapsedMilliseconds[(int)Math.Ceiling(SampleCount * 0.95) - 1];
+        string summary = FormattableString.Invariant(
+            $"Redis vector visibility with Dapr Conversation echo, samples={SampleCount}, p50={median:F1} ms, p95={p95:F1} ms, max={elapsedMilliseconds[^1]:F1} ms");
+        int underOneSecond = elapsedMilliseconds.Count(static value => value < 1000);
+        int underFourSeconds = elapsedMilliseconds.Count(static value => value < 4000);
+        int underSevenSeconds = elapsedMilliseconds.Count(static value => value < 7000);
+        string histogram = $"Histogram: <1 s={underOneSecond}, 1–<4 s={underFourSeconds - underOneSecond}, "
+            + $"4–<7 s={underSevenSeconds - underFourSeconds}, >=7 s={SampleCount - underSevenSeconds}";
+        TestContext.Current.TestOutputHelper?.WriteLine(summary);
+        TestContext.Current.TestOutputHelper?.WriteLine(histogram);
+        median.ShouldBeLessThan(4000, summary);
+        p95.ShouldBeLessThan(7000, summary);
+    }
+
+    private async Task<double> VerifyDualEmbeddingAsync(HttpClient daprClient, string tenantId, TimeSpan timeout)
+    {
         string eventId = $"evt-dual-{Guid.NewGuid():N}";
         string marker = $"dual{Guid.NewGuid():N}";
         const string Subject = "claim-dual-embedding";
-        using HttpClient daprClient = AspireIngestionPipelineFixture.CreateDaprSidecarClient(_fixture.DaprSidecarHttpEndpoint);
-
         using var indexBudget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        indexBudget.CancelAfter(TimeSpan.FromSeconds(7));
+        indexBudget.CancelAfter(timeout);
         CancellationToken token = indexBudget.Token;
-        await PublishEventViaDaprAsync(daprClient, eventId, Subject, marker, token);
-        SearchResult search = await WaitForSearchAsync(tenantId, marker, Subject, eventId, cancellationToken: token);
-        ScoredResult unit = search.Results.Where(hit => hit.SourceUri == eventId).ShouldHaveSingleItem();
-        string caseId = unit.CaseId.ShouldNotBeNull();
-        caseId.ShouldNotBeNullOrWhiteSpace();
-
         IDatabase redis = _fixture.RedisConnection.GetDatabase();
-        string rawKey = IndexSchemaDefinitions.BuildSemanticChunkKey(tenantId, unit.MemoryUnitId, 0);
-        string descriptionKey = IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(tenantId, unit.MemoryUnitId);
+        long publishStarted = Stopwatch.GetTimestamp();
+        await PublishEventViaDaprAsync(daprClient, eventId, Subject, marker, token);
+        (string caseId, string memoryUnitId) = await WaitForVectorCandidateAsync(redis, tenantId, eventId, token);
+        string rawKey = IndexSchemaDefinitions.BuildSemanticChunkKey(tenantId, memoryUnitId, 0);
+        string descriptionKey = IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(tenantId, memoryUnitId);
+        string rawIndex = IndexSchemaDefinitions.GetSemanticActiveAliasName(tenantId);
+        string descriptionIndex = IndexSchemaDefinitions.GetNaturalLanguageSemanticActiveAliasName(tenantId);
+        var searchCommands = redis.FT();
         RedisValue[] names = ["tenantId", "memoryUnitId", "caseId", "embedding", "embeddingDimensions", "naturalLanguageDescription", "descriptionOrigin"];
         RedisValue[] raw;
         RedisValue[] description;
+        double visibilityMilliseconds;
         while (true)
         {
             Task<RedisValue[]> rawRead = redis.HashGetAsync(rawKey, names);
@@ -59,18 +103,27 @@ public sealed partial class EventIngestionPipelineIntegrationTests
             RedisValue[][] hashes = await Task.WhenAll(rawRead, descriptionRead).WaitAsync(token);
             raw = hashes[0];
             description = hashes[1];
-            if (raw[3].HasValue && description[3].HasValue)
+            if ((byte[]?)raw[3] is { Length: > 0 } rawVector && (byte[]?)description[3] is { Length: > 0 } descriptionVector)
             {
-                break;
+                var rawSearch = searchCommands.SearchAsync(rawIndex, BuildVectorProbe(rawKey, rawVector));
+                var descriptionSearch = searchCommands.SearchAsync(descriptionIndex, BuildVectorProbe(descriptionKey, descriptionVector));
+                var indexed = await Task.WhenAll(rawSearch, descriptionSearch).WaitAsync(token);
+                if (indexed[0].TotalResults > 0 && indexed[1].TotalResults > 0)
+                {
+                    visibilityMilliseconds = Stopwatch.GetElapsedTime(publishStarted).TotalMilliseconds;
+                    indexed[0].Documents.ShouldHaveSingleItem().Id.ShouldBe(rawKey);
+                    indexed[1].Documents.ShouldHaveSingleItem().Id.ShouldBe(descriptionKey);
+                    break;
+                }
             }
 
-            await Task.Delay(TimeSpan.FromMilliseconds(50), token);
+            await Task.Delay(VectorProbeInterval, token);
         }
 
         foreach (RedisValue[] hash in new[] { raw, description })
         {
             hash[0].ToString().ShouldBe(tenantId);
-            hash[1].ToString().ShouldBe(unit.MemoryUnitId);
+            hash[1].ToString().ShouldBe(memoryUnitId);
             hash[2].ToString().ShouldBe(caseId);
             int dimensions = (int)hash[4];
             dimensions.ShouldBeGreaterThan(0);
@@ -81,6 +134,11 @@ public sealed partial class EventIngestionPipelineIntegrationTests
         description[5].ToString().ShouldNotBeNullOrWhiteSpace();
         description[6].ToString().ShouldBe("ai");
 
+        SearchResult search = await WaitForSearchAsync(tenantId, marker, Subject, eventId, memoryUnitId, token);
+        ScoredResult unit = search.Results.Where(hit => hit.SourceUri == eventId).ShouldHaveSingleItem();
+        unit.MemoryUnitId.ShouldBe(memoryUnitId);
+        unit.CaseId.ShouldBe(caseId);
+
         string workflow = Uri.EscapeDataString(DedupKeyBuilder.BuildKey(tenantId, caseId, eventId));
         while (true)
         {
@@ -90,7 +148,7 @@ public sealed partial class EventIngestionPipelineIntegrationTests
             {
                 string output = state.GetProperty("properties").GetProperty("dapr.workflow.output").GetString().ShouldNotBeNull();
                 IngestionResult result = JsonSerializer.Deserialize<IngestionResult>(output, MemoriesJsonContext.Options).ShouldNotBeNull();
-                result.MemoryUnitId.ShouldBe(unit.MemoryUnitId);
+                result.MemoryUnitId.ShouldBe(memoryUnitId);
                 result.NaturalLanguageEmbeddingStatus.ShouldBe(NaturalLanguageEmbeddingStatus.Indexed);
                 break;
             }
@@ -102,9 +160,43 @@ public sealed partial class EventIngestionPipelineIntegrationTests
         var graph = new FalkorDB(_fixture.FalkorDbConnection.GetDatabase()).SelectGraph(tenantId);
         ResultSet graphResult = await graph.QueryAsync(
             "MATCH (unit:MemoryUnit {id: $id}) RETURN unit.isStub AS isStub",
-            new Dictionary<string, object> { ["id"] = unit.MemoryUnitId }).WaitAsync(token);
+            new Dictionary<string, object> { ["id"] = memoryUnitId }).WaitAsync(token);
         graphResult.ShouldHaveSingleItem().GetValue<bool>("isStub").ShouldBeFalse();
+        return visibilityMilliseconds;
     }
+
+    private static async Task<(string CaseId, string MemoryUnitId)> WaitForVectorCandidateAsync(
+        IDatabase redis,
+        string tenantId,
+        string eventId,
+        CancellationToken token)
+    {
+        // The workflow records its generated identity before embedding and index fan-out.
+        string inventoryKey = SourceInventoryStore.BuildKey(tenantId, eventId);
+        while (true)
+        {
+            RedisValue data = await redis.StringGetAsync(inventoryKey).WaitAsync(token);
+            if (data.HasValue)
+            {
+                SourceInventorySnapshot snapshot = JsonSerializer
+                    .Deserialize<SourceInventorySnapshot>(data.ToString(), JsonSerializerOptions.Web).ShouldNotBeNull();
+                snapshot.TenantId.ShouldBe(tenantId);
+                snapshot.SourceUri.ShouldBe(eventId);
+                SourceInventoryEntry entry = snapshot.Entries.ShouldNotBeNull().ShouldHaveSingleItem();
+                if (entry.CandidateMemoryUnitId is { } unitId)
+                {
+                    entry.WorkflowInstanceId.ShouldBe(DedupKeyBuilder.BuildKey(tenantId, entry.CaseId, eventId));
+                    return (entry.CaseId, unitId);
+                }
+            }
+
+            await Task.Delay(VectorProbeInterval, token);
+        }
+    }
+
+    private static RedisQuery BuildVectorProbe(string key, byte[] vector)
+        => new RedisQuery("*=>[KNN 1 @embedding $vector AS score]")
+            .LimitKeys([key]).ReturnFields("score").AddParam("vector", vector).Limit(0, 1).Dialect(2);
 
     [Fact]
     [Trait("Category", "IntegrationSlow")]

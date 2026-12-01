@@ -1899,7 +1899,8 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing (2026-04-24)"), 2026-09-01
 location: n/a
 reason: - **Risk-mapped guard tests that depend on integration topology** — `DualEmbeddingLatencyTests` (Risk #2, P95 benchmark), `DaprConversationIntegrationTests.ApiSurfaceSmokeTest` (Risk #11), `GraphQueryBuilderTests.BuildMergeStubNode_OnExistingNonStub_DoesNotRegressIsStubFlag` (Risk #12 Tier-2 FalkorDB fixture), `EmbeddingInputReplaySafetyTests.PreNineTwoEmbeddingActivityHistory_ReplaysSuccessfully` (Risk #17). All bound to the Task 9.x integration-test deferral above.
-status: open
+status: done 2026-12-01
+resolution: Both active Redis vector aliases returned the expected documents for each of 50 Dapr events. With Conversation echo and fake embeddings, p50 was 294.3 ms and p95 was 392.2 ms. FalkorDB preserved the existing non-stub node fields after a late stub merge. The exact Story 9.2 worker completed the retained Story 9.1 embedding task with the default payload kind. See [the DW-284 verification](spec-dw-284-risk-mapped-guard-proof.md).
 note: 2026-11-24 — Skipped. The risk bundle includes replay of a pre-9.2 activity history and a P95 workload baseline. No historical history fixture or controlled baseline is available. The conversation path has direct live coverage in DW-275.
 
 ### DW-285: Risk #3 coverage gap at unit level

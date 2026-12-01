@@ -440,6 +440,14 @@ across schema variants.
 **Performance envelope:** NFR6's <5s indexing freshness is relaxed to **<7s for `SourceType.Event`**
 because the LLM call adds 1-3s (p95) to the critical path. Non-event sources still honor <5s.
 
+The nightly integration lane publishes 50 distinct events sequentially through Dapr. It measures
+from publication until both embedding hashes are present and each active Redis vector index
+returns its exact key in a KNN query. The test pauses 20 ms between unsuccessful probes and
+reports nearest-rank p50 and p95 with a histogram. After timing, it checks the syntactic search
+API, graph node, and completed workflow. The fixture budgets are p50 under four seconds and p95
+under seven seconds with `conversation.echo` and fake embeddings. External provider latency,
+public semantic search freshness, and concurrent publishing capacity need separate measurements.
+
 **Doubled embedding API volume:** each event now calls the embedding provider **twice** — once for
 the raw payload, once for the NL description. Both calls go through the SAME
 `EmbeddingRateLimiterActor` per tenant (so total throughput is preserved correctly), but operators
@@ -584,6 +592,10 @@ Python 3.9 or later, the .NET 10 SDK or later, a local Docker engine, and the Da
 sidecar binary (`~/.dapr/bin/daprd` or `DAPR_RUNTIME_BIN`). The fixture restores the historical
 Workflow SDK from NuGet and uses pinned Dapr and Redis images from Docker Hub. Cached dependencies
 can satisfy those prerequisites. Invoke `run-with-temp python3 tests/tooling/workflow-replay-9-2/verify.py`.
+
+For a Story 9.1 file workflow, the same fixture holds a pending `GenerateEmbeddingActivity` before
+replacing the worker. Story 9.2 completes the retained activity with the default `Payload` kind
+and finishes the original workflow without scheduling any natural-language work.
 
 1. Pause `SourceType.Event` ingestion for **at least two minutes** before deploying 9.2. Verify in
    Dapr that all in-flight workflows running the old event-ingestion code have settled. If any

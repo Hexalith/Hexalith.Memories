@@ -100,6 +100,39 @@ public class BuildMergeStubNodeIntegrationTests
         ReadString(contentResult, "content").ShouldBe("enriched content");
     }
 
+    /// <summary>Verifies that a late reference preserves the node's content, case, and non-stub state.</summary>
+    [Fact]
+    public async Task BuildMergeStubNode_OnExistingNonStub_PreservesContentCaseAndNonStubState()
+    {
+        string graphId = $"test-stub-after-full-{Guid.NewGuid():N}";
+        const string MemoryUnitId = "mu-full-001";
+        FalkorDB falkor = new(_falkorDb.Connection.GetDatabase());
+        var graph = falkor.SelectGraph(graphId);
+        (string fullQuery, IDictionary<string, object> fullParams) = _builder.BuildMergeMemoryUnitNode(
+            MemoryUnitId, "case-001", "original content", "original hash",
+            "file:///original.txt", SourceType.File, "provider", 768, "integration@example.com", StubCreatedAt, "{}");
+        await graph.QueryAsync(fullQuery, fullParams);
+
+        (string stubQuery, IDictionary<string, object> stubParams) = _builder.BuildMergeStubNode(MemoryUnitId, StubCreatedAt.AddMinutes(1));
+        await graph.QueryAsync(stubQuery, stubParams);
+
+        ResultSet result = await graph.QueryAsync(
+            """
+            MATCH (m:MemoryUnit {id: $id})
+            RETURN m.isStub AS isStub, m.stubCreatedAt IS NULL AS lacksStubTimestamp,
+                   m.content AS content, m.contentHash AS contentHash, m.caseId AS caseId
+            """,
+            new Dictionary<string, object> { ["id"] = MemoryUnitId });
+        result.Count.ShouldBe(1);
+        var rows = result.GetEnumerator();
+        rows.MoveNext().ShouldBeTrue();
+        rows.Current.GetValue<bool>("isStub").ShouldBeFalse();
+        rows.Current.GetValue<bool>("lacksStubTimestamp").ShouldBeTrue();
+        rows.Current.GetValue<string>("content").ShouldBe("original content");
+        rows.Current.GetValue<string>("contentHash").ShouldBe("original hash");
+        rows.Current.GetValue<string>("caseId").ShouldBe("case-001");
+    }
+
     [Fact]
     public async Task BuildMergeStubNode_ShouldSupportEdgeCreationToStub()
     {

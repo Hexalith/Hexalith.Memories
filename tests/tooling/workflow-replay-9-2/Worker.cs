@@ -28,7 +28,7 @@ builder.Services.AddDaprWorkflow(options =>
     options.RegisterActivity<IdempotencyInput, IdempotencyResult>("CheckIdempotencyActivity", (_, _) => Task.FromResult(new IdempotencyResult(false, null)));
     options.RegisterActivity<IngestionInput, ValidateResult>("ValidateContentActivity", (_, _) => Task.FromResult(new ValidateResult(true, null)));
     options.RegisterActivity<ExtractionInput, ExtractionResult>("ExtractContentActivity", (_, _) => Task.FromResult(new ExtractionResult("synthetic event", "replay-fixture-hash", DateTimeOffset.UnixEpoch)));
-    options.RegisterActivity<EmbeddingInput, EmbeddingResult>("GenerateEmbeddingActivity", (_, _) => Task.FromResult(new EmbeddingResult([0.75f], "fixture", 1)));
+    options.RegisterActivity<EmbeddingInput, EmbeddingResult>("GenerateEmbeddingActivity", EmbedAsync);
     options.RegisterActivity<IndexInput, IndexResult>("IndexSyntacticActivity", (context, input) => IndexAsync(context, input, "syntactic"));
     options.RegisterActivity<IndexInput, IndexResult>("IndexSemanticActivity", (context, input) => IndexAsync(context, input, "semantic"));
     options.RegisterActivity<IndexInput, IndexResult>("IndexGraphActivity", (context, input) => IndexAsync(context, input, "graph"));
@@ -54,7 +54,7 @@ builder.Services.ConfigureAll<GrpcClientFactoryOptions>(options => options.Addre
 using IHost host = builder.Build();
 using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(15));
 DaprWorkflowClient client = host.Services.GetRequiredService<DaprWorkflowClient>();
-if (mode is "serve" or "hold")
+if (mode is "serve" or "hold" or "hold-embedding")
 {
     await host.RunAsync();
     return;
@@ -63,14 +63,15 @@ if (mode is "serve" or "hold")
 string instance = args[2];
 if (mode == "start")
 {
+    bool isFile = args.Length == 4 && args[3] == "file";
     await client.ScheduleNewWorkflowAsync(nameof(IngestionWorkflow), instance, new IngestionInput
     {
         TenantId = "workflow-replay-fixture",
         CaseId = "fixture-case",
-        SourceUri = "fixture://synthetic-event",
+        SourceUri = isFile ? "file:///synthetic.json" : "fixture://synthetic-event",
         ContentType = "application/json",
         ContentBytes = "{\"event\":\"synthetic\"}"u8.ToArray(),
-        SourceType = SourceType.Event,
+        SourceType = isFile ? SourceType.File : SourceType.Event,
         IngestedBy = "workflow-replay-fixture",
     }, null, deadline.Token);
     return;
@@ -99,6 +100,9 @@ Console.WriteLine("REPLAY_STATE " + JsonSerializer.Serialize(new
         item.EventId,
         Kind = item.EventTypeCase.ToString(),
         Activity = item.TaskScheduled?.Name,
+        EmbeddingInputJson = item.TaskScheduled?.Name == "GenerateEmbeddingActivity"
+            ? item.TaskScheduled.Input
+            : null,
         ActivityCompletionId = item.TaskCompleted?.TaskScheduledId,
         ProtobufSha256 = Convert.ToHexString(SHA256.HashData(item.ToByteArray())),
     }),
@@ -113,4 +117,28 @@ async Task<IndexResult> IndexAsync(WorkflowActivityContext context, IndexInput i
     }
 
     return new IndexResult(backend, input.MemoryUnitId, input.TenantId);
+}
+
+async Task<EmbeddingResult> EmbedAsync(WorkflowActivityContext context, EmbeddingInput input)
+{
+    if (mode == "hold-embedding")
+    {
+        Console.WriteLine($"HOLD EMBEDDING {context.InstanceId}");
+        await Task.Delay(Timeout.InfiniteTimeSpan);
+    }
+
+#if STORY_9_2
+    if (context.InstanceId == "story-9-2-legacy-embedding")
+    {
+        if (input.TenantId != "workflow-replay-fixture" || input.ContentText != "synthetic event"
+            || input.ContentKind != EmbeddingContentKind.Payload)
+        {
+            throw new InvalidOperationException("The legacy embedding activity input was not retained.");
+        }
+
+        Console.WriteLine($"LEGACY EMBEDDING {context.InstanceId} {input.ContentKind}");
+    }
+#endif
+
+    return new EmbeddingResult([0.75f], "fixture", 1);
 }
