@@ -458,6 +458,48 @@ public sealed class ProductionDeploymentArtifactsTests
     }
 
     [Fact]
+    public void QualificationOverlay_ProvidesBothDaprTokensToQualificationHosts()
+    {
+        string root = ResolveRepoRoot();
+        string rendered = Run(root, "kubectl", "kustomize", "deploy/kubernetes/overlays/qualification");
+        (string Deployment, string Container)[] workloads =
+        [
+            ("memories", "memories"),
+            ("memories-access-telemetry", "lifecycle"),
+            ("memories-access-telemetry-clock", "clock"),
+        ];
+        (string Variable, string Secret, string Annotation)[] tokens =
+        [
+            ("APP_API_TOKEN", "app-api-token", "dapr.io/app-token-secret"),
+            ("DAPR_API_TOKEN", "dapr-api-token", "dapr.io/api-token-secret"),
+        ];
+
+        foreach ((string deploymentName, string container) in workloads)
+        {
+            string deployment = GetDocument(rendered, "Deployment", deploymentName);
+            ReadEnvironmentVariable(deployment, container, "DOTNET_ENVIRONMENT")["value"].ToString()
+                .ShouldBe("Qualification");
+            deployment.ShouldNotContain("Hexalith__Dapr__ApplicationTokenOverride", Case.Insensitive);
+            YamlNode annotations = ParseDocuments(deployment).Single()["spec"]["template"]["metadata"]["annotations"];
+            annotations["dapr.io/enabled"].ToString().ShouldBe("true");
+            foreach ((string variable, string secret, string annotation) in tokens)
+            {
+                var environment = (YamlMappingNode)ReadEnvironmentVariable(deployment, container, variable);
+                environment.Children.ContainsKey(new YamlScalarNode("value")).ShouldBeFalse();
+                var valueFrom = (YamlMappingNode)environment["valueFrom"];
+                ReadSecretReference(valueFrom, variable).ShouldBe((secret, "token"));
+                annotations[annotation].ToString().ShouldBe(secret);
+
+                var reference = (YamlMappingNode)valueFrom["secretKeyRef"];
+                if (reference.Children.TryGetValue(new YamlScalarNode("optional"), out YamlNode? optional))
+                {
+                    optional.ToString().ShouldBe("false");
+                }
+            }
+        }
+    }
+
+    [Fact]
     public void ProductionOverlay_TelemetryVerifierMatchesClockSigner()
     {
         string root = ResolveRepoRoot();

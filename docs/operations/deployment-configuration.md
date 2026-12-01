@@ -41,8 +41,6 @@ Create the Secret resources below in namespace `hexalith-memories` through the i
 | Secret `access-telemetry-clock-sources` | `source-a-token`, `source-b-token`, `source-c-token` | `memories-access-telemetry-clock` external UTC source authentication |
 | Generated ConfigMap `memories-production-config-*` | `OIDC_AUTHORITY`, `OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_TENANT_CLAIM` | identical Server/MCP OIDC validation contract; patch through Kustomize, not by creating a competing unhashed ConfigMap |
 
-Never set `Hexalith__Dapr__ApplicationTokenOverride` (configuration key `Hexalith:Dapr:ApplicationTokenOverride`) on a Production workload. It is a test-host seam that replaces `APP_API_TOKEN` in non-Production in-memory hosts. Production hosts ignore it and refuse to start while it holds any value, even an empty one. A pod that crash-loops with `Production hosts must not configure Hexalith:Dapr:ApplicationTokenOverride` needs that variable removed.
-
 The OIDC authority and issuer must use HTTPS. Server and MCP intentionally consume the same audience and tenant-claim name. MCP forwards the validated inbound bearer unchanged when invoking Server; there is no production `Authentication:ServerUpstream` signing key.
 
 > **Redis/FalkorDB password charset.** The `redis-secret` `password` and `falkordb-password` values are consumed inline — inside the `ConnectionStrings__redis` / `ConnectionStrings__falkordb` connection strings and the backends' `--requirepass` argument. Restrict them to characters that are safe in both contexts: avoid spaces, commas (`,`), equals signs (`=`), and `$`, which would otherwise split the connection string into spurious options or truncate the password passed to `--requirepass`. Prefer URL/shell-safe characters such as alphanumerics plus `-` `_` `.` `~`.
@@ -57,6 +55,18 @@ rotation deadlines, and recovery requirements. The Dapr `access-telemetry-secret
 The default DAPR trust domain is `public` and the production namespace is `hexalith-memories`. If the cluster uses another trust domain or namespace, patch both the Server DAPR `Configuration` policy and the workload namespace together. Do not widen the deny-by-default `/api/v1/**` policy or add publisher app-ids: `eventstore` is the sole publisher and `memories` is subscriber-only.
 
 The `memories-config` and `memories-access-telemetry-config` DAPR configurations explicitly disable the DAPR 1.18 `HotReload` feature. Both workloads use actor state stores, which DAPR cannot reload in place. After changing `statestore`, `access-telemetry-store`, or another component visible to either workload, apply the reviewed component manifest and run `kubectl rollout restart deployment/memories -n hexalith-memories`; when lifecycle replicas are enabled, also restart `deployment/memories-access-telemetry`. Wait for each rollout and require the structured `/ready` response to return top-level `status: Healthy`. Do not treat the DAPR log message that rejects an actor-state-store hot reload as evidence that a changed component was accepted.
+
+### Dapr authentication in Production and Qualification
+
+Create the `app-api-token` and `dapr-api-token` Secrets in the workload namespace. Use
+`hexalith-memories` for the Production overlay and `hexalith-memories-qualification` for the
+Qualification overlay. Each Secret requires a non-empty `token` key. The application environment
+and the matching Dapr sidecar annotation use the same Secret for each token.
+
+Both environments require non-empty `APP_API_TOKEN` and `DAPR_API_TOKEN` at startup. Use
+`Hexalith__Dapr__ApplicationTokenOverride` (configuration key
+`Hexalith:Dapr:ApplicationTokenOverride`) only for local test hosts. Remove the setting from
+a deployed workload if startup reports it, including when its value is empty.
 
 ### Source inventory cursor key storage
 

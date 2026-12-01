@@ -9,10 +9,10 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 
 /// <summary>
-/// Fails production startup when either required DAPR authentication token is absent, or when the
-/// test-host application-token override is configured.
+/// Fails Production and Qualification startup when either required DAPR authentication token is absent
+/// or when the test-host application-token override is configured.
 /// </summary>
-/// <param name="environment">The host environment. Only Production is validated.</param>
+/// <param name="environment">The host environment.</param>
 /// <param name="configuration">Host configuration checked for the application-token override.</param>
 internal sealed class DaprTokenStartupValidator(IHostEnvironment environment, IConfiguration configuration) : IHostedService
 {
@@ -21,7 +21,7 @@ internal sealed class DaprTokenStartupValidator(IHostEnvironment environment, IC
     /// <inheritdoc />
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        if (!environment.IsProduction())
+        if (!DaprApplicationTokenMiddleware.RequiresDaprTokens(environment))
         {
             return Task.CompletedTask;
         }
@@ -41,18 +41,16 @@ internal sealed class DaprTokenStartupValidator(IHostEnvironment environment, IC
         if (missing.Count > 0)
         {
             throw new InvalidOperationException(
-                $"Production DAPR token authentication requires non-empty {string.Join(" and ", missing)} values.");
+                $"{environment.EnvironmentName} DAPR token authentication requires non-empty {string.Join(" and ", missing)} values.");
         }
 
-        // Epic 27 retro B1: the middleware already ignores the override in Production. Failing startup
-        // surfaces the misconfiguration instead of leaving an operator believing the override applies.
-        // The message names the key only; the value may be a token. Operators usually set it as an
-        // environment variable, so both spellings are given.
+        // Both configuration-key forms help operators find and remove the setting.
+        // The value may be a token, so the error reports only the key.
         if (DaprApplicationTokenMiddleware.ReadApplicationTokenOverride(configuration) is not null)
         {
             const string Key = DaprApplicationTokenMiddleware.AppApiTokenOverrideConfigurationKey;
             throw new InvalidOperationException(
-                $"Production hosts must not configure {Key} (environment variable "
+                $"{environment.EnvironmentName} hosts must not configure {Key} (environment variable "
                 + $"{Key.Replace(":", "__", StringComparison.Ordinal)}). "
                 + "It is a test-host seam; remove it so the DAPR application token is enforced from "
                 + $"{DaprApplicationTokenMiddleware.AppApiTokenEnvironmentVariable}.");

@@ -5341,6 +5341,8 @@ archived: 2026-11-29
 - source_spec: `_bmad-output/implementation-artifacts/spec-epic-27-retro-62-dapr-app-token-production-guard.md`
   summary: Deployed non-Production environments, such as the Qualification overlay, still honor `Hexalith:Dapr:ApplicationTokenOverride`, and nothing requires the Dapr tokens at their startup.
   evidence: Blind Hunter review. `deploy/kubernetes/overlays/qualification/qualification-enabled-patch.yaml:14,35,48` sets `DOTNET_ENVIRONMENT=Qualification` for `memories`, `memories-access-telemetry` and `memories-access-telemetry-clock`, which carry `APP_API_TOKEN`. Retro item 62 scoped the guard to Production only. There the override adds no capability beyond unsetting `APP_API_TOKEN`, because `DaprTokenStartupValidator` validates only Production. The gap is pre-existing and not caused by this change. Hardening options: honor the override only in Development; require both tokens and reject the override in Qualification; log a warning at construction when the override is honored; add a deployment-artifacts test asserting no `deploy/` manifest sets the key. Related: `deferred-work.md:5574`. Owner: Memories security maintainers. Reopen when a deployed non-Production environment must fail closed like Production.
+  status: resolved 2026-12-01
+  resolution: Qualification startup requires both Dapr tokens and rejects the application-token override. Protected requests also refuse an absent or blank application token when middleware runs independently. The local render verified matching sidecar annotations and required Secret references for all three Qualification workloads. All 146 focused tests passed. See [the Qualification verification](spec-dapr-tokens-qualification.md).
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-epic-27-retro-62-dapr-app-token-production-guard.md`
   summary: The planned empty-override overlay for `TelemetryWebAppFactory` (`deferred-work.md:5570`) would make that factory's derived Production host fail startup.
@@ -6598,3 +6600,34 @@ One subagent implemented each item. The commit order follows recorded severity, 
 - source_spec: `spec-dw-733-partial-restore-rehearsal.md`
   summary: Resolve the ownership record left by a failed graph write after restore retry.
   evidence: The original workflow recovered the target contents and released the lease, but the original failed graph operation remained in the ownership registry. A future change needs to prove settlement against durable end state without weakening the tenant erasure fence.
+
+## Deferred-work priority screening follow-up (2026-12-01)
+
+Four items were completed in recorded severity order, using ledger order within a severity. The following entries were screened and skipped. Earlier dispositions in this register still record the remaining accepted, obsolete, and owner-gated work.
+
+| Entry | Reason |
+| --- | --- |
+| DW-787 | Base and Qualification secret-store changes still require PG-ONPREM-2 requalification or an overlay-apply decision. Production alignment is already recorded. |
+| DW-791 | Peer certificate rotation needs an approved Platform Operations change window and verification across all three peers. |
+| DW-812 | Runner isolation and prepared-artifact provenance require a Hexalith.CiCd design. |
+| Historical Server release warnings and recovery tag immutability | Rollback already refuses the old Server tags. The release owner still needs to update the historical releases. Recovery needs authoritative registry policy or an equivalent isolated concurrent-writer proof of atomic refusal. |
+| DW-549, DW-551, DW-552, DW-558 | Network policy, the retained EventStore publisher identity, and digest promotion need cross-owner decisions. DW-558 records historical formatting churn. |
+| DW-722, DW-723, DW-782, DW-523 | Existing ingestion changes and the pinned McpCli census already cover these entries. |
+| DW-781, DW-783–DW-785, DW-788 | Hosted probe enrollment belongs to Hexalith.CiCd. The sidecar rollout, actor-reload diagnosis, OpenBao metadata, and backup controls need Platform Operations evidence or decisions. |
+| DW-798 | The failed-unit record is deleted before scheduling. Historical recovery needs authoritative record bytes and a durable fence shared with schedulers. |
+| DW-808, DW-809 | Ordinary publication needs delayed key-to-push evidence. Recovery has simulated expiry evidence. Both paths still need their release-owner decisions. |
+| DW-1–DW-11, DW-224, DW-329 | These entries describe imported schema rules, an existing throw-only activity contract, or a retired workflow-text test. |
+| DW-20 | A Redis 7.4 replay showed that a permanent fallback token can point to an ingestion candidate after its producer rolls back. Legacy pointers cannot be distinguished from pending ones. Closure needs coordinated source and token publication and rollback. |
+| DW-46 | The actor validates both persisted and proposed models against a registry with one model per provider. The historical model fixture enters the first-write branch. |
+| DW-203 | The original smoke test targets a retired Redis representation. The remaining matrix needs an authenticated 100-tenant topology, fault controls, and a rebased CLI requirement because the retained CLI has no no-wrap option. |
+| DW-205 | Persisted counters keep a total and the latest timestamp. Exact rolling counts need a bounded occurrence history, a mixed-writer rollout policy, and tenant purge coverage. |
+| DW-206 | The rate-limiter state combines live requests, retries, and cooldown. The per-unit scheduling lease cannot enforce a tenant-wide skip budget across replicas. |
+| DW-213 | An isolated Redis Cluster replay refused the backlog reconciliation script with CROSSSLOT. The queue, global index, and purge fence use different slots and need a compatible migration. |
+| DW-228 | The decision requires both persistence and API exposure. The pinned published traversal contract has neither the timestamp nor an extension field for it. |
+| DW-249, DW-412 | Resource-scoped callbacks exist. A compatible source is still needed for the token values inherited by downstream processes. |
+| DW-268, DW-276, DW-278 | Empty discovery is supported when event intake is disabled or declarative. DW-733 preserved subscription deduplication and workflow state, so it cannot prove replay after recovering that state. The graph event items also need producer metadata and stable event-to-unit identity. |
+| DW-277 | All three requested scenarios passed on a candidate. Review exposed a stranded retry if required raw indexing failed after queue admission. Moving admission after source publication exposed a different failure the current dedup and recovery paths cannot repair. Full closure needs durable coordination of queue admission and source publication. |
+| DW-279 | The exact historical Server build failed with NU1902 on its pinned OpenTelemetry exporter. A focused historical workflow runner built with audits enabled. An automated safety check halted the isolated replay attempt, leaving the durable replay unverified. |
+| DW-562 | Three live 100-file rounds verified 300 persisted files. Median single-file latency rose from 0.563 s idle to 1.773 s loaded, 3.15× against the 2× limit. The disposable application ran on a shared host. |
+| DW-563 | The live 500-file batch passed persistence and actor checks. Single-file P50 rose from 0.289 s idle to 0.878 s loaded, 3.04× against the 2× limit on the shared host. |
+| DW-739 | The published Redis instrumentation remains prerelease. The stable-release review trigger remains open. [NuGet package](https://www.nuget.org/packages/OpenTelemetry.Instrumentation.StackExchangeRedis/). |

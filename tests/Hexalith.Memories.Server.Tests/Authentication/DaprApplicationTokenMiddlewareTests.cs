@@ -27,12 +27,15 @@ public sealed class DaprApplicationTokenMiddlewareTests
     private static readonly IConfiguration EmptyHostConfiguration = new ConfigurationBuilder().Build();
 
     [Theory]
-    [InlineData("/health")]
-    [InlineData("/alive")]
-    [InlineData("/ready")]
-    public async Task PodProbe_WithoutToken_ReachesEndpoint(string path)
+    [InlineData("Production", "expected-app-token", "/health")]
+    [InlineData("Production", "expected-app-token", "/alive")]
+    [InlineData("Production", "expected-app-token", "/ready")]
+    [InlineData("Qualification", null, "/health")]
+    [InlineData("Qualification", null, "/alive")]
+    [InlineData("Qualification", null, "/ready")]
+    public async Task PodProbe_WithoutToken_ReachesEndpoint(string environment, string? appToken, string path)
     {
-        using EnvironmentScope _ = new("expected-app-token");
+        using EnvironmentScope _ = new(appToken);
         bool reached = false;
         var middleware = new DaprApplicationTokenMiddleware(
             _ =>
@@ -41,7 +44,7 @@ public sealed class DaprApplicationTokenMiddlewareTests
                 return Task.CompletedTask;
             },
             EmptyHostConfiguration,
-            HostEnvironment(Environments.Production));
+            HostEnvironment(environment));
         var context = new DefaultHttpContext();
         context.Request.Path = path;
 
@@ -144,8 +147,42 @@ public sealed class DaprApplicationTokenMiddlewareTests
                 && property.Value.GetString() == "pubsub"));
     }
 
-    [Fact]
-    public async Task ProductionHost_EmptyOverride_RequestWithoutToken_IsRejected()
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("   ", null)]
+    [InlineData(null, "untrusted-token")]
+    [InlineData("   ", "untrusted-token")]
+    public async Task QualificationHost_MissingProcessToken_RejectsProtectedRequest(string? appToken, string? suppliedToken)
+    {
+        using EnvironmentScope _ = new(appToken);
+        bool reached = false;
+        var middleware = new DaprApplicationTokenMiddleware(
+            _ =>
+            {
+                reached = true;
+                return Task.CompletedTask;
+            },
+            EmptyHostConfiguration,
+            HostEnvironment("Qualification"));
+        var context = new DefaultHttpContext();
+        context.Request.Path = "/dapr/subscribe";
+        if (suppliedToken is not null)
+        {
+            context.Request.Headers[DaprApplicationTokenMiddleware.DaprApiTokenHeader] = suppliedToken;
+        }
+
+        context.Response.Body = new MemoryStream();
+
+        await middleware.InvokeAsync(context);
+
+        reached.ShouldBeFalse();
+        context.Response.StatusCode.ShouldBe(StatusCodes.Status401Unauthorized);
+    }
+
+    [Theory]
+    [InlineData("Production")]
+    [InlineData("Qualification")]
+    public async Task DeploymentHost_EmptyOverride_RequestWithoutToken_IsRejected(string environment)
     {
         using EnvironmentScope _ = new("expected-app-token");
         bool reached = false;
@@ -162,7 +199,7 @@ public sealed class DaprApplicationTokenMiddlewareTests
                 return Task.CompletedTask;
             },
             configuration,
-            HostEnvironment(Environments.Production));
+            HostEnvironment(environment));
         DefaultHttpContext context = new();
         context.Request.Path = "/dapr/subscribe";
         context.Response.Body = new MemoryStream();
@@ -174,9 +211,14 @@ public sealed class DaprApplicationTokenMiddlewareTests
     }
 
     [Theory]
-    [InlineData("override-token", false)]
-    [InlineData("expected-app-token", true)]
-    public async Task ProductionHost_NonEmptyOverride_DoesNotReplaceProcessToken(string suppliedToken, bool expectedReached)
+    [InlineData("Production", "override-token", false)]
+    [InlineData("Production", "expected-app-token", true)]
+    [InlineData("Qualification", "override-token", false)]
+    [InlineData("Qualification", "expected-app-token", true)]
+    public async Task DeploymentHost_NonEmptyOverride_DoesNotReplaceProcessToken(
+        string environment,
+        string suppliedToken,
+        bool expectedReached)
     {
         using EnvironmentScope _ = new("expected-app-token");
         bool reached = false;
@@ -187,7 +229,7 @@ public sealed class DaprApplicationTokenMiddlewareTests
                 return Task.CompletedTask;
             },
             Configuration(DaprApplicationTokenMiddleware.AppApiTokenOverrideConfigurationKey, "override-token"),
-            HostEnvironment(Environments.Production));
+            HostEnvironment(environment));
         DefaultHttpContext context = new();
         context.Request.Path = "/dapr/subscribe";
         context.Request.Headers[DaprApplicationTokenMiddleware.DaprApiTokenHeader] = suppliedToken;
@@ -302,7 +344,7 @@ public sealed class DaprApplicationTokenMiddlewareTests
     {
         private readonly string? _original;
 
-        public EnvironmentScope(string value)
+        public EnvironmentScope(string? value)
         {
             _original = Environment.GetEnvironmentVariable(
                 DaprApplicationTokenMiddleware.AppApiTokenEnvironmentVariable);

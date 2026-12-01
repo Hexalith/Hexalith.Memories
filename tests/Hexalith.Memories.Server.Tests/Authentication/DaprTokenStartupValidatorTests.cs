@@ -19,39 +19,53 @@ using NSubstitute;
 using Shouldly;
 
 /// <summary>
-/// Story 26.1 — guards the production fail-closed startup gate: an instance must refuse to start when
-/// either DAPR authentication token is absent in Production, and must stay permissive elsewhere.
-/// Epic 27 retro B1 — Production must also refuse to start when the test-host application-token
-/// override is configured, because that override would otherwise disable the token check.
-/// Shares a collection with the middleware tests so concurrent APP_API_TOKEN mutation cannot race.
+/// Ensures Production and Qualification require both DAPR tokens and reject test-host overrides.
+/// Shares a collection with middleware tests that change process token configuration.
 /// </summary>
 [Collection(DaprTokenEnvironmentCollection.Name)]
 public sealed class DaprTokenStartupValidatorTests
 {
     private static readonly IConfiguration EmptyConfiguration = new ConfigurationBuilder().Build();
 
-    [Fact]
-    public async Task StartAsync_InProduction_WithMissingTokens_Throws()
+    [Theory]
+    [InlineData("Production", null, null, "APP_API_TOKEN and DAPR_API_TOKEN")]
+    [InlineData("Qualification", null, "dapr-token", "APP_API_TOKEN")]
+    [InlineData("Qualification", " ", "dapr-token", "APP_API_TOKEN")]
+    [InlineData("Qualification", "app-token", null, "DAPR_API_TOKEN")]
+    [InlineData("Qualification", "app-token", " ", "DAPR_API_TOKEN")]
+    public async Task StartAsync_InDeploymentHost_WithMissingTokens_Throws(
+        string environment,
+        string? appToken,
+        string? daprToken,
+        string missing)
     {
-        using TokenEnvironment _ = new(appToken: null, daprToken: null);
-        var validator = new DaprTokenStartupValidator(HostEnvironment("Production"), EmptyConfiguration);
+        using TokenEnvironment _ = new(appToken, daprToken);
+        WebApplicationBuilder builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = environment });
+        builder.WebHost.UseTestServer();
+        builder.AddServiceDefaults(configureRedisInstrumentation: false);
+        await using WebApplication app = builder.Build();
 
-        await Should.ThrowAsync<InvalidOperationException>(
-            () => validator.StartAsync(TestContext.Current.CancellationToken));
+        InvalidOperationException exception = await Should.ThrowAsync<InvalidOperationException>(
+            () => app.StartAsync(TestContext.Current.CancellationToken));
+
+        exception.Message.ShouldBe($"{environment} DAPR token authentication requires non-empty {missing} values.");
     }
 
-    [Fact]
-    public async Task StartAsync_InProduction_WithBothTokens_DoesNotThrow()
+    [Theory]
+    [InlineData("Production")]
+    [InlineData("Qualification")]
+    public async Task StartAsync_InDeployment_WithBothTokens_DoesNotThrow(string environment)
     {
         using TokenEnvironment _ = new(appToken: "app-token", daprToken: "dapr-token");
-        var validator = new DaprTokenStartupValidator(HostEnvironment("Production"), EmptyConfiguration);
+        var validator = new DaprTokenStartupValidator(HostEnvironment(environment), EmptyConfiguration);
 
         await Should.NotThrowAsync(
             () => validator.StartAsync(TestContext.Current.CancellationToken));
     }
 
     [Fact]
-    public async Task StartAsync_OutsideProduction_WithMissingTokens_DoesNotThrow()
+    public async Task StartAsync_InDevelopment_WithMissingTokens_DoesNotThrow()
     {
         using TokenEnvironment _ = new(appToken: null, daprToken: null);
         var validator = new DaprTokenStartupValidator(HostEnvironment("Development"), EmptyConfiguration);
@@ -60,15 +74,17 @@ public sealed class DaprTokenStartupValidatorTests
             () => validator.StartAsync(TestContext.Current.CancellationToken));
     }
 
-    [Fact]
-    public async Task StartAsync_InProductionHost_WithBothTokensAndEmptyHostConfigurationOverride_Throws()
+    [Theory]
+    [InlineData("Production")]
+    [InlineData("Qualification")]
+    public async Task StartAsync_InDeploymentHost_WithBothTokensAndEmptyHostConfigurationOverride_Throws(string environment)
     {
         // Same host shape as Server and MCP: WebApplicationBuilder plus AddServiceDefaults, which
         // registers the validator. WebHost.UseSetting writes host configuration directly, so the
         // empty value stays visible (a generic HostBuilder chains host configuration and hides it).
         using TokenEnvironment _ = new(appToken: "app-token", daprToken: "dapr-token");
         WebApplicationBuilder builder = WebApplication.CreateBuilder(
-            new WebApplicationOptions { EnvironmentName = Environments.Production });
+            new WebApplicationOptions { EnvironmentName = environment });
         builder.WebHost.UseTestServer();
         builder.WebHost.UseSetting(DaprApplicationTokenMiddleware.AppApiTokenOverrideConfigurationKey, string.Empty);
         builder.AddServiceDefaults(configureRedisInstrumentation: false);
@@ -81,13 +97,15 @@ public sealed class DaprTokenStartupValidatorTests
         exception.Message.ShouldContain("Hexalith__Dapr__ApplicationTokenOverride");
     }
 
-    [Fact]
-    public async Task StartAsync_InProduction_WithBothTokensAndNonEmptyOverride_ThrowsWithoutEchoingValue()
+    [Theory]
+    [InlineData("Production")]
+    [InlineData("Qualification")]
+    public async Task StartAsync_InDeployment_WithBothTokensAndNonEmptyOverride_ThrowsWithoutEchoingValue(string environment)
     {
         const string OverrideValue = "override-token-value";
         using TokenEnvironment _ = new(appToken: "app-token", daprToken: "dapr-token");
         var validator = new DaprTokenStartupValidator(
-            HostEnvironment("Production"),
+            HostEnvironment(environment),
             Configuration(DaprApplicationTokenMiddleware.AppApiTokenOverrideConfigurationKey, OverrideValue));
 
         InvalidOperationException exception = await Should.ThrowAsync<InvalidOperationException>(
@@ -110,7 +128,7 @@ public sealed class DaprTokenStartupValidatorTests
     }
 
     [Fact]
-    public async Task StartAsync_OutsideProduction_WithEmptyOverride_DoesNotThrow()
+    public async Task StartAsync_InDevelopment_WithEmptyOverride_DoesNotThrow()
     {
         using TokenEnvironment _ = new(appToken: null, daprToken: null);
         var validator = new DaprTokenStartupValidator(

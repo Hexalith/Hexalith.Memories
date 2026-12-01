@@ -16,8 +16,8 @@ using Microsoft.Extensions.Hosting;
 
 /// <summary>Validates the token DAPR attaches to every sidecar-to-application request.</summary>
 /// <param name="next">The next middleware in the request pipeline.</param>
-/// <param name="configuration">Host configuration that may carry the non-Production token override.</param>
-/// <param name="environment">The host environment. Production never honors the token override.</param>
+/// <param name="configuration">Host configuration that may carry the test-host token override.</param>
+/// <param name="environment">The host environment. Production and Qualification use the process token.</param>
 public sealed class DaprApplicationTokenMiddleware(
     RequestDelegate next,
     IConfiguration configuration,
@@ -27,21 +27,22 @@ public sealed class DaprApplicationTokenMiddleware(
     public const string AppApiTokenEnvironmentVariable = "APP_API_TOKEN";
 
     /// <summary>
-    /// Host configuration key that overrides <see cref="AppApiTokenEnvironmentVariable"/> outside Production.
-    /// Test hosts set this to empty so process-wide environment mutations cannot 401 anonymous Dapr routes.
-    /// Production hosts ignore it, and hosts that register the service defaults refuse to start in
-    /// Production while it holds a value. Do not reuse <c>APP_API_TOKEN</c> as the key: default host
-    /// configuration already binds that environment variable, so an empty in-memory overlay would not win.
+    /// Host configuration key that overrides <see cref="AppApiTokenEnvironmentVariable"/> in test hosts.
+    /// An empty setting isolates those hosts from process-wide environment changes. Production and
+    /// Qualification ignore this key and reject it at startup when Service Defaults are registered.
     /// </summary>
     public const string AppApiTokenOverrideConfigurationKey = "Hexalith:Dapr:ApplicationTokenOverride";
 
     /// <summary>The HTTP header used by DAPR for application-token authentication.</summary>
     public const string DaprApiTokenHeader = "dapr-api-token";
 
-    // Epic 27 retro B1: the override is read once, so a configuration reload cannot change the
+    private const string QualificationEnvironmentName = "Qualification";
+
+    // The override is read once, so a configuration reload cannot change the
     // security boundary. APP_API_TOKEN stays a per-request read of process state, preserving the
     // existing behavior for hosts and tests that set it after the pipeline is built.
     private readonly string? _applicationTokenOverride = ResolveApplicationTokenOverride(configuration, environment);
+    private readonly bool _requiresApplicationToken = environment.IsEnvironment(QualificationEnvironmentName);
 
     /// <summary>Validates the DAPR application token before invoking the next middleware.</summary>
     /// <param name="context">The current request context.</param>
@@ -58,14 +59,10 @@ public sealed class DaprApplicationTokenMiddleware(
 
         string? expectedToken = _applicationTokenOverride
             ?? Environment.GetEnvironmentVariable(AppApiTokenEnvironmentVariable);
-        if (string.IsNullOrWhiteSpace(expectedToken))
-        {
-            await next(context).ConfigureAwait(false);
-            return;
-        }
-
-        string suppliedToken = context.Request.Headers[DaprApiTokenHeader].ToString();
-        if (!TokensMatch(expectedToken, suppliedToken))
+        bool tokenAccepted = string.IsNullOrWhiteSpace(expectedToken)
+            ? !_requiresApplicationToken
+            : TokensMatch(expectedToken, context.Request.Headers[DaprApiTokenHeader].ToString());
+        if (!tokenAccepted)
         {
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
             context.Response.ContentType = "application/problem+json";
@@ -97,24 +94,28 @@ public sealed class DaprApplicationTokenMiddleware(
         return configuration[AppApiTokenOverrideConfigurationKey];
     }
 
+    /// <summary>Identifies environments with mandatory DAPR token authentication.</summary>
+    /// <param name="environment">The host environment.</param>
+    /// <returns>Whether both DAPR tokens must be configured.</returns>
+    internal static bool RequiresDaprTokens(IHostEnvironment environment)
+        => environment.IsProduction() || environment.IsEnvironment(QualificationEnvironmentName);
+
     private static bool IsPodProbe(PathString path)
         => path.StartsWithSegments(HealthEndpointPaths.Health)
         || path.StartsWithSegments(HealthEndpointPaths.Alive)
         || path.StartsWithSegments(HealthEndpointPaths.Ready);
 
     /// <summary>
-    /// Honors the override only outside Production, so a test host can disable token checks without
-    /// racing process-wide <c>APP_API_TOKEN</c> mutations while a Production host always enforces the
-    /// token Dapr injects.
+    /// Reads the override only in environments that allow test-host token configuration.
     /// </summary>
     /// <param name="configuration">Host configuration.</param>
     /// <param name="environment">The host environment.</param>
-    /// <returns>The override outside Production when configured; otherwise <see langword="null"/>.</returns>
+    /// <returns>The permitted override when configured; otherwise <see langword="null"/>.</returns>
     private static string? ResolveApplicationTokenOverride(IConfiguration configuration, IHostEnvironment environment)
     {
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(environment);
-        return environment.IsProduction() ? null : ReadApplicationTokenOverride(configuration);
+        return RequiresDaprTokens(environment) ? null : ReadApplicationTokenOverride(configuration);
     }
 
     private static bool TokensMatch(string expectedToken, string suppliedToken)
