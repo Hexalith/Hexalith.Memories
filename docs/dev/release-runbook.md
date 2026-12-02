@@ -158,6 +158,14 @@ settings observed at the time. Story 30.1 made no remote settings changes.
 - Semantic-release does not commit generated files back to `main`. It creates the release tag,
   GitHub Release, and package assets without using `@semantic-release/git`, so the release path is
   compatible with the protected-branch rule that requires pull requests for repository changes.
+- The DW-718 shared CI consumer check is preparation-only until CiCd delivers the
+  coordinated Builds and caller changes. Its `0.0.0-ci-test` feed is a validation
+  input, never a release input. Builds authenticates private copies and restores
+  the nine library consumers with audits enabled. The CLI is archive-only in
+  that check. See [Pull Request CI](../../CONTRIBUTING.md#pull-request-ci) for
+  the exact commands. A local pass does not qualify hosted enablement or change
+  the existing release qualification and historical recovery pins.
+
 - `tools/validate-release-packages.ps1` is the canonical package verifier (used both before
   semantic-release runs and inside `pack-release.ps1` after pack).
 - `tools/release-packages.json` is the approved package inventory.

@@ -3,7 +3,8 @@ param(
     [string]$InventoryPath = "tools/release-packages.json",
     [string]$SchemaPath = "tools/release-packages.schema.json",
     [string]$PackageDirectory,
-    [string]$Version
+    [string]$Version,
+    [switch]$PrivateConsumerValidation
 )
 
 $ErrorActionPreference = 'Stop'
@@ -377,6 +378,10 @@ if (-not [string]::IsNullOrWhiteSpace($Version)) {
     $normalizedVersion = $versionResult.Normalized
 }
 
+if ($PrivateConsumerValidation -and ($Version -cne '0.0.0-ci-test' -or [string]::IsNullOrWhiteSpace($PackageDirectory))) {
+    throw 'Private consumer validation requires a package directory and version 0.0.0-ci-test.'
+}
+
 if (-not [string]::IsNullOrWhiteSpace($PackageDirectory)) {
     $resolvedPackageDirectory = Resolve-RepoPath -Path $PackageDirectory
     if (-not (Test-Path -LiteralPath $resolvedPackageDirectory)) {
@@ -450,9 +455,13 @@ if (-not [string]::IsNullOrWhiteSpace($PackageDirectory)) {
         throw "Generated package inventory must contain exactly one Hexalith.Memories.ServiceDefaults package."
     }
 
+    # The shared CI sentinel makes every release-inventory dependency prerelease.
+    # Those internal edges already passed the exact-version checks above. Keep
+    # the existing NU5104 policy for external dependencies and other releases.
     $unexpectedPrereleaseDependencies = @($serviceDefaultsMetadata[0].Dependencies | Where-Object {
         $_.Version.Contains('-', [System.StringComparison]::Ordinal) -and
-        $_.Id -cne 'OpenTelemetry.Instrumentation.StackExchangeRedis'
+        $_.Id -cne 'OpenTelemetry.Instrumentation.StackExchangeRedis' -and
+        (-not $PrivateConsumerValidation -or $_.Id -cnotin $expectedIds)
     })
     if ($unexpectedPrereleaseDependencies.Count -gt 0) {
         throw "Package 'Hexalith.Memories.ServiceDefaults' contains unexpected prerelease dependencies hidden by its scoped NU5104 suppression: $($unexpectedPrereleaseDependencies.Id -join ', ')"

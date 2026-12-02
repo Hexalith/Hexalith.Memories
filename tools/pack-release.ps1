@@ -12,6 +12,7 @@ param(
     [string]$DeploymentOutputPath = "artifacts/deployment/hexalith-memories-production.yaml",
 
     [switch]$PackageOnly,
+    [switch]$PrivateConsumerValidation,
 
     [string]$PowerShellExecutable = "pwsh"
 )
@@ -57,6 +58,20 @@ if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$') {
     throw "Version '$Version' is not a valid semantic version."
 }
 
+$privateArtifacts = $null
+if ($PrivateConsumerValidation) {
+    if (-not $PackageOnly -or $Version -cne '0.0.0-ci-test' -or $Configuration -cne 'Release') {
+        throw 'Private consumer validation requires PackageOnly, Release and version 0.0.0-ci-test.'
+    }
+    if ($OutputDirectory -match '(^|[\\/])\.\.($|[\\/])') {
+        throw 'Private consumer output path must not contain parent traversal.'
+    }
+    $outputPath = [System.IO.Path]::GetFullPath($outputPath, $repoRoot)
+    if (Get-Item -LiteralPath $outputPath -Force -ErrorAction SilentlyContinue) {
+        throw 'Private consumer output directory must not exist.'
+    }
+}
+
 Push-Location $repoRoot
 try {
     & $PowerShellExecutable -NoLogo -NoProfile -File ./tools/validate-release-packages.ps1
@@ -64,7 +79,7 @@ try {
         throw "Project/package inventory validation failed."
     }
 
-    if (Test-Path -LiteralPath $outputPath) {
+    if (-not $PrivateConsumerValidation -and (Test-Path -LiteralPath $outputPath)) {
         Remove-Item -LiteralPath $outputPath -Recurse -Force
     }
 
@@ -76,6 +91,10 @@ try {
     # assemblies share a consistent embedded version. Then pack each package without rebuilding.
     Write-Host "Building solution with Version=$Version"
     $buildProperties = @("-p:Version=$Version", "-p:PackageVersion=$Version", '-p:ContinuousIntegrationBuild=true')
+    if ($PrivateConsumerValidation) {
+        $privateArtifacts = [System.IO.Directory]::CreateTempSubdirectory('hexalith-memories-ci-pack-')
+        $buildProperties += @('--artifacts-path', $privateArtifacts.FullName)
+    }
     $buildArguments = @('build', 'Hexalith.Memories.slnx', '--configuration', $Configuration) + $buildProperties
     Invoke-ReleaseBuild -Arguments $buildArguments -FailureMessage 'dotnet build failed for Hexalith.Memories.slnx.'
 
@@ -85,7 +104,11 @@ try {
         Invoke-ReleaseBuild -Arguments $packArguments -FailureMessage "dotnet pack failed for $($package.id)."
     }
 
-    & $PowerShellExecutable -NoLogo -NoProfile -File ./tools/validate-release-packages.ps1 -PackageDirectory $outputPath -Version $Version
+    $validationArguments = @('-PackageDirectory', $outputPath, '-Version', $Version)
+    if ($PrivateConsumerValidation) {
+        $validationArguments += '-PrivateConsumerValidation'
+    }
+    & $PowerShellExecutable -NoLogo -NoProfile -File ./tools/validate-release-packages.ps1 @validationArguments
     if ($LASTEXITCODE -ne 0) {
         throw "Generated package validation failed."
     }
@@ -130,4 +153,7 @@ try {
 }
 finally {
     Pop-Location
+    if ($null -ne $privateArtifacts) {
+        $privateArtifacts.Delete($true)
+    }
 }

@@ -1,0 +1,45 @@
+{
+  "schema": "hexalith.product-validation.existing-feed.v1",
+  "manifest": "tools/release-packages.json",
+  "archiveValidator": "scripts/validate-nuget-packages.py",
+  "targetFramework": "net11.0",
+  "archiveOnly": {"Hexalith.Memories.Cli": "memories"},
+  "consumers": {
+    "Hexalith.Memories.Aspire": {
+      "source": "tests/tooling/release_packages/consumers/Aspire.cs",
+      "assembly": "Hexalith.Memories.Aspire"
+    },
+    "Hexalith.Memories.Client.Rest": {
+      "source": "tests/tooling/release_packages/consumers/ClientRest.cs",
+      "assembly": "Hexalith.Memories.Client.Rest"
+    },
+    "Hexalith.Memories.Contracts": {
+      "source": "tests/tooling/release_packages/consumers/Contracts.cs",
+      "assembly": "Hexalith.Memories.Contracts"
+    },
+    "Hexalith.Memories.EventStore": {
+      "source": "tests/tooling/release_packages/consumers/EventStore.cs",
+      "assembly": "Hexalith.Memories.EventStore"
+    },
+    "Hexalith.Memories.EventStoreExtensions": {
+      "source": "tests/tooling/release_packages/consumers/EventStoreExtensions.cs",
+      "assembly": "Hexalith.Memories.EventStoreExtensions"
+    },
+    "Hexalith.Memories.Mcp": {
+      "source": "tests/tooling/release_packages/consumers/Mcp.cs",
+      "assembly": "Hexalith.Memories.Mcp"
+    },
+    "Hexalith.Memories.Redis": {
+      "source": "tests/tooling/release_packages/consumers/Redis.cs",
+      "assembly": "Hexalith.Memories.Redis"
+    },
+    "Hexalith.Memories.ServiceDefaults": {
+      "source": "tests/tooling/release_packages/consumers/ServiceDefaults.cs",
+      "assembly": "Hexalith.Memories.ServiceDefaults"
+    },
+    "Hexalith.Memories.Telemetry": {
+      "source": "tests/tooling/release_packages/consumers/Telemetry.cs",
+      "assembly": "Hexalith.Memories.Telemetry"
+    }
+  }
+}
