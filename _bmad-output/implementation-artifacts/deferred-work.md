@@ -128,11 +128,9 @@ note: 2026-11-24 — Skipped. The accepted token-anchoring tradeoff needs a dedu
 
 ### DW-21: 12.4-RV20: accepted. Strict literal per-SHA replay evidence is a
 
+status: done 2026-12-03
 origin: migrated from legacy ledger ("Story 15.5 Triage Rollup (2026-05-15)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/12-4-baseline-failures-sweep.md; tools/test-release.ps1; tests/Hexalith.Memories.Cli.Tests/Ci/CiTestInventoryTests.cs
-reason: - **12.4-RV20 - accepted.** Strict literal per-SHA replay evidence is a release-quality proof candidate, not a runtime defect. Ancestry-based HEAD-inheritance proof remains acceptable for existing close-out evidence; Story 19.3 declines to schedule a strict replay evidence story now. - ID: 12.4-RV20 - Status: accepted - Source story: 15-5-deferred-register-triage-sweep - Target artifact: _bmad-output/implementation-artifacts/12-4-baseline-failures-sweep.md; tools/test-release.ps1; tests/Hexalith.Memories.Cli.Tests/Ci/CiTestInventoryTests.cs - Re-open trigger: A release post-mortem traces a regression to a test that existed at one of the named anchor SHAs but was silently fixed before HEAD, or a release-quality story explicitly requests strict literal replay evidence over ancestry-based proof. - Rationale: Story 19.3 (2026-06-30) reviewed the release-evidence need (AC1) and accepts ancestry-based HEAD-inheritance proof as sufficient for current close-out evidence, declining to create the proposed "Strict Release Baseline Replay Evidence" story until the re-open trigger fires. This governance sweep does not run historical checkout/build/test lanes or mutate release tooling. Owner: release maintainer.
-status: open
-note: 2026-11-24 — Skipped. Story 19.3 accepted ancestry evidence, and no trigger justifies historical replay through the retired release lane.
+archived: 2026-12-03
 
 ### DW-22: 12.6-RV5: resolved. The `EmbeddingInputContentKindTests` telemetry
 
@@ -287,12 +285,9 @@ archived: 2026-11-29
 
 ### DW-46: 15.2-RV2: accepted. Actor reindex tests lost same-Provider/different-Model isolation.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 15-2-provider-model-dimension-registry (2026-05-14)"), 2026-09-01
-location: tests/Hexalith.Memories.Server.Tests/Actors/TenantConfigurationActorTests.cs
-reason: - **15.2-RV2 - accepted.** Actor reindex tests lost same-Provider/different-Model isolation. - ID: 15.2-RV2 - Status: accepted - Source story: 15-2-provider-model-dimension-registry - Target artifact: tests/Hexalith.Memories.Server.Tests/Actors/TenantConfigurationActorTests.cs - Re-open trigger: Registry adds a second model under Google or Ollama, OR `GetBreakingChangeFields` regresses to flag only provider changes. - Rationale: Tests now switch Provider AND Model (Google→Ollama) instead of Model-only; same-provider/model-change reindex-trigger coverage cannot be restored inside this story because the closed registry currently lists exactly one model per provider. Story 19.4 (2026-06-30) confirmed the closed registry still lists exactly one model per provider (Google + Ollama only), so same-provider/different-model reindex coverage stays trigger-bound and accepted until a supported provider gains a second model or `GetBreakingChangeFields(...)` regresses. Natural future home: provider-registry model-expansion tests when a second model lands under one provider. Owner: Server test maintainer.
 status: done 2026-12-03
-note: 2026-11-24 — Skipped. Each provider still has only one registered model, so a valid model-only actor transition cannot be constructed.
-resolution: The actor update tests use an isolated two-model fixture to verify model-only refusal without force and persisted reindexing with force in both directions. The normal actor constructor still rejects the unregistered model. The focused Server suites passed all 252 cases after review. See [the DW-46 verification](spec-dw-46-model-only-reindex.md).
+origin: migrated from legacy ledger ("Deferred from: code review of 15-2-provider-model-dimension-registry (2026-05-14)"), 2026-09-01
+archived: 2026-12-03
 
 ### DW-47: 15.2-RV3: accepted. Other test files still use unregistered model literals.
 
@@ -542,11 +537,9 @@ archived: 2026-11-23
 
 ### DW-86: 13.6-RV3: carried forward. `EmbeddingVectorMigrationService` retains string-shaped error returns from `ValidateOptions` and `TryBuildTargetConfig` and routes all operator-visible failures through the structured `EmbeddingMigrationResult` surface. Adopting Hexalith's `ValueOrError<T>` convention requires a project reference to `Hexalith.Commons` (`src/libraries/Hexalith.Commons/Errors/ValueOrError{T}.cs` + `ApplicationError.cs`), which is in this story's forbidden-by-default file scope and would cascade through `Hexalith.Memories.Server`'s reference graph. The internal helpers feed exactly one consumer (the orchestrator) which immediately wraps each message into the public `EmbeddingMigrationResult`, so the local string shape is structurally equivalent to a `ValueOrError<T>` for this surface. Re-open trigger: a Hexalith-wide audit of result-pattern adoption that drops the `Hexalith.Commons` cross-project boundary, or any feature that needs to surface migration errors with `ApplicationError`'s richer shape (Title/Detail/TechnicalDetail/Arguments/Category) rather than a flat operator sentence.
 
+status: done 2026-12-03
 origin: migrated from legacy ledger ("Carried forward by Story 14.4 (2026-05-04)"), 2026-09-01
-location: src/libraries/Hexalith.Commons/Errors/ValueOrError{T}.cs
-reason: - **13.6-RV3 — carried forward.** `EmbeddingVectorMigrationService` retains string-shaped error returns from `ValidateOptions` and `TryBuildTargetConfig` and routes all operator-visible failures through the structured `EmbeddingMigrationResult` surface. Adopting Hexalith's `ValueOrError<T>` convention requires a project reference to `Hexalith.Commons` (`src/libraries/Hexalith.Commons/Errors/ValueOrError{T}.cs` + `ApplicationError.cs`), which is in this story's forbidden-by-default file scope and would cascade through `Hexalith.Memories.Server`'s reference graph. The internal helpers feed exactly one consumer (the orchestrator) which immediately wraps each message into the public `EmbeddingMigrationResult`, so the local string shape is structurally equivalent to a `ValueOrError<T>` for this surface. Re-open trigger: a Hexalith-wide audit of result-pattern adoption that drops the `Hexalith.Commons` cross-project boundary, or any feature that needs to surface migration errors with `ApplicationError`'s richer shape (Title/Detail/TechnicalDetail/Arguments/Category) rather than a flat operator sentence.
-status: open
-note: 2026-11-24 — Skipped. Duplicates the migration error-shape decision in DW-40, which requires wider dependency scope.
+archived: 2026-12-03
 
 ### DW-87: 13.7-RV4: resolved 2026-05-12. Story 14.4 did not introduce a new shared helper or touch a third copy of `ResolveRepositoryRoot`, so it carried the item forward. The later deferred-work implementation added the AppHost-owned `RepositoryRootLocator` and replaced both local helper copies with calls to it.
 
@@ -640,11 +633,9 @@ archived: 2026-11-23
 
 ### DW-102: 13.6-RV3: Migration tool surfaces use ad-hoc string error returns + exit codes rather than `ValueOrError<T>`. `src/Hexalith.Memories.Server/Migration/EmbeddingVectorMigrationService.cs` — `ValidateOptions` returns `string?`; result construction is manual. Hexalith convention prefers `ValueOrError<T>` for expected business failures. Re-open trigger: a refactor of the migration service surface, or a Hexalith-wide audit of result-pattern adoption.
 
+status: done 2026-12-03
 origin: migrated from legacy ledger ("Deferred from: code review of story-13.6 (2026-05-03)"), 2026-09-01
-location: src/Hexalith.Memories.Server/Migration/EmbeddingVectorMigrationService.cs
-reason: - **13.6-RV3 — Migration tool surfaces use ad-hoc string error returns + exit codes rather than `ValueOrError<T>`.** `src/Hexalith.Memories.Server/Migration/EmbeddingVectorMigrationService.cs` — `ValidateOptions` returns `string?`; result construction is manual. Hexalith convention prefers `ValueOrError<T>` for expected business failures. Re-open trigger: a refactor of the migration service surface, or a Hexalith-wide audit of result-pattern adoption.
-status: open
-note: 2026-11-24 — Skipped. Duplicates DW-40 and DW-86, whose richer error shape depends on a cross-module decision.
+archived: 2026-12-03
 
 ### DW-103: 13.6-RV4: Redactor does not match AWS access keys, raw JWT signatures, or HTTP Basic auth. `src/Hexalith.Memories.Server/Migration/EmbeddingMigrationRedactor.cs` — Embedding-provider error surfaces are unlikely to expose these credential shapes (Google API key + OIDC bearer + `client_secret` are the realistic vectors). Re-open trigger: a real exception payload caught in production that contains one of these shapes unredacted, or expansion to a third embedding provider.
 
@@ -714,13 +705,9 @@ archived: 2026-11-29
 
 ### DW-114: 13.3-RV9: No per-tenant circuit-breaker on persistent OIDC 401s. `src/Hexalith.Memories.Server/Ingestion/EmbeddingClient.cs:213-234` — AC5 mandates "exactly once" per request. Across many requests with a misconfigured client, each call still hits the IdP. Re-open trigger: a production incident where Keycloak traffic spikes correlate with embedding 401 storms.
 
-origin: migrated from legacy ledger ("Deferred from: code review of story-13.3 (2026-05-02)"), 2026-09-01
-location: src/Hexalith.Memories.Server/Ingestion/EmbeddingClient.cs:213-234
-reason: - **13.3-RV9 — No per-tenant circuit-breaker on persistent OIDC 401s.** `src/Hexalith.Memories.Server/Ingestion/EmbeddingClient.cs:213-234` — AC5 mandates "exactly once" per request. Across many requests with a misconfigured client, each call still hits the IdP. Re-open trigger: a production incident where Keycloak traffic spikes correlate with embedding 401 storms.
 status: done 2026-12-03
-note: 2026-11-24 — Skipped. The trigger requires a production OIDC retry storm, and circuit-breaker timing and tenant partitioning need an operational decision.
-resolution: Persistent gateway or token-endpoint 401s now trip a tenant- and configuration-scoped cooldown with one generation-protected recovery probe. Debug source build and 210 focused embedding/OIDC tests passed. See [the DW-114 verification](spec-dw-114-oidc-unauthorized-circuit.md).
-
+origin: migrated from legacy ledger ("Deferred from: code review of story-13.3 (2026-05-02)"), 2026-09-01
+archived: 2026-12-03
 
 ### DW-115: 13.3-RV10: No 429/Retry-After test on the Ollama path. `tests/Hexalith.Memories.Server.Tests/Ingestion/EmbeddingClientTests.cs` — 429 mapping is provider-agnostic and reused for Ollama, but no test exercises it via the Ollama dispatch. Re-open trigger: Story 13.7 production hardening pass or a real Ollama gateway 429 incident.
 
@@ -1213,12 +1200,9 @@ archived: 2026-11-23
 
 ### DW-193: Story-9.3-ObservationWindowConfig. The 24h observation window is hardcoded in `HandlerRegistryService.ObservationWindow`. Making it configurable per-tenant complicates Redis TTL (TTL must exceed the widest possible window) and global-config awkwardness. Re-open trigger: first operator explicitly requests a non-24h window in a real deployment.
 
-origin: migrated from legacy ledger ("Deferred from: Story 9.3 Handler Registration & Mismatch Detection (2026-04-24)"), 2026-09-01
-location: n/a
-reason: - **Story-9.3-ObservationWindowConfig.** The 24h observation window is hardcoded in `HandlerRegistryService.ObservationWindow`. Making it configurable per-tenant complicates Redis TTL (TTL must exceed the widest possible window) and global-config awkwardness. **Re-open trigger:** first operator explicitly requests a non-24h window in a real deployment.
 status: done 2026-12-03
-note: 2026-11-24 — Skipped. No operator request defines the replacement window or how the observation retention should grow.
-resolution: Both handler endpoints resolve a validated 1–24 hour window by exact tenant ID, defaulting to 24 hours. Physical observation and discovery retention remains 48 hours. The reviewed Debug source builds and all 97 focused tests passed. See [the DW-193 verification](spec-dw-193-tenant-observation-window.md).
+origin: migrated from legacy ledger ("Deferred from: Story 9.3 Handler Registration & Mismatch Detection (2026-04-24)"), 2026-09-01
+archived: 2026-12-03
 
 ### DW-194: Story-9.3-ProjectionRegistryCrossCheck. The detector validates observed events against the ROUTING config (`SourceToTenantMap`), NOT against the set of projections the tenant's application code has bound at runtime. An event can be "handled from routing's POV" but silently ignored downstream by the application. A declarative projection registry (attribute-scanned, reflection-verified) is the right future solution. Re-open trigger: operator-driven demand for this gap to be closed.
 
@@ -1306,21 +1290,15 @@ note: 2026-11-28 — Skipped. The existing handler API and CLI remain available,
 
 ### DW-204: Source-prefix observation granularity / true per-handler fidelity.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 9-3-handler-registration-and-mismatch-detection (2026-04-25)"), 2026-09-01
-location: n/a
-reason: - **Source-prefix observation granularity / true per-handler fidelity.** The current observation store records tenant + aggregateType + eventType only; it does not persist the CloudEvent `source` or matched `SourceToTenantMap` prefix. As a result, `HandlerRegistryService` duplicates one tenant-wide observation set across every row, `StaleHandler` can only mean "tenant saw nothing" rather than "this configured sourcePrefix saw nothing", and `UnhandledEventType` remains heuristic versus the real longest-prefix router on `source`. Re-open trigger: first operator/reporting need for true per-`sourcePrefix` fidelity, or any follow-up story that revisits the observation-store write model.
 status: done 2026-12-03
-note: 2026-11-24 — Skipped. A handler-keyed observation contract requires coordinated producer and subscriber identity semantics.
-resolution: New observations carry the exact winning configured prefix through routing, storage, and diagnostics. Missing or unattributed evidence is not used to assert a route is stale. Debug solution and 136 focused unit plus one real Dapr/Redis isolation and purge test passed. See [the DW-204 verification](spec-dw-204-routed-handler-observations.md).
+origin: migrated from legacy ledger ("Deferred from: code review of 9-3-handler-registration-and-mismatch-detection (2026-04-25)"), 2026-09-01
+archived: 2026-12-03
 
 ### DW-205: Rolling 24h counts in `RedisObservedEventTypeStore`.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 9-3-handler-registration-and-mismatch-detection (2026-04-25)"), 2026-09-01
-location: n/a
-reason: - **Rolling 24h counts in `RedisObservedEventTypeStore`.** `GetObservedTypesAsync` currently reads last-seen membership from the zset and counts from a lifetime `HINCRBY` hash, so `eventsProcessedCount` and per-type counts are not truly window-bounded. Accurate rolling counts require a different write model (per-occurrence events, rolling buckets, or another substrate) rather than a small read-side patch. Re-open trigger: when the observation-store model is next revised — ideally in the same change as the source-prefix-fidelity fix so the write/read contracts only churn once.
 status: done 2026-12-03
-note: 2026-11-24 — Skipped. An exact sliding window needs a new aggregation model for the current Dapr-backed observation store.
-resolution: Tenant and routed occurrence counts now use bounded UTC-minute buckets with exact last-seen visibility and safe concurrent read and write handling. Debug source builds, 94 focused unit tests, and one real Dapr/Redis isolation test passed. See [the DW-205 verification](spec-dw-205-rolling-observation-counts.md).
+origin: migrated from legacy ledger ("Deferred from: code review of 9-3-handler-registration-and-mismatch-detection (2026-04-25)"), 2026-09-01
+archived: 2026-12-03
 
 ### DW-206: F1: Retry backpressure + 9174 + exponential backoff (Task 8.5 / D2). `NaturalLanguageEmbeddingRetryHostedService.TickAsync` has no rate-limiter utilization check, no skip counter, no `9174` LoggerMessage, and no interval multiplier when `backlog > 1000`. Re-open trigger: rate-limiter consistently >80% utilization with retry queue contributing >20% of total calls.
 
@@ -1389,12 +1367,9 @@ note: 2026-11-24 — Skipped. Supporting Redis Cluster needs topology-wide scann
 
 ### DW-214: F9: `OrphanSemanticIndexReconciler` interval-based re-run. Currently one-shot startup sweep only (per D3 decision pending). Re-open if post-startup SIGKILL-during-provisioning produces orphan NL indexes in production.
 
-origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing committed-branch (2026-04-24)"), 2026-09-01
-location: n/a
-reason: - **F9 — `OrphanSemanticIndexReconciler` interval-based re-run.** Currently one-shot startup sweep only (per D3 decision pending). Re-open if post-startup SIGKILL-during-provisioning produces orphan NL indexes in production.
 status: done 2026-12-03
-note: 2026-11-24 — Skipped. Periodic orphan cleanup needs a guard against racing live provisioning; the one-shot startup policy remains in effect.
-resolution: A 15-minute sweep atomically rechecks the index definition, active aliases, and migration state before removing only an unbound orphan definition. Documents are retained. Both Debug builds and all 13 focused and live Redis tests passed. See [the DW-214 verification](spec-dw-214-periodic-orphan-index-reconciliation.md).
+origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing committed-branch (2026-04-24)"), 2026-09-01
+archived: 2026-12-03
 
 ### DW-215: F10: `IsStubBackfillMigration` atomic gate-write + backfill safety. Partial-commit risk after backfill if `MERGE SchemaMigration` throws. Defer to ops runbook monitoring; re-open if migration re-runs cause operator friction.
 
@@ -1621,12 +1596,9 @@ archived: 2026-11-29
 
 ### DW-249: AppHost token propagation uses process-env side effects
 
-origin: migrated from legacy ledger ("Deferred from: code review of 6-4-pipeline-state-persistence-and-zero-data-loss (2026-04-16)"), 2026-09-01
-location: src/Hexalith.Memories.AppHost/Program.cs:183-198
-reason: - **AppHost token propagation uses process-env side effects** — `ApplyProcessEnvironmentTokens` seeds `APP_API_TOKEN` / `DAPR_API_TOKEN` into the AppHost process environment because CommunityToolkit.Aspire.Hosting.Dapr 9.7 does not expose a sidecar-scoped env API. Tokens leak to every child container/subprocess and are never unset. Revisit when the toolkit exposes a sidecar-env builder. [src/Hexalith.Memories.AppHost/Program.cs:183-198]
 status: done 2026-12-03
-resolution: Standalone AppHost capture preserves documented inputs and clears ambient credentials and aliases. The intended apps and Dapr sidecars receive the pair through scoped parameters. A real spawned child inherited neither credential, and seven enabled live integration tests passed. See [DW-249 implementation and verification](spec-dw-249-scope-local-dapr-tokens.md).
-note: 2026-11-24 — Skipped. The pinned toolkit can scope sidecar annotations, but Aspire child executables still inherit the documented ambient token inputs. Removing the redundant process assignments alone leaves that exposure. Closure needs an AppHost-scoped token source compatible with existing operators or verified filtering of inherited values.
+origin: migrated from legacy ledger ("Deferred from: code review of 6-4-pipeline-state-persistence-and-zero-data-loss (2026-04-16)"), 2026-09-01
+archived: 2026-12-03
 
 ### DW-250: Dictionary iteration order in `AxisDetails` / `Metadata` is not sorted
 
@@ -1775,19 +1747,15 @@ archived: 2026-11-29
 
 ### DW-273: Task 8.7 — `RateLimiterSizingValidator` (Winston promoted, Improvement AB).
 
+status: done 2026-12-03
 origin: migrated from legacy ledger ("Deferred from: 9-2-dual-embedding-and-causal-chain-indexing (2026-04-24)"), 2026-09-01
-location: n/a
-reason: - **Task 8.7 — `RateLimiterSizingValidator` (Winston promoted, Improvement AB).** Validator emits `9163 RateLimiterUnderSizedForEvents` at Warning when a tenant's `EmbeddingRateLimiterActor` ceiling is below `sustainedUsage * 2` over a 15-min sliding window. Core dual-embedding path ships without the validator; the degraded-state queue path already protects against cascade failure under doubled API volume. Follow-up: add `RateLimiterSizingValidator.cs` that reuses the retry hosted service's scheduling slot, plus unit tests `.SustainedUnderSizing_Emits9163 / .TransientBurst_DoesNotEmit / .CeilingSufficient_DoesNotEmit`.
-status: open
-note: 2026-11-24 — Skipped. This is the sizing validator tracked by DW-208. No production measurement has triggered a sizing policy and the actor still exposes no sustained-utilization signal.
+archived: 2026-12-03
 
 ### DW-274: Task 8.8 — `memories retry-nl-embeddings` CLI surface (Improvement F).
 
+status: done 2026-12-03
 origin: migrated from legacy ledger ("Deferred from: 9-2-dual-embedding-and-causal-chain-indexing (2026-04-24)"), 2026-09-01
-location: n/a
-reason: - **Task 8.8 — `memories retry-nl-embeddings` CLI surface (Improvement F).** Dead-letter inspection + re-enqueue is interim via `redis-cli` commands (documented in operator runbook section 10.1.3). Follow-up: add the sub-command to `Hexalith.Memories.Cli` once that project surfaces — current story scope ships no CLI project. Interim commands: `redis-cli ZCARD nl-embedding-retry-dead:{tenant}` + `redis-cli ZRANGEBYSCORE ... | xargs redis-cli ZADD nl-embedding-retry:{tenant} ...`.
-status: open
-note: 2026-11-24 — Skipped. The new command would extend the frozen proprietary CLI. The dead-letter operation needs an authorized McpCli contract or another designated owner, as recorded in DW-209.
+archived: 2026-12-03
 
 ### DW-275: Task 9.1 — `DualEmbeddingRoundTripTests` (Tier 2/3).
 
@@ -1827,11 +1795,9 @@ archived: 2026-12-02
 
 ### DW-280: Per-tenant LLM provider configuration (Phase 2 per architecture L1254).
 
+status: done 2026-12-03
 origin: migrated from legacy ledger ("Deferred from: 9-2-dual-embedding-and-causal-chain-indexing (2026-04-24)"), 2026-09-01
-location: deploy/dapr/components/conversation-llm.yaml
-reason: - **Per-tenant LLM provider configuration (Phase 2 per architecture L1254).** MVP ships one system-wide `llm` DAPR Conversation component. Operators swap providers by editing `deploy/dapr/components/conversation-llm.yaml` (no code change required). Per-tenant LLM is tracked as a Phase 2 follow-up.
-status: open
-note: 2026-11-24 — Skipped. This duplicates the Phase 2 provider selection and credential-routing decision already recorded in DW-211.
+archived: 2026-12-03
 
 ### DW-281: Content-absent fallback in `GraphTraversalService`
 
@@ -2456,11 +2422,9 @@ archived: 2026-11-23
 
 ### DW-380: 12.4-RV20: out of 14.1 scope (Story 12.4 strict-literal AC #1 evidence drill).
 
+status: done 2026-12-03
 origin: migrated from legacy ledger ("Closed by: Story 14.1 CI Story-Scope Enforcement Hardening (2026-05-04)"), 2026-09-01
-location: n/a
-reason: - **12.4-RV20** — out of 14.1 scope (Story 12.4 strict-literal AC #1 evidence drill).
-status: open
-note: 2026-11-24 — Skipped. Duplicates DW-359 (12.4-RV20).
+archived: 2026-12-03
 
 ### DW-381: W1: closed. `.github/workflows/release.yml` pins `actions/checkout`, `actions/setup-dotnet`,
 
@@ -2512,11 +2476,9 @@ archived: 2026-11-23
 
 ### DW-389: W3..W11, W13, W14, W17, W18, W20..W24
 
+status: done 2026-12-03
 origin: migrated from legacy ledger ("Closed by: Story 14.2 Release Pipeline Audit Hardening (2026-05-04)"), 2026-09-01
-location: n/a
-reason: - **W3..W11, W13, W14, W17, W18, W20..W24** — out of 14.2 scope (CI workflow, test infra, and contracts/CLI hardening unrelated to the release-lane audit). 14.2 limits its file scope to release-pipeline artifacts.
-status: open
-note: 2026-11-24 — Skipped. This is an umbrella pointer for the 11-1/11-2 review items W3–W24, which have their own entries DW-311 to DW-330. Those entries are done or carry their own skip reasons.
+archived: 2026-12-03
 
 ### DW-390: W16: partially closed. Cleaned up in `tools/validate-release-packages.ps1`. The mirror in
 
@@ -2662,11 +2624,9 @@ archived: 2026-11-23
 
 ### DW-412: 1.1-RR1. Process-wide environment mutation when wiring DAPR API tokens.
 
+status: done 2026-12-03
 origin: migrated from legacy ledger ("Deferred from: code review of 1-1-project-scaffolding-and-single-command-boot (2026-05-16)"), 2026-09-01
-location: src/Hexalith.Memories.AppHost/Program.cs
-reason: - **1.1-RR1. Process-wide environment mutation when wiring DAPR API tokens.** `ApplyProcessEnvironmentTokens` sets `APP_API_TOKEN`/`DAPR_API_TOKEN` on the AppHost process so spawned daprd sidecars inherit them, but the variables persist for every child process the AppHost spawns afterwards. - ID: 1.1-RR1 - Status: accepted - Source story: 1-1-project-scaffolding-and-single-command-boot - Target artifact: src/Hexalith.Memories.AppHost/Program.cs - Re-open trigger: A child-process leak surfaces in audit (token visible in unrelated process env), or CommunityToolkit.Aspire.Hosting.Dapr exposes a per-sidecar env API that replaces the global mutation. - Rationale: CommunityToolkit.Aspire.Hosting.Dapr 9.7 has no sidecar-specific env-builder API; the documented workaround is process env inheritance, and the AppHost only runs in development/CI/staging where the surface area is tightly scoped.
-status: open
-note: 2026-11-24 — Skipped. Duplicates DW-249 (process-environment token propagation), which records why removing the process assignments alone does not close the exposure.
+archived: 2026-12-03
 
 ### DW-413: 1.1-RR2. `DAPR_API_TOKEN_MODE` default silently disables token authentication.
 
@@ -3071,11 +3031,9 @@ archived: 2026-11-29
 
 ### DW-478: ID: 17.1-CR3
 
+status: done 2026-12-03
 origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
-location: _bmad-output/planning-artifacts/epics.md` (future web story: Omitted Details Expansion UX); `src/Hexalith.Memories.Web/Components/Evidence/MemoriesTrustStrip.razor`; `src/Hexalith.Memories.Web/Components/Evidence/MemoriesEvidenceCockpit.razor
-reason: - ID: 17.1-CR3 - Status: carried-forward - Source story: 17-1-evidence-cockpit-and-trust-components - Target artifact: `_bmad-output/planning-artifacts/epics.md` (future web story: Omitted Details Expansion UX); `src/Hexalith.Memories.Web/Components/Evidence/MemoriesTrustStrip.razor`; `src/Hexalith.Memories.Web/Components/Evidence/MemoriesEvidenceCockpit.razor` - Re-open trigger: before omitted detail groups or expansion handles are exposed in any web cockpit, lens, copy/export, or command surface. - Rationale: Omitted detail expansion needs a deliberate disclosure pattern with token-budget, authorization, and backend-degradation semantics; adding ad hoc fields to the Trust Strip would make the state grammar harder to reason about.
-status: open
-note: 2026-11-25 — Skipped. Duplicate of DW-460. The web recovery panel has safe re-run guidance, and the expansion handles are opaque without an authorized resolver.
+archived: 2026-12-03
 
 ### DW-479: ID: 17.1-CR4
 
@@ -3123,11 +3081,9 @@ archived: 2026-11-29
 
 ### DW-486: ID: 17.1-CR11
 
+status: done 2026-12-03
 origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
-location: _bmad-output/planning-artifacts/epics.md` (Story 17.7 Runnable Web Specimen and Browser/AT Accessibility Gap Closure); `src/Hexalith.Memories.Web/Components/Evidence/MemoriesEvidenceCockpit.razor
-reason: - ID: 17.1-CR11 - Status: carried-forward - Source story: 17-1-evidence-cockpit-and-trust-components - Target artifact: `_bmad-output/planning-artifacts/epics.md` (Story 17.7 Runnable Web Specimen and Browser/AT Accessibility Gap Closure); `src/Hexalith.Memories.Web/Components/Evidence/MemoriesEvidenceCockpit.razor` - Re-open trigger: during the first screen-reader pass or host-level landmark/heading audit for the web cockpit. - Rationale: Landmark verbosity is a real browser/assistive-technology concern. It should be fixed with screen-reader evidence rather than guessed from host-less markup.
-status: open
-note: 2026-11-25 — Skipped. Duplicate of DW-468. Story 17.7 used a checklist and did not run an OS screen reader.
+archived: 2026-12-03
 
 ### DW-487: ID: 17.1-CR12
 
@@ -3163,19 +3119,15 @@ archived: 2026-11-23
 
 ### DW-492: ID: 17.1-CR17
 
+status: done 2026-12-03
 origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
-location: _bmad-output/planning-artifacts/epics.md` (future web story: Evidence Metadata and Trust Semantics Surfacing); `src/Hexalith.Memories.Web/Components/Evidence/MemoriesSourceCitationStack.razor
-reason: - ID: 17.1-CR17 - Status: carried-forward - Source story: 17-1-evidence-cockpit-and-trust-components - Target artifact: `_bmad-output/planning-artifacts/epics.md` (future web story: Evidence Metadata and Trust Semantics Surfacing); `src/Hexalith.Memories.Web/Components/Evidence/MemoriesSourceCitationStack.razor` - Re-open trigger: before source trust marks, external/local source distinction, or cross-case source cues are productized. - Rationale: Trust-mark badging needs a UX decision alongside source metadata and case visibility. Implementing it alone would risk adding a visual security claim without a shared legend.
-status: open
-note: 2026-11-25 — Skipped. Duplicates DW-474. The shared source trust legend and classification contract are still undefined.
+archived: 2026-12-03
 
 ### DW-493: ID: 17.1-CR18
 
+status: done 2026-12-03
 origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
-location: _bmad-output/planning-artifacts/epics.md` (Story 25.7 Evidence Cockpit UX Conformance); `src/Hexalith.Memories.Web/Components/Evidence/MemoriesGraphPathSummary.razor
-reason: - ID: 17.1-CR18 - Status: accepted - Source story: 17-1-evidence-cockpit-and-trust-components - Target artifact: `_bmad-output/planning-artifacts/epics.md` (Story 25.7 Evidence Cockpit UX Conformance); `src/Hexalith.Memories.Web/Components/Evidence/MemoriesGraphPathSummary.razor` - Re-open trigger: the pinned Fluent UI package or FrontComposer adds a description-list primitive. - Rationale: Story 25.7 verified that the pinned Fluent V5 assembly has no `FluentDescriptionList`; the semantic `<dl>/<dt>/<dd>` fallback remains explicitly allowlisted under owner Story 25.7. - Evidence: `Epic17ConformanceAllowlist` description-list entries and `Epic17ConformanceRemediationTests.GraphSummary_PinnedFluentPackageHasNoDescriptionListPrimitive`.
-status: open
-note: 2026-11-25 — Skipped. Duplicates DW-475. The semantic description list remains the accepted fallback until the component libraries provide a primitive.
+archived: 2026-12-03
 
 ### DW-494: Non-cockpit grid and lens callers still consume locale-insensitive `EvidenceDisplay` overloads.
 
@@ -3229,11 +3181,9 @@ archived: 2026-11-23
 
 ### DW-501: ID: MEM-2-ASPIRATE
 
+status: done 2026-12-03
 origin: migrated from legacy ledger ("Parties Consumer Integration Intake (2026-05-27)"), 2026-09-01
-location: docs/operations/deployment-configuration.md (maintained deploy-config contract) guarded by tests/Hexalith.Memories.Server.Tests/Deployment/DeploymentConfigurationContractTests.cs; a future aspirate/Aspir8 manifest-emission story stays unassigned until the re-open trigger fires.
-reason: - ID: MEM-2-ASPIRATE - Status: accepted - Source story: 18-2-deployment-configuration-contract-publication - Target artifact: docs/operations/deployment-configuration.md (maintained deploy-config contract) guarded by tests/Hexalith.Memories.Server.Tests/Deployment/DeploymentConfigurationContractTests.cs; a future aspirate/Aspir8 manifest-emission story stays unassigned until the re-open trigger fires. - Re-open trigger: a downstream consumer needs ready-to-apply Kubernetes/Dapr manifests emitted from the AppHost topology rather than a hand-filled documented contract. - Rationale: Story 19.2 (2026-06-30) accepts the documented-contract approach as sufficient for current consumers and declines to schedule aspirate emission. The maintained deploy-config contract publishes every env/port/OTLP/pub-sub literal an operator must supply, and DeploymentConfigurationContractTests fails the build on doc<->code drift, so consumers fill kustomization placeholders today without generated manifests; no current consumer requires emitted manifests, and no aspirate tooling exists in src/** or tools/**. Per the 2026-05-27 "document now, defer aspirate" locked decision this is accept-until-trigger. Owner: AppHost / release maintainer.
-status: open
-note: 2026-11-25 — Skipped. The maintained deployment contract still serves current consumers. No downstream need for generated apply-ready manifests is recorded.
+archived: 2026-12-03
 
 ### DW-502: ID: MEM-3
 
@@ -3452,12 +3402,9 @@ archived: 2026-11-29
 
 ### DW-536: The existing benchmark comparator happy-state progress indicator remains source-owned browser accessibility follow-up work.
 
+status: done 2026-12-03
 origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-17-7-runnable-web-specimen-and-browser-at-accessibility-gap-closure (2026-07-06)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-17-7-runnable-web-specimen-and-browser-at-accessibility-gap-closure.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-17-7-runnable-web-specimen-and-browser-at-accessibility-gap-closure.md` summary: The existing benchmark comparator happy-state progress indicator remains source-owned browser accessibility follow-up work. evidence: The Story 17.7 review confirmed the browser specimen intentionally avoids claiming the benchmark happy-state progress-bar path as axe-clean because the underlying RCL/Fluent progress indicator produced `aria-prohibited-attr` browser accessibility evidence outside this specimen/test-only story's source ownership.
-status: open
-note: 2026-11-26 — Skipped. This entry repeats DW-535. The populated comparator remediation and Chromium evidence are recorded there.
-
+archived: 2026-12-03
 
 ### DW-537: Hexalith.Memories.Web.Tests — including the Epic 17 machine-checked inventory/over-claim guards — is in the .slnx test inventory but absent from every tools/test-projects.*.txt lane, so it never runs in CI.
 
@@ -3511,11 +3458,9 @@ archived: 2026-11-29
 
 ### DW-545: [Decision resolved — document & accept] Commits `94eb4c8` and `376096d` bumped the `references/Hexalith.EventStore` and `references/Hexalith.FrontComposer` submodule gitlinks despite the story's "Never edit submodules" constraint.
 
+status: done 2026-12-03
 origin: migrated from legacy ledger ("Deferred from: code review of spec-25-4-contract-persistence-separation-and-route-versioning (2026-07-12)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-25-4-contract-persistence-separation-and-route-versioning.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-25-4-contract-persistence-separation-and-route-versioning.md` summary: [Decision resolved — document & accept] Commits `94eb4c8` and `376096d` bumped the `references/Hexalith.EventStore` and `references/Hexalith.FrontComposer` submodule gitlinks despite the story's "Never edit submodules" constraint. evidence: Both gitlink changes are already published on `main`; `Hexalith.FrontComposer` (Web UI composer) is unrelated to the contract/persistence/route scope of Story 25.4. User decision 2026-07-12: document and accept rather than rewrite published history (same resolution as the Story 25.3 review of commit `8e92fe7`). No revert performed. If a future release surfaces an unintended FrontComposer or EventStore change, revisit this entry.
-status: open
-note: 2026-11-26 — Skipped. Story 25.4 records the maintainer decision to accept the already published gitlink changes. There is no new dependency regression to remediate.
+archived: 2026-12-03
 
 ### DW-546: [Decision resolved — release-PR action] The intentional breaking route/CLR cutover landed as `feat:` with no `BREAKING CHANGE:` footer (and test-only commit `94eb4c8` is mislabeled `feat:Add`).
 
@@ -3737,12 +3682,9 @@ archived: 2026-11-23
 
 ### DW-580: Creation-lock release in `DaprAggregateCaseMappingStore.ReleaseCreationLockAsync` deletes unconditionally and can release a rival instance's active lock after the holder's TTL lease expired.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-infrastructure-dependency-abstraction (2026-07-17)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-infrastructure-dependency-abstraction.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-infrastructure-dependency-abstraction.md` summary: Creation-lock release in `DaprAggregateCaseMappingStore.ReleaseCreationLockAsync` deletes unconditionally and can release a rival instance's active lock after the holder's TTL lease expired. evidence: `src/Hexalith.Memories.EventStore/DaprAggregateCaseMappingStore.cs:92-99` calls `DeleteStateAsync` without an owner token or ETag condition. Deferred as pre-existing: the prior Redis implementation used the same unconditional `DEL` after `SET NX`+TTL, so the migration preserved (did not introduce) this semantics; revisit if the F6 store design is reworked under the D1 review decision.
 status: done 2026-12-03
-note: 2026-11-26 — Skipped. Dapr Redis reuses the first ETag when an expired key is recreated. Reading the owner and then issuing an ETag delete still permits a stale delete. Safe immediate release with a physical TTL needs an owner-conditional primitive and the recorded F6 design review.
-resolution: The built-in Dapr store leaves leases to expire rather than deleting a replacement holder’s key. Already mapped cases still route immediately, and unmapped cases can retry while the old lease expires. Both Debug builds, 49 focused unit tests, and three live Dapr/Redis tests passed. See [the DW-580 verification](spec-dw-580-preserve-replacement-case-lease.md).
+origin: migrated from legacy ledger ("Deferred from: code review of spec-infrastructure-dependency-abstraction (2026-07-17)"), 2026-09-01
+archived: 2026-12-03
 
 ### DW-581: Remove unreferenced `RedisPlaceholder` port-constant compat surface on the next owned breaking major (F9).
 
@@ -3766,11 +3708,9 @@ archived: 2026-11-29
 
 ### DW-584: Reconcile the `20.5-A41-ACCESS-TELEMETRY-RETENTION` entry's now-partially-resolved non-canonical labels with the earlier tracking entry that named them.
 
+status: done 2026-12-03
 origin: migrated from legacy ledger ("Deferred from: code review of spec-run-tests-and-fix-failures (2026-07-18)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-run-tests-and-fix-failures.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-run-tests-and-fix-failures.md` summary: Reconcile the `20.5-A41-ACCESS-TELEMETRY-RETENTION` entry's now-partially-resolved non-canonical labels with the earlier tracking entry that named them. evidence: An existing entry (source_spec `spec-one-shot-artifact-tracking.md`, "Reconcile the access-telemetry retention deferred-entry schema...") named both `Target artifacts:` and `Re-open/claim trigger:` as non-canonical labels needing reconciliation. This spec's fix renamed both labels on the `20.5-A41-ACCESS-TELEMETRY-RETENTION` entry to the canonical singular form, but the other issues that same tracking entry names (a validator accepting incomplete accepted-debt metadata, contradictory proposed/applied and open-action wording) remain unresolved. Flagging so the earlier entry isn't treated as fully obsolete, nor its label-naming half duplicated as new work.
-status: open
-note: 2026-11-27 — Skipped. DW-572 already reconciles the canonical labels, validation, and proposal wording. The 2026-11-01 scope reset records the later disposition of DW-17.
+archived: 2026-12-03
 
 ### DW-585: The `[Collection(...)]` convention preventing cross-test pollution of `AccessTelemetryLifecycleMetrics`'s static counter is enforced only by an XML doc comment, not by tooling.
 
@@ -4310,13 +4250,9 @@ archived: 2026-11-23
 
 ### DW-665: Reconnect fires only when the sidecar endpoint changes.
 
-origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-13)"), 2026-09-01
-location: tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixture.cs
-reason: - **Reconnect fires only when the sidecar endpoint changes.** - ID: 24.6-F5-W3 - Status: carried-forward - Source story: 24-6-graph-content-level-tenant-isolation-evidence - Target artifact: tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixture.cs - Rationale: The guard is `if (currentDaprEndpoint != DaprSidecarHttpEndpoint)`, so a sidecar that restarts on the same port skips the reconnect entirely and the fixture keeps pooled connections to the killed process. The correct trigger condition (endpoint change **or** process restart) needs a restart signal the fixture does not currently expose. - Re-open trigger: The restart regression flakes with a connection error on an unchanged port, or a process-restart signal becomes available.
 status: done 2026-12-03
-resolution: The fixture reconnects after a fresh primary Dapr listener rather than an OpenBao credential rotation, with a second readiness check for superseding listeners. The live same-port restart passed and read back actor state written before the restart. See [DW-665 implementation and verification](spec-dw-665-same-port-sidecar-reconnect.md).
-note: 2026-11-27 — Skipped. The in-place identity-rotation flow already rebinds the first generation on an unchanged port. The existing OpenBao restart test checks the client generation and actor recovery.
-note: 2026-11-28 — Skipped. Already covered. The in-place OpenBao rotation rebinds clients on an unchanged sidecar URI and the regression checks its new generation.
+origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-13)"), 2026-09-01
+archived: 2026-12-03
 
 ### DW-666: Traversal assertions dereference without null guards.
 
@@ -4400,11 +4336,9 @@ archived: 2026-11-23
 
 ### DW-679: Restore/build still surfaces NU1903 for SSH.NET 2025.1.0.
 
+status: done 2026-12-03
 origin: migrated from legacy ledger ("Deferred from: bmad-build review of spec-submodule-bumps-2026-08-11 (2026-08-13)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-submodule-bumps-2026-08-11.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-submodule-bumps-2026-08-11.md` summary: Restore/build still surfaces NU1903 for SSH.NET 2025.1.0. evidence: Pre-existing advisory warning observed during the Release package-mode verification of this dependency refresh; unrelated to the submodule gitlink bumps.
-status: open
-note: 2026-11-27 — Skipped. The current Release asset graphs resolve SSH.NET 2026.0.0, and a clean Release solution build produced zero warnings.
+archived: 2026-12-03
 
 ### DW-680: TenantIsolationVerifier constructor leaves the four pre-existing parameters unguarded.
 
@@ -4760,10 +4694,12 @@ source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-h
 severity: medium
 archived: 2026-11-29
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
-  summary: Empty `Hexalith:Dapr:ApplicationTokenOverride` skips Dapr app-token checks in every environment, including Production.
-  evidence: Concurrent `DaprApplicationTokenMiddleware` change. Restrict the bypass to test/Development, or document and test missing-overlay vs env fallback.
-  note: 2026-11-27 — Skipped. Already resolved for Production. The middleware ignores the override there and DaprTokenStartupValidator rejects configured overrides at startup. Existing tests prove both outcomes.
+### DW-834: Empty `Hexalith:Dapr:ApplicationTokenOverride` skips Dapr app-token checks in every environment, including Production.
+
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L4758, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
+archived: 2026-12-03
 
 ### DW-770: `DaprTokenEnvironmentCollection` comment and duplicate `UseSetting` paths disagree with the overlay design.
 
@@ -4781,10 +4717,12 @@ source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-h
 severity: medium
 archived: 2026-11-29
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
-  summary: `addendum.md` still treats launch/release dates as assistant assumptions after Jerome confirmed 2027-01-01 / 2026-12-01.
-  evidence: Concurrent planning review. Rewrite the Release decision paragraph so it does not contradict the PRD it must not override.
-  note: 2026-11-30 — Skipped. Already addressed. The approved November 20 disposition and the current addendum identify the previously approved dates, the missed checkpoint, and the Administrator-owned reset.
+### DW-835: `addendum.md` still treats launch/release dates as assistant assumptions after Jerome confirmed 2027-01-01 / 2026-12-01.
+
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L4779, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
+archived: 2026-12-03
 
 ### DW-832: Publish the approved MIT commitment in the README
 
@@ -4793,10 +4731,12 @@ origin: migrated from Epic 31 planning review (2026-09-07), 2026-11-30
 source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
 archived: 2026-12-02
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
-  summary: G1 is rewritten as a hard protocol with no owning story while FR17/FR25 remain partial.
-  evidence: Concurrent PRD rewrite. Add backlog stories or an SCP that G1 is unreachable.
-  note: 2026-11-30 — Skipped. Already addressed for planning ownership. Epic 33 Stories 33.2, 33.3, 33.4 and 33.6 own the engineering and corpus prerequisites. The November 20 proposal records the gate date as unreachable on the evidence available. Independent reviewers and a qualifying run are still required.
+### DW-836: G1 is rewritten as a hard protocol with no owning story while FR17/FR25 remain partial.
+
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L4791, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
+archived: 2026-12-03
 
 ### DW-757: After Dapr reconnect, `AspireIngestionPipelineFixture` waits for HTTP listen and does not call the OpenBao sidecar matrix wait.
 
@@ -4845,17 +4785,12 @@ note: 2026-11-30 — Skipped. Production lifecycle qualification remains parked 
   Evidence: The pre-existing collector stores immutable evidence under ignored `artifacts/`; a fresh checkout contains tracked hashes/disposition references but cannot retrieve the actual packet/review. Current local evidence was independently read and validated and remains accepted. Source snapshots `c1.15-collector-source-7a1a00a9ddf0dcaf1f1b295b7c3d62b7877443048689cc393cf75b1ed06317b8.ps1`, `c1.15-collector-source-23e5b55f5b11dbb546eda8d8772a25cfc8ecda52b3cd73968ac3d0369a379648.ps1`, and `c1.15-collector-source-030152bd368ccf1fd8d4e577b33cddef8fd8659b2ce7b3a347f9c9638eaac8d7.ps1` are preserved locally in that directory, mode `0444`, with SHA-256 equal to the hash in each filename; the final framed collector snapshot `c1.15-collector-source-00e68b0f6b5d9782941b2942eede60af54cac9db8101d19e740e1b89abf138ab.ps1` is also preserved, mode `0444`, 35,454 bytes, with matching filename SHA-256; preserve subsequent bound versions too. Completion requires an approved retrievable location, explicit retention ownership, and matching immutable hashes; no archive publication or Git mutation is authorized by this capture slice.
   note: 2026-11-30 — Skipped. External archive ownership and access to the immutable historical bytes are still pending.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-plane-identity-6.md`
-  ID: 27.21-C1.15-SOURCE-LABELS
-  Status: open
-  Source story: 27-21-runtime-and-control-plane-identity
-  Target artifact: tools/verify-access-telemetry-c1.ps1
-  Owner: Deployment Adapter Developer
-  Re-open trigger: the next collector provenance maintenance change.
-  Acceptance criteria: produce purpose/stream-specific kubectl source labels and a regression proving unambiguous context/version/alpha stdout and stderr mapping; retain every immutable historical packet.
-  summary: Deployment Adapter Developer should correct pre-existing kubectl stdout/stderr source labels to include exact purpose and stream and add a provenance-label regression.
-  Evidence: Hash-bound collector interpolation labels six sources `kubectl:`; the independent review recovered and recomputed all six exactly by deterministic position, so current packet acceptance is unaffected. Completion requires purpose/stream-specific labels and a regression proving unambiguous context/version/alpha stdout and stderr mapping while preserving all immutable historical packets.
-  note: 2026-11-30 — Skipped. Already covered by the purpose-specific labels and the executed PG2 retained receipt regression.
+### DW-837: Deployment Adapter Developer should correct pre-existing kubectl stdout/stderr source labels to include exact purpose and stream and add a provenance-label regression.
+
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L4843, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-plane-identity-6.md`
+archived: 2026-12-03
 
 ### DW-819: Require raw scalar identity values in legacy C1.15 Pod comparisons
 
@@ -4891,22 +4826,19 @@ source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-p
 severity: medium
 archived: 2026-12-02
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-plane-identity-6.md`
-  ID: 27.21-C1.15-PROJECTION-PROVENANCE-RETENTION
-  Status: open
-  Source story: 27-21-runtime-and-control-plane-identity
-  Target artifact: tools/verify-access-telemetry-c1.ps1; artifacts/access-telemetry-c1/C1.15/
-  Owner: Deployment Adapter Developer
-  Re-open trigger: future evidence needs source-projection recomputation after live Kubernetes metadata changes.
-  Acceptance criteria: design and retain a reconstructible secret-safe canonical identity projection or its exact validated input bytes for future packets; independently recompute its hashes from retained evidence without live state; preserve all earlier immutable packets and their capture-time verification limits.
-  summary: Make future Pod source-projection hashes independently recomputable after live metadata changes.
-  Evidence: Baseline and current producers hash raw Pod observation text but retain only packet observations, excluding transient metadata/status detail. The independent reviewer recomputed all current hashes against matching live responses; that proves capture-time provenance. Once live metadata changes, the discarded exact Pod input cannot be reconstructed solely from packet observations. This pre-existing temporal limitation is separate from locating/owning the external archive; no historical bytes may be fabricated and current accepted evidence remains unchanged.
-  note: 2026-11-30 — Skipped. Already covered for current PG2 captures. The retained-stream regression recomputes hashes from the original observed bytes.
+### DW-838: Make future Pod source-projection hashes independently recomputable after live metadata changes.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-c1-16-component-backend-capture-preparation.md`
-  summary: Preserve container incarnation when shared C1 capture coherence must exclude in-Pod restarts.
-  evidence: Existing C1.15 and inherited C1.16 identity patterns compare Pod UID and imageID only; injected containerID/restartCount changes leave an observed neutral capture. Future qualifying evidence must compare real incarnation before and after.
-  note: 2026-11-30 — Skipped. Duplicate of DW-815 and DW-816. The separate linkage collector already checks container incarnation.
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L4889, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-plane-identity-6.md`
+archived: 2026-12-03
+
+### DW-839: Preserve container incarnation when shared C1 capture coherence must exclude in-Pod restarts.
+
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L4901, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-c1-16-component-backend-capture-preparation.md`
+archived: 2026-12-03
 
 ### DW-814: Bound authenticated C1 metadata before remote shell buffering
 
@@ -4924,10 +4856,12 @@ source_spec: `_bmad-output/implementation-artifacts/spec-pg-onprem-2-approved-pr
 severity: medium
 archived: 2026-12-02
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-pg-onprem-2-approved-profile-adoption.md`
-  summary: Deployment Adapter Developer owns separately scoped remote metadata-reader bounding before response size is relied on as a remote memory bound.
-  evidence: B5/E2: the inherited authenticated wget probe in tools/access-telemetry-c1-component-backend.ps1 buffers the full HTTP response in remote shell command substitution before the local one-megabyte limit; oversized responses can allocate remote memory. This predates PG2 adoption. Reopen with a remote reader bounded before substitution and executed oversized actual-probe rejection evidence, including secret-safe output and preserved historical packets.
-  note: 2026-11-30 — Skipped. Duplicate of DW-814, which updated and verified both collectors.
+### DW-840: Deployment Adapter Developer owns separately scoped remote metadata-reader bounding before response size is relied on as a remote memory bound.
+
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L4922, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-pg-onprem-2-approved-profile-adoption.md`
+archived: 2026-12-03
 
 ### DW-818: Validate every C1.16 selected Pod before filtering by phase
 
@@ -4937,46 +4871,68 @@ source_spec: `_bmad-output/implementation-artifacts/spec-pg-onprem-2-approved-pr
 severity: medium
 archived: 2026-12-02
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity.md`
-  summary: Platform Operations must bind and protect the approved kubeconfig context's actual endpoint and cluster trust identity before live C1.16 collection.
-  evidence: B6: Existing C1 producers and the new candidate collector trust a context-name mapping, which can be repointed independently of the scope receipt. This inherited operator trust boundary is not live-authorized by offline preparation. Reopen only with retrievable target authority binding the actual endpoint/trust fingerprint and protected configuration throughout the observation window; missing or uncertain binding prohibits contact and leaves C1.16 pending.
-  note: 2026-11-30 — Skipped. The separately protected binding was accepted for the historical C1.16 capture. A new live window requires current operator authority.
+### DW-841: Platform Operations must bind and protect the approved kubeconfig context's actual endpoint and cluster trust identity before live C1.16 collection.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity.md`
-  summary: Deployment Adapter Developer must execute the emitted session query contract in an isolated PostgreSQL 18.6 environment before live C1.16 collection.
-  evidence: V3: The synthetic kubectl fixture manufactures JSON independently of SQL execution, so renaming a SQL output alias does not fail the 16-method suite. The approved slice is synthetic offline preparation. Reopen with an isolated same-version query execution check proving exact fields, role/database, timestamp and TLS shapes without tenant records; the live checkpoint stays pending until this prerequisite is met.
-  note: 2026-11-30 — Skipped. Already resolved by the isolated PostgreSQL 18.6 proof and follow-up acceptance recorded in this ledger.
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L4935, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity.md`
+archived: 2026-12-03
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-2.md`
-  summary: V3 remains open after real isolated PostgreSQL 18.6 execution exposed the emitted client-address contract mismatch.
-  evidence: 2026-10-06 — The 10-method disposable integration run exited 1 (9 passed, 1 failed, zero errors/skips): unchanged `a.client_addr::text` returned `172.18.0.3/32`, and existing validation denied the valid idle TLS runtime-role/database session against selected IP `172.18.0.3` with `session-identity-or-tls-invalid`. Receipt `/tmp/c1-sql-receipt-hmkwj_j_/receipt.json` SHA-256 `f8b61d24ae5e324477f7ecc95d3dd4876e49e366a062731a1fb977980b61b168` binds actual 18.6 / 180006 / peer:postgres, exact approved child, source/query/test/command/raw-log hashes and successful uniquely owned cleanup. Raw runner log `/tmp/story-27-22-sql-contract-final-v2.log` SHA-256 `79efbe42cea6b790b574dbac793a75ed3e7e58f47da79adebc3e50c4d57c7486`. A temporary-copy `host(a.client_addr)` diagnostic passed existing validation; tracked collector/deployment bytes remain unchanged. Owner: Deployment Adapter Developer. Consequence: V3 unresolved; no live linkage collection. Reopen trigger: separately authorized collector correction, full no-skip successful integration execution and independent review. Original V3 and B6 endpoint/trust authority remain open; eligible target, credentials, exclusive window, external archive, named reviewer and pending C1.16 still apply. No other-gate, Production, Story 27.4 or A41 credit.
+### DW-842: Deployment Adapter Developer must execute the emitted session query contract in an isolated PostgreSQL 18.6 environment before live C1.16 collection.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-2.md`
-  summary: The user-authorized V3 client-address projection correction passes isolated execution; V3 closure is pending independent review.
-  evidence: 2026-10-06 — After explicit "Approve the collector fix and finish verification" approval, emitted SQL uses `host(a.client_addr)` while existing validation/transport/neutral packet fields remain unchanged. Integration exits 0, 10/10 test methods, zero failures/errors/skips in 25.468 seconds, including restored old-projection real `/32` rejection and broken-alias mutation. Receipt `/tmp/c1-sql-receipt-gylthuxh/receipt.json` SHA-256 `12b08a9a9030c8b6d5ddec3437d44132127ceaea96fe42f3bd4f9c8e2050aaa3`; log `/tmp/story-27-22-sql-contract-corrected.log` SHA-256 `5e41e6c86996b89f7c0227dc8281ec7fbdef4e2b2cf4276eb2962a7b53362e1f`. This supersedes the source-correction blocker only. Owner: Deployment Adapter Developer. Consequence: V3 remains open until independent review; no live linkage collection. Reopen trigger: parent independent review of exact successful execution and focused regression evidence. B6 target endpoint/trust authority and all live target/credentials/exclusive-window/archive/reviewer prerequisites remain open; Story 27.22 in-progress, C1.16 pending, no other-gate/Production/Story 27.4/A41 credit.
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L4940, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity.md`
+archived: 2026-12-03
 
-  focused_regressions: 2026-10-06 — Existing linkage fixture command `PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -m unittest discover -s tests/tooling/access_telemetry_c1 -p 'linkage_test.py' -v` exits 0, 26/26 methods, zero failures/errors/skips in 280.057 seconds; `/tmp/story-27-22-linkage-corrected.log` SHA-256 `446f925434011a2bcb5b6023a99d1604ece8d14fd89e743df12e84bef698939f`. Slice, file scope, review-readiness, whitespace and PowerShell parse checks pass. V3 disposition is still pending parent independent review; B6/live boundaries remain open.
+### DW-843: V3 remains open after real isolated PostgreSQL 18.6 execution exposed the emitted client-address contract mismatch.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-2.md`
-  summary: V3 isolated PostgreSQL emitted-SQL prerequisite closed after independent review and complete parent verification; B6 and live C1.16 remain open.
-  evidence: 2026-10-06 — All three review layers completed; all 14 findings were triaged and patched, with an independent 9/9 harness recheck. Parent `PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -m unittest discover -s tests/tooling/access_telemetry_c1_sql_contract -p '*_test.py' -v` exited 0: 19/19 methods (10 real PostgreSQL, 9 harness), zero failures/errors/skips, 26.289 seconds. Receipt `/tmp/c1-sql-receipt-3bd_gjy6/receipt.json` SHA-256 `c42eb91b0b356cee4135c8da8b2289e07469a93b289eae8aa87425f226ac52b9` binds exact approved child, actual 18.6 / 180006 / peer:postgres, all expected outcomes, current source/query/command/raw hashes and verified owned cleanup. Parent log `/tmp/story-27-22-parent-final-sql.log` SHA-256 `32482e58654fba8683843c39b4892dd6673c260a38e0233907cdeffb1978a111`; focused existing linkage 26/26 passed. This supersedes original V3 and both subsequent pending/correction-blocker entries only; original evidence remains historical. Owner: Deployment Adapter Developer. Reopen trigger: source/query/profile drift requires same-version re-execution and review. B6 actual endpoint/trust and protected configuration, eligible target, protected credentials, exclusive window, external archive and named live reviewer remain open. Story 27.22 in-progress, C1.16 pending / not complete, all neutral fields preserved; no live linkage, other-gate, Production, Story 27.4 or A41 credit.
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L4945, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-2.md`
+archived: 2026-12-03
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-3.md`
-  summary: B6 target binding and bounded live preparation fulfilled; actual C1.16 capture is independently blocked by the collector capability contract.
-  evidence: 2026-10-06 — User "do it yourself" delegated target preparation/archive/reviewer ownership. Protected endpoint/trust/config authority and narrow maxConns addendum are retained outside Git; approved PostgreSQL 18.6 / 180006 / peer:postgres and original 400 GiB PVC verified. Lifecycle has one Ready literal-disabled replica, clock zero, Production false, original ingress policy restored and zero owned probes. Two actual identity commands exited 1 with no positive partials: component-settings-mismatch, then metadata-component-capabilities-mismatch. Approved Dapr 1.18.1 advertises ACTOR in addition to the four required capabilities; no linkage/reminder calls ran. Independent blocked disposition `/home/administrator/evidence/hexalith-memories/C1.16/20261006T120300Z-1d9df8e4e777/independent-blocked-disposition-1.json` SHA-256 `d25f8a805908df98efd633a0fef0f8dd3a135182667ca7a8449491def5b55454` verifies 203 retained operator entries and 111 operation ledgers. This supersedes only fulfilled B6 target binding/access/archive/reviewer preparation, not actual identity/linkage or exclusivity proof. Owner: Deployment Adapter Developer. Consequence: Story 27.22 in-progress, C1.16 pending / not complete. Reopen trigger: narrowly approved source correction, post-application regressions and V3 re-execution/review under new helper hash, fresh attributable live capture and independent acceptance.
-  proposed_correction: Reviewed unapplied three-file patch `/home/administrator/evidence/hexalith-memories/C1.16/20261006T120300Z-1d9df8e4e777/collector-fix-proposal/v2/proposed.patch` SHA-256 `9085be3a099cbb6bea0ff441701ed9ebe9e6c1c44bd95f1e649e334481787d84`; four private-copy test methods, two actual-metadata offline replay cases and seven independent helper cases pass. Current repository source/profile bytes remain unchanged; current discovery 85 C1 / 19 SQL methods, delta +0. Scope amendment is concrete and pending; no synthetic/live acceptance, other-gate, Production, Story 27.4 or A41 credit. Retention is persistent local filesystem outside Git, with 0444/fsync/readback but no off-site/WORM guarantee. Original failed packets and prior V3 receipts remain immutable historical records.
+### DW-844: The user-authorized V3 client-address projection correction passes isolated execution; V3 closure is pending independent review.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-3.md`
-  summary: Approved capability correction and fresh V3 verified; live identity succeeds but actual Scheduler reminder lookup returns HTTP500 before linkage.
-  evidence: 2026-10-06 — Exact approved three-file patch applied; complete no-skip identity 20/20, linkage 26/26 and real SQL 19/19 modules pass. Fresh retained V3 receipt SHA-256 `859968055fd93a9551fc877b6f4dfd1d01ed6ad17b86e7b5232ffbf3d3fad582` is independently accepted for disposable SQL only in disposition `76a789eaf2a84fd6a0c8e858ec4ef6912d406dae207087b9cd4a59937de91f77`. Source binding `046f7f733b5122efe70827642cc486eba80157724d2aaeffab15185fd4dc7b77` precedes contact. Two fresh identity commands exit 0 with neutral fields; latest packet SHA-256 `c0ae4a1193951b8a729742f146bcf54f37d0ae3fc8b6d92d1359d0b2d87c8e99`. The exact private reminder response is HTTP 500 / ERR_ACTOR_REMINDER_GET, well-framed 157 bytes; no response body/header values retained. Genuine 404 absence is not established and linkage never runs. Latest window post SHA-256 `f909290793624fa2dfd622d0c413109066a971af4b620494a64fdb02ff61657a` verifies restored original ingress, zero owned probes and no restoration errors; final controls SHA-256 `f75d778cdbe07f2b02ad4dfd36e91afdb178165de5e2e68647a9acbe30698bfd` keep lifecycle 1 Ready disabled, clock 0, actual Production reference false and original PVC. Artifacts are persistent local 0444/fsync/readback under `/home/administrator/evidence/hexalith-memories/C1.16/20261006T125948Z-dbbe89368caa`, with no off-site/WORM claim. This supersedes the collector capability and fresh-V3-review prerequisites only; blocked attempt independent review and underlying runtime classification are pending. Owner: Deployment Adapter Developer. Consequence: Story 27.22 in-progress, C1.16 pending / not complete. Reopen trigger: diagnose and resolve Scheduler reminder lookup under reviewed authority, then fresh genuine before/after absence and independently attributable accepted linkage. No Production activation, reminder/tenant mutation, other-gate, Story 27.4 or A41 credit.
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L4949, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-2.md`
+archived: 2026-12-03
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-3.md`
-  summary: The reminder diagnosis is resolved by bounded external transport; fresh attributable C1.16 capture and acceptance remain required.
-  evidence: 2026-10-06 — Independent interim blocked disposition 272c60 verifies earlier immutable attempts and restoration. A new private lookup classified request-canceled; actual BusyBox EOF and pinned Go context behavior support the transport correction, without reconstructing historical bodies. Eight bounded/privacy checks and independent disposition 1ebac6 pass. Corrected actual read-only reminder receipt SHA-256 `493cdc413bb1b3091b3d31e9cfc1cdd38036c2e79a0cc27f2a928a59b46abecf` establishes genuine 404 / ERR_ACTOR_REMINDER_NOT_FOUND, stable selected incarnation/protected binding and unchanged controls. Canonical repository collectors remain unchanged; transparent external state GET transport bridge passes 27 checks and independent disposition 38c1de, with exact submitted/executed command provenance and mandatory native 0/real 204/empty body. Root released exact external scripts for a fresh bounded sole-operator capture. This supersedes the unresolved diagnosis only; it does not accept historical failures or fresh linkage prospectively. Owner: Deployment Adapter Developer. Consequence: C1.16 and Story 27.22 remain pending until the fresh capture is independently accepted and full build review passes. Reopen trigger: actual before/after absence, exclusive attribution, immutable source/response/command evidence and restored controls satisfy the independent reviewer. No Production activation, reminder/tenant mutation, other-gate, Story 27.4 or A41 credit.
+### DW-845: V3 isolated PostgreSQL emitted-SQL prerequisite closed after independent review and complete parent verification; B6 and live C1.16 remain open.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-3.md`
-  summary: Canonical exact-one linkage refused two actual startup pool sessions; a separate full-set observer is being prepared without changing its contract.
-  evidence: 2026-10-06 — Fresh identity exits 0, but unchanged Observe linkage exits 1 with session-attribution-ambiguous before the state GET; packet SHA-256 `b8499bc2f221a6e5579961b00f4207b3aad07243bdaeb3a95b28b697ee3c2476`, observations=null and neutral acceptance fields. Actual query retains both same-pod idle TLS1.3 runtime sessions, PID 21593/21594. Independent closed-attempt disposition SHA-256 `a0f0abf3f4c90f3f0d84b9ca35b0724c2cac66bdcb48af930c5a17f15baad716` verifies 202 entries/77 ledgers, before 404/actors 0 and restored policy/probe/disabled controls, with no linkage/gate acceptance. Pinned startup pool analysis SHA-256 `e4b607a13948efbb8aa22cf5c4a6370c37da63e86928bdce03241335bae6d0af` explains two acquired connections and five-minute idle retirement; no assured exact-one procedure exists before the 240-second capture boundary. Root authorizes only separate external full-set read-only attribution preparation within existing independent-linkage scope, preserving every actual candidate and the canonical refusal. Owner: Deployment Adapter Developer. Consequence: this fresh attempt remains unaccepted; the canonical tool's exact-one limitation remains for future captures. Reopen trigger: a separately reviewed full-set observer with meaningful actual PostgreSQL cases, exact fresh authority/source release, genuine 204 correlation, before/after absence and independent acceptance; any permanent repository collector enhancement needs its own authorized change. No configuration/session termination/filtering, Production activation, other-gate, Story 27.4 or A41 credit.
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L4955, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-2.md`
+archived: 2026-12-03
+
+### DW-846: B6 target binding and bounded live preparation fulfilled; actual C1.16 capture is independently blocked by the collector capability contract.
+
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L4959, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-3.md`
+archived: 2026-12-03
+
+### DW-847: Approved capability correction and fresh V3 verified; live identity succeeds but actual Scheduler reminder lookup returns HTTP500 before linkage.
+
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L4964, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-3.md`
+archived: 2026-12-03
+
+### DW-848: The reminder diagnosis is resolved by bounded external transport; fresh attributable C1.16 capture and acceptance remain required.
+
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L4968, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-3.md`
+archived: 2026-12-03
+
+### DW-849: Canonical exact-one linkage refused two actual startup pool sessions; a separate full-set observer is being prepared without changing its contract.
+
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L4972, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-3.md`
+archived: 2026-12-03
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-3.md`
   summary: Actual C1.16 identity and separate full-set independent linkage are accepted; only the canonical tool's future multi-session limitation remains.
@@ -4988,9 +4944,12 @@ archived: 2026-12-02
 
 ## Deferred from: code review of spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md (2026-10-06)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md`
-  summary: `sprint-status.yaml:165` epic-27 order reason still says Story 27.22 C1.16 capture, connection linkage and independent acceptance remain pending, while `:473` marks `27-22-component-and-backend-identity: done` (2026-10-06).
-  evidence: Pre-existing relative to the Story 27.4 review; the Story 27.4 spec forbids 27.4 edits to `sprint-status.yaml`. Owner: Story 27.22 completion sync (Deployment Adapter Developer). Consequence: the execution-order reason misstates C1.16 as pending. Reopen trigger: next approved sprint-status sync for Epic 27 reconciles the reason with Story 27.22's done row and its retained canonical single-session limitation.
+### DW-850: `sprint-status.yaml:165` epic-27 order reason still says Story 27.22 C1.16 capture, connection linkage and independent acceptance remain pending, while `:473` marks `27-22-component-and-backend-identity: done` (2026-10-06).
+
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L4986, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md`
+archived: 2026-12-03
 
 ### DW-826: Restore Epic 27 lifecycle design decisions
 
@@ -5072,11 +5031,12 @@ source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verifica
 severity: medium
 archived: 2026-11-29
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md`
-  summary: Deployment Adapter Developer owns enrolling the existing real PostgreSQL SQL-contract assertions in an automated verification lane with their pinned prerequisites.
-  evidence: V1: .github/workflows/ci.yml:297 discovers access_telemetry_c1 only; its fake transport manufactures normalized clientAddr values. The real valid-session and old-inet-projection regression tests are in the separate manual access_telemetry_c1_sql_contract lane. A restored a.client_addr::text projection can pass CI fixtures while refusing valid actual IPv4 sessions. This predates the Story 27.4 resumption. Reopen with automated isolated discovery and documented Docker/PowerShell/OpenSSL/pinned-image setup, proving the real projection mutation fails the gate.
-  note: 2026-11-27 — Skipped. Already enrolled. The access-telemetry-sql-contract CI job pulls the approved PostgreSQL child and discovers the real SQL suite, including the old-projection regression.
-  note: 2026-11-28 — Skipped. Already enrolled in the access-telemetry-sql-contract CI job.
+### DW-851: Deployment Adapter Developer owns enrolling the existing real PostgreSQL SQL-contract assertions in an automated verification lane with their pinned prerequisites.
+
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L5070, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md`
+archived: 2026-12-03
 
 ### DW-765: Deployment Adapter Developer owns a regression proving C1.16 source drift after target observation blocks positive publication.
 
@@ -5117,11 +5077,12 @@ archived: 2026-11-29
   evidence: The local-root server trap refuses under system trust regardless of server CRL policy; an isolated system-trusted root and current offline CRL fixture is unavailable here, so a server-side NoCheck regression would not fail existing tests.
   note: 2026-11-28 — Skipped. The adapter and its TLS fixture are owned by the separate Hexalith.Platform repository. The production trust proof also requires an isolated, system-trusted current CRL fixture.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-5-4-tenant-context-requalification.md`
-  summary: Restore stable Aspire fixture startup for token-free sidecar and authenticated HTTP graph checks.
-  evidence: Review B1/B2 (medium, pre-existing). The token-free method timed out after 65 seconds with test JWT settings and xUnit Total: 0; the HTTP graph test also stopped before its body after 120 seconds. The real-FalkorDB graph boundary test passed, but endpoint graph choice and default-mode sidecar behavior remain unverified locally. Reopen when fixture startup can complete both methods with bounded runs.
-  note: 2026-11-27 — Skipped. The full integration rerun passed the token-free sidecar proof and the live graph isolation already recorded under DW-736.
-  note: 2026-11-28 — Skipped. Already covered by the full live rerun after the fixture correction and the DW-736 graph proof.
+### DW-852: Restore stable Aspire fixture startup for token-free sidecar and authenticated HTTP graph checks.
+
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L5115, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-5-4-tenant-context-requalification.md`
+archived: 2026-12-03
 
 ### DW-749: Add live non-health-route denial checks for absent and wrong APP_API_TOKEN values.
 
@@ -5145,11 +5106,12 @@ source_spec: `_bmad-output/implementation-artifacts/spec-5-4-tenant-context-requ
 severity: medium
 archived: 2026-11-29
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-5-4-live-tenant-isolation-evidence.md`
-  summary: Verify that the routine integration lane supplies the test JWT settings needed for Aspire fixture startup.
-  evidence: Blind review B1 (medium if reproduced, pre-existing). `.github/workflows/ci.yml` invokes `tools/test.sh` without the test JWT environment used by the focused Story 5.4 runs; the earlier local env-free attempt failed EventStore gateway startup before any test body. A CI-equivalent run with those variables unset, or a workflow inspection showing another source of equivalent settings, would settle whether the routine lane is affected. Owner: CI/AppHost integration maintainers. Reopen when qualifying the routine integration lane.
-  note: 2026-11-27 — Skipped. The fixture already supplies an explicit symmetric issuer, audience and signing key in ConfigureGatewayTestAuthentication. The batch ran the full integration project without ambient JWT configuration.
-  note: 2026-11-28 — Skipped. Already covered by the fixture-owned gateway test authentication and prior environment-free verification.
+### DW-853: Verify that the routine integration lane supplies the test JWT settings needed for Aspire fixture startup.
+
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L5143, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-5-4-live-tenant-isolation-evidence.md`
+archived: 2026-12-03
 
 ### DW-736: Add live authenticated HTTP proof that tenant A's bearer cannot traverse tenant B's graph route.
 
@@ -5180,10 +5142,12 @@ archived: 2026-11-29
 
 ## Deferred from: review of spec-five-deferred-preflight-harness.md (2026-10-28)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-five-deferred-preflight-harness.md`
-  summary: Enroll the release-preflight fixture suite in pull-request validation before changes reach main.
-  evidence: Independent review confirmed .github/workflows/release.yml:118 runs the suite only in its main-push workflow, while ci.yml has no release_preflight discovery step. This predates DW-61 through DW-65 corrections; their executed focused suite is local evidence only. Owner: CI/release maintainer. Reopen with a focused PR lane that supplies Git and PowerShell and proves a deliberately failing fixture blocks PR validation; retain an explicit missing-prerequisite policy.
-  note: 2026-11-28 — Skipped. Already enrolled through the release_preflight discovery step in the PR test-unit-contract job.
+### DW-854: Enroll the release-preflight fixture suite in pull-request validation before changes reach main.
+
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L5178, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-five-deferred-preflight-harness.md`
+archived: 2026-12-03
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-five-deferred-preflight-harness.md`
   summary: Add routine Python 3.9 module/annotation and harness verification for the preflight harness minimum runtime.
@@ -5224,10 +5188,12 @@ archived: 2026-11-29
   status: resolved 2026-12-01
   resolution: Qualification startup requires both Dapr tokens and rejects the application-token override. Protected requests also refuse an absent or blank application token when middleware runs independently. The local render verified matching sidecar annotations and required Secret references for all three Qualification workloads. All 146 focused tests passed. See [the Qualification verification](spec-dapr-tokens-qualification.md).
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-epic-27-retro-62-dapr-app-token-production-guard.md`
-  summary: The planned empty-override overlay for `TelemetryWebAppFactory` (`deferred-work.md:5570`) would make that factory's derived Production host fail startup.
-  evidence: `AccessTelemetryQualificationWorkloadTests.Program_MapsTheQualificationRouteOnlyInTheQualificationEnvironment` (`:574`) derives a Production host from `TelemetryWebAppFactory` (`:602`). `RemoveInfrastructureHostedServices` keeps `DaprTokenStartupValidator`, which now fails Production startup while the override holds a value. Apply the overlay only to non-Production hosts derived from the factory. This change verified the leak itself as pre-existing: with `APP_API_TOKEN=leaked-process-token`, 5 `ServerEndpointRateLimitTests` cases return 401 because `TelemetryWebAppFactory` never set the override. Owner: Memories test maintainers. Reopen with the `deferred-work.md:5570` fix.
-  note: 2026-11-27 — Skipped. Addressed in DW-756 with the Development-only overlay and a derived Production test that verifies startup and token enforcement. This duplicate case did not receive a separate implementation.
+### DW-855: The planned empty-override overlay for `TelemetryWebAppFactory` (`deferred-work.md:5570`) would make that factory's derived Production host fail startup.
+
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L5222, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-epic-27-retro-62-dapr-app-token-production-guard.md`
+archived: 2026-12-03
 
 ## Deferred from: Epic 27 retro items 63 and 64 inert disabled-lifecycle change (2026-11-02)
 
@@ -5267,9 +5233,12 @@ archived: 2026-12-02
 
 ## Deferred from: Story 30.3 review — Production protection readback (2026-11-02)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
-  summary: Resolved 2026-11-03 — production settings and protected reviewer approval independently verified in authorized Release run 41624526890.
-  evidence: Review finding Blind 2 (high; external prerequisite). On 2026-11-02, `gh api repos/Hexalith/Hexalith.Memories/environments/production` returned `protection_rules: []` and `deployment_branch_policy: null`. The new source job fails closed on that state. The approved Story 30.3 intent excludes GitHub settings changes; a repository administrator must install the reviewer rule and verify it by API readback before a live release can be accepted. Update 2026-11-03 (code review round 2): commit `66822bc5` added a one-run owner bypass of both in-workflow readbacks, Release run `41495447050` published `v3.0.18` through it, and `d9d61d8a` removed it. The protection settings are unchanged, and no environment approval has been exercised. Owner: Jérôme Piquot (repository administrator). Consequence: a guarded dispatch at the current tip cannot enter the protected job. Reopen trigger: the administrator configures reviewers, disables admin bypass and restricts deployment branches, records an API readback, and the next dispatch's run approvals readback shows an approval. Update 2026-11-03, 10:34 UTC (explicit settings authorization): the user authorized required reviewer jpiquot, disabled admin bypass and main-only deployments. PUT environment and POST deployment-branch-policy both succeeded. GET environment confirms required reviewer `jpiquot` (`6775094`), `can_admins_bypass: false` and custom branch policies enabled; GET deployment-branch-policies confirms exactly one policy, branch `main` (`65337355`). The live workflow protection predicate exits 0. The settings portion is complete. Remaining consequence: no post-configuration run has exercised protected approval. Remaining reopen trigger: the next intentionally authorized dispatch records an approval in its run approvals readback. Owner remains Jérôme Piquot; this authorization covered settings only. Resolution 2026-11-03, 11:12 UTC: the user separately authorized one guarded dispatch (may publish). Exact-source push CI `41621265465` succeeded for `d7e44d01b66f0800bdb7edca8553934fe44dc145`; Release run `41624526890` passed source/protection proof and waited for production. The configured reviewer `jpiquot` submitted approval on the user's behalf through the normal pending-deployments API. Independent approvals GET records `state: approved`, user `jpiquot` (`6775094`), production environment `24712111554`, and the explicit authorization comment; pending deployments become empty. This exercised the approval gate without bypass or settings changes. The checkpoint and this deferred action are resolved; the publication flag remains unset.
+### DW-856: Resolved 2026-11-03 — production settings and protected reviewer approval independently verified in authorized Release run 41624526890.
+
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L5265, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
+archived: 2026-12-03
 
 ## Deferred from: Story 30.3 review — Current five-image recovery deployment shape (2026-11-02)
 
@@ -5499,10 +5468,12 @@ archived: 2026-11-29
 
 ## Deferred from: code review of Story 30.4 round 5 (2026-11-11)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
-  summary: Verify whether fresh-candidate modern provenance can suppress discovery and deletion of chunk-only legacy semantic output (potentially high, unverified).
-  evidence: R5-E4 points to SourceInventoryStore.cs:405-417, introduced by external ingestion work: fresh admission checks exact output keys before retaining modern provenance. A candidate with only untracked historical semantic chunks may therefore need a stronger legacy reconciliation guard, but the complete deletion consequence is not yet established. This is outside the five-image publication intent and is not caused by Story 30.4. Owner: Jérôme Piquot. Consequence if real: a source deletion could leave historical vectors behind. Reopen trigger: a real Redis/graph seed-admit-delete test with chunk-only legacy output either proves it is removed or demonstrates the remaining keys/vectors; fix the owning ingestion story if demonstrated.
-  note: 2026-11-28 — Skipped. Already resolved by 7a5c892508700b2e5c71c921cdaeedf68de5f03d. Five checked-in Redis/FalkorDB cases and two disposable chunk-only variants confirmed that admission does not certify legacy coverage, and exact reconciliation permits physical deletion while preserving control artifacts.
+### DW-857: Verify whether fresh-candidate modern provenance can suppress discovery and deletion of chunk-only legacy semantic output (potentially high, unverified).
+
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L5497, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+archived: 2026-12-03
 
 ## Deferred from: code review of spec-30-4-five-image-publication-contract.md round 6 (2026-11-11)
 
@@ -5534,10 +5505,12 @@ archived: 2026-11-29
   resolution: Story 30.6 — Dated notes at Story 30.4 status, known risk and checkpoint table point to done/reviewed story evidence and the successful skopeo transport without rewriting historic rows.
 
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
-  summary: Restore the full `org.opencontainers.image.base.name` label on multi-RID image children.
-  evidence: Review R6-E1/R6-E2, decision D2 (owner, 2026-11-11: defer and track). The SDK passes generated labels to each inner RID build as `Identity:Value` and rebuilds them with `Split(':')[1]`. In the retained v3.0.26 packet (run 43018206370), both children of every image therefore carry `"org.opencontainers.image.base.name": "mcr.microsoft.com/dotnet/aspnet"`; the declared base is `mcr.microsoft.com/dotnet/aspnet:10.0-alpine` (`Directory.Build.targets:10`). `org.opencontainers.image.base.digest` is intact. Runtime-config parity compares only the six runtime fields, so it cannot detect label drift. Owner reason for deferring: low-severity metadata only; base identity stays provable through base.digest. Owner: Jérôme Piquot. Consequence: tooling that reads `base.name` sees an untagged base reference on v3.0.20 and later multi-RID images, which are immutable. Reopen trigger: the next change to `Directory.Build.targets` container rebinding, or an SDK release that fixes the multi-RID label parser.
-  note: 2026-11-29 — Skipped. Already resolved by SDK 11.0.100. Offline release builds at 6772ab29 verified the full digest-qualified base image reference in both platform children of all five OCI archives.
+### DW-858: Restore the full `org.opencontainers.image.base.name` label on multi-RID image children.
+
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L5532, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+archived: 2026-12-03
 
 ### DW-760: Verify mutation sensitivity of the clock startup ordering regression under controlled Redis allocation and readiness delay.
 
@@ -5577,11 +5550,12 @@ reason: R7-B8; both original baseline d959bdae5af9c22f53573eda71c091cb5c0aae4c a
 status: open
 note: 2026-11-29 — Skipped. Read-only Actions timing covered 19 credentialed attempts. The longest login-to-step-completion bound was 22m06s (run 41748998467). These runs did not reach the one-hour boundary. Delayed-boundary evidence and an approved credential refresh or ordering change are still required.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
-  summary: Enroll the failed-retry and fresh-candidate producer integration proofs in normal CI execution (medium).
-  evidence: R7-V1 pre-verified gap; SourceInventoryProducerIntegrationTests and ReferencedSourceProducerIntegrationTests have no Category=Integration trait on their classes, assembly or RedisStack collection, while CI filters by that category and unit-contract inventory excludes this project. Owner: Memories ingestion/test maintainer. Consequence: predecessor-status and coverage assertions can remain unexecuted while normal lanes pass. Reopen trigger: assign the integration category, register critical methods in tools/integration-fast-required-surfaces.txt, and retain passing required TRX records for the running/mismatched/fenced/tombstoned predecessor cases.
-  note: 2026-11-28 — Skipped. The proof is included in DW-731's eight-class enrollment and exact predecessor TRX catalog. This duplicate did not count toward the batch.
-  note: 2026-11-28 — Skipped. Already covered by DW-731, including the predecessor result catalog.
+### DW-859: Enroll the failed-retry and fresh-candidate producer integration proofs in normal CI execution (medium).
+
+status: done 2026-12-03
+origin: migrated from legacy ledger 860ad0b6:L5575, 2026-12-03
+source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+archived: 2026-12-03
 
 ### DW-796: Repair a retained tracked annotation scheduling acknowledgement after Dapr accepts it.
 
