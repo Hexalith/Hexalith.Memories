@@ -532,6 +532,16 @@ The reserved `eventstore` Role grants get on `app-api-token`, `dapr-api-token`, 
 
 The direct Redis/FalkorDB server inputs remain an alignment gap. They bypass Dapr application-secret resolution, and both backends and the server must stay synchronized on rotation. The runtime and access-telemetry prefixes are shared application scopes. Story 29.2 already migrated the standalone template under `deploy/dapr`. Its composition and bootstrap remain Epic 29 responsibilities.
 
+### Base and Qualification pre-apply decision (DW-787)
+
+Keep the tracked Base and Qualification manifests unchanged until their next planned apply. Start PG-ONPREM-2 requalification with the hardening in the candidate intended for that apply. Do not treat the current Base or Qualification render as qualified for use. Platform Operations and the Memories Maintainer own this handoff. This decision does not authorize an apply or change the Production deployment.
+
+1. Render Base, Qualification and Production locally. Move the relevant Dapr 1.19.2 digest pin and four built-in Kubernetes store deny scopes into the candidate without changing the resulting Production render. Inspect intended residue grant removals against their consumers. Preserve Qualification's telemetry component scopes and the matching bootstrap grant. Do not copy Production's disabled lifecycle settings into Qualification.
+2. On the approved Qualification target, confirm the control plane and sidecars match the candidate profile. Require a synthetic unknown-name Kubernetes store read to be denied on every running affected app, allowed OpenBao reads to succeed, and telemetry bootstrap to survive a restart. Report scaled-down workloads as structural evidence only. Keep the existing PG-ONPREM-2 evidence requirements.
+3. Record the exact qualified render and results before Platform Operations approves either render for routine use. The isolated Qualification trial requires its own approved target and window. Stop on a missing deny scope, failed OpenBao read or bootstrap regression. An offline render does not qualify a live target.
+
+Offline baseline on 2026-12-03: `kubectl kustomize` rendered all three directories. Base and Qualification had 0/4 built-in store deny scopes and 0/4 deployments pinned to Dapr 1.19.2. Production had 4/4 of each. Both telemetry components still scope `memories` in Base and Qualification, where the memories Role still has the matching bootstrap grant. No cluster was contacted.
+
 ## Health and access checks
 
 Run checks without printing secret values:

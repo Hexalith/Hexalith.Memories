@@ -6127,6 +6127,7 @@ note: Live bypass closed 2026-11-28. The November 22 Blind 1 review observed the
 note: 2026-11-28 — Skipped. The Production overlay and retired candidate were already addressed in b7d4ff98. The remaining base and qualification changes still require the recorded PG-ONPREM-2 requalification or an overlay-apply decision.
 note: 2026-11-30 — Skipped. The tracked Production overlay is repaired. Base and Qualification still require their recorded requalification or overlay-apply decision.
 note: 2026-11-30 — Skipped during the bounded retrieval batch. The Production overlay and retired candidate were already handled in b7d4ff98. Base and Qualification still depend on the recorded requalification or overlay-apply decision.
+note: 2026-12-03 — Keep Base and Qualification parked until their next planned apply. The [pre-apply decision and offline render baseline](../../docs/operations/openbao.md#base-and-qualification-pre-apply-decision-dw-787) record the deny-scope, digest-pin and telemetry bootstrap checks required for PG-ONPREM-2 requalification. Production and all manifests remain unchanged.
 
 ### DW-788: Decide Velero backup retention and record storage controls
 
@@ -6166,6 +6167,7 @@ note: Registered in `deferred-work.md` by Epic 31 retrospective A2 so the High-s
 note: 2026-11-28 — Skipped. The live OpenBao peer leaf rotation requires an approved remediation spec and a Platform Operations change window. The draft and tracked TLS identities alone cannot close live evidence.
 note: 2026-11-30 — Skipped. The remaining peer certificate rotation needs an approved Platform Operations change and a live verification window.
 note: 2026-11-30 — Skipped during the bounded retrieval batch. The live OpenBao peer certificate rotation needs an approved Platform Operations change window and a current three-peer TLS check.
+note: 2026-12-03 — Checked [Hexalith.Platform main at 71e16435](https://github.com/Hexalith/Hexalith.Platform/tree/71e1643585254fda43d12ec06b77d91e09405595). Platform records use of the existing OpenBao listener for application custody but do not identify its server certificate issuer or protected install and restore procedure. Platform Operations still needs to supply the authoritative procedure and intended public CA fingerprint before approval and scheduling. No live action.
 
 ### DW-792: Consolidate Epic 31 deployment test structural debt and OpenBao constant duplication
 
@@ -6202,6 +6204,7 @@ status: open
 note: 2026-11-29 — Skipped. Hexalith.CiCd owns the hosted runner separation and artifact provenance design. The Memories repository has no approved design to implement.
 note: 2026-11-30 — Skipped. The separate publisher runner and provenance contract belong to Hexalith.CiCd.
 note: 2026-11-30 — Skipped during the bounded retrieval batch. Hexalith.CiCd owns the runner and artifact provenance design. The Memories checkout has no approved design to implement.
+note: 2026-12-03 — Sent the [review brief](../planning-artifacts/architecture/dw-812-release-runner-isolation/ARCHITECTURE-SPINE.md) to [Hexalith.CiCd issue #16](https://github.com/Hexalith/Hexalith.CiCd/issues/16). The proposal reuses the shared Builds runner split and artifact authentication, subject to deployment/recovery parity and approval mapping. All 54 existing Builds draft and publisher fixture tests passed locally. This does not qualify hosted Memories publication. The release workflow remains unchanged pending CiCd review and a non-publishing hosted run.
 
 ### DW-813: Diagnose removal of live AppHost containers during the integration suite.
 
