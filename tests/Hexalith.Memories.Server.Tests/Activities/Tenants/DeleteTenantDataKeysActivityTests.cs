@@ -140,18 +140,24 @@ public class DeleteTenantDataKeysActivityTests
         DaprClient client = fake.CreateClient();
         DaprAggregateCaseMappingStore mappingStore = new(
             client, Options.Create(new EventStoreStateStoreOptions { StateStoreName = InMemoryDaprStateStore.StoreName }));
+        FakeTimeProvider clock = new(DateTimeOffset.UnixEpoch);
         DaprObservedEventTypeStore observedStore = new(
             client,
             Options.Create(new EventStoreStateStoreOptions { StateStoreName = InMemoryDaprStateStore.StoreName }),
-            new FakeTimeProvider(DateTimeOffset.UtcNow),
+            clock,
             NullLogger<DaprObservedEventTypeStore>.Instance);
 
+        DateTimeOffset observedAt = clock.GetUtcNow();
+        TimeSpan window = TimeSpan.FromHours(1);
+        ObservedEventType expected = new("Claims", "ClaimSubmittedV2", Count: 1, observedAt);
         _ = await mappingStore.TryStoreCaseIdAsync("tenant-a", "Claims", "case-a", CancellationToken.None);
         _ = await mappingStore.TryStoreCaseIdAsync("tenant-b", "Claims", "case-b", CancellationToken.None);
         await observedStore.RecordObservationAsync(
-            "tenant-a", "Claims", "ClaimSubmittedV2", DateTimeOffset.UtcNow, CancellationToken.None);
+            "tenant-a", "Claims", "ClaimSubmittedV2", observedAt, CancellationToken.None);
         await observedStore.RecordObservationAsync(
-            "tenant-b", "Claims", "ClaimSubmittedV2", DateTimeOffset.UtcNow, CancellationToken.None);
+            "tenant-b", "Claims", "ClaimSubmittedV2", observedAt, CancellationToken.None);
+        (await observedStore.GetAllObservedTypesAsync("tenant-a", window, CancellationToken.None)).ShouldBe([expected]);
+        (await observedStore.GetAllObservedTypesAsync("tenant-b", window, CancellationToken.None)).ShouldBe([expected]);
 
         IDatabase db = Substitute.For<IDatabase>();
         db.Database.Returns(0);
@@ -176,10 +182,10 @@ public class DeleteTenantDataKeysActivityTests
 
         (await mappingStore.GetCaseIdAsync("tenant-a", "Claims", CancellationToken.None)).ShouldBeNull();
         (await mappingStore.GetCaseIdAsync("tenant-b", "Claims", CancellationToken.None)).ShouldBe("case-b");
-        (await observedStore.GetObservedTypesAsync("tenant-a", "Claims", TimeSpan.FromHours(1), CancellationToken.None))
+        (await observedStore.GetObservedTypesAsync("tenant-a", "Claims", window, CancellationToken.None))
             .ShouldBeEmpty();
-        (await observedStore.GetObservedTypesAsync("tenant-b", "Claims", TimeSpan.FromHours(1), CancellationToken.None))
-            .Count.ShouldBe(1);
+        (await observedStore.GetObservedTypesAsync("tenant-b", "Claims", window, CancellationToken.None))
+            .ShouldBe([expected]);
         fake.ContainsKey("tenant-a:eventstore:aggregate-case-map-index").ShouldBeFalse();
         fake.ContainsKey("tenant-b:eventstore:aggregate-case-map-index").ShouldBeTrue();
     }

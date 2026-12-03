@@ -43,6 +43,21 @@ dotnet exec "$TMPDIR/dw205/bin/Hexalith.Memories.Server.Tests/debug/Hexalith.Mem
 dotnet exec "$TMPDIR/dw205/bin/Hexalith.Memories.IntegrationTests/debug/Hexalith.Memories.IntegrationTests.dll" -class "*.DaprRollingObservationTests"
 ```
 
+The broad Release run exposed an inconsistent clock in the purge fixture. The observation store used a
+frozen clock, but both seeds used the wall clock and were correctly refused as future observations.
+The fixture now uses one clock, asserts that each tenant's observation is discoverable before purge,
+and verifies the exact control row survives. The production guard is unchanged.
+
+```bash
+run-with-temp bash -c '
+set -eu
+MinVerVersionOverride=1.0.0 dotnet build tests/Hexalith.Memories.Server.Tests/Hexalith.Memories.Server.Tests.csproj -c Debug -m:1 -v:q -p:UseHexalithProjectReferences=true --artifacts-path "$TMPDIR/dw205"
+dotnet exec "$TMPDIR/dw205/bin/Hexalith.Memories.Server.Tests/debug/Hexalith.Memories.Server.Tests.dll" -class "*.DeleteTenantDataKeysActivityTests"
+'
+```
+
+The focused follow-up build had zero warnings/errors and all seven selected tests passed without skips.
+
 ## Cross-Tenant Negative Evidence
 
 **Surfaces:** Tenant-scoped event observation dictionaries and independent route buckets.
@@ -74,4 +89,5 @@ Allowed files for this story:
 - `tests/Hexalith.Memories.EventStore.Tests/DaprRoutedObservationTests.cs`
 - `tests/Hexalith.Memories.EventStore.Tests/ObservationMinuteBucketsTests.cs`
 - `tests/Hexalith.Memories.IntegrationTests/EventStore/DaprRollingObservationTests.cs`
+- `tests/Hexalith.Memories.Server.Tests/Activities/Tenants/DeleteTenantDataKeysActivityTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Handlers/HandlerRegistryServiceTests.cs`
