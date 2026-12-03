@@ -241,6 +241,18 @@ is active, ingestion for that tenant may continue only when its provider, model,
 the marker target. Stale in-flight work that still carries the old provider/model is blocked at the raw
 and natural-language semantic write boundaries before Redis hash persistence.
 
+The marker has no expiry. A periodic server worker warns when a registered active tenant's marker has
+no current matching lease, even without ingest traffic or a metrics scrape. See the
+[alert selector](./monitoring-alerting-thresholds.md#embedding-migration-marker-warnings).
+An unowned warning is a reason to investigate the interrupted migration and choose a recovery path.
+An observation-failed warning means ownership could not be verified, for example because the state
+is malformed, a lock has no expiry regardless of its owner, or the Redis primary could not be read.
+Escalate unverifiable state to the Memories and Redis operators with the tenant and event ID. A
+persistent lock will not expire on its own. Do not retry recovery on the assumption that it will, and
+do not bypass ownership checks. Verify the migration state and Redis topology before choosing a
+recovery command. Neither warning clears the guard, and absence of a warning does not prove that
+the guard is absent.
+
 The marker is tenant-scoped; unrelated tenants are not paused. Tenant-specific ingestion downtime is not
 required for the committed policy, but operators should expect stale in-flight workflows for the migrating
 tenant to retry or surface an automation-readable "blocked by active tenant migration marker" failure until
@@ -255,10 +267,13 @@ they run with the target configuration.
 | Abort or rollback is recovering its previous state | Semantic writes pause for the recovering tenant until its previous aliases and configuration are restored and the terminal marker is durable. | If recovery fails, correct the reported cause and rerun the same command for the same target after the prior lease expires. Start a new migration only after recovery succeeds. |
 | Resume succeeds and migration finishes cleanly | Staging is verified, raw and NL aliases switch together, tenant config is updated, marker is stamped completed, and the lock is cleared. | Run dry-run verification and canary ingestion. |
 
-Resume after an interruption:
+Resume after an interruption once the cause is fixed. For all recovery commands, use the same tenant and
+retained migration target (provider, model, and dimensions) from the operator's migration record.
+If another run still owns the lease, wait for that run to finish or for its lease to expire. Do not edit
+or delete a marker or lease manually.
 
 ```powershell
-dotnet run --project tools\MigrateEmbeddingVectors -- --live --tenant {TENANT_ID} --resume --yes --redis {REDIS_CONNECTION} --dapr-http {DAPR_HTTP_ENDPOINT}
+dotnet run --project tools\MigrateEmbeddingVectors -- --live --resume --tenant {TENANT_ID} --target-provider {TARGET_PROVIDER} --target-model {TARGET_MODEL} --target-dimensions {TARGET_DIMENSIONS} --yes --redis {REDIS_CONNECTION} --dapr-http {DAPR_HTTP_ENDPOINT}
 ```
 
 Final verification:
@@ -287,7 +302,7 @@ Expected JSON output has camel-case fields from `EmbeddingMigrationResult`, incl
 Rollback:
 
 ```powershell
-dotnet run --project tools\MigrateEmbeddingVectors -- --rollback --tenant {TENANT_ID} --yes --redis {REDIS_CONNECTION} --dapr-http {DAPR_HTTP_ENDPOINT}
+dotnet run --project tools\MigrateEmbeddingVectors -- --rollback --tenant {TENANT_ID} --target-provider {TARGET_PROVIDER} --target-model {TARGET_MODEL} --target-dimensions {TARGET_DIMENSIONS} --yes --redis {REDIS_CONNECTION} --dapr-http {DAPR_HTTP_ENDPOINT}
 ```
 
 Rollback restores the previous raw and natural-language active targets and the previous tenant
@@ -298,7 +313,7 @@ still holds the tenant lock.
 Abort:
 
 ```powershell
-dotnet run --project tools\MigrateEmbeddingVectors -- --abort --tenant {TENANT_ID} --yes --redis {REDIS_CONNECTION} --dapr-http {DAPR_HTTP_ENDPOINT}
+dotnet run --project tools\MigrateEmbeddingVectors -- --abort --tenant {TENANT_ID} --target-provider {TARGET_PROVIDER} --target-model {TARGET_MODEL} --target-dimensions {TARGET_DIMENSIONS} --yes --redis {REDIS_CONNECTION} --dapr-http {DAPR_HTTP_ENDPOINT}
 ```
 
 Abort is the operator recovery path for interrupted runs. Before cutover it clears owned or stale staging

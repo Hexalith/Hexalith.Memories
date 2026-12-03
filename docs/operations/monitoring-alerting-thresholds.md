@@ -113,6 +113,28 @@ required degraded classification: retain and alert on the measurement, but do no
 hard-target pass or failure. The operator-owned probe must publish its source/query, correlation method,
 timing units, missing-data rule, and provider classification before enabling the alert.
 
+### Embedding migration marker warnings
+
+Select server log category `Hexalith.Memories.Server.Telemetry.EmbeddingMigrationMarkerMonitor` at
+`Warning` with the event ID below. Use structured `TenantId` to route and deduplicate tenant warnings.
+
+| Event ID | Event name | Operator action |
+|---|---|---|
+| `7610` | `EmbeddingMigrationMarkerUnowned` | Investigate on any occurrence. The active marker has no current matching owner lease. Confirm the interrupted run and follow the [owner-checked recovery runbook](./embedding-providers.md#live-migration-coordination). |
+| `7611` | `EmbeddingMigrationMarkerObservationFailed` | Escalate to the Memories and Redis operators. The server could not verify the state. Check primary availability, key placement, and marker/lease integrity. Do not treat this as permission to clear or recover the marker. |
+| `7612` | `EmbeddingMigrationMarkerEnrollmentUnavailable` | Investigate tenant registry availability. The worker could not read one page and will continue at the next offset. This event carries `Offset`, not a tenant health result. |
+
+Each server has a periodic worker that starts at host startup and checks one registry page of up to
+16 tenants every 30 seconds, independent of gauge refresh or scrape activity. It probes only active
+tenants. Registry page reads have a two-second deadline. Tenant warnings are limited to once per tenant
+and event ID per server process in five minutes. Silence can mean the tenant has not been observed,
+so do not use absence of logs as a healthy or resolved signal.
+
+The worker checks the two existing keys together on their Redis primary. This supports standalone
+Redis and co-located keys. A cluster `CROSSSLOT` rejection is event `7611`, never an orphan result
+or a reason to fall back to separate reads. The worker does not change key placement or deploy log
+collection, alert delivery, or paging.
+
 ## Procedure
 
 1. Inventory emitted application names from `MemoriesMeter`, normalized names/queries from the committed

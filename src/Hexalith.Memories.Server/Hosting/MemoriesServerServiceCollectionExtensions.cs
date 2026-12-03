@@ -376,6 +376,7 @@ internal static class MemoriesServerServiceCollectionExtensions
         builder.Services.AddSingleton<IHostedService>(sp => sp.GetRequiredService<RollingCounterStore>());
         builder.Services.AddSingleton<TelemetrySummaryService>();
         builder.Services.AddSingleton<TelemetrySnapshotCache>();
+        builder.Services.AddHostedService<EmbeddingMigrationMarkerMonitor>();
 
         // Story 9.3 — handler registry + mismatch detector (scoped, mirror TelemetrySummaryService lifetime).
         builder.Services.AddSingleton<Hexalith.Memories.Server.Handlers.ProcessLifetimeClock>();

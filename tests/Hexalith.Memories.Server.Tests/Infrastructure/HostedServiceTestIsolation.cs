@@ -40,6 +40,13 @@ internal static class HostedServiceTestIsolation
             return false;
         }
 
+        // These hosts assert Dapr calls made by the HTTP request. The migration monitor's
+        // independent registry polling is covered by its Redis integration tests.
+        if (descriptor.ImplementationType == typeof(EmbeddingMigrationMarkerMonitor))
+        {
+            return true;
+        }
+
         string? assemblyName = descriptor.ImplementationType.Assembly.GetName().Name;
         if (assemblyName is not null && assemblyName.StartsWith("Dapr.", StringComparison.OrdinalIgnoreCase))
         {

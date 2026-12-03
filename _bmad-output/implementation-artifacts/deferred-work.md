@@ -2621,7 +2621,8 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Deferred from: code review of 15-3-live-migration-coordination-policy (2026-05-14)"), 2026-09-01
 location: src/Hexalith.Memories.Server/Migration/RedisEmbeddingMigrationStore.cs:198-199
 reason: - **15.3-RV18. Active-marker hash has no TTL; orphaned markers block tenant ingestion until manual cleanup.** `src/Hexalith.Memories.Server/Migration/RedisEmbeddingMigrationStore.cs:198-199` — spec explicitly says marker is retained until clean completion. Operator alerting / manual-clearance command is a follow-up. Re-open trigger: an operator escalation where a crashed migration left a tenant blocked with no automated alert.
-status: open
+status: done 2026-12-03
+resolution: A bounded hosted observer now distinguishes unowned active markers from unverified state without mutating Redis. Existing owner-checked recovery is documented. Verified by 16 focused Redis integration cases. See [DW-406 implementation and evidence](spec-dw-406-report-unowned-migration-markers.md).
 note: 2026-11-24 — Skipped. The migration contract keeps the marker until clean completion, so a TTL would release a tenant mid-migration. Alerting and a clearance command need an operator design, and new operator commands require an approved Hexalith.McpCli capability.
 
 ### DW-407: 15.3-RV22. `13.6-RV2` swept in based on "Story 15.3 touched the file substantively, gained copyright header" rationale.
