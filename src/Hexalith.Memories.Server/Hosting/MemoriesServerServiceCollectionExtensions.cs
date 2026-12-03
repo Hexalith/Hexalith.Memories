@@ -308,8 +308,7 @@ internal static class MemoriesServerServiceCollectionExtensions
                 sp.GetRequiredService<ILogger<NaturalLanguageSemanticSearchService>>()));
         builder.Services.AddSingleton<IResultFuser, IdentityResultFuser>();
 
-        // Story 9.2 Task 4.10 (chaos Scenario D): one-shot startup reconciler sweeps orphan NL semantic indexes
-        // that a SIGKILL mid-provisioning could have left behind when compensation cannot run.
+        // Sweep at startup and periodically for orphan NL indexes left when compensation cannot run.
         if (builder.Configuration.GetValue("OrphanSemanticIndex:Enabled", true))
         {
             builder.Services.AddHostedService<Hexalith.Memories.Server.Hosting.OrphanSemanticIndexReconciler>();

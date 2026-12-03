@@ -1389,8 +1389,9 @@ note: 2026-11-24 — Skipped. Supporting Redis Cluster needs topology-wide scann
 origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing committed-branch (2026-04-24)"), 2026-09-01
 location: n/a
 reason: - **F9 — `OrphanSemanticIndexReconciler` interval-based re-run.** Currently one-shot startup sweep only (per D3 decision pending). Re-open if post-startup SIGKILL-during-provisioning produces orphan NL indexes in production.
-status: open
+status: done 2026-12-03
 note: 2026-11-24 — Skipped. Periodic orphan cleanup needs a guard against racing live provisioning; the one-shot startup policy remains in effect.
+resolution: A 15-minute sweep atomically rechecks the index definition, active aliases, and migration state before removing only an unbound orphan definition. Documents are retained. Both Debug builds and all 13 focused and live Redis tests passed. See [the DW-214 verification](spec-dw-214-periodic-orphan-index-reconciliation.md).
 
 ### DW-215: F10: `IsStubBackfillMigration` atomic gate-write + backfill safety. Partial-commit risk after backfill if `MERGE SchemaMigration` throws. Defer to ops runbook monitoring; re-open if migration re-runs cause operator friction.
 

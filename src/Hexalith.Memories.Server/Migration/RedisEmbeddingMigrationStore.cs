@@ -1160,7 +1160,10 @@ public sealed partial class RedisEmbeddingMigrationStore(
         return $"{tenantId}:embedding-migration:{sanitizedProvider}:{sanitizedModel}";
     }
 
-    private static string GetLockKey(string tenantId)
+    /// <summary>Gets the tenant migration lock key shared by migration and index maintenance.</summary>
+    /// <param name="tenantId">The tenant identifier.</param>
+    /// <returns>The Redis lock key.</returns>
+    internal static string GetLockKey(string tenantId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         return $"{tenantId}:embedding-migration:lock";
