@@ -7,6 +7,8 @@ namespace Hexalith.Memories.IntegrationTests.Fixtures;
 
 using System.Net;
 
+using Hexalith.Memories.Contracts.V1;
+
 using Shouldly;
 
 using Xunit;
@@ -128,16 +130,36 @@ public sealed partial class OpenBaoTopologyIntegrationTests
     [Fact]
     public async Task InPlaceOpenBaoRestart_RotatesGenerationAndRecoversDependentSidecars()
     {
+        const string actorStateTenantId = "tenant-openbao-fusion-readback";
+        FusionWeights weightsBeforeRestart = new()
+        {
+            SyntacticWeight = 0.125,
+            SemanticWeight = 0.25,
+            GraphWeight = 0.5,
+            NlWeight = 0.75,
+        };
+        await fixture.CreateTenantConfigurationActorProxy(actorStateTenantId)
+            .SetFusionWeightsAsync(weightsBeforeRestart).ConfigureAwait(true);
+        Uri daprEndpointBeforeRestart = fixture.DaprSidecarHttpEndpoint;
         int daprClientGenerationBeforeRestart = fixture.PrimaryDaprClientGeneration;
 
         await using AspireContainerRemovalTrace trace = await fixture.ObserveContainerRemovalsAsync().ConfigureAwait(true);
         try
         {
+            int restartLogStart = fixture.LogEntryCount;
             (await fixture.RestartOpenBaoGenerationInPlaceAsync().ConfigureAwait(true)).ShouldBeTrue();
             (await fixture.IsOpenBaoInitializedAndUnsealedAsync().ConfigureAwait(true)).ShouldBeTrue();
+            fixture.DaprSidecarHttpEndpoint.ShouldBe(daprEndpointBeforeRestart,
+                "the in-place restart must exercise a new primary Dapr process on its previously allocated port.");
             fixture.PrimaryDaprClientGeneration.ShouldBeGreaterThan(
                 daprClientGenerationBeforeRestart,
                 "the in-place restart must rebind primary Dapr clients before proving actor recovery, including when Aspire reuses the sidecar port.");
+            (Uri endpoint, int listenerIndex) = AspireIngestionPipelineFixture.FindDaprSidecarHttpListener(
+                "memories-dapr-cli",
+                fixture.GetLogEntriesSince(restartLogStart))
+                ?? throw new InvalidOperationException("No fresh primary Dapr HTTP listener was captured during restart.");
+            fixture.DaprSidecarHttpEndpoint.ShouldBe(endpoint);
+            fixture.PrimaryDaprBoundRestartListenerLogIndex.ShouldBe(restartLogStart + listenerIndex);
             (await fixture.DaprSecretMatchesAsync(
                 "memories-access-telemetry-clock-dapr-cli",
                 "access-telemetry-secrets",
@@ -157,6 +179,9 @@ public sealed partial class OpenBaoTopologyIntegrationTests
             actorConfig.ShouldNotBeNull(
                 $"Recovery tenant '{AspireIngestionPipelineFixture.OpenBaoRecoveryTenantId}' must have an embedding configuration after restart.");
             actorConfig.Dimensions.ShouldBeGreaterThan(0);
+            FusionWeights recoveredWeights = await fixture.CreateTenantConfigurationActorProxy(actorStateTenantId)
+                .GetFusionWeightsAsync().ConfigureAwait(true);
+            recoveredWeights.ShouldBe(weightsBeforeRestart);
             output.WriteLine(
                 "In-place OpenBao restart installed a rotated generation and recovered all dependent sidecars and actor clients.");
         }

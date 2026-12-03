@@ -4308,7 +4308,8 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-13)"), 2026-09-01
 location: tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixture.cs
 reason: - **Reconnect fires only when the sidecar endpoint changes.** - ID: 24.6-F5-W3 - Status: carried-forward - Source story: 24-6-graph-content-level-tenant-isolation-evidence - Target artifact: tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixture.cs - Rationale: The guard is `if (currentDaprEndpoint != DaprSidecarHttpEndpoint)`, so a sidecar that restarts on the same port skips the reconnect entirely and the fixture keeps pooled connections to the killed process. The correct trigger condition (endpoint change **or** process restart) needs a restart signal the fixture does not currently expose. - Re-open trigger: The restart regression flakes with a connection error on an unchanged port, or a process-restart signal becomes available.
-status: open
+status: done 2026-12-03
+resolution: The fixture reconnects after a fresh primary Dapr listener rather than an OpenBao credential rotation, with a second readiness check for superseding listeners. The live same-port restart passed and read back actor state written before the restart. See [DW-665 implementation and verification](spec-dw-665-same-port-sidecar-reconnect.md).
 note: 2026-11-27 — Skipped. The in-place identity-rotation flow already rebinds the first generation on an unchanged port. The existing OpenBao restart test checks the client generation and actor recovery.
 note: 2026-11-28 — Skipped. Already covered. The in-place OpenBao rotation rebinds clients on an unchanged sidecar URI and the regression checks its new generation.
 

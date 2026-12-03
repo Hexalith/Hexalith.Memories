@@ -114,8 +114,11 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
     private string? _tempDaprConfigPath;
     private int _topologyLogStartIndex;
     private TestLogProvider _logProvider = new(0);
+    private const string DaprHttpListenMessage = @"HTTP server listening on TCP address: :(?<port>[0-9]+)";
+    // daprd emits logfmt. Aspire may prepend its resource log line number and RFC3339 UTC timestamp.
+    // Match the exact message in the bare line or in its own msg field, never diagnostic prose.
     private static readonly Regex DaprHttpPortRegex = new(
-        @"HTTP server listening on TCP address: :(?<port>\d+)(?=$|[\s""'])",
+        $$"""\A(?:{{DaprHttpListenMessage}}|(?:[ \t]*(?:[0-9]+:[ \t]+)?[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z[ \t]+)?time="[^"\r\n]+" level=info msg="{{DaprHttpListenMessage}}"(?: [a-z_]+=(?:"(?:[^"\\\r\n]|\\[^\r\n])*"|[^\s"]+))*)[ \t]*\z""",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex SensitiveTokenRegex = new(
         @"(?<![A-Za-z0-9._~+/-])(?<token>[A-Za-z0-9._~+/-]{16,}={0,2})(?![A-Za-z0-9._~+/=-])",
@@ -424,6 +427,9 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
 
     /// <summary>Gets how many times primary Dapr clients were rebound to the current sidecar endpoint.</summary>
     internal int PrimaryDaprClientGeneration { get; private set; }
+
+    /// <summary>Gets the absolute log index of the last primary listener installed by an in-place restart.</summary>
+    internal int? PrimaryDaprBoundRestartListenerLogIndex { get; private set; }
 
     /// <summary>Gets the tenant id bound to the default integration-test EventStore source prefix.</summary>
     public string EventStoreMappedTenantId => _eventStoreMappedTenantId;
@@ -860,7 +866,6 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
     {
         DistributedApplication app = _app
             ?? throw new InvalidOperationException("The topology is not running.");
-        int logStartIndex = _logProvider.Count;
         string before = await ReadScopedTokenFingerprintAsync().ConfigureAwait(false);
         const string recoveryTenantId = OpenBaoRecoveryTenantId;
         bool recoveryTenantActive = false;
@@ -868,6 +873,7 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         HttpStatusCode? mcpRecoveryStatus = null;
         string? mcpRecoveryError = null;
         using var cts = new CancellationTokenSource(ResourceHealthyTimeout);
+        int logStartIndex = _logProvider.Count;
 
         await ExecuteResourceCommandAsync(
             app,
@@ -876,7 +882,7 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
             cts.Token).ConfigureAwait(false);
 
         bool identitiesRotated = false;
-        bool primaryDaprClientsRebound = false;
+        int boundListenerIndex = -1;
         while (!cts.IsCancellationRequested)
         {
             try
@@ -885,23 +891,25 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
                 identitiesRotated |= !string.Equals(before, after, StringComparison.Ordinal);
                 if (identitiesRotated)
                 {
-                    recoveryStage = "waiting for scoped OpenBao secret reads";
                     mcpRecoveryStatus = null;
                     mcpRecoveryError = null;
                     OpenBaoEndpoint = app.GetEndpoint(OpenBaoDevelopmentProfile.ResourceName, OpenBaoDevelopmentProfile.EndpointName);
-                    Uri currentDaprEndpoint = ResolveDaprSidecarHttpEndpoint(
-                        "memories-dapr-cli",
-                        _logProvider.GetEntriesSince(_topologyLogStartIndex));
-                    // Aspire reuses the allocated daprd port across in-place restarts. Rebind once
-                    // for that stable port, and again if a later listen line publishes a new port.
-                    if (!primaryDaprClientsRebound || currentDaprEndpoint != DaprSidecarHttpEndpoint)
+                    // Token files rotate before the primary sidecar restarts. Only a fresh listener
+                    // occurrence proves that the clients are no longer bound to the old process.
+                    int latestListenerIndex = ReconnectPrimaryDaprClientsForNewListener(
+                        _logProvider, logStartIndex, boundListenerIndex, ReconnectPrimaryDaprClients);
+                    if (latestListenerIndex != boundListenerIndex)
                     {
-                        ReconnectPrimaryDaprClients(currentDaprEndpoint);
-                        primaryDaprClientsRebound = true;
+                        boundListenerIndex = latestListenerIndex;
+                        PrimaryDaprBoundRestartListenerLogIndex = logStartIndex + boundListenerIndex;
                     }
 
-                    if (await CanReadOpenBaoRuntimeCanaryAsync().ConfigureAwait(false) &&
-                        await CanReadOpenBaoAccessMarkerAsync().ConfigureAwait(false))
+                    recoveryStage = boundListenerIndex < 0
+                        ? "waiting for a fresh primary Dapr HTTP listener"
+                        : "waiting for scoped OpenBao secret reads";
+
+                    if (boundListenerIndex >= 0 &&
+                        await ProbePrimaryDaprSecretsAsync().ConfigureAwait(false))
                     {
                         (bool TenantActive, bool SearchReady, string Stage, HttpStatusCode? Status, string? Error) recovery =
                             await TryConfirmMcpDaprRecoveryAsync(
@@ -918,7 +926,12 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
                             // OpenBao restarts both auxiliary sidecars. Wait for their new listen
                             // evidence even if Aspire assigns the same ports to their new processes.
                             await WaitForOpenBaoSidecarMatrixReadinessAsync(logStartIndex, cts.Token).ConfigureAwait(false);
-                            return true;
+                            recoveryStage = "confirming scoped OpenBao reads on the current primary Dapr listener";
+                            if (await ConfirmCurrentPrimaryDaprListenerAsync(
+                                    _logProvider, logStartIndex, boundListenerIndex, ProbePrimaryDaprSecretsAsync).ConfigureAwait(false))
+                            {
+                                return true;
+                            }
                         }
                     }
                 }
@@ -964,6 +977,10 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
             $" Last MCP error: {mcpRecoveryError ?? "n/a"}."
             + $"{Environment.NewLine}{FormatRecentLogs(_logProvider.GetEntriesSince(logStartIndex), maxLines: 80)}");
     }
+
+    private async Task<bool> ProbePrimaryDaprSecretsAsync()
+        => await CanReadOpenBaoRuntimeCanaryAsync().ConfigureAwait(false) &&
+            await CanReadOpenBaoAccessMarkerAsync().ConfigureAwait(false);
 
     private async Task<(bool TenantActive, bool SearchReady, string Stage, HttpStatusCode? Status, string? Error)>
         TryConfirmMcpDaprRecoveryAsync(
@@ -1492,6 +1509,46 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
             CreateDaprSidecarClient,
             static () => new HttpClientHandler { AllowAutoRedirect = false },
             static (options, handler) => new ActorProxyFactory(options, handler));
+
+    /// <summary>Rebinds to the latest exact primary listener in this restart's log window.</summary>
+    /// <param name="logProvider">The fixture's captured logs.</param>
+    /// <param name="logStartIndex">The cursor captured before requesting the restart.</param>
+    /// <param name="boundListenerIndex">The currently bound listener index within that window, or -1.</param>
+    /// <param name="reconnect">Replaces the primary Dapr clients for the newly observed listener.</param>
+    /// <returns>The index of the bound listener within the restart window, or -1 until one is observed.</returns>
+    internal static int ReconnectPrimaryDaprClientsForNewListener(
+        TestLogProvider logProvider,
+        int logStartIndex,
+        int boundListenerIndex,
+        Action<Uri> reconnect)
+    {
+        if (FindPrimaryDaprSidecarListener(logProvider, logStartIndex) is { } listener &&
+            listener.Index > boundListenerIndex)
+        {
+            reconnect(listener.Endpoint);
+            return listener.Index;
+        }
+
+        return boundListenerIndex;
+    }
+
+    /// <summary>Confirms that the bound listener is current before and after the final primary readiness probe.</summary>
+    /// <param name="logProvider">The fixture's captured logs.</param>
+    /// <param name="logStartIndex">The cursor captured before requesting the restart.</param>
+    /// <param name="boundListenerIndex">The index of the bound listener within the restart window.</param>
+    /// <param name="probeAsync">Probes the primary Dapr clients bound to that listener.</param>
+    /// <returns>Whether both the probe and the listener-generation confirmation succeeded.</returns>
+    internal static async Task<bool> ConfirmCurrentPrimaryDaprListenerAsync(
+        TestLogProvider logProvider,
+        int logStartIndex,
+        int boundListenerIndex,
+        Func<Task<bool>> probeAsync)
+        => FindPrimaryDaprSidecarListener(logProvider, logStartIndex)?.Index == boundListenerIndex &&
+            await probeAsync().ConfigureAwait(false) &&
+            FindPrimaryDaprSidecarListener(logProvider, logStartIndex)?.Index == boundListenerIndex;
+
+    private static (Uri Endpoint, int Index)? FindPrimaryDaprSidecarListener(TestLogProvider logProvider, int logStartIndex)
+        => FindDaprSidecarHttpListener("memories-dapr-cli", logProvider.GetEntriesSince(logStartIndex));
 
     /// <summary>Builds a complete client generation before replacing the active generation.</summary>
     /// <param name="endpoint">The resolved Dapr sidecar HTTP endpoint.</param>
@@ -2733,6 +2790,18 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
     internal static Uri ResolveDaprSidecarHttpEndpoint(
         string sidecarResourceName,
         IReadOnlyList<CapturedLogEntry> entries)
+        => FindDaprSidecarHttpListener(sidecarResourceName, entries)?.Endpoint
+            ?? throw new InvalidOperationException(
+                $"Could not determine the direct daprd HTTP endpoint for exact sidecar resource '{sidecarResourceName}' " +
+                "from captured Aspire logs. Ensure the resource emitted a valid HTTP listening port.");
+
+    /// <summary>Finds the latest exact listener in the supplied log window.</summary>
+    /// <param name="sidecarResourceName">The exact Aspire Dapr CLI resource name.</param>
+    /// <param name="entries">The captured log entries for the window to search.</param>
+    /// <returns>The direct endpoint and its index in <paramref name="entries"/>, if found.</returns>
+    internal static (Uri Endpoint, int Index)? FindDaprSidecarHttpListener(
+        string sidecarResourceName,
+        IReadOnlyList<CapturedLogEntry> entries)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sidecarResourceName);
         ArgumentNullException.ThrowIfNull(entries);
@@ -2756,13 +2825,11 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
                 int.TryParse(match.Groups["port"].Value, out int port) &&
                 port is > 0 and <= 65535)
             {
-                return new Uri($"http://127.0.0.1:{port}");
+                return (new Uri($"http://127.0.0.1:{port}"), i);
             }
         }
 
-        throw new InvalidOperationException(
-            $"Could not determine the direct daprd HTTP endpoint for exact sidecar resource '{sidecarResourceName}' " +
-            "from captured Aspire logs. Ensure the resource emitted a valid HTTP listening port.");
+        return null;
     }
 
     /// <summary>Waits within a bounded budget for one exact sidecar's direct daprd endpoint evidence.</summary>

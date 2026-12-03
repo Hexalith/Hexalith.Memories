@@ -96,6 +96,81 @@ public sealed class AspireIngestionPipelineFixtureTests
         current.GetEntriesSince(cursor).ShouldHaveSingleItem().Message.ShouldBe("Later second-lifetime message");
     }
 
+    [Fact]
+    public void ReconnectPrimaryDaprClientsForNewListener_WaitsForFreshExactListenerAndRebindsOnPortReuse()
+    {
+        using var logs = new AspireIngestionPipelineFixture.TestLogProvider(32);
+        ILogger primary = ((ILoggerProvider)logs).CreateLogger("memories-dapr-cli.stdout");
+        ILogger auxiliary = ((ILoggerProvider)logs).CreateLogger("memories-access-telemetry-dapr-cli.stdout");
+        ILogger openBao = ((ILoggerProvider)logs).CreateLogger("OpenBaoGeneration");
+        Uri originalEndpoint = new("http://127.0.0.1:41001");
+        Uri changedEndpoint = new("http://127.0.0.1:41003");
+        List<Uri> reconnectedEndpoints = [];
+
+        primary.LogInformation("HTTP server listening on TCP address: :41001");
+        int restartLogStart = logs.Count;
+        openBao.LogInformation("Installed rotated credentials before the dependent restart.");
+        auxiliary.LogInformation("HTTP server listening on TCP address: :41002");
+        primary.LogInformation("HTTP server listening on TCP address: :41004-invalid");
+
+        int listenerIndex = Reconnect(previousIndex: -1);
+        listenerIndex.ShouldBe(-1);
+        reconnectedEndpoints.ShouldBeEmpty();
+
+        primary.LogInformation("HTTP server listening on TCP address: :41001");
+        listenerIndex = Reconnect(listenerIndex);
+        listenerIndex.ShouldBe(3);
+        Reconnect(listenerIndex).ShouldBe(listenerIndex);
+        reconnectedEndpoints.ShouldBe([originalEndpoint]);
+
+        primary.LogInformation("HTTP server listening on TCP address: :41001");
+        listenerIndex = Reconnect(listenerIndex);
+        listenerIndex.ShouldBe(4);
+        reconnectedEndpoints.ShouldBe([originalEndpoint, originalEndpoint]);
+
+        primary.LogInformation("HTTP server listening on TCP address: :41003");
+        Reconnect(listenerIndex).ShouldBe(5);
+        reconnectedEndpoints.ShouldBe([originalEndpoint, originalEndpoint, changedEndpoint]);
+
+        int Reconnect(int previousIndex)
+            => AspireIngestionPipelineFixture.ReconnectPrimaryDaprClientsForNewListener(
+                logs, restartLogStart, previousIndex, reconnectedEndpoints.Add);
+    }
+
+    [Fact]
+    public async Task ConfirmCurrentPrimaryDaprListenerAsync_SamePortReplacedDuringProbeRequiresRebindAndNewProbe()
+    {
+        using var logs = new AspireIngestionPipelineFixture.TestLogProvider(32);
+        ILogger primary = ((ILoggerProvider)logs).CreateLogger("memories-dapr-cli.stdout");
+        int restartLogStart = logs.Count;
+        List<Uri> reconnectedEndpoints = [];
+
+        primary.LogInformation("HTTP server listening on TCP address: :41001");
+        int listenerIndex = Reconnect(previousIndex: -1);
+        var oldProbe = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<bool> initialConfirmation = ConfirmAsync(listenerIndex, () => oldProbe.Task);
+        initialConfirmation.IsCompleted.ShouldBeFalse();
+
+        primary.LogInformation("HTTP server listening on TCP address: :41001");
+        oldProbe.SetResult(true);
+        (await initialConfirmation).ShouldBeFalse();
+        (await ConfirmAsync(listenerIndex, static () => throw new InvalidOperationException("Probe belongs to a stale listener.")))
+            .ShouldBeFalse();
+
+        listenerIndex = Reconnect(listenerIndex);
+        Uri endpoint = new("http://127.0.0.1:41001");
+        reconnectedEndpoints.ShouldBe([endpoint, endpoint]);
+        (await ConfirmAsync(listenerIndex, static () => Task.FromResult(false))).ShouldBeFalse();
+        (await ConfirmAsync(listenerIndex, static () => Task.FromResult(true))).ShouldBeTrue();
+
+        int Reconnect(int previousIndex)
+            => AspireIngestionPipelineFixture.ReconnectPrimaryDaprClientsForNewListener(
+                logs, restartLogStart, previousIndex, reconnectedEndpoints.Add);
+
+        Task<bool> ConfirmAsync(int index, Func<Task<bool>> probeAsync)
+            => AspireIngestionPipelineFixture.ConfirmCurrentPrimaryDaprListenerAsync(logs, restartLogStart, index, probeAsync);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -335,6 +410,45 @@ public sealed class AspireIngestionPipelineFixtureTests
         Uri endpoint = AspireIngestionPipelineFixture.ResolveDaprSidecarHttpEndpoint(resourceName, entries);
 
         endpoint.ShouldBe(new Uri("http://127.0.0.1:42002"));
+    }
+
+    [Theory]
+    [InlineData("diagnostic: HTTP server listening on TCP address: :42006")]
+    [InlineData("HTTP server listening on TCP address: :42006 was reported by the prior process")]
+    [InlineData("\"HTTP server listening on TCP address: :42006\"")]
+    [InlineData("time=\"2026-12-03T11:43:20Z\" level=info msg=\"saved previous log\" detail=\"HTTP server listening on TCP address: :42006\"")]
+    [InlineData("time=\"2026-12-03T11:43:20Z\" level=info msg=\"not ready; expected HTTP server listening on TCP address: :42006\"")]
+    public void ResolveDaprSidecarHttpEndpoint_DiagnosticLookalikes_DoNotReplaceActualDaprMessageField(string diagnostic)
+    {
+        const string resourceName = "memories-dapr-cli";
+        AspireIngestionPipelineFixture.CapturedLogEntry[] entries =
+        [
+            new(LogLevel.Information, resourceName,
+                "2026-12-03T11:43:20.1410000Z time=\"2026-12-03T12:43:20.141637705+01:00\" level=info " +
+                "msg=\"HTTP server listening on TCP address: :42002\" app_id=memories instance=fixture scope=dapr.runtime.http type=log ver=1.19.1"),
+            new(LogLevel.Information, resourceName, diagnostic),
+        ];
+
+        AspireIngestionPipelineFixture.ResolveDaprSidecarHttpEndpoint(resourceName, entries)
+            .ShouldBe(new Uri("http://127.0.0.1:42002"));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("2026-12-03T11:57:46.8690000Z ")]
+    [InlineData("107: 2026-12-03T11:57:46.8690000Z ")]
+    public void ResolveDaprSidecarHttpEndpoint_DaprLogfmtInAspireResourceLogs_ReturnsListener(string prefix)
+    {
+        const string resourceName = "memories-dapr-cli";
+        AspireIngestionPipelineFixture.CapturedLogEntry[] entries =
+        [
+            new(LogLevel.Information, resourceName,
+                prefix + "time=\"2026-12-03T12:57:46.869+01:00\" level=info " +
+                "msg=\"HTTP server listening on TCP address: :27331\" app_id=memories instance=fixture scope=dapr.runtime.http type=log ver=1.19.1"),
+        ];
+
+        AspireIngestionPipelineFixture.ResolveDaprSidecarHttpEndpoint(resourceName, entries)
+            .ShouldBe(new Uri("http://127.0.0.1:27331"));
     }
 
     [Fact]
