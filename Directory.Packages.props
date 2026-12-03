@@ -4,7 +4,7 @@
   </PropertyGroup>
   <!-- Standalone builds retain the qualified defaults. Umbrella builds use their caller's catalog. -->
   <PropertyGroup Condition="'$(Hexalith1BuildPackageProps)' == '' and '$(Hexalith2BuildPackageProps)' == '' and '$(Hexalith3BuildPackageProps)' == ''">
-    <HexalithFrontComposerVersion Condition="'$(HexalithFrontComposerVersion)' == ''">6.2.0</HexalithFrontComposerVersion>
+    <HexalithFrontComposerVersion Condition="'$(HexalithFrontComposerVersion)' == ''">6.4.0</HexalithFrontComposerVersion>
     <HexalithCommonsVersion Condition="'$(HexalithCommonsVersion)' == ''">3.0.4</HexalithCommonsVersion>
     <HexalithPolymorphicSerializationsVersion Condition="'$(HexalithPolymorphicSerializationsVersion)' == ''">2.0.3</HexalithPolymorphicSerializationsVersion>
     <HexalithMemoriesVersion Condition="'$(HexalithMemoriesVersion)' == ''">4.1.4</HexalithMemoriesVersion>
