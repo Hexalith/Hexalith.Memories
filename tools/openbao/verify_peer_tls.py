@@ -18,6 +18,8 @@ BASE = ["kubectl", "--context=jpiquot@local", "--request-timeout=12s", "-n", "op
 CLEAN = ["env", "-i", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
          "HOME=/nonexistent", "BAO_CLIENT_TIMEOUT=8s"]
 SERVICE = "hexalith-keys.openbao.svc.cluster.local"
+PEERS = tuple(f"hexalith-keys-{i}" for i in range(3))
+PEER_DOMAIN = "hexalith-keys-internal.openbao.svc.cluster.local"
 CA = "/openbao/userconfig/openbao-server-tls/ca.crt"
 CONFIG_FILES = ["/openbao/config/extraconfig-from-values.hcl", "/tmp/storageconfig.hcl"]
 PRESERVED = [
@@ -73,7 +75,10 @@ def metadata():
                 "name": p["metadata"]["name"], "uid": p["metadata"]["uid"],
                 "chart_label": p["metadata"].get("labels", {}).get("helm.sh/chart"),
                 "active_label": p["metadata"].get("labels", {}).get("openbao-active"),
+                "terminating": p["metadata"].get("deletionTimestamp") is not None,
                 "phase": p["status"]["phase"],
+                "ready": any(c.get("type") == "Ready" and c.get("status") == "True"
+                             for c in p["status"].get("conditions", [])),
                 "containers": [{k: c.get(k) for k in ["name", "ready", "image", "imageID", "restartCount"]}
                                for c in p["status"].get("containerStatuses", [])],
             } for p in d["items"]], key=lambda p: p["name"]))),
@@ -101,8 +106,8 @@ def status(result):
 
 
 def probe(index, kind):
-    pod = f"hexalith-keys-{index}"
-    host = SERVICE if kind == "service-route" else f"{pod}.hexalith-keys-internal.openbao.svc.cluster.local"
+    pod = PEERS[index]
+    host = SERVICE if kind == "service-route" else f"{pod}.{PEER_DOMAIN}"
     command = BASE + ["exec", pod, "-c", "openbao", "--"] + CLEAN + [
         "bao", "status", "-format=json", f"-address=https://{host}:8200",
         f"-ca-cert={CA}", "-tls-skip-verify=false"]
@@ -121,10 +126,12 @@ def config_hashes(result):
 
 def public_certificate(index):
     """Inventory only the network-presented public leaf; CA checks are separate."""
-    command = BASE + ["port-forward", "--address=127.0.0.1", f"pod/hexalith-keys-{index}", "0:8200"]
+    pod = PEERS[index]
+    server_name = f"{pod}.{PEER_DOMAIN}"
+    command = BASE + ["port-forward", "--address=127.0.0.1", f"pod/{pod}", "0:8200"]
     decoder = ["openssl", "x509", "-inform", "DER", "-noout", "-subject", "-issuer", "-dates", "-ext", "subjectAltName"]
     record = {"started_utc": now(), "command": command, "decoder_command": decoder,
-              "access": "loopback API-server tunnel; no NetworkPolicy evidence",
+              "access": "loopback API-server tunnel; no NetworkPolicy evidence", "server_name": server_name,
               "trust": "unverified public-certificate inventory only; use separate CA-verifying bao probes"}
     process = None
     try:
@@ -140,7 +147,7 @@ def public_certificate(index):
         if port is None:
             raise ValueError("tunnel unavailable")
         with socket.create_connection(("127.0.0.1", port), timeout=8) as raw:
-            with ssl._create_unverified_context().wrap_socket(raw, server_hostname=SERVICE) as stream:
+            with ssl._create_unverified_context().wrap_socket(raw, server_hostname=server_name) as stream:
                 leaf = stream.getpeercert(binary_form=True)
                 tls_version = stream.version()
         result = subprocess.run(decoder, input=leaf, capture_output=True, timeout=8)
@@ -168,15 +175,43 @@ def public_certificate(index):
     return record
 
 
+def all_peers_ready(snapshot):
+    pods = snapshot["pods"]["observation"]
+    if not isinstance(pods, list) or len(pods) != len(PEERS):
+        return False
+    names = {pod["name"] for pod in pods}
+    return names == set(PEERS) and all(
+        pod["phase"] == "Running"
+        and not pod["terminating"]
+        and pod["ready"] is True
+        and len(servers := [c for c in pod["containers"] if c.get("name") == "openbao"]) == 1
+        and servers[0].get("ready") is True
+        for pod in pods
+    )
+
+
+def public_sha256(value):
+    if not re.fullmatch(r"[a-fA-F0-9]{64}", value):
+        raise argparse.ArgumentTypeError("expected a 64-digit public certificate SHA-256")
+    return value.lower()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path, help="new evidence JSON; existing paths are refused")
     parser.add_argument("--phase", choices=["preflight", "post-rollout", "rollback"], required=True)
     parser.add_argument("--peer", type=int, choices=range(3), action="append", help="limit per-source probes during staged reload")
+    parser.add_argument("--expected-leaf-sha256", type=public_sha256,
+                        help="custodian-approved SHA-256 of the public certificate in DER form")
     args = parser.parse_args()
+    if args.phase != "preflight" and args.expected_leaf_sha256 is None:
+        parser.error("--expected-leaf-sha256 is required for post-rollout and rollback")
+    selected = sorted(set(args.peer if args.peer is not None else range(len(PEERS))))
     # Reserve the evidence file before contacting Kubernetes, so a typo cannot overwrite a prior capture.
     with args.output.open("x", encoding="utf-8") as output:
         record = {"started_utc": now(), "phase": args.phase, "author": "Codex AI assistant; no independent sign-off",
+                  "selected_peers": [PEERS[i] for i in selected],
+                  "verification_scope": "full" if selected == list(range(len(PEERS))) else "staged",
                   "target": {"context": "jpiquot@local", "namespace": "openbao", "release": "hexalith-keys"},
                   "invocation": ["python3", "tools/openbao/verify_peer_tls.py"] + sys.argv[1:],
                   "source_revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
@@ -188,7 +223,7 @@ def main():
         record["probes"] = {}
         record["mounted_config"] = {}
         record["public_certificates"] = {}
-        for i in sorted(set(args.peer or range(3))):
+        for i in selected:
             for kind in ["peer-dns", "service-name-control", "service-route"]:
                 record["probes"][f"peer-{i}-{kind}"] = probe(i, kind)
             record["mounted_config"][f"peer-{i}"] = execute(
@@ -207,11 +242,24 @@ def main():
             set(c["observation"].get("sha256", {}).values()) == {declared_hash}
             for c in record["mounted_config"].values())
         record["checks_pass"] &= record["identity_stable"] and record["config_hashes_match_declaration"]
+        record["all_peers_ready"] = all(all_peers_ready(record[point]) for point in ["before", "after"])
+        record["expected_leaf_der_sha256"] = args.expected_leaf_sha256
+        record["selected_leaves_match_expected"] = (
+            all(item["observation"].get("leaf_der_sha256") == args.expected_leaf_sha256
+                for item in record["public_certificates"].values())
+            if args.expected_leaf_sha256 is not None else None
+        )
+        record["checks_pass"] &= record["all_peers_ready"] and record["selected_leaves_match_expected"] is not False
+        record["full_post_rollout_pass"] = (
+            args.phase == "post-rollout" and record["verification_scope"] == "full" and record["checks_pass"]
+        )
         record["limits"] = ["No Secret reads; CA consumed only by installed bao CLI. No implicit OpenBao credential.",
                             "Status and file hashes do not prove actual Raft join, loaded HCL, failover, ACLs or production qualification.",
                             "Review before/after identities and owner CA/certificate receipt before accepting a post-rollout result."]
         output.write(json.dumps(record, indent=2) + "\n")
     print(json.dumps({"output": str(args.output), "checks_pass": record["checks_pass"],
+                      "verification_scope": record["verification_scope"],
+                      "full_post_rollout_pass": record["full_post_rollout_pass"],
                       "probes": {k: v["exit_code"] for k, v in record["probes"].items()}}))
     return 0 if record["checks_pass"] else 1
 

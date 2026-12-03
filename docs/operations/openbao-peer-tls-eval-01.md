@@ -124,23 +124,40 @@ complete issuance/install/reload/rollback operation **before any live mutation**
    dated evidence addendum/companion. A label or an old timestamp supplies no
    post-rollout result.
 
-## Exact read-only verification invocation
+## Exact read-only verification invocations
+
+Set `EVAL_01_EVIDENCE_DIR` to a new owner-approved evidence directory and
+create it before running the recorder. Use a fresh filename for each capture.
+Run preflight before asking the recorder to recognize a replacement leaf.
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 tools/openbao/verify_peer_tls.py \
+  --phase preflight --output "$EVAL_01_EVIDENCE_DIR/preflight.json"
+```
+
+Set `EXPECTED_LEAF_SHA256` to the custodian-approved public certificate DER
+fingerprint as 64 hex digits. Post-rollout and rollback require this argument.
+The recorder checks the presented leaf for each selected peer and requires
+exactly three named, non-terminating Ready Pods before and after the probes.
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 tools/openbao/verify_peer_tls.py \
   --phase post-rollout \
-  --output artifacts/story-31-1/eval-01-peer-tls-2026-11-16/post-rollout.json
+  --expected-leaf-sha256 "$EXPECTED_LEAF_SHA256" \
+  --output "$EVAL_01_EVIDENCE_DIR/post-rollout.json"
 ```
 
-Use a previously nonexistent output filename. For staged checks add `--peer 0`,
-`--peer 2` or `--peer 1` and use distinct `after-peer-N.json` filenames. The script
-returns 1 for failures, including the known preflight mismatch. Every status
-command runs in a cleared environment with absent HOME and explicit CA and
-`-tls-skip-verify=false`; controls change the expected TLS name to the Service
-while retaining the same target, plus a separate Service-route request per source.
-Only installed tools run in the Pods. Public leaf inventory uses bounded loopback
-port-forwards that are terminated and awaited; its unverified handshake is only
-certificate metadata, with CA identity established by the separate status probes.
+For staged checks add `--peer 0`, `--peer 2` or `--peer 1` and use distinct
+`after-peer-N.json` filenames. A staged check can succeed for its selected
+peer. Only the complete post-rollout receipt can report
+`full_post_rollout_pass: true`. The script returns 1 for failed checks,
+including the known preflight mismatch.
+
+Status probes run with an explicit CA, hostname verification, and a cleared
+environment. The public leaf is inventoried separately with the peer DNS name
+over a bounded loopback port-forward. The presented fingerprint and the
+CA-verifying status probe are separate observations, not proof from a single
+handshake. Service-name and Service-route controls remain separate.
 
 ## Rollback and stop conditions
 
@@ -152,8 +169,9 @@ custody. Confirm projection, then use the same guarded reload command for alread
 changed Pods in reverse execution order, one Pod and verification capture at a
 time. Do not signal Pods that still serve the old leaf unnecessarily.
 
-Use the full recorder with `--phase rollback` and a new filename. Require the old
-public leaf SHA-256 above on all listeners, 3/3 Ready, unchanged image/HCL identity,
+Use the full recorder with `--phase rollback`, pass the original public leaf
+fingerprint with `--expected-leaf-sha256`, and write to a new filename. Require
+the original leaf on all listeners, 3/3 Ready, unchanged image/HCL identity,
 and all six Service controls/routes passing. Peer-0 DNS must pass; peer-1/2 DNS
 failures reproduce the known original defect, so a rollback recorder exit 1 is
 expected and must be explained rather than labelled a clean remediation. If
