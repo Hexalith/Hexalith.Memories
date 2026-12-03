@@ -132,16 +132,14 @@ public class EmbeddingClient
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         ArgumentNullException.ThrowIfNull(config);
-        EmbeddingProviderDefaults.Validate(config);
+        string registeredModelName = EmbeddingProviderDefaults.ValidateAndGetRegisteredModelName(config);
 
         if (_useFakeEmbedding)
         {
             return CreateDeterministicVector(text, config.Dimensions);
         }
 
-        IEmbeddingProvider provider = _providerRegistry.Resolve(config.Provider);
-        IReadOnlyList<float[]> vectors = await _transport
-            .ExecuteAsync(provider, [text], tenantId, config, batch: false, ct)
+        IReadOnlyList<float[]> vectors = await ExecuteAsync([text], tenantId, config, registeredModelName, batch: false, ct)
             .ConfigureAwait(false);
         return vectors[0];
     }
@@ -176,7 +174,7 @@ public class EmbeddingClient
             }
         }
 
-        EmbeddingProviderDefaults.Validate(config);
+        string registeredModelName = EmbeddingProviderDefaults.ValidateAndGetRegisteredModelName(config);
 
         if (_useFakeEmbedding)
         {
@@ -189,10 +187,25 @@ public class EmbeddingClient
             return fakeVectors;
         }
 
+        return await ExecuteAsync(texts, tenantId, config, registeredModelName, batch: true, ct).ConfigureAwait(false);
+    }
+
+    private Task<IReadOnlyList<float[]>> ExecuteAsync(
+        IReadOnlyList<string> texts,
+        string tenantId,
+        TenantEmbeddingConfig config,
+        string registeredModelName,
+        bool batch,
+        CancellationToken ct)
+    {
         IEmbeddingProvider provider = _providerRegistry.Resolve(config.Provider);
-        return await _transport
-            .ExecuteAsync(provider, texts, tenantId, config, batch: true, ct)
-            .ConfigureAwait(false);
+
+        // Persisted model casing stays intact for stored configuration and attribution.
+        TenantEmbeddingConfig requestConfig = string.Equals(config.Model, registeredModelName, StringComparison.Ordinal)
+            ? config
+            : config with { Model = registeredModelName };
+
+        return _transport.ExecuteAsync(provider, texts, tenantId, requestConfig, batch, ct);
     }
 
     /// <summary>Parses a persisted embedding provider identifier using the first colon as separator.</summary>

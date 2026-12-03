@@ -223,6 +223,12 @@ public static partial class EmbeddingProviderDefaults
     /// <exception cref="ArgumentNullException">Thrown when config is null.</exception>
     /// <exception cref="ArgumentException">Thrown when any field is invalid.</exception>
     public static void Validate(TenantEmbeddingConfig config)
+        => _ = ValidateAndGetRegisteredModelName(config);
+
+    /// <summary>Validates the configuration and returns the registry's exact spelling for the provider request.</summary>
+    /// <param name="config">The original tenant embedding configuration.</param>
+    /// <returns>The registered model name. The supplied configuration is unchanged.</returns>
+    internal static string ValidateAndGetRegisteredModelName(TenantEmbeddingConfig config)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentException.ThrowIfNullOrWhiteSpace(config.Provider, nameof(config.Provider));
@@ -333,6 +339,8 @@ public static partial class EmbeddingProviderDefaults
                 "ApiSecretKeyName must match ^[a-z0-9-]+$ (lowercase alphanumeric and hyphens only).",
                 nameof(config.ApiSecretKeyName));
         }
+
+        return model.ModelName;
     }
 
     private static ProviderRegistryEntry ResolveConfiguredProvider(string provider)

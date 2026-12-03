@@ -274,7 +274,8 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Closed/Accepted by: Story 15.2 Provider Model Dimension Registry (2026-05-13)"), 2026-09-01
 location: src/Hexalith.Memories.Server/Ingestion/EmbeddingClient.cs
 reason: - **13.3-RV8 - accepted.** The persisted provider/model parser continues to lowercase the provider and preserve the model string after the first colon. - ID: 13.3-RV8 - Status: accepted - Source story: 15-2-provider-model-dimension-registry - Target artifact: src/Hexalith.Memories.Server/Ingestion/EmbeddingClient.cs - Re-open trigger: A persisted provider/model identifier with mixed casing fails a real runtime path, migration path, or equality comparison because provider and model casing are handled asymmetrically. - Rationale: Provider names are registry keys and safe to normalize for dispatch, while model tags can contain embedded colons and may be case-sensitive in provider-specific APIs. Story 15.2 pins the behavior with `EmbeddingClientTests.ParseEmbeddingProvider_NormalizesProviderAndPreservesModelAfterFirstColon` and leaves runtime parsing unchanged.
-status: open
+status: done 2026-12-03
+resolution: Single and batch embedding requests use the matched registry model name without changing stored model casing or attribution. Four case-sensitive request regressions failed before the fix, and all 410 focused cases passed after review. See [DW-44 implementation and verification](spec-dw-44-embedding-model-wire-casing.md).
 note: 2026-11-24 — Skipped. Existing parser and indexing tests protect legacy mixed-case identifiers, and no runtime divergence is linked.
 
 ### DW-45: 15.2-RV1: accepted. AC5 contract-tier serialization test not updated.

@@ -29,6 +29,65 @@ public class EmbeddingClientBatchTests
     private const string TestClientSecret = "test-client-secret";
     private const string TestAccessToken = "test-access-token";
 
+    [Theory]
+    [InlineData("GOOGLE", "Gemini-Embedding-001", false, "/v1beta/models/gemini-embedding-001:embedContent", null)]
+    [InlineData("GOOGLE", "Gemini-Embedding-001", true, "/v1beta/models/gemini-embedding-001:batchEmbedContents", "models/gemini-embedding-001")]
+    [InlineData("OLLAMA", "Qwen3-Embedding:4B", false, "/api/embed", "qwen3-embedding:4b")]
+    [InlineData("OLLAMA", "Qwen3-Embedding:4B", true, "/api/embed", "qwen3-embedding:4b")]
+    public async Task Generate_MixedCaseConfiguration_UsesExactRegisteredWireModel(
+        string provider,
+        string configuredModel,
+        bool batch,
+        string expectedPath,
+        string? expectedBodyModel)
+    {
+        bool isGoogle = provider == "GOOGLE";
+        TenantEmbeddingConfig config = (isGoogle ? EmbeddingProviderDefaults.Google() : CreateOllamaConfig()) with
+        {
+            Provider = provider,
+            Model = configuredModel,
+        };
+        float[] vector = CreateVector(config.Dimensions, 1f);
+        string responseJson = isGoogle
+            ? batch ? CreateGoogleBatchResponse(vector, vector) : JsonSerializer.Serialize(new { embedding = new { values = vector } })
+            : batch ? CreateOllamaResponse(vector, vector) : CreateOllamaResponse(vector);
+
+        TestDelegatingHandler handler = new(async (request, ct) =>
+        {
+            using JsonDocument body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            JsonElement root = body.RootElement;
+            bool modelMatches = (isGoogle, batch) switch
+            {
+                (true, false) => !root.TryGetProperty("model", out _),
+                (true, true) => root.GetProperty("requests").GetArrayLength() == 2
+                    && root.GetProperty("requests").EnumerateArray()
+                        .All(item => string.Equals(item.GetProperty("model").GetString(), expectedBodyModel, StringComparison.Ordinal)),
+                _ => string.Equals(root.GetProperty("model").GetString(), expectedBodyModel, StringComparison.Ordinal),
+            };
+
+            return string.Equals(request.RequestUri!.AbsolutePath, expectedPath, StringComparison.Ordinal) && modelMatches
+                ? CreateJsonResponse(HttpStatusCode.OK, responseJson)
+                : CreateJsonResponse(HttpStatusCode.NotFound, "Unrecognized model resource.");
+        });
+        using DaprClient daprClient = CreateDaprClientWithSecret(
+            config.ApiSecretKeyName, isGoogle ? TestApiKey : TestClientSecret);
+        EmbeddingClient client = new(
+            CreateHttpClientFactory(handler),
+            daprClient,
+            CreateConfiguration(),
+            CreateHostEnvironment(),
+            isGoogle ? null : CreateTokenProvider(TestAccessToken));
+
+        IReadOnlyList<float[]> result = batch
+            ? await client.GenerateBatchAsync(["first text", "second text"], TenantId, config, CancellationToken.None)
+            : [await client.GenerateAsync("first text", TenantId, config, CancellationToken.None)];
+
+        result.Count.ShouldBe(batch ? 2 : 1);
+        result[0].ShouldBe(vector);
+        config.Model.ShouldBe(configuredModel);
+        config.Provider.ShouldBe(provider);
+    }
+
     [Fact]
     public async Task GenerateBatchAsync_Google_UsesBatchEndpointAndPreservesOrder()
     {
@@ -612,13 +671,18 @@ public class EmbeddingClientBatchTests
         IReadOnlyList<float[]> result = await client.GenerateBatchAsync(
             ["first text", "second text"],
             TenantId,
-            CreateOllamaConfig(),
+            CreateOllamaConfig() with { Model = "Qwen3-Embedding:4B" },
             CancellationToken.None);
 
         result.Count.ShouldBe(2);
         requestCount.ShouldBe(2);
         authorizationHeaders.ShouldBe(["old-token", "new-token"]);
         requestBodies[1].ShouldBe(requestBodies[0]);
+        foreach (string requestBody in requestBodies)
+        {
+            using JsonDocument body = JsonDocument.Parse(requestBody);
+            body.RootElement.GetProperty("model").GetString().ShouldBe("qwen3-embedding:4b");
+        }
         await tokenProvider.Received(1).InvalidateAndRefreshAsync(
             Arg.Any<string>(),
             Arg.Any<string>(),
