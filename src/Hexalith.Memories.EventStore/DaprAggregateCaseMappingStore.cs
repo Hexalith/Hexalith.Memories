@@ -109,7 +109,9 @@ internal sealed class DaprAggregateCaseMappingStore : IAggregateCaseMappingStore
         ArgumentException.ThrowIfNullOrWhiteSpace(aggregateType);
         cancellationToken.ThrowIfCancellationRequested();
 
-        return _daprClient.DeleteStateAsync(_stateStoreName, GetLockKey(tenantId, aggregateType), cancellationToken: cancellationToken);
+        // Dapr's Redis state component can reuse an ETag after physical TTL expiry. A release
+        // cannot prove that the current key still belongs to this holder, so let the TTL expire it.
+        return Task.CompletedTask;
     }
 
     public async Task<bool> TryStoreCaseIdAsync(string tenantId, string aggregateType, string caseId, CancellationToken cancellationToken)

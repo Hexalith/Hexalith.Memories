@@ -3734,8 +3734,9 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Deferred from: code review of spec-infrastructure-dependency-abstraction (2026-07-17)"), 2026-09-01
 location: _bmad-output/implementation-artifacts/spec-infrastructure-dependency-abstraction.md
 reason: - source_spec: `_bmad-output/implementation-artifacts/spec-infrastructure-dependency-abstraction.md` summary: Creation-lock release in `DaprAggregateCaseMappingStore.ReleaseCreationLockAsync` deletes unconditionally and can release a rival instance's active lock after the holder's TTL lease expired. evidence: `src/Hexalith.Memories.EventStore/DaprAggregateCaseMappingStore.cs:92-99` calls `DeleteStateAsync` without an owner token or ETag condition. Deferred as pre-existing: the prior Redis implementation used the same unconditional `DEL` after `SET NX`+TTL, so the migration preserved (did not introduce) this semantics; revisit if the F6 store design is reworked under the D1 review decision.
-status: open
+status: done 2026-12-03
 note: 2026-11-26 — Skipped. Dapr Redis reuses the first ETag when an expired key is recreated. Reading the owner and then issuing an ETag delete still permits a stale delete. Safe immediate release with a physical TTL needs an owner-conditional primitive and the recorded F6 design review.
+resolution: The built-in Dapr store leaves leases to expire rather than deleting a replacement holder’s key. Already mapped cases still route immediately, and unmapped cases can retry while the old lease expires. Both Debug builds, 49 focused unit tests, and three live Dapr/Redis tests passed. See [the DW-580 verification](spec-dw-580-preserve-replacement-case-lease.md).
 
 ### DW-581: Remove unreferenced `RedisPlaceholder` port-constant compat surface on the next owned breaking major (F9).
 

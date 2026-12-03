@@ -174,7 +174,7 @@ public sealed class DaprStateStoreLiveSidecarTests
         await store.ReleaseCreationLockAsync(tenantId, "Claims", CancellationToken.None);
         bool reacquired = await store.TryAcquireCreationLockAsync(
             tenantId, "Claims", TimeSpan.FromSeconds(30), CancellationToken.None);
-        reacquired.ShouldBeTrue();
+        reacquired.ShouldBeFalse();
     }
 
     [Fact]

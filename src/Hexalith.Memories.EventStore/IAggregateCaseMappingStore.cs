@@ -16,6 +16,14 @@ public interface IAggregateCaseMappingStore
 
     Task<bool> TryAcquireCreationLockAsync(string tenantId, string aggregateType, TimeSpan leaseTtl, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Signals the end of a case-creation attempt. A store that cannot prove current lease ownership
+    /// at deletion time leaves the lease in place until its original TTL expires.
+    /// </summary>
+    /// <param name="tenantId">The routed tenant.</param>
+    /// <param name="aggregateType">The routed aggregate type.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The completion of the release notification.</returns>
     Task ReleaseCreationLockAsync(string tenantId, string aggregateType, CancellationToken cancellationToken);
 
     Task<bool> TryStoreCaseIdAsync(string tenantId, string aggregateType, string caseId, CancellationToken cancellationToken);

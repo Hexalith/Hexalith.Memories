@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.EventStore.Tests;
 
 using System.Collections.Generic;
+using System.Text.Json;
 
 using Dapr;
 using Dapr.Client;
@@ -13,6 +14,7 @@ using Dapr.Client;
 using Hexalith.Memories.EventStore;
 
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 
 using NSubstitute;
 
@@ -532,15 +534,75 @@ public sealed class DaprAggregateCaseMappingStoreTests
     }
 
     [Fact]
-    public async Task CreationLock_ReleaseThenReacquire_Succeeds()
+    public async Task CreationLock_LateReleaseDoesNotDeleteReplacementOrAnotherTenantsLease()
     {
-        FakeDaprStateStore fake = new();
-        DaprAggregateCaseMappingStore store = CreateStore(fake);
-        _ = await store.TryAcquireCreationLockAsync("tenant-1", "Claims", TimeSpan.FromSeconds(30), CancellationToken.None);
+        CancellationToken token = TestContext.Current.CancellationToken;
+        FakeTimeProvider clock = new(DateTimeOffset.UnixEpoch);
+        FakeDaprStateStore fake = new(clock);
+        DaprAggregateCaseMappingStore original = CreateStore(fake);
+        DaprAggregateCaseMappingStore replacement = CreateStore(fake);
+        DaprAggregateCaseMappingStore competitor = CreateStore(fake);
+        TimeSpan shortLease = TimeSpan.FromSeconds(1);
+        TimeSpan replacementLease = TimeSpan.FromSeconds(10);
+        TimeSpan independentLease = TimeSpan.FromSeconds(30);
 
-        await store.ReleaseCreationLockAsync("tenant-1", "Claims", CancellationToken.None);
-        bool reacquired = await store.TryAcquireCreationLockAsync("tenant-1", "Claims", TimeSpan.FromSeconds(30), CancellationToken.None);
+        (await original.TryAcquireCreationLockAsync("tenant-1", "Claims", shortLease, token)).ShouldBeTrue();
+        (await competitor.TryAcquireCreationLockAsync("tenant-2", "Claims", independentLease, token)).ShouldBeTrue();
+        await original.ReleaseCreationLockAsync("tenant-1", "Claims", token);
+        (await replacement.TryAcquireCreationLockAsync("tenant-1", "Claims", replacementLease, token)).ShouldBeFalse();
 
-        reacquired.ShouldBeTrue();
+        clock.Advance(shortLease + TimeSpan.FromMilliseconds(1));
+        (await replacement.TryAcquireCreationLockAsync("tenant-1", "Claims", replacementLease, token)).ShouldBeTrue();
+        await original.ReleaseCreationLockAsync("tenant-1", "Claims", token);
+        await original.ReleaseCreationLockAsync("tenant-2", "Claims", token);
+        (await competitor.TryAcquireCreationLockAsync("tenant-1", "Claims", replacementLease, token)).ShouldBeFalse();
+        (await original.TryAcquireCreationLockAsync("tenant-2", "Claims", independentLease, token)).ShouldBeFalse();
+
+        clock.Advance(replacementLease + TimeSpan.FromMilliseconds(1));
+        (await competitor.TryAcquireCreationLockAsync("tenant-1", "Claims", replacementLease, token)).ShouldBeTrue();
+        (await original.TryAcquireCreationLockAsync("tenant-2", "Claims", independentLease, token)).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task FreshRouter_UsesPublishedCaseWithHeldLeaseAndRecreatesAfterDeletionAndExpiry()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        const string tenant = "tenant-1";
+        const string aggregate = "Claims";
+        FakeTimeProvider clock = new(DateTimeOffset.UnixEpoch);
+        FakeDaprStateStore fake = new(clock);
+        DaprAggregateCaseMappingStore publishing = CreateStore(fake);
+        DaprAggregateCaseMappingStore routing = CreateStore(fake);
+        TimeSpan lease = TimeSpan.FromSeconds(1);
+        (await publishing.TryAcquireCreationLockAsync(tenant, aggregate, lease, token)).ShouldBeTrue();
+        (await publishing.TryStoreCaseIdAsync(tenant, aggregate, "case-first", token)).ShouldBeTrue();
+        await publishing.ReleaseCreationLockAsync(tenant, aggregate, token);
+        (await routing.TryAcquireCreationLockAsync(tenant, aggregate, lease, token)).ShouldBeFalse();
+
+        IOptionsMonitor<TenantEventRoutingOptions> options = Substitute.For<IOptionsMonitor<TenantEventRoutingOptions>>();
+        options.CurrentValue.Returns(new TenantEventRoutingOptions
+        {
+            Topic = "events",
+            SourceToTenantMap = { { "/claims", tenant } },
+        });
+        ITenantStatusAccessor status = Substitute.For<ITenantStatusAccessor>();
+        status.GetStatusAsync(tenant, Arg.Any<CancellationToken>()).Returns(EventStoreTenantStatus.Active);
+        ICaseCreationService cases = Substitute.For<ICaseCreationService>();
+        cases.CreateCaseAsync(tenant, Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns("case-second");
+        CloudEventEnvelope envelope = new("event", "/claims", "Company.Claims.ClaimSubmitted",
+            Subject: "claim", Time: null, DataContentType: null, Data: JsonSerializer.SerializeToElement(new { }));
+
+        TenantEventRouter firstRouter = new(options, status, cases, routing);
+        (await firstRouter.ResolveAsync(envelope, token)).Route!.CaseId.ShouldBe("case-first");
+        _ = await cases.DidNotReceive().CreateCaseAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+
+        (await publishing.DeleteCaseMappingsAsync(tenant, "case-first", token)).ShouldBe(1);
+        (await routing.TryAcquireCreationLockAsync(tenant, aggregate, lease, token)).ShouldBeFalse();
+        clock.Advance(lease + TimeSpan.FromMilliseconds(1));
+
+        TenantEventRouter replacementRouter = new(options, status, cases, CreateStore(fake));
+        (await replacementRouter.ResolveAsync(envelope, token)).Route!.CaseId.ShouldBe("case-second");
+        _ = await cases.Received(1).CreateCaseAsync(tenant, Arg.Any<string>(), Arg.Any<CancellationToken>());
+        (await routing.GetCaseIdAsync(tenant, aggregate, token)).ShouldBe("case-second");
     }
 }
