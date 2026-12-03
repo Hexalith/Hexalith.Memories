@@ -22,12 +22,15 @@ using StackExchange.Redis;
 /// <summary>End-to-end coverage for the Memories event-intake surface. Exercises both direct
 /// <c>POST /events/ingest</c> and Dapr pub/sub publish into the Memories subscription, then proves
 /// workflow completion, searchable persistence, subject filtering, and duplicate suppression against
-/// the Memories-owned Aspire Redis/FalkorDB topology. The fixture does not provision an EventStore
-/// gateway resource, so this class is not EventStore-to-Memories full-stack evidence.</summary>
+/// the Memories-owned Aspire Redis/FalkorDB topology. The tests do not publish through the EventStore
+/// gateway and do not qualify the EventStore-to-Memories path.</summary>
 [Collection("AspireIngestionPipeline")]
 [Trait("Category", "Integration")]
 public sealed partial class EventIngestionPipelineIntegrationTests
 {
+    /// <summary>The topic of the disposable Memories AppHost's Redis pub/sub component.</summary>
+    internal const string BrokerTopic = "memories-events";
+
     private static readonly TimeSpan ActivationTimeout = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan FreshnessTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan WorkflowTimeout = TimeSpan.FromMinutes(3);
@@ -184,14 +187,17 @@ public sealed partial class EventIngestionPipelineIntegrationTests
         return null!;
     }
 
-    private async Task PublishEventViaDaprAsync(
+    private Task PublishEventViaDaprAsync(
         HttpClient daprClient, string eventId, string subject, string queryToken, CancellationToken cancellationToken = default)
-    {
-        string envelope = $$"""
+        => PublishCloudEventAsync(daprClient, BuildCloudEvent(_fixture.EventStoreMappedSourcePrefix, eventId, subject, queryToken), cancellationToken);
+
+    /// <summary>Builds a synthetic CloudEvent that can be published again byte-for-byte.</summary>
+    internal static string BuildCloudEvent(string sourcePrefix, string eventId, string subject, string queryToken)
+        => $$"""
             {
               "specversion": "1.0",
               "id": "{{eventId}}",
-              "source": "{{_fixture.EventStoreMappedSourcePrefix}}/submitted",
+              "source": "{{sourcePrefix}}/submitted",
               "type": "MyApp.Claims.ClaimSubmittedV2",
               "subject": "{{subject}}",
               "time": "{{DateTimeOffset.UtcNow:o}}",
@@ -202,15 +208,29 @@ public sealed partial class EventIngestionPipelineIntegrationTests
             }
             """;
 
+    /// <summary>Publishes a prebuilt CloudEvent through the fixture's real Dapr sidecar and Redis broker.</summary>
+    internal static async Task PublishCloudEventAsync(
+        HttpClient daprClient, string envelope, CancellationToken cancellationToken)
+    {
+        using var content = new StringContent(envelope, Encoding.UTF8, "application/cloudevents+json");
         using HttpResponseMessage response = await daprClient.PostAsync(
-            $"/v1.0/publish/{EventIngestionController.PubSubName}/memories-events",
-            new StringContent(envelope, Encoding.UTF8, "application/cloudevents+json"),
-            cancellationToken).ConfigureAwait(false);
+            $"/v1.0/publish/{EventIngestionController.PubSubName}/{BrokerTopic}", content, cancellationToken).ConfigureAwait(false);
 
         response.StatusCode.ShouldBe(HttpStatusCode.NoContent);
     }
 
-    private async Task<SearchResult> WaitForSearchAsync(
+    private Task<SearchResult> WaitForSearchAsync(
+        string tenantId,
+        string query,
+        string subject,
+        string expectedSourceUri,
+        string? memoryUnitId = null,
+        CancellationToken cancellationToken = default)
+        => WaitForSearchAsync(_fixture.MemoriesClient, tenantId, query, subject, expectedSourceUri, memoryUnitId, cancellationToken);
+
+    /// <summary>Waits for the exact CloudEvent to appear in the tenant- and subject-scoped search.</summary>
+    internal static async Task<SearchResult> WaitForSearchAsync(
+        HttpClient client,
         string tenantId,
         string query,
         string subject,
@@ -224,7 +244,7 @@ public sealed partial class EventIngestionPipelineIntegrationTests
         string? lastUnfilteredBody = null;
         while (timeout.Elapsed < SearchTimeout)
         {
-            using HttpResponseMessage response = await _fixture.MemoriesClient.GetAsync(
+            using HttpResponseMessage response = await client.GetAsync(
                 $"/api/v1/search?tenantId={Uri.EscapeDataString(tenantId)}&axis=syntactic&query={Uri.EscapeDataString(query)}&subject={Uri.EscapeDataString(subject)}",
                 cancellationToken);
             lastStatusCode = response.StatusCode;
@@ -241,7 +261,7 @@ public sealed partial class EventIngestionPipelineIntegrationTests
                 }
             }
 
-            using HttpResponseMessage unfiltered = await _fixture.MemoriesClient.GetAsync(
+            using HttpResponseMessage unfiltered = await client.GetAsync(
                 $"/api/v1/search?tenantId={Uri.EscapeDataString(tenantId)}&axis=syntactic&query={Uri.EscapeDataString(query)}",
                 cancellationToken);
             lastUnfilteredBody = await unfiltered.Content.ReadAsStringAsync(cancellationToken);

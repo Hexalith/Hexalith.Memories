@@ -4,6 +4,7 @@ using Dapr.Actors;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Server.Endpoints;
+using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Hosting;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.NaturalLanguage;
@@ -68,7 +69,7 @@ app.UseRateLimiter();
 app.MapControllers();
 if (!app.Configuration.GetValue<bool>("Dapr:DeclarativeSubscriptions"))
 {
-    app.MapSubscribeHandler().AllowAnonymous();
+    app.MapSubscribeHandler().AllowAnonymous().WithMetadata(EventStoreSubscriptionStartup.DiscoveryEndpointMarker);
 }
 
 TelemetrySnapshotCache telemetrySnapshotCache = app.Services.GetRequiredService<TelemetrySnapshotCache>();
@@ -106,6 +107,7 @@ app.MapSearchEndpoints();
 app.MapGraphEndpoints();
 app.MapDerivedStoreEndpoints();
 app.MapAccessTelemetryQualificationEndpoint();
+EventStoreSubscriptionStartup.Validate(app);
 
 app.Run();
 

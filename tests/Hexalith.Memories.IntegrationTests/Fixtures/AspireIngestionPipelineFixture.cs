@@ -93,6 +93,7 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
     private EnvVarScope? _redisVolumeNameScope;
     private EnvVarScope? _falkorVolumeNameScope;
     private EnvVarScope? _eventStoreSourceMapScope;
+    private EnvVarScope? _eventStoreRestoreSourceMapScope;
     private EnvVarScope? _enableKeycloakScope;
     private EnvVarScope? _telemetryInMemoryScope;
     private EnvVarScope? _workflowReplaySafetyScope;
@@ -436,6 +437,12 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
 
     /// <summary>Gets the CloudEvents <c>source</c> prefix mapped to <see cref="EventStoreMappedTenantId"/>.</summary>
     public string EventStoreMappedSourcePrefix => "enterprise.claims";
+
+    /// <summary>Gets the disposable, independently routed tenant that can be wiped during event restore.</summary>
+    internal string EventStoreRestoreTenantId { get; private set; } = string.Empty;
+
+    /// <summary>Gets the CloudEvents source prefix routed only to the disposable restore tenant.</summary>
+    internal string EventStoreRestoreSourcePrefix => "enterprise.restore";
 
     /// <summary>Gets the cursor immediately after the latest captured log entry.</summary>
     public int LogEntryCount => _logProvider.Count;
@@ -1627,6 +1634,7 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         _redisVolumeName = $"hexalith-memories-it-{Guid.NewGuid():N}";
         _falkorVolumeName = $"hexalith-memories-falkor-it-{Guid.NewGuid():N}";
         _eventStoreMappedTenantId = $"tenant-eventstore-{Guid.NewGuid():N}";
+        EventStoreRestoreTenantId = $"tenant-event-restore-{Guid.NewGuid():N}";
 
         // If anything after the env-var scopes are acquired fails, xUnit does NOT call DisposeAsync
         // (the fixture failed to initialize). Acquire every process-wide override via EnvVarScope so
@@ -1649,6 +1657,9 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
             _eventStoreSourceMapScope = EnvVarScope.Set(
                 "EventStoreIntegration__Routing__SourceToTenantMap__enterprise.claims",
                 _eventStoreMappedTenantId);
+            _eventStoreRestoreSourceMapScope = EnvVarScope.Set(
+                $"EventStoreIntegration__Routing__SourceToTenantMap__{EventStoreRestoreSourcePrefix}",
+                EventStoreRestoreTenantId);
             _enableKeycloakScope = EnvVarScope.Set("EnableKeycloak", "false");
             _workflowReplaySafetyScope = EnvVarScope.Set("WorkflowReplaySafety__Enabled", "false");
             _randomizeProjectPortsScope = EnvVarScope.Set("MEMORIES_ASPIRE_RANDOMIZE_PROJECT_PORTS", "true");
@@ -1823,6 +1834,8 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
 
     private void DisposeEnvVarScopes()
     {
+        _eventStoreRestoreSourceMapScope?.Dispose();
+        _eventStoreRestoreSourceMapScope = null;
         _eventStoreSourceMapScope?.Dispose();
         _eventStoreSourceMapScope = null;
         _enableKeycloakScope?.Dispose();

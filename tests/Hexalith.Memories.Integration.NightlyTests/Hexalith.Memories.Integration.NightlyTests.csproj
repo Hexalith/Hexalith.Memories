@@ -96,6 +96,7 @@
     <Compile Include="..\Hexalith.Memories.IntegrationTests\Ingestion\LegacyRetryErasureQualificationWorkflow.cs" Link="Ingestion\LegacyRetryErasureQualificationWorkflow.cs" />
     <Compile Include="..\Hexalith.Memories.IntegrationTests\Ingestion\RetainedAnnotationSchedulingWorkflow.cs" Link="Ingestion\RetainedAnnotationSchedulingWorkflow.cs" />
     <Compile Include="..\Hexalith.Memories.IntegrationTests\Ingestion\RetryDatabaseInterception.cs" Link="Ingestion\RetryDatabaseInterception.cs" />
+    <Compile Include="..\Hexalith.Memories.IntegrationTests\Restore\BackupRestoreFidelityIntegrationTests.Shared.cs" Link="Restore\BackupRestoreFidelityIntegrationTests.Shared.cs" />
     <Compile Include="..\Hexalith.Memories.IntegrationTests\Search\DegradationIntegrationTests.cs" Link="Search\DegradationIntegrationTests.cs" />
     <Compile Include="..\Hexalith.Memories.IntegrationTests\Search\GraphScopedSearchIntegrationTests.cs" Link="Search\GraphScopedSearchIntegrationTests.cs" />
     <Compile Include="..\Hexalith.Memories.IntegrationTests\Search\SemanticSearchIntegrationTests.cs" Link="Search\SemanticSearchIntegrationTests.cs" />

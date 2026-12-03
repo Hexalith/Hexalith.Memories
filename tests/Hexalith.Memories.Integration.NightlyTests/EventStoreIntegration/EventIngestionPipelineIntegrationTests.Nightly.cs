@@ -75,6 +75,76 @@ public sealed partial class EventIngestionPipelineIntegrationTests
         p95.ShouldBeLessThan(7000, summary);
     }
 
+    /// <summary>Measures one CloudEvent at a time from Dapr publication to tenant-scoped syntactic visibility.</summary>
+    [Fact]
+    [Trait("Category", "IntegrationSlow")]
+    public async Task SingleDaprEventsMeetSyntacticFreshnessMedian()
+    {
+        const int SampleCount = 20;
+        const string Subject = "claim-freshness";
+        string tenantId = await _fixture.ProvisionActiveTenantAsync(_fixture.EventStoreMappedTenantId);
+        using HttpClient daprClient = _fixture.CreateDaprSidecarClient(_fixture.DaprSidecarHttpEndpoint);
+        CancellationToken token = TestContext.Current.CancellationToken;
+        JsonElement[]? subscriptions = await _fixture.MemoriesClient.GetFromJsonAsync<JsonElement[]>("/dapr/subscribe", token);
+        JsonElement subscription = subscriptions.ShouldNotBeNull().ShouldHaveSingleItem();
+        subscription.GetProperty("pubsubName").GetString().ShouldBe("pubsub");
+        subscription.GetProperty("topic").GetString().ShouldBe(BrokerTopic);
+        subscription.GetProperty("route").GetString().ShouldBe("events/ingest");
+
+        double[] samples = new double[SampleCount];
+
+        for (int i = 0; i < samples.Length; i++)
+        {
+            string eventId = $"evt-freshness-{Guid.NewGuid():N}";
+            string marker = $"freshness{Guid.NewGuid():N}";
+            string envelope = BuildCloudEvent(_fixture.EventStoreMappedSourcePrefix, eventId, Subject, marker);
+            long publishStarted = Stopwatch.GetTimestamp();
+            await PublishCloudEventAsync(daprClient, envelope, token);
+            ScoredResult hit = await WaitForFreshnessHitAsync(tenantId, marker, Subject, eventId, token);
+            samples[i] = Stopwatch.GetElapsedTime(publishStarted).TotalMilliseconds;
+
+            // End the sample at search visibility, but finish this workflow before publishing the next event.
+            await WaitForWorkflowCompletionAsync(tenantId, DedupKeyBuilder.BuildKey(tenantId, hit.CaseId.ShouldNotBeNull(), eventId));
+        }
+
+        Array.Sort(samples);
+        double p50 = samples[(int)Math.Ceiling(SampleCount * 0.50) - 1];
+        double p95 = samples[(int)Math.Ceiling(SampleCount * 0.95) - 1];
+        string summary = FormattableString.Invariant(
+            $"Dapr publication to tenant syntactic search, samples={SampleCount}, p50={p50:F1} ms (required <3000 ms), p95={p95:F1} ms (observed {(p95 < 5000 ? "below" : "at or above")} 5000 ms), max={samples[^1]:F1} ms");
+        TestContext.Current.TestOutputHelper?.WriteLine(summary);
+        p50.ShouldBeLessThan(3_000, summary);
+    }
+
+    private async Task<ScoredResult> WaitForFreshnessHitAsync(
+        string tenantId, string marker, string subject, string eventId, CancellationToken token)
+    {
+        string query = $"/api/v1/search?tenantId={Uri.EscapeDataString(tenantId)}&axis=syntactic&query={Uri.EscapeDataString(marker)}";
+        string filtered = $"{query}&subject={Uri.EscapeDataString(subject)}";
+        HttpStatusCode? lastStatus = null;
+        string? lastBody = null;
+        long start = Stopwatch.GetTimestamp();
+        while (Stopwatch.GetElapsedTime(start) < SearchTimeout)
+        {
+            using HttpResponseMessage response = await _fixture.MemoriesClient.GetAsync(filtered, token);
+            lastStatus = response.StatusCode;
+            lastBody = await response.Content.ReadAsStringAsync(token);
+            if (response.IsSuccessStatusCode
+                && JsonSerializer.Deserialize<SearchResult>(lastBody, MemoriesJsonContext.Options) is { } result
+                && result.Results.Any(hit => hit.SourceUri == eventId))
+            {
+                return result.Results.ShouldHaveSingleItem();
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(50), token);
+        }
+
+        using HttpResponseMessage diagnostic = await _fixture.MemoriesClient.GetAsync(query, token);
+        string unfiltered = await diagnostic.Content.ReadAsStringAsync(token);
+        throw new TimeoutException($"No filtered search hit for event '{eventId}' after {SearchTimeout}. "
+            + $"Last filtered status={lastStatus}, body={lastBody}. Unfiltered status={diagnostic.StatusCode}, body={unfiltered}");
+    }
+
     private async Task<double> VerifyDualEmbeddingAsync(HttpClient daprClient, string tenantId, TimeSpan timeout)
     {
         string eventId = $"evt-dual-{Guid.NewGuid():N}";
