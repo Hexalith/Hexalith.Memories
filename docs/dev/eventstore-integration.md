@@ -780,7 +780,7 @@ skipped with log event 9141 (Risk #5 ReDoS defense).
 
 ### §11.3 Observation window + staleness semantics
 
-The observation store uses the Dapr state store to keep an event-count and last-seen dictionary
+The observation store uses the Dapr state store to keep rolling occurrence counts and exact last-seen timestamps
 per tenant and aggregate. A capped discovery index drives diagnostics. An uncapped written index
 lets tenant deletion enumerate every aggregate, including observations excluded by the discovery
 cap. On the next observation after discovery is lost, the store rebuilds that index from the
@@ -792,10 +792,18 @@ prefix contributes to the tenant count without route attribution or a speculativ
 Writes to the shared aggregate remove expired prefix metadata from quiet event types too. This does not
 change the observation keys, aggregate discovery, or what tenant purge removes.
 
-Pre-upgrade values had no prefix. During a rolling upgrade, an older writer can also overwrite the new
-optional attribution fields. Those observations still contribute to tenant-wide diagnostics, including
-version warnings, and are not counted against any handler. Use only refreshed writers for reliable
-per-handler attribution. No backfill guesses which handler received older observations.
+Each count covers the selected number of UTC minutes, including the current partial minute.
+For example, the default 24h window counts the 1,440 most recent UTC-minute buckets. An event in the
+oldest partial minute can age out of the count up to a minute before it ages out of the exact last-seen
+window. A recent observation can therefore have a known rolling count of zero.
+An aggregate's time reference is sampled after its state read. Its tenant-wide and route-attributed
+counts share that reference, while different aggregates can straddle a minute boundary during the same request.
+
+Pre-upgrade values may have no route attribution or minute history. They can still show recent
+last-seen activity, but unclocked lifetime totals do not contribute to any rolling count. Older writers
+can replace optional attribution and minute history while versions are mixed. After every writer
+is upgraded, allow one full selected window before treating the rolling count as a full-window
+measurement. No backfill guesses event time or source for old data.
 
 Writes and index refreshes use a fixed 48h TTL. Index updates retry rejected ETag writes within a
 bounded budget. Handler listings and mismatch reports both use a 24h last-seen cutoff unless

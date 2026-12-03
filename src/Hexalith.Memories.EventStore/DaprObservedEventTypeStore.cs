@@ -109,14 +109,22 @@ internal sealed class DaprObservedEventTypeStore : IRoutedObservedEventTypeStore
 
         cancellationToken.ThrowIfCancellationRequested();
 
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        if (!ObservationMinuteBuckets.IsRecordable(observedAt, now))
+        {
+            EventStoreIntegrationLog.ObservedEventTypeStoreWriteFailed(_logger, tenantId, "ObservationOutsideTimeRange");
+            return;
+        }
+
         try
         {
-            bool observationsSaved = await UpdateObservationsAsync(
+            bool? observationsSaved = await UpdateObservationsAsync(
                     tenantId, aggregateType, eventType, observedAt, matchedSourcePrefix, cancellationToken)
                 .ConfigureAwait(false);
-            if (!observationsSaved)
+            if (observationsSaved != true)
             {
-                EventStoreIntegrationLog.ObservedEventTypeStoreWriteFailed(_logger, tenantId, "CasExhausted");
+                EventStoreIntegrationLog.ObservedEventTypeStoreWriteFailed(_logger, tenantId,
+                    observationsSaved is null ? "ObservationOutsideTimeRange" : "CasExhausted");
                 return;
             }
 
@@ -181,22 +189,25 @@ internal sealed class DaprObservedEventTypeStore : IRoutedObservedEventTypeStore
 
         Dictionary<string, ObservationCounter>? observations = await ReadObservationsAsync(tenantId, aggregateType, cancellationToken)
             .ConfigureAwait(false);
-        return ToTenantObservations(aggregateType, observations, (_timeProvider.GetUtcNow() - window).ToUnixTimeMilliseconds());
+        return ToTenantObservations(aggregateType, observations, window, _timeProvider.GetUtcNow());
     }
 
     private static IReadOnlyList<ObservedEventType> ToTenantObservations(
         string aggregateType,
         Dictionary<string, ObservationCounter>? observations,
-        long minUnixMs)
+        TimeSpan window,
+        DateTimeOffset now)
     {
         if (observations is null || observations.Count == 0)
         {
             return Array.Empty<ObservedEventType>();
         }
 
+        long minUnixMs = (now - window).ToUnixTimeMilliseconds();
+        long nowUnixMs = now.ToUnixTimeMilliseconds();
         List<ObservedEventType> results = [];
         foreach (KeyValuePair<string, ObservationCounter> kvp in observations
-            .Where(kvp => kvp.Value.LastSeenAtUnixMs >= minUnixMs)
+            .Where(kvp => kvp.Value.LastSeenAtUnixMs >= minUnixMs && kvp.Value.LastSeenAtUnixMs <= nowUnixMs)
             .OrderByDescending(kvp => kvp.Value.LastSeenAtUnixMs))
         {
             try
@@ -204,7 +215,7 @@ internal sealed class DaprObservedEventTypeStore : IRoutedObservedEventTypeStore
                 results.Add(new ObservedEventType(
                     aggregateType,
                     kvp.Key,
-                    kvp.Value.Count,
+                    CountTenantWindow(kvp.Value, window, now, nowUnixMs),
                     DateTimeOffset.FromUnixTimeMilliseconds(kvp.Value.LastSeenAtUnixMs)));
             }
             catch (ArgumentOutOfRangeException)
@@ -214,6 +225,26 @@ internal sealed class DaprObservedEventTypeStore : IRoutedObservedEventTypeStore
         }
 
         return results;
+    }
+
+    private static long CountTenantWindow(ObservationCounter counter, TimeSpan window, DateTimeOffset now, long nowUnixMs)
+    {
+        long count = CountPart(counter.Unattributed);
+        if (counter.SourcePrefixes is not null)
+        {
+            foreach (SourcePrefixObservationCounter prefixCounter in counter.SourcePrefixes.Values)
+            {
+                count = ObservationMinuteBuckets.AddSaturating(
+                    count, CountPart(prefixCounter));
+            }
+        }
+
+        return count;
+
+        long CountPart(SourcePrefixObservationCounter? part)
+            => part is not null && part.LastSeenAtUnixMs <= nowUnixMs
+                ? ObservationMinuteBuckets.CountInWindow(part.MinuteBuckets, window, now)
+                : 0;
     }
 
     /// <inheritdoc/>
@@ -235,14 +266,17 @@ internal sealed class DaprObservedEventTypeStore : IRoutedObservedEventTypeStore
         bool isDiscoveryComplete = writtenAggregates is null
             ? discovered.Count == 0
             : writtenAggregates.All(discovered.Contains);
-        long minUnixMs = (_timeProvider.GetUtcNow() - window).ToUnixTimeMilliseconds();
         List<ObservedEventType> tenantObservations = [];
         List<RoutedObservedEventType> routedObservations = [];
         foreach (string aggregateType in aggregateTypes ?? [])
         {
             Dictionary<string, ObservationCounter>? observations = await ReadObservationsAsync(tenantId, aggregateType, cancellationToken)
                 .ConfigureAwait(false);
-            IReadOnlyList<ObservedEventType> tenantRows = ToTenantObservations(aggregateType, observations, minUnixMs);
+            // Sample after the awaited read so a write completed during that read is not treated as future.
+            DateTimeOffset now = _timeProvider.GetUtcNow();
+            long minUnixMs = (now - window).ToUnixTimeMilliseconds();
+            long nowUnixMs = now.ToUnixTimeMilliseconds();
+            IReadOnlyList<ObservedEventType> tenantRows = ToTenantObservations(aggregateType, observations, window, now);
             tenantObservations.AddRange(tenantRows);
             foreach (ObservedEventType tenantRow in tenantRows)
             {
@@ -274,14 +308,15 @@ internal sealed class DaprObservedEventTypeStore : IRoutedObservedEventTypeStore
 
                 void AddRoutedObservation(SourcePrefixObservationCounter part, string? prefix, bool legacy = false)
                 {
-                    if (part.LastSeenAtUnixMs < minUnixMs)
+                    if (part.LastSeenAtUnixMs < minUnixMs || part.LastSeenAtUnixMs > nowUnixMs)
                     {
                         return;
                     }
 
                     try
                     {
-                        routedObservations.Add(new(new(aggregateType, tenantRow.EventType, part.Count,
+                        long count = legacy ? 0 : ObservationMinuteBuckets.CountInWindow(part.MinuteBuckets, window, now);
+                        routedObservations.Add(new(new(aggregateType, tenantRow.EventType, count,
                             DateTimeOffset.FromUnixTimeMilliseconds(part.LastSeenAtUnixMs)), prefix) { IsLegacyUnattributed = legacy });
                     }
                     catch (ArgumentOutOfRangeException)
@@ -322,9 +357,9 @@ internal sealed class DaprObservedEventTypeStore : IRoutedObservedEventTypeStore
         List<ObservedEventType> aggregated = [];
         foreach (string aggregateType in aggregateTypes)
         {
-            IReadOnlyList<ObservedEventType> perAggregate = await GetObservedTypesAsync(
-                tenantId, aggregateType, window, cancellationToken).ConfigureAwait(false);
-            aggregated.AddRange(perAggregate);
+            Dictionary<string, ObservationCounter>? observations = await ReadObservationsAsync(tenantId, aggregateType, cancellationToken)
+                .ConfigureAwait(false);
+            aggregated.AddRange(ToTenantObservations(aggregateType, observations, window, _timeProvider.GetUtcNow()));
         }
 
         return aggregated;
@@ -399,7 +434,7 @@ internal sealed class DaprObservedEventTypeStore : IRoutedObservedEventTypeStore
         await Task.Delay(delayMs, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<bool> UpdateObservationsAsync(
+    private async Task<bool?> UpdateObservationsAsync(
         string tenantId,
         string aggregateType,
         string eventType,
@@ -408,8 +443,6 @@ internal sealed class DaprObservedEventTypeStore : IRoutedObservedEventTypeStore
         CancellationToken cancellationToken)
     {
         string key = GetObservationsKey(tenantId, aggregateType);
-        long observedMs = observedAt.ToUnixTimeMilliseconds();
-        long trimBeforeMs = (_timeProvider.GetUtcNow() - KeyTtl).ToUnixTimeMilliseconds();
 
         for (int attempt = 0; attempt < MaxConcurrencyRetries; attempt++)
         {
@@ -417,10 +450,17 @@ internal sealed class DaprObservedEventTypeStore : IRoutedObservedEventTypeStore
             (Dictionary<string, ObservationCounter>? observations, string etag) = await _daprClient
                 .GetStateAndETagAsync<Dictionary<string, ObservationCounter>?>(_stateStoreName, key, cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
+            // A newer writer may have committed between attempts. Anchor the merge to the state actually read.
+            DateTimeOffset now = _timeProvider.GetUtcNow();
+            if (!ObservationMinuteBuckets.IsRecordable(observedAt, now))
+            {
+                return null;
+            }
+
             observations ??= new(StringComparer.Ordinal);
 
-            TrimPrefixHistory(observations, trimBeforeMs);
-            observations[eventType] = UpdateCounter(observations.GetValueOrDefault(eventType), matchedSourcePrefix, observedMs);
+            TrimPrefixHistory(observations, (now - KeyTtl).ToUnixTimeMilliseconds());
+            observations[eventType] = UpdateCounter(observations.GetValueOrDefault(eventType), matchedSourcePrefix, observedAt, now);
 
             StateOptions? concurrency = string.IsNullOrEmpty(etag) ? FirstWriteOptions : null;
             try
@@ -463,7 +503,8 @@ internal sealed class DaprObservedEventTypeStore : IRoutedObservedEventTypeStore
     private static ObservationCounter UpdateCounter(
         ObservationCounter? existing,
         string? matchedSourcePrefix,
-        long observedMs)
+        DateTimeOffset observedAt,
+        DateTimeOffset now)
     {
         Dictionary<string, SourcePrefixObservationCounter>? prefixes = null;
         if (existing?.SourcePrefixes is { } storedPrefixes)
@@ -488,20 +529,22 @@ internal sealed class DaprObservedEventTypeStore : IRoutedObservedEventTypeStore
             SourcePrefixObservationCounter? previous = prefixes.GetValueOrDefault(matchedSourcePrefix);
             if (previous is not null || prefixes.Count < SourcePrefixCardinalityCap)
             {
-                prefixes[matchedSourcePrefix] = SourcePrefixObservationCounter.Increment(previous, observedMs);
+                prefixes[matchedSourcePrefix] = SourcePrefixObservationCounter.Increment(previous, observedAt, now);
             }
             else
             {
                 // Preserve both the tenant total and the fact attribution is incomplete at capacity.
-                unattributed = SourcePrefixObservationCounter.Increment(unattributed, observedMs);
+                unattributed = SourcePrefixObservationCounter.Increment(unattributed, observedAt, now);
             }
         }
         else
         {
-            unattributed = SourcePrefixObservationCounter.Increment(unattributed, observedMs);
+            unattributed = SourcePrefixObservationCounter.Increment(unattributed, observedAt, now);
         }
 
-        return new ObservationCounter((existing?.Count ?? 0) + 1, Math.Max(existing?.LastSeenAtUnixMs ?? observedMs, observedMs))
+        return new ObservationCounter(
+            ObservationMinuteBuckets.AddSaturating(Math.Max(0, existing?.Count ?? 0), 1),
+            ObservationMinuteBuckets.GetLastSeen(existing?.LastSeenAtUnixMs, observedAt, now))
         {
             SourcePrefixes = prefixes,
             Unattributed = unattributed,

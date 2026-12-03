@@ -102,6 +102,30 @@ public sealed class HandlerRegistryServiceTests
     }
 
     [Fact]
+    public async Task RecentObservationWithoutCount_StillSignalsSubscriptionTraffic()
+    {
+        DateTimeOffset now = DateTimeOffset.UnixEpoch.AddDays(20_000);
+        TenantEventRoutingOptions routing = new()
+        {
+            Topic = "events",
+            SourceToTenantMap = { { "acme.events", "acme" } },
+        };
+        IRoutedObservedEventTypeStore store = Substitute.For<IRoutedObservedEventTypeStore>();
+        ObservedEventType observation = new("Claims", "ClaimSubmitted", Count: 0, now);
+        store.GetRoutedObservationSnapshotAsync("acme", Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
+            .Returns(new RoutedObservationSnapshot([observation], [new(observation, "acme.events")]));
+        using DaprClient daprClient = BuildDaprClientReturningTenant("acme",
+            new TenantRegistryEntry(new TenantInfo("acme", "Acme", TenantStatus.Active, now), WorkflowInstanceId: null));
+        HandlerRegistryService service = BuildService(routing, store, daprClient, new FakeTimeProvider(now));
+
+        HandlerRegistrationSnapshot snapshot = await service.GetSnapshotAsync(TestContext.Current.CancellationToken);
+
+        snapshot.SubscriptionStatus.ShouldBe(HandlerSubscriptionStatus.Active);
+        snapshot.Handlers.Single().EventsProcessedCount.ShouldBe(0L);
+        snapshot.Handlers.Single().LastEventAt.ShouldBe(now.ToString("O"));
+    }
+
+    [Fact]
     public async Task ObservationStoreThrows_ShouldReturnPartialSnapshotWithErrorRow_NotFiveHundred()
     {
         TenantEventRoutingOptions routing = new()

@@ -180,7 +180,7 @@ public sealed class HandlerRegistryService
                 rows.Add(BuildRegistration(tenantId, entry.Key, observedTypes));
             }
 
-            return (rows, snapshot.TenantObservations.Any(observation => observation.Count > 0));
+            return (rows, snapshot.TenantObservations.Count > 0);
         }
         catch (Exception ex) when (
             ex is StackExchange.Redis.RedisException

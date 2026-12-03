@@ -6,7 +6,7 @@
 namespace Hexalith.Memories.EventStore;
 
 /// <summary>Tenant-wide observation totals and route-attributed rows from the same reads.</summary>
-/// <param name="TenantObservations">The unchanged tenant-wide observation view.</param>
+/// <param name="TenantObservations">The tenant-wide observation view with rolling counts.</param>
 /// <param name="RoutedObservations">Rows for each matching prefix and the eligible unattributed remainder.</param>
 public sealed record RoutedObservationSnapshot(
     IReadOnlyList<ObservedEventType> TenantObservations,

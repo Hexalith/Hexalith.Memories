@@ -1316,8 +1316,9 @@ resolution: New observations carry the exact winning configured prefix through r
 origin: migrated from legacy ledger ("Deferred from: code review of 9-3-handler-registration-and-mismatch-detection (2026-04-25)"), 2026-09-01
 location: n/a
 reason: - **Rolling 24h counts in `RedisObservedEventTypeStore`.** `GetObservedTypesAsync` currently reads last-seen membership from the zset and counts from a lifetime `HINCRBY` hash, so `eventsProcessedCount` and per-type counts are not truly window-bounded. Accurate rolling counts require a different write model (per-occurrence events, rolling buckets, or another substrate) rather than a small read-side patch. Re-open trigger: when the observation-store model is next revised — ideally in the same change as the source-prefix-fidelity fix so the write/read contracts only churn once.
-status: open
+status: done 2026-12-03
 note: 2026-11-24 — Skipped. An exact sliding window needs a new aggregation model for the current Dapr-backed observation store.
+resolution: Tenant and routed occurrence counts now use bounded UTC-minute buckets with exact last-seen visibility and safe concurrent read and write handling. Debug source builds, 94 focused unit tests, and one real Dapr/Redis isolation test passed. See [the DW-205 verification](spec-dw-205-rolling-observation-counts.md).
 
 ### DW-206: F1: Retry backpressure + 9174 + exponential backoff (Task 8.5 / D2). `NaturalLanguageEmbeddingRetryHostedService.TickAsync` has no rate-limiter utilization check, no skip counter, no `9174` LoggerMessage, and no interval multiplier when `backlog > 1000`. Re-open trigger: rate-limiter consistently >80% utilization with retry queue contributing >20% of total calls.
 

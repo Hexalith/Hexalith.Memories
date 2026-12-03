@@ -6,13 +6,22 @@
 namespace Hexalith.Memories.EventStore;
 
 /// <summary>Serialized count and last-seen timestamp for a routed or unattributed portion of an observation.</summary>
-/// <param name="Count">Total observations in this portion.</param>
+/// <param name="Count">Cumulative count retained for compatibility with older readers.</param>
 /// <param name="LastSeenAtUnixMs">The most recent observation timestamp in Unix milliseconds.</param>
 internal sealed record SourcePrefixObservationCounter(long Count, long LastSeenAtUnixMs)
 {
+    /// <summary>Known UTC-minute observations. Older records omit this field and contribute no rolling count.</summary>
+    public Dictionary<long, long>? MinuteBuckets { get; init; }
+
     /// <summary>Returns the updated counter after one observation.</summary>
-    internal static SourcePrefixObservationCounter Increment(SourcePrefixObservationCounter? previous, long observedMs)
-        => previous is null
-            ? new(1, observedMs)
-            : new(previous.Count + 1, Math.Max(previous.LastSeenAtUnixMs, observedMs));
+    internal static SourcePrefixObservationCounter Increment(
+        SourcePrefixObservationCounter? previous,
+        DateTimeOffset observedAt,
+        DateTimeOffset now)
+        => new(
+            ObservationMinuteBuckets.AddSaturating(Math.Max(0, previous?.Count ?? 0), 1),
+            ObservationMinuteBuckets.GetLastSeen(previous?.LastSeenAtUnixMs, observedAt, now))
+        {
+            MinuteBuckets = ObservationMinuteBuckets.Record(previous?.MinuteBuckets, observedAt, now),
+        };
 }

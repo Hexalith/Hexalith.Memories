@@ -392,7 +392,7 @@ public sealed class DaprObservedEventTypeStoreTests
         DaprObservedEventTypeStore store = CreateStore(fake);
         await store.RecordObservationAsync("acme", "Claims", "ClaimSubmittedV2", Now, CancellationToken.None);
 
-        await store.RecordObservationAsync("acme", "Claims", "ClaimSubmittedV2", Now.AddMinutes(1), CancellationToken.None);
+        await store.RecordObservationAsync("acme", "Claims", "ClaimSubmittedV2", Now, CancellationToken.None);
 
         fake.ContainsKey("acme:eventstore:observed-agg-member:Claims").ShouldBeTrue();
         fake.ContainsKey("acme:eventstore:observed-aggregates").ShouldBeTrue();

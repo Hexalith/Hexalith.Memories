@@ -65,7 +65,7 @@ public interface IObservedEventTypeStore
 /// <summary>Story 9.3 — single observation tuple returned by <see cref="IObservedEventTypeStore"/>.</summary>
 /// <param name="AggregateType">CloudEvents-derived aggregate type.</param>
 /// <param name="EventType">CloudEvents <c>type</c> header value.</param>
-/// <param name="Count">Total observation count in-window.</param>
+/// <param name="Count">Known observations in the rolling UTC-minute window. A recent legacy or boundary observation can have a zero count.</param>
 /// <param name="LastSeenAt">Most-recent observation timestamp.</param>
 public sealed record ObservedEventType(
     string AggregateType,

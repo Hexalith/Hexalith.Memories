@@ -385,7 +385,7 @@ public sealed class HandlerMismatchDetector
             Subject = string.Create(CultureInfo.InvariantCulture, $"{observed.AggregateType}/{observed.EventType}"),
             Context = string.Create(
             CultureInfo.InvariantCulture,
-            $"Observed {observed.Count} event(s) of type '{observed.EventType}' on aggregate '{observed.AggregateType}' in the last {windowHours}h. No SourceToTenantMap entry routes this aggregate to tenant '{tenantId}'. Most recent observation: {observed.LastSeenAt:O}."),
+            $"Known rolling count for event type '{observed.EventType}' on aggregate '{observed.AggregateType}' in the last {windowHours}h: {observed.Count}. No SourceToTenantMap entry routes this aggregate to tenant '{tenantId}'. Most recent observation: {observed.LastSeenAt:O}."),
             Suggestion = string.Create(
             CultureInfo.InvariantCulture,
             $"Add an EventStoreIntegration:Routing:SourceToTenantMap entry for source starting with '{observed.AggregateType}' OR verify publisher is targeting the configured topic '{topic}'. See: https://docs.hexalith.dev/memories/runbooks/handler-unhandled-event-type."),
@@ -403,7 +403,7 @@ public sealed class HandlerMismatchDetector
             Subject = string.Create(CultureInfo.InvariantCulture, $"{observed.AggregateType}/{observed.EventType} ({sourcePrefix})"),
             Context = string.Create(
                 CultureInfo.InvariantCulture,
-                $"Observed {observed.Count} event(s) of type '{observed.EventType}' under source prefix '{sourcePrefix}' in the last {windowHours}h. This prefix no longer routes to tenant '{tenantId}'. Most recent observation: {observed.LastSeenAt:O}."),
+                $"Known rolling count for event type '{observed.EventType}' under source prefix '{sourcePrefix}' in the last {windowHours}h: {observed.Count}. This prefix no longer routes to tenant '{tenantId}'. Most recent observation: {observed.LastSeenAt:O}."),
             Suggestion = string.Create(
                 CultureInfo.InvariantCulture,
                 $"Verify the current mapping for configured prefix '{sourcePrefix}' and its publisher on '{topic}'. See: https://docs.hexalith.dev/memories/runbooks/handler-unhandled-event-type."),
