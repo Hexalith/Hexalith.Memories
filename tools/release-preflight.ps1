@@ -87,51 +87,108 @@ function Get-ReleaseTagName {
     $Format.Replace($token, $Version)
 }
 
-function Get-SemanticReleaseDryRunOutput {
-    if (![string]::IsNullOrWhiteSpace($SemanticReleaseDryRunOutputPath)) {
-        if (!(Test-Path -LiteralPath $SemanticReleaseDryRunOutputPath -PathType Leaf)) {
-            throw "Semantic-release dry-run output file was not found: $SemanticReleaseDryRunOutputPath"
-        }
+function Read-SemanticReleaseVersionResult {
+    param([Parameter(Mandatory)][string] $ResultPath)
 
-        return Get-Content -Raw -LiteralPath $SemanticReleaseDryRunOutputPath
+    $invalidResult = "semantic-release dry-run did not produce exactly one structured version result. Expected a JSON object with one 'version' property containing a valid semantic version or null."
+    try {
+        $json = [System.IO.File]::ReadAllText($ResultPath)
+        $document = [System.Text.Json.JsonDocument]::Parse($json)
+    }
+    catch {
+        throw $invalidResult
     }
 
-    Push-Location -LiteralPath $script:ResolvedRepositoryPath
     try {
-        $classificationFlag = [Environment]::GetEnvironmentVariable('HEXALITH_RELEASE_CLASSIFICATION_ONLY')
+        if ($document.RootElement.ValueKind -ne [System.Text.Json.JsonValueKind]::Object) {
+            throw $invalidResult
+        }
+
+        # Enumerating properties preserves duplicate keys, which object conversion can silently discard.
+        $properties = @($document.RootElement.EnumerateObject())
+        if ($properties.Count -ne 1 -or $properties[0].Name -cne "version") {
+            throw $invalidResult
+        }
+
+        $value = $properties[0].Value
+        if ($value.ValueKind -eq [System.Text.Json.JsonValueKind]::Null) {
+            return $null
+        }
+        if ($value.ValueKind -eq [System.Text.Json.JsonValueKind]::String) {
+            $version = $value.GetString()
+            if ($script:SemverPattern.IsMatch($version)) {
+                return $version
+            }
+        }
+        throw $invalidResult
+    }
+    finally {
+        $document.Dispose()
+    }
+}
+
+function Invoke-SemanticReleaseClassification {
+    $resultFile = New-TemporaryFile
+    try {
+        Push-Location -LiteralPath $script:ResolvedRepositoryPath
         try {
-            $env:HEXALITH_RELEASE_CLASSIFICATION_ONLY = 'true'
-            $output = & npm run release:dry-run --silent 2>&1
-            $exitCode = $LASTEXITCODE
+            $classificationFlag = [Environment]::GetEnvironmentVariable('HEXALITH_RELEASE_CLASSIFICATION_ONLY')
+            try {
+                $env:HEXALITH_RELEASE_CLASSIFICATION_ONLY = 'true'
+                # Classify the child exit explicitly even if the caller enables native-command exceptions.
+                $PSNativeCommandUseErrorActionPreference = $false
+                $classifier = Join-Path $PSScriptRoot 'classify-semantic-release.mjs'
+                $output = & node $classifier $resultFile.FullName 2>&1
+                $exitCode = $LASTEXITCODE
+            }
+            finally {
+                if ($null -eq $classificationFlag) {
+                    Remove-Item Env:HEXALITH_RELEASE_CLASSIFICATION_ONLY -ErrorAction SilentlyContinue
+                }
+                else {
+                    $env:HEXALITH_RELEASE_CLASSIFICATION_ONLY = $classificationFlag
+                }
+            }
         }
         finally {
-            if ($null -eq $classificationFlag) {
-                Remove-Item Env:HEXALITH_RELEASE_CLASSIFICATION_ONLY -ErrorAction SilentlyContinue
-            }
-            else {
-                $env:HEXALITH_RELEASE_CLASSIFICATION_ONLY = $classificationFlag
-            }
+            Pop-Location
         }
 
         if ($exitCode -ne 0) {
-            throw "semantic-release dry-run failed with exit code $exitCode. Inspect the release preflight log and fix semantic-release configuration or repository credentials before publishing."
+            $guidance = switch ($exitCode) {
+                21 { "Release tooling could not be resolved in the selected checkout. Run 'npm ci' there." }
+                22 { "The pinned CLI rejected runtime eligibility. Use the release workflow's Node version and a Git version supported by semantic-release. Run 'npm run release:dry-run -- --help' in the selected checkout for the CLI's Node/Git check." }
+                23 { "Classification did not complete. Check the selected checkout's semantic-release configuration and Git access." }
+                24 { "The installed semantic-release API returned an unsupported result. Verify the pinned installation with 'npm ci'." }
+                25 { "The classifier could not write its temporary result. Check that the temporary directory is writable." }
+                default { "Confirm Node and Git are on PATH and that the selected checkout has its pinned dependencies and Git access." }
+            }
+            throw "semantic-release dry-run failed with exit code $exitCode. $guidance"
         }
 
-        $output -join [Environment]::NewLine
+        [pscustomobject]@{
+            Version = Read-SemanticReleaseVersionResult -ResultPath $resultFile.FullName
+            Log = $output -join [Environment]::NewLine
+        }
     }
     finally {
-        Pop-Location
+        Remove-Item -LiteralPath $resultFile.FullName -ErrorAction SilentlyContinue
     }
 }
 
 function Get-NextReleaseVersionFromDryRun {
     param(
         [Parameter(Mandatory)]
+        [AllowEmptyString()]
         [string] $DryRunOutput,
 
-        [bool] $AllowBareTerminalRecords = $false
+        [bool] $AllowBareTerminalRecords = $false,
+
+        [AllowNull()]
+        [string] $StructuredVersion
     )
 
+    $hasStructuredResult = $PSBoundParameters.ContainsKey('StructuredVersion')
     $ansiEscapePattern = "`e\[[0-?]*[ -/]*[@-~]"
     $normalizedDryRunOutput = [regex]::Replace($DryRunOutput, $ansiEscapePattern, "")
     $semanticReleaseLoggerPrefixPattern = '^\[[^\]\r\n]+\] \[semantic-release\] › ℹ  (?<message>.*)$'
@@ -144,6 +201,11 @@ function Get-NextReleaseVersionFromDryRun {
     $malformedVersionMarkers = [System.Collections.Generic.List[string]]::new()
     $noReleaseMatchCount = 0
     $staleCheckoutMatchCount = 0
+    $corePositiveSeen = $false
+
+    if ($hasStructuredResult -and ![string]::IsNullOrEmpty($StructuredVersion)) {
+        $parsedVersions.Add($StructuredVersion)
+    }
 
     foreach ($line in ($normalizedDryRunOutput -split "\r?\n")) {
         $message = $null
@@ -161,6 +223,10 @@ function Get-NextReleaseVersionFromDryRun {
 
         if ($message.StartsWith($nextVersionPrefix, [System.StringComparison]::Ordinal) -or
             $message.StartsWith($firstReleaseVersionPrefix, [System.StringComparison]::Ordinal)) {
+            if ($hasStructuredResult) {
+                $corePositiveSeen = $true
+                continue
+            }
             $versionMatch = [regex]::Match($message, $versionMarkerPattern)
             $candidate = $versionMatch.Groups["version"].Value
             if ($versionMatch.Success -and $script:SemverPattern.IsMatch($candidate)) {
@@ -176,6 +242,11 @@ function Get-NextReleaseVersionFromDryRun {
         elseif ($message -ceq $staleCheckoutSentence) {
             $staleCheckoutMatchCount++
         }
+    }
+
+    if ($hasStructuredResult -and [string]::IsNullOrEmpty($StructuredVersion) -and $corePositiveSeen -and
+        ($noReleaseMatchCount -gt 0 -or $staleCheckoutMatchCount -gt 0)) {
+        throw "semantic-release dry-run returned no version with conflicting positive and negative core records."
     }
 
     $distinctVersions = @($parsedVersions | Select-Object -Unique)
@@ -201,6 +272,10 @@ function Get-NextReleaseVersionFromDryRun {
         $markers = $malformedVersionMarkers -join "', '"
         $detectedOutcomes = if ($terminalOutcomes.Count -eq 0) { "none" } else { $terminalOutcomes -join ', ' }
         throw "semantic-release dry-run reported malformed next-release marker(s) ('$markers') alongside recognized terminal outcomes: $detectedOutcomes. Expected 'The next release version is <version>' or 'There is no previous release, the next release version is <version>' with a valid semantic version."
+    }
+
+    if ($terminalOutcomes.Count -eq 0 -and $hasStructuredResult) {
+        throw "semantic-release dry-run returned no version, but its terminal outcome could not be parsed as a supported no-release or stale-checkout record."
     }
 
     if ($terminalOutcomes.Count -eq 0) {
@@ -360,9 +435,17 @@ try {
 
     $version = $NextVersion
     if (!$hasNextVersion) {
-        $dryRunOutput = Get-SemanticReleaseDryRunOutput
-        $allowBareTerminalRecords = ![string]::IsNullOrWhiteSpace($SemanticReleaseDryRunOutputPath)
-        $version = Get-NextReleaseVersionFromDryRun -DryRunOutput $dryRunOutput -AllowBareTerminalRecords $allowBareTerminalRecords
+        if ([string]::IsNullOrWhiteSpace($SemanticReleaseDryRunOutputPath)) {
+            $classification = Invoke-SemanticReleaseClassification
+            $version = Get-NextReleaseVersionFromDryRun -DryRunOutput $classification.Log -StructuredVersion $classification.Version
+        }
+        else {
+            if (!(Test-Path -LiteralPath $SemanticReleaseDryRunOutputPath -PathType Leaf)) {
+                throw "Semantic-release dry-run output file was not found: $SemanticReleaseDryRunOutputPath"
+            }
+            $dryRunOutput = Get-Content -Raw -LiteralPath $SemanticReleaseDryRunOutputPath
+            $version = Get-NextReleaseVersionFromDryRun -DryRunOutput $dryRunOutput -AllowBareTerminalRecords $true
+        }
     }
 
     if ([string]::IsNullOrWhiteSpace($version)) {

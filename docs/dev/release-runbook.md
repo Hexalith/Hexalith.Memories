@@ -108,15 +108,17 @@ settings observed at the time. Story 30.1 made no remote settings changes.
   release contract because it fails when `package.json` and the lockfile disagree and removes any
   existing `node_modules` tree instead of reusing workstation state. The pinned preparation action performs npm installation and signature audit before the caller reaches release preflight or semantic-release.
 - `tools/release-preflight.ps1` runs after package inventory validation and before `npx
-  semantic-release`. It executes the existing `release:dry-run` script to read the next version
-  from semantic-release without running prepare or publish hooks, converts that version through
+  semantic-release`. It preserves the pinned CLI's Node and Git version checks, then runs the
+  semantic-release API in classification-only dry-run mode,
+  reads the structured next version without running prepare or publish hooks, converts it through
   `.releaserc.json` `tagFormat: "v${version}"`, and checks exact local and remote tag refs such as
   `refs/tags/v1.2.3`. It intentionally does not treat similarly prefixed tags such as
   `v1.2.30` as collisions.
-  The parser accepts both the ordinary next-version record and semantic-release's
-  `There is no previous release, the next release version is <version>` record. Live
-  output must use the semantic-release logger prefix; malformed or conflicting terminal
-  records fail preflight. A peeled-only exact remote ref also counts as a collision.
+  Positive classification uses the API result and strictly validates the SemVer. If the API
+  returns no version, preflight still requires an unambiguous no-release or stale-checkout record
+  from the core logger. A guarded preflight rejects a stale checkout. Explicit dry-run output
+  fixtures can still supply the historical version messages. A peeled-only exact remote ref also
+  counts as a collision.
   Invalid `RepositoryPath` values name the required checkout directory. A failed local
   ref probe blocks publication and identifies the ref to inspect; failures retain the
   original exception, inner causes and PowerShell script stack for diagnosis. With `-CheckDestinations`, the pinned Builds helper proves the candidate exceeds every observed stable GitHub release or tag, NuGet package version, and registry tag. It also refuses occupied or ambiguous exact destinations before OIDC login. The semantic-release verify hook repeats both checks. The prepare hook runs them again after packing and before tag creation.

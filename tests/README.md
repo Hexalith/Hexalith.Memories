@@ -34,8 +34,7 @@ Run the release-preflight regression suite without starting the application:
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/tooling/release_preflight -p '*_test.py' -q
 ```
 
-The complete suite uses POSIX `sh` executable fixtures for its simulated npm command; run it on a
-POSIX host. This harness requires Python 3.9 or newer and Git with `--initial-branch` support (2.28+).
+This harness requires Python 3.9 or newer and Git with `--initial-branch` support (2.28+).
 PowerShell 7 (`pwsh`) must be on `PATH` to execute the preflight script cases. Those cases report
 an explicit prerequisite skip when PowerShell is absent; the harness regressions still run. A skip
 is not evidence that preflight execution passed. Fixture repositories explicitly use `main`,
@@ -51,6 +50,19 @@ PYTHONDONTWRITEBYTECODE=1 python3.9 -m unittest discover -s tests/tooling/releas
 ```
 
 This includes module collection and evaluation of helper annotations under that interpreter.
+
+The separate pinned classifier check uses the exact npm lock, a disposable Git checkout and a local
+bare remote. The PowerShell entry point and JavaScript helper are deliberately outside the selected
+checkout so the check verifies package resolution as well as release outcomes.
+
+```bash
+run-with-temp bash tests/tooling/release_preflight/pinned_classification_test.sh
+```
+
+By default the Bash check uses the workflow's Node 26.13.1 on PATH, or obtains its Linux x64 binary
+in scratch. Pass `--use-path-node` to use an already installed supported Node on another platform.
+Set `npm_config_offline=true` to use populated package caches. No system tooling is installed and no
+Git ref outside the disposable fixture is changed.
 
 ### Integration coverage
 

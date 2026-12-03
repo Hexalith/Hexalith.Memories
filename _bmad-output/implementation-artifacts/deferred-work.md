@@ -368,7 +368,8 @@ note: 2026-11-24 — Skipped. No qualifying release failure is linked, and the r
 origin: migrated from legacy ledger ("Deferred from: code review of 15-1-release-edge-case-preflight-hardening (2026-05-13)"), 2026-09-01
 location: tools/release-preflight.ps1
 reason: - **15.1-RV2 - accepted.** Dry-run version regex hard-codes English semantic-release output. - ID: 15.1-RV2 - Status: accepted - Source story: 15-1-release-edge-case-preflight-hardening - Target artifact: tools/release-preflight.ps1 - Re-open trigger: semantic-release ever rewords `The next release version is X.Y.Z` or ships i18n output that no longer matches the regex, and the preflight starts mis-detecting the next version. - Rationale: Bound to current semantic-release output. A more stable contract would be `semantic-release --dry-run --debug` JSON or a plugin hook, but switching is out of scope for Story 15.1. Story 19.3 (2026-06-30) buckets this as accept-until-trigger (no current failure or trigger; the fix is a release-owner decision); natural future home: release-preflight script robustness sweep. Owner: release maintainer.
-status: open
+status: done 2026-12-03
+resolution: Automatic preflight reads the structured pinned API result and retains the stale-checkout, tag, and destination checks. See [the DW-58 verification](spec-dw-58-structured-release-version.md).
 note: 2026-11-24 — Skipped. The current parser contract still applies, and no release output drift is linked.
 
 ### DW-59: 15.1-RV3: accepted. Final `catch` block loses inner-exception and stack trace.

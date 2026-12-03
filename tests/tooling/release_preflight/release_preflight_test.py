@@ -595,42 +595,97 @@ class ReleasePreflightTests(unittest.TestCase):
             self.assertNotEqual(0, result.returncode)
             self.assertIn("terminal outcome could not be parsed", result.stdout + result.stderr)
 
-    def test_live_semantic_release_output_ignores_bare_payload_terminal_record(self):
-        markers = (
-            "The next release version is",
-            "There is no previous release, the next release version is",
-        )
-        for marker in markers:
-            for payload_marker in markers:
-                with self.subTest(marker=marker, payload_marker=payload_marker), temporary_directory() as temp:
-                    repo = Path(temp) / "work"
-                    self._init_repo(repo)
+    def test_live_structured_version_reaches_destinations_without_english_version_logs(self):
+        with temporary_directory() as temp:
+            repo = Path(temp) / "work"
+            probe_arguments = Path(temp) / "probe-arguments.txt"
+            self._init_repo(repo)
+            self._write_destination_probe(repo, 0, probe_arguments)
 
-                    result = self._run_npm_fixture(repo, (
-                        f"{payload_marker} 9.9.9",
-                        f"[4:12:33 PM] [semantic-release] › ℹ  {marker} 1.2.3",
-                    ))
+            result = self._run_classifier_fixture(
+                repo, '{"version":"1.2.3-rc.1+build.001"}',
+                (
+                    "[4:12:33 PM] [semantic-release] › ℹ  Nächste Veröffentlichung: 1.2.3-rc.1+build.001",
+                    "[4:12:34 PM] [semantic-release] › ℹ  The next release version is 9.9.9",
+                    "There are no relevant changes, so no new version is released.",
+                ),
+                check_destinations=True,
+            )
 
-                    self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-                    self.assertIn("No stale release tag found for refs/tags/v1.2.3", result.stdout)
-                    self.assertNotIn("refs/tags/v9.9.9", result.stdout)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertEqual(["--version", "1.2.3-rc.1+build.001"], probe_arguments.read_text().splitlines())
+            self.assertEqual("next-version=1.2.3-rc.1+build.001\n", (repo / "github-output").read_text())
 
-    def test_live_first_release_payload_without_core_logger_outcome_fails(self):
-        for record in (
-            "There is no previous release, the next release version is 9.9.9",
-            "[4:12:30 PM] [semantic-release] [plugin] › ℹ  There is no previous release, the next release version is 9.9.9",
+    def test_live_classifier_requires_one_valid_result_before_release_checks(self):
+        for result_json in (
+            None,
+            '{"version":"01.2.3"}',
+            '{"Version":"1.2.3"}',
+            '{"version":"1.2.3","version":"9.9.9"}',
+            '{"version":"1.2.3"}{"version":"9.9.9"}',
+            '{"version":123}',
+            '[{"version":"1.2.3"}]',
+            'null',
         ):
-            with self.subTest(record=record), temporary_directory() as temp:
+            with self.subTest(result_json=result_json), temporary_directory() as temp:
                 repo = Path(temp) / "work"
                 self._init_repo(repo)
-                self._git(repo, "tag", "v9.9.9")
+                self._git(repo, "tag", "v1.2.3")
 
-                result = self._run_npm_fixture(repo, (record,))
+                result = self._run_classifier_fixture(
+                    repo, result_json, ("[4:12:33 PM] [semantic-release] › ℹ  The next release version is 1.2.3",),
+                )
 
-                self.assertEqual(1, result.returncode)
-                self.assertIn("terminal outcome could not be parsed", result.stderr)
+                self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+                self.assertIn("exactly one structured version result", result.stderr)
                 self.assertNotIn("already exists locally", result.stderr)
-                self.assertNotIn("No stale release tag found", result.stdout)
+                self.assertFalse((repo / "github-output").exists())
+
+    def test_live_classifier_refuses_result_written_by_failed_child(self):
+        with temporary_directory() as temp:
+            repo = Path(temp) / "work"
+            self._init_repo(repo)
+
+            private_output = "private classifier diagnostic fixture must not be echoed"
+            result = self._run_classifier_fixture(
+                repo, '{"version":"1.2.3"}', (private_output,), exit_code=22, native_exit=True,
+            )
+
+            self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+            self.assertIn("semantic-release dry-run failed with exit code 22", result.stderr)
+            self.assertIn("Node version and a Git version supported by semantic-release", result.stderr)
+            self.assertIn("npm run release:dry-run -- --help", result.stderr)
+            self.assertNotIn(private_output, result.stdout + result.stderr)
+            self.assertFalse((repo / "github-output").exists())
+
+    def test_live_classifier_null_preserves_negative_and_conflicting_outcomes(self):
+        prefix = "[4:12:33 PM] [semantic-release] › ℹ  "
+        no_release = prefix + "There are no relevant changes, so no new version is released."
+        stale = prefix + "The local branch main is behind the remote one, therefore a new version won't be published."
+        text_only_positive = prefix + "There is no previous release, the next release version is 9.9.9"
+        for result_json, records, guarded, exit_code, diagnostic in (
+            ('{"version":null}', (text_only_positive,), True, 1, "terminal outcome could not be parsed"),
+            ('{"version":null}', (no_release,), True, 0, "reported no release"),
+            ('{"version":null}', (stale,), False, 0, "reported a stale checkout"),
+            ('{"version":null}', (stale,), True, 1, "guarded release preflight refuses"),
+            ('{"version":null}', (stale, no_release), True, 1, "multiple terminal outcomes"),
+            ('{"version":null}', (text_only_positive, no_release), True, 1, "conflicting positive and negative"),
+            ('{"version":null}', (text_only_positive, stale), True, 1, "conflicting positive and negative"),
+            ('{"version":"1.2.3"}', (stale,), True, 1, "multiple terminal outcomes"),
+            ('{"version":"1.2.3"}', (no_release,), True, 1, "multiple terminal outcomes"),
+        ):
+            with self.subTest(records=records, guarded=guarded), temporary_directory() as temp:
+                repo = Path(temp) / "work"
+                probe_arguments = Path(temp) / "probe-arguments.txt"
+                self._init_repo(repo)
+                self._write_destination_probe(repo, 0, probe_arguments)
+
+                result = self._run_classifier_fixture(repo, result_json, records, check_destinations=guarded)
+
+                self.assertEqual(exit_code, result.returncode, result.stdout + result.stderr)
+                self.assertIn(diagnostic, result.stdout + result.stderr)
+                self.assertFalse((repo / "github-output").exists())
+                self.assertFalse(probe_arguments.exists())
 
     def test_semantic_release_dry_run_with_multiple_distinct_versions_fails_loudly(self):
         with temporary_directory() as temp:
@@ -1026,21 +1081,54 @@ class ReleasePreflightTests(unittest.TestCase):
             self.assertIn("refs/tags/v1.2.3 already exists on remote 'origin'", result.stderr)
             self.assertFalse((repo / "github-output").exists())
 
-    def _run_npm_fixture(self, repo: Path, records: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
-        fake_bin = repo / "fake-bin"
-        fake_bin.mkdir()
-        fake_npm = fake_bin / "npm"
-        fake_npm.write_text(
-            "#!/bin/sh\n"
-            "test \"$HEXALITH_RELEASE_CLASSIFICATION_ONLY\" = 'true' || exit 91\n"
-            "printf '%s\\n' \"$PREFLIGHT_FIXTURE_OUTPUT\"\n",
+    def _run_classifier_fixture(
+        self, repo: Path, result_json: Optional[str], records: tuple[str, ...],
+        *, check_destinations: bool = False, exit_code: int = 0, native_exit: bool = False,
+    ) -> subprocess.CompletedProcess[str]:
+        wrapper = repo / "classifier-fixture.ps1"
+        wrapper.write_text(
+            "param([string] $ScriptPath, [string] $RepositoryPath, [switch] $CheckDestinations)\n"
+            "if ($env:PREFLIGHT_FIXTURE_NATIVE_EXIT -ceq 'true') { $PSNativeCommandUseErrorActionPreference = $true }\n"
+            "function global:node {\n"
+            "    if ($env:HEXALITH_RELEASE_CLASSIFICATION_ONLY -cne 'true' -or $args.Count -ne 2 -or "
+            "(Split-Path -Leaf $args[0]) -cne 'classify-semantic-release.mjs') {\n"
+            "        throw 'unexpected classifier arguments or mode'\n"
+            "    }\n"
+            "    Set-Content -LiteralPath 'classifier-result-path' -Value $args[1]\n"
+            "    if (![string]::IsNullOrEmpty($env:PREFLIGHT_FIXTURE_JSON)) {\n"
+            "        [System.IO.File]::WriteAllText($args[1], $env:PREFLIGHT_FIXTURE_JSON)\n"
+            "    }\n"
+            "    Write-Output $env:PREFLIGHT_FIXTURE_LOG\n"
+            "    if ($env:PREFLIGHT_FIXTURE_NATIVE_EXIT -ceq 'true') {\n"
+            "        & pwsh -NoLogo -NoProfile -Command 'exit ([int]$env:PREFLIGHT_FIXTURE_EXIT_CODE)'\n"
+            "        return\n"
+            "    }\n"
+            "    $global:LASTEXITCODE = [int]$env:PREFLIGHT_FIXTURE_EXIT_CODE\n"
+            "}\n"
+            "& $ScriptPath -RepositoryPath $RepositoryPath -CheckDestinations:$CheckDestinations\n"
+            "exit $LASTEXITCODE\n",
             encoding="utf-8",
         )
-        fake_npm.chmod(0o755)
         env = self._environment()
-        env["PATH"] = f"{fake_bin}{os.pathsep}{env['PATH']}"
-        env["PREFLIGHT_FIXTURE_OUTPUT"] = "\n".join(records)
-        return self._run_preflight(repo, env=env)
+        env["PREFLIGHT_FIXTURE_JSON"] = result_json or ""
+        env["PREFLIGHT_FIXTURE_LOG"] = "\n".join(records)
+        env["PREFLIGHT_FIXTURE_EXIT_CODE"] = str(exit_code)
+        env["PREFLIGHT_FIXTURE_NATIVE_EXIT"] = str(native_exit).lower()
+        env["GITHUB_OUTPUT"] = str(repo / "github-output")
+        command = [PWSH, "-NoLogo", "-NoProfile", "-File", str(wrapper), str(SCRIPT), str(repo)]
+        if check_destinations:
+            command.append("-CheckDestinations")
+        result = subprocess.run(
+            command, check=False, text=True, capture_output=True, cwd=REPO_ROOT,
+            env=env, encoding="utf-8", errors="replace",
+        )
+        result_path = repo / "classifier-result-path"
+        self.assertTrue(result_path.exists(), result.stdout + result.stderr)
+        self.assertFalse(
+            Path(result_path.read_text(encoding="utf-8").strip()).exists(),
+            "temporary classifier result was not removed",
+        )
+        return result
 
     def _run_git_fixture(
         self, repo: Path, scenario: str, *, mode: str = "normal",

@@ -97,10 +97,18 @@ class PreflightHarnessTests(unittest.TestCase):
             )
 
         with preflight.temporary_directory() as directory:
-            for method in ("_git", "_run_preflight", "_run_git_fixture"):
+            fixture = Path(directory)
+            # The mocked subprocess does not write the classifier's path receipt.
+            (fixture / "classifier-result-path").write_text(str(fixture / "removed-result.json"), encoding="utf-8")
+            for method, arguments in (
+                ("_git", ("fixture",)),
+                ("_run_preflight", ("fixture",)),
+                ("_run_git_fixture", ("fixture",)),
+                ("_run_classifier_fixture", ('{"version":null}', ())),
+            ):
                 with self.subTest(method=method):
                     with mock.patch.object(preflight.subprocess, "run", side_effect=emit_bytes):
-                        result = getattr(harness, method)(Path(directory), "fixture")
+                        result = getattr(harness, method)(fixture, *arguments)
                     self.assertEqual(0, result.returncode)
                     self.assertEqual("caf\u00e9 \ufffd", result.stdout)
                     self.assertEqual("err \ufffd", result.stderr)
@@ -162,7 +170,7 @@ class PreflightHarnessTests(unittest.TestCase):
 
     def test_helper_annotations_resolve_on_the_running_interpreter(self):
         # Run this module on Python 3.9 as well to qualify its minimum runtime.
-        for name in ("_git", "_run_preflight", "_run_git_fixture", "_run_npm_fixture"):
+        for name in ("_git", "_run_preflight", "_run_git_fixture", "_run_classifier_fixture"):
             with self.subTest(helper=name):
                 hints = typing.get_type_hints(getattr(preflight.ReleasePreflightTests, name))
                 self.assertIn("return", hints)
