@@ -125,6 +125,23 @@ internal sealed class EventIngestionService : IEventIngestionService
         caseIdForTelemetry = route.CaseId;
         aggregateTypeForTelemetry = route.AggregateType;
 
+        void RecordRouted(EventIngestionOutcome outcome)
+        {
+            long durationMs = ElapsedMs(startTicks);
+            if (route.MatchedSourcePrefix is { } prefix)
+            {
+                _telemetry.RecordIngestion(
+                    tenantIdForTelemetry, caseIdForTelemetry, cloudEventId, aggregateTypeForTelemetry,
+                    cloudEventTypeForTelemetry, outcome, durationMs, prefix);
+            }
+            else
+            {
+                _telemetry.RecordIngestion(
+                    tenantIdForTelemetry, caseIdForTelemetry, cloudEventId, aggregateTypeForTelemetry,
+                    cloudEventTypeForTelemetry, outcome, durationMs);
+            }
+        }
+
         // Curated search-index maintenance events bypass the generic raw-event ingestion workflow AND the
         // preflight dedup. Their CloudEvent id is a stable source identity (e.g. "tenant:{id}") that is
         // re-published verbatim on every revision (a rename keeps the same id), so routing them through the
@@ -134,9 +151,7 @@ internal sealed class EventIngestionService : IEventIngestionService
         {
             EventIngestionProcessResult curated = await ApplyCuratedSearchIndexEventAsync(envelope, route, cancellationToken)
                 .ConfigureAwait(false);
-            _telemetry.RecordIngestion(
-                tenantIdForTelemetry, caseIdForTelemetry, cloudEventId, aggregateTypeForTelemetry,
-                cloudEventTypeForTelemetry, curated.Outcome, ElapsedMs(startTicks));
+            RecordRouted(curated.Outcome);
             return curated;
         }
 
@@ -157,9 +172,7 @@ internal sealed class EventIngestionService : IEventIngestionService
                     EventIngestionProcessResult duplicate = new(
                         EventIngestionOutcome.Duplicate,
                         EventIngestionResponse.Duplicate());
-                    _telemetry.RecordIngestion(
-                        tenantIdForTelemetry, caseIdForTelemetry, cloudEventId, aggregateTypeForTelemetry,
-                        cloudEventTypeForTelemetry, duplicate.Outcome, ElapsedMs(startTicks));
+                    RecordRouted(duplicate.Outcome);
                     return duplicate;
                 case PreflightReservationResult.Reserved:
                     reservationHeld = true;
@@ -183,9 +196,7 @@ internal sealed class EventIngestionService : IEventIngestionService
             EventIngestionProcessResult accepted = new(
                 EventIngestionOutcome.Accepted,
                 EventIngestionResponse.Accepted(scheduled));
-            _telemetry.RecordIngestion(
-                tenantIdForTelemetry, caseIdForTelemetry, cloudEventId, aggregateTypeForTelemetry,
-                cloudEventTypeForTelemetry, accepted.Outcome, ElapsedMs(startTicks));
+            RecordRouted(accepted.Outcome);
             return accepted;
         }
         catch (DuplicateWorkflowInstanceException)
@@ -193,9 +204,7 @@ internal sealed class EventIngestionService : IEventIngestionService
             EventIngestionProcessResult duplicate = new(
                 EventIngestionOutcome.Duplicate,
                 EventIngestionResponse.Duplicate());
-            _telemetry.RecordIngestion(
-                tenantIdForTelemetry, caseIdForTelemetry, cloudEventId, aggregateTypeForTelemetry,
-                cloudEventTypeForTelemetry, duplicate.Outcome, ElapsedMs(startTicks));
+            RecordRouted(duplicate.Outcome);
             return duplicate;
         }
         catch (Exception ex)
@@ -217,9 +226,7 @@ internal sealed class EventIngestionService : IEventIngestionService
             EventIngestionProcessResult failed = new(
                 EventIngestionOutcome.ScheduleFailed,
                 EventIngestionResponse.Drop("schedule-failed", ex.Message));
-            _telemetry.RecordIngestion(
-                tenantIdForTelemetry, caseIdForTelemetry, cloudEventId, aggregateTypeForTelemetry,
-                cloudEventTypeForTelemetry, failed.Outcome, ElapsedMs(startTicks));
+            RecordRouted(failed.Outcome);
             return failed;
         }
     }

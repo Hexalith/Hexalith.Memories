@@ -1307,8 +1307,9 @@ note: 2026-11-28 — Skipped. The existing handler API and CLI remain available,
 origin: migrated from legacy ledger ("Deferred from: code review of 9-3-handler-registration-and-mismatch-detection (2026-04-25)"), 2026-09-01
 location: n/a
 reason: - **Source-prefix observation granularity / true per-handler fidelity.** The current observation store records tenant + aggregateType + eventType only; it does not persist the CloudEvent `source` or matched `SourceToTenantMap` prefix. As a result, `HandlerRegistryService` duplicates one tenant-wide observation set across every row, `StaleHandler` can only mean "tenant saw nothing" rather than "this configured sourcePrefix saw nothing", and `UnhandledEventType` remains heuristic versus the real longest-prefix router on `source`. Re-open trigger: first operator/reporting need for true per-`sourcePrefix` fidelity, or any follow-up story that revisits the observation-store write model.
-status: open
+status: done 2026-12-03
 note: 2026-11-24 — Skipped. A handler-keyed observation contract requires coordinated producer and subscriber identity semantics.
+resolution: New observations carry the exact winning configured prefix through routing, storage, and diagnostics. Missing or unattributed evidence is not used to assert a route is stale. Debug solution and 136 focused unit plus one real Dapr/Redis isolation and purge test passed. See [the DW-204 verification](spec-dw-204-routed-handler-observations.md).
 
 ### DW-205: Rolling 24h counts in `RedisObservedEventTypeStore`.
 

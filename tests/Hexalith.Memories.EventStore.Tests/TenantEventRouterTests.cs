@@ -75,28 +75,38 @@ public sealed class TenantEventRouterTests
 
         resolution.Status.ShouldBe(TenantEventRouteResolutionStatus.Accepted);
         resolution.Route!.TenantId.ShouldBe("hr-tenant");
+        resolution.Route.MatchedSourcePrefix.ShouldBe("/enterprise/hr");
     }
 
     [Fact]
     public async Task ResolveAsync_CuratedSearchIndexEvent_AcceptsWithoutCaseCreation()
     {
         TenantEventRoutingOptions options = new() { Topic = "t" };
+        options.SourceToTenantMap["hexalith"] = "control-index";
         options.SourceToTenantMap["hexalith-tenants"] = "tenants-index";
 
         ITenantStatusAccessor statusAccessor = Substitute.For<ITenantStatusAccessor>();
         statusAccessor.GetStatusAsync("tenants-index", Arg.Any<CancellationToken>())
+            .Returns(EventStoreTenantStatus.Active);
+        statusAccessor.GetStatusAsync("control-index", Arg.Any<CancellationToken>())
             .Returns(EventStoreTenantStatus.Active);
 
         ICaseCreationService cases = Substitute.For<ICaseCreationService>();
 
         TenantEventRouter router = BuildRouter(options, statusAccessor, cases);
         TenantEventRouteResolution resolution = await router
-            .ResolveAsync(Envelope("hexalith-tenants", "SearchIndexEntryChanged"), CancellationToken.None);
+            .ResolveAsync(Envelope("HEXALITH-TENANTS/instance", "SearchIndexEntryChanged"), CancellationToken.None);
+        TenantEventRouteResolution control = await router
+            .ResolveAsync(Envelope("hexalith-projects/instance", "SearchIndexEntryChanged"), CancellationToken.None);
 
         // Curated events resolve to the index tenant with no case, and must NOT auto-create a case.
         resolution.Status.ShouldBe(TenantEventRouteResolutionStatus.Accepted);
         resolution.Route!.TenantId.ShouldBe("tenants-index");
         resolution.Route!.CaseId.ShouldBe(string.Empty);
+        resolution.Route.MatchedSourcePrefix.ShouldBe("hexalith-tenants");
+        control.Route.ShouldNotBeNull().TenantId.ShouldBe("control-index");
+        control.Route.CaseId.ShouldBe(string.Empty);
+        control.Route.MatchedSourcePrefix.ShouldBe("hexalith");
         await cases.DidNotReceive().CreateCaseAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
@@ -177,6 +187,28 @@ public sealed class TenantEventRouterTests
             .ResolveAsync(Envelope("/enterprise/hr/payroll", "a.b.c"), CancellationToken.None);
 
         resolution.Route!.TenantId.ShouldBe("hr-tenant");
+        resolution.Route.MatchedSourcePrefix.ShouldBe("/enterprise/hr");
+    }
+
+    [Fact]
+    public async Task ResolveAsync_CachedCaseDoesNotReuseAnotherMatchedPrefix()
+    {
+        TenantEventRoutingOptions options = new() { Topic = "t" };
+        options.SourceToTenantMap["/enterprise"] = "shared-tenant";
+        options.SourceToTenantMap["/enterprise/hr"] = "shared-tenant";
+        ITenantStatusAccessor statusAccessor = Substitute.For<ITenantStatusAccessor>();
+        statusAccessor.GetStatusAsync("shared-tenant", Arg.Any<CancellationToken>()).Returns(EventStoreTenantStatus.Active);
+        ICaseCreationService cases = Substitute.For<ICaseCreationService>();
+        cases.CreateCaseAsync("shared-tenant", Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns("case-1");
+        TenantEventRouter router = BuildRouter(options, statusAccessor, cases);
+
+        TenantEventRouteResolution first = await router.ResolveAsync(Envelope("/enterprise/finance", "a.Claims.Updated"), CancellationToken.None);
+        TenantEventRouteResolution second = await router.ResolveAsync(Envelope("/ENTERPRISE/HR/payroll", "a.Claims.Updated"), CancellationToken.None);
+
+        first.Route.ShouldNotBeNull().MatchedSourcePrefix.ShouldBe("/enterprise");
+        second.Route.ShouldNotBeNull().MatchedSourcePrefix.ShouldBe("/enterprise/hr");
+        second.Route.CaseId.ShouldBe(first.Route.CaseId);
+        await cases.Received(1).CreateCaseAsync("shared-tenant", Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]

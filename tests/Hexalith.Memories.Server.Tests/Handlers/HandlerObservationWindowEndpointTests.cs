@@ -37,8 +37,8 @@ public sealed class HandlerObservationWindowEndpointTests
     {
         CancellationToken token = TestContext.Current.CancellationToken;
         DateTimeOffset now = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
-        IObservedEventTypeStore store = Substitute.For<IObservedEventTypeStore>();
-        store.GetAllObservedTypesAsync(Arg.Any<string>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
+        IRoutedObservedEventTypeStore store = Substitute.For<IRoutedObservedEventTypeStore>();
+        store.GetRoutedObservationSnapshotAsync(Arg.Any<string>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
             .Returns(call =>
             {
                 string tenantId = call.ArgAt<string>(0);
@@ -46,7 +46,8 @@ public sealed class HandlerObservationWindowEndpointTests
                 IReadOnlyList<ObservedEventType> observations = window >= TimeSpan.FromHours(8)
                     ? [new ObservedEventType("Claims", "ClaimSubmittedV2", tenantId == "short" ? 9 : 2, now.AddHours(-8))]
                     : [];
-                return Task.FromResult(observations);
+                return Task.FromResult(new RoutedObservationSnapshot(observations,
+                    [.. observations.Select(observation => new RoutedObservedEventType(observation, $"{tenantId}/claims"))]));
             });
 
         using DaprClient daprClient = Substitute.For<DaprClient>();
@@ -74,7 +75,7 @@ public sealed class HandlerObservationWindowEndpointTests
             .Bind(builder.Configuration.GetSection("EventStoreIntegration:Routing"));
         builder.Services.AddSingleton<TimeProvider>(new FakeTimeProvider(now));
         builder.Services.AddSingleton(daprClient);
-        builder.Services.AddSingleton(store);
+        builder.Services.AddSingleton<IObservedEventTypeStore>(store);
         builder.Services.AddSingleton<IProjectionBindingProvider, DefaultProjectionBindingProvider>();
         builder.Services.AddSingleton<ProcessLifetimeClock>();
         builder.Services.AddSingleton<TenantRegistryService>();
@@ -112,8 +113,8 @@ public sealed class HandlerObservationWindowEndpointTests
         using HttpResponseMessage denied = await client.GetAsync(
             MemoriesRoutes.TenantHandlerMismatchesPath("unregistered"), token);
         denied.StatusCode.ShouldBe(HttpStatusCode.NotFound);
-        _ = await store.DidNotReceive().GetAllObservedTypesAsync("unregistered", Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>());
-        _ = await store.Received(2).GetAllObservedTypesAsync("short", TimeSpan.FromHours(4), Arg.Any<CancellationToken>());
-        _ = await store.Received(2).GetAllObservedTypesAsync("ordinary", TimeSpan.FromHours(24), Arg.Any<CancellationToken>());
+        _ = await store.DidNotReceive().GetRoutedObservationSnapshotAsync("unregistered", Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>());
+        _ = await store.Received(2).GetRoutedObservationSnapshotAsync("short", TimeSpan.FromHours(4), Arg.Any<CancellationToken>());
+        _ = await store.Received(2).GetRoutedObservationSnapshotAsync("ordinary", TimeSpan.FromHours(24), Arg.Any<CancellationToken>());
     }
 }

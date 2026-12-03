@@ -114,6 +114,19 @@ internal sealed class EventIngestionTelemetryAdapter : IEventIngestionTelemetry,
         string? cloudEventType,
         EventIngestionOutcome outcome,
         long durationMs)
+        => RecordIngestion(tenantId, caseId, cloudEventId, aggregateType, cloudEventType, outcome, durationMs,
+            matchedSourcePrefix: null);
+
+    /// <inheritdoc/>
+    public void RecordIngestion(
+        string tenantId,
+        string? caseId,
+        string? cloudEventId,
+        string? aggregateType,
+        string? cloudEventType,
+        EventIngestionOutcome outcome,
+        long durationMs,
+        string? matchedSourcePrefix)
     {
         (string outcomeTag, string? errorCode, bool isError) = MapOutcome(outcome);
         Dictionary<string, object?> queryParams = new(StringComparer.Ordinal)
@@ -176,7 +189,7 @@ internal sealed class EventIngestionTelemetryAdapter : IEventIngestionTelemetry,
         DateTimeOffset observedAt = DateTimeOffset.UtcNow;
 
         _ = Task.Run(async () =>
-            await WriteObservationAsync(tenantIdCopy, aggregateTypeCopy, cloudEventTypeCopy, observedAt)
+            await WriteObservationAsync(tenantIdCopy, aggregateTypeCopy, cloudEventTypeCopy, observedAt, matchedSourcePrefix)
                 .ConfigureAwait(false));
     }
 
@@ -189,7 +202,8 @@ internal sealed class EventIngestionTelemetryAdapter : IEventIngestionTelemetry,
         string tenantId,
         string aggregateType,
         string cloudEventType,
-        DateTimeOffset observedAt)
+        DateTimeOffset observedAt,
+        string? matchedSourcePrefix)
     {
         bool acquired = false;
         try
@@ -209,10 +223,11 @@ internal sealed class EventIngestionTelemetryAdapter : IEventIngestionTelemetry,
             using var writeCts = new CancellationTokenSource(ObservationWriteTimeout);
             try
             {
-                await _observedEventTypeStore
-                    .RecordObservationAsync(
-                        tenantId, aggregateType, cloudEventType, observedAt, writeCts.Token)
-                    .ConfigureAwait(false);
+                Task write = matchedSourcePrefix is not null && _observedEventTypeStore is IRoutedObservedEventTypeStore routedStore
+                    ? routedStore.RecordRoutedObservationAsync(tenantId, aggregateType, cloudEventType, observedAt,
+                        matchedSourcePrefix, writeCts.Token)
+                    : _observedEventTypeStore.RecordObservationAsync(tenantId, aggregateType, cloudEventType, observedAt, writeCts.Token);
+                await write.ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (writeCts.IsCancellationRequested)
             {

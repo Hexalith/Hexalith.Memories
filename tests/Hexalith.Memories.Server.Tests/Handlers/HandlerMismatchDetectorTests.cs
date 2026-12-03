@@ -55,6 +55,50 @@ public sealed class HandlerMismatchDetectorTests
         mismatch.Suggestion.ShouldContain("https://docs.hexalith.dev/memories/runbooks/handler-stale-handler");
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task RoutedObservation_UsesConfiguredPrefixAndOnlyProvesStalenessWhenAttributionIsComplete(
+        bool includeUnknown, bool isDiscoveryComplete)
+    {
+        TenantEventRoutingOptions routing = new()
+        {
+            Topic = "events",
+            SourceToTenantMap =
+            {
+                { "/current/alias", "acme" },
+                { "/current/unused", "acme" },
+                { "/transferred/Claims", "other-tenant" },
+            },
+        };
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        ObservedEventType known = new("Claims", "ClaimSubmittedV2", 2, now);
+        ObservedEventType transferred = known with { Count = 1 };
+        // The active alias does not resemble the aggregate. The reassigned prefix does.
+        List<RoutedObservedEventType> observations = [new(known, "/CURRENT/alias"), new(transferred, "/transferred/Claims")];
+        if (includeUnknown)
+        {
+            observations.Add(new(known with { Count = 3 }, null));
+        }
+
+        IRoutedObservedEventTypeStore store = Substitute.For<IRoutedObservedEventTypeStore>();
+        store.GetRoutedObservationSnapshotAsync("acme", TimeSpan.FromHours(24), Arg.Any<CancellationToken>())
+            .Returns(new RoutedObservationSnapshot([known with { Count = includeUnknown ? 6 : 3 }], observations)
+            {
+                IsDiscoveryComplete = isDiscoveryComplete,
+            });
+
+        HandlerMismatchReport report = await BuildDetector(routing, store).DetectAsync("acme", TestContext.Current.CancellationToken);
+
+        HandlerMismatch unhandled = report.Mismatches.Single(item => item.Category == HandlerMismatchCategory.UnhandledEventType);
+        unhandled.Subject.ShouldBe("Claims/ClaimSubmittedV2 (/transferred/Claims)");
+        report.Mismatches.Where(item => item.Category == HandlerMismatchCategory.StaleHandler).Select(item => item.Subject)
+            .ShouldBe(includeUnknown || !isDiscoveryComplete ? [] : ["/current/unused"]);
+        report.Summary.ObservationsChecked.ShouldBe(1);
+        _ = await store.DidNotReceive().GetRoutedObservationSnapshotAsync("other-tenant", Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>());
+    }
+
     [Fact]
     public async Task MultipleVersionsSameStem_EmitsVersionMismatchWarning()
     {

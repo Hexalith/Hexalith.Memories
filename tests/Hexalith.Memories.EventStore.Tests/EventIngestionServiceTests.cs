@@ -117,6 +117,21 @@ public sealed class EventIngestionServiceTests
     }
 
     [Fact]
+    public async Task ProcessAsync_RecordsResolvedPrefixWithoutRematchingConfiguredSource()
+    {
+        (EventIngestionService service, _, _, _, IEventIngestionTelemetry telemetry, TenantEventRoutingOptions options) =
+            Build(resolution: TenantEventRouteResolution.Accepted(Route with { MatchedSourcePrefix = "/enterprise" }));
+        options.SourceToTenantMap["/enterprise/hr"] = "tenant-1";
+
+        EventIngestionProcessResult result = await service.ProcessAsync(Envelope(), CancellationToken.None);
+
+        result.Outcome.ShouldBe(EventIngestionOutcome.Accepted);
+        telemetry.Received(1).RecordIngestion(
+            "tenant-1", "case-1", "evt-1", "Claims", "MyApp.Claims.ClaimSubmittedV2",
+            EventIngestionOutcome.Accepted, Arg.Any<long>(), "/enterprise");
+    }
+
+    [Fact]
     public async Task ProcessAsync_MalformedEnvelope_ReturnsInvalidCloudEvent()
     {
         (EventIngestionService service, _, _, _, _, _) = Build();
@@ -359,13 +374,18 @@ public sealed class EventIngestionServiceTests
         result.Response.InstanceId.ShouldBe(expectedKey);
     }
 
-    [Fact]
-    public async Task ProcessAsync_CuratedChanged_UpsertsViaMaintenance_BypassingDedupAndScheduler()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProcessAsync_CuratedChanged_UpsertsViaMaintenance_BypassingDedupAndScheduler(bool withMatchedPrefix)
     {
         ISearchIndexMaintenance maintenance = Substitute.For<ISearchIndexMaintenance>();
-        (EventIngestionService service, _, IEventIngestionWorkflowScheduler scheduler, IPreflightDedupStore dedup, _, _) =
+        (EventIngestionService service, _, IEventIngestionWorkflowScheduler scheduler, IPreflightDedupStore dedup, IEventIngestionTelemetry telemetry, _) =
             Build(
-                resolution: TenantEventRouteResolution.Accepted(new TenantEventRoute("tenants-index", "case-1", "SearchIndexEntryChanged")),
+                resolution: TenantEventRouteResolution.Accepted(new TenantEventRoute("tenants-index", string.Empty, "SearchIndexEntryChanged")
+                {
+                    MatchedSourcePrefix = withMatchedPrefix ? "HEXALITH-TEN" : null,
+                }),
                 searchIndexOverride: maintenance);
 
         EventIngestionProcessResult result = await service.ProcessAsync(CuratedChangedEnvelope(), CancellationToken.None);
@@ -377,8 +397,21 @@ public sealed class EventIngestionServiceTests
             "tenants-index",
             "tenant:t-1",
             Arg.Is<SearchIndexEntryChanged>(e => e!.AggregateId == "t-1" && e.Text == "Acme t-1" && e.Attributes["status"] == "Active"),
-            "case-1",
+            string.Empty,
             Arg.Any<CancellationToken>());
+
+        if (withMatchedPrefix)
+        {
+            telemetry.Received(1).RecordIngestion("tenants-index", string.Empty, "tenant:t-1", "SearchIndexEntryChanged",
+                "SearchIndexEntryChanged", EventIngestionOutcome.Accepted, Arg.Any<long>(), "HEXALITH-TEN");
+        }
+        else
+        {
+            telemetry.Received(1).RecordIngestion("tenants-index", string.Empty, "tenant:t-1", "SearchIndexEntryChanged",
+                "SearchIndexEntryChanged", EventIngestionOutcome.Accepted, Arg.Any<long>());
+            telemetry.DidNotReceive().RecordIngestion("tenants-index", string.Empty, "tenant:t-1", "SearchIndexEntryChanged",
+                "SearchIndexEntryChanged", EventIngestionOutcome.Accepted, Arg.Any<long>(), Arg.Any<string>());
+        }
 
         // Curated maintenance must NOT go through the cloudevent.id dedup or the generic workflow.
         await dedup.DidNotReceive().TryReserveAsync(Arg.Any<string>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>());

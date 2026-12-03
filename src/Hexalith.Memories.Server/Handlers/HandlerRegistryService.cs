@@ -93,18 +93,18 @@ public sealed class HandlerRegistryService
             .GroupBy(kvp => kvp.Value, StringComparer.Ordinal)
             .ToList();
 
-        Task<IReadOnlyList<HandlerRegistration>>[] tenantTasks = tenantGroups
+        Task<(IReadOnlyList<HandlerRegistration> Rows, bool AnyObservation)>[] tenantTasks = tenantGroups
             .Select(group => BuildRegistrationsForTenantAsync(group, options.GetObservationWindow(group.Key), cancellationToken))
             .ToArray();
 
-        IReadOnlyList<HandlerRegistration>[] perTenantResults = await Task.WhenAll(tenantTasks)
+        (IReadOnlyList<HandlerRegistration> Rows, bool AnyObservation)[] perTenantResults = await Task.WhenAll(tenantTasks)
             .ConfigureAwait(false);
 
         List<HandlerRegistration> allHandlers = perTenantResults
-            .SelectMany(r => r)
+            .SelectMany(r => r.Rows)
             .ToList();
 
-        bool anyObservationRecorded = allHandlers.Any(h => h.EventsProcessedCount > 0);
+        bool anyObservationRecorded = perTenantResults.Any(result => result.AnyObservation);
         HandlerSubscriptionStatus status = InferSubscriptionStatus(options, anyObservationRecorded);
 
         EventStoreIntegrationLog.HandlerRegistrySnapshotServed(_logger, allHandlers.Count);
@@ -134,7 +134,7 @@ public sealed class HandlerRegistryService
             : HandlerSubscriptionStatus.Active;
     }
 
-    private async Task<IReadOnlyList<HandlerRegistration>> BuildRegistrationsForTenantAsync(
+    private async Task<(IReadOnlyList<HandlerRegistration> Rows, bool AnyObservation)> BuildRegistrationsForTenantAsync(
         IGrouping<string, KeyValuePair<string, string>> tenantGroup,
         TimeSpan observationWindow,
         CancellationToken outerCancellation)
@@ -155,28 +155,32 @@ public sealed class HandlerRegistryService
             catch (OperationCanceledException) when (probeCts.IsCancellationRequested && !outerCancellation.IsCancellationRequested)
             {
                 // R3-9 — tenant-registry probe hung; surface a specific error row and skip the Redis read.
-                return tenantGroup
+                return (tenantGroup
                     .Select(entry => BuildErrorRegistration(tenantId, entry.Key, "TENANT_STATUS_CHECK_FAILED"))
-                    .ToList();
+                    .ToList(), false);
             }
 
             if (tenant is null || tenant.Status == TenantStatus.Deleting)
             {
                 // Excluded from output — not-found or deleting tenants' handlers should not surface.
-                return Array.Empty<HandlerRegistration>();
+                return (Array.Empty<HandlerRegistration>(), false);
             }
 
-            IReadOnlyList<ObservedEventType> observedTypes = await _observedEventTypeStore
-                .GetAllObservedTypesAsync(tenantId, observationWindow, outerCancellation)
+            RoutedObservationSnapshot snapshot = await HandlerObservationReader
+                .ReadAsync(_observedEventTypeStore, tenantId, observationWindow, outerCancellation)
                 .ConfigureAwait(false);
+            ILookup<string, ObservedEventType> attributed = snapshot.RoutedObservations
+                .Where(row => row.MatchedSourcePrefix is not null)
+                .ToLookup(row => row.MatchedSourcePrefix!, row => row.Observation, StringComparer.OrdinalIgnoreCase);
 
             List<HandlerRegistration> rows = new(tenantGroup.Count());
             foreach (KeyValuePair<string, string> entry in tenantGroup)
             {
+                ObservedEventType[] observedTypes = [.. attributed[entry.Key].OrderByDescending(o => o.LastSeenAt)];
                 rows.Add(BuildRegistration(tenantId, entry.Key, observedTypes));
             }
 
-            return rows;
+            return (rows, snapshot.TenantObservations.Any(observation => observation.Count > 0));
         }
         catch (Exception ex) when (
             ex is StackExchange.Redis.RedisException
@@ -184,9 +188,9 @@ public sealed class HandlerRegistryService
                 or System.IO.IOException)
         {
             EventStoreIntegrationLog.TenantObservationReadFailed(_logger, tenantId, ex.GetType().Name);
-            return tenantGroup
+            return (tenantGroup
                 .Select(entry => BuildErrorRegistration(tenantId, entry.Key, "OBSERVATION_READ_FAILED"))
-                .ToList();
+                .ToList(), false);
         }
     }
 

@@ -23,13 +23,16 @@ using Microsoft.Extensions.Options;
 /// Per-aggregate observation dictionaries have membership markers for discovery recovery.
 /// An uncapped written-aggregates index preserves deletion coverage for cap-rejected types.
 /// Window filtering is in-memory; written-index CAS exhaustion fails loudly to protect purge enumerability.</summary>
-internal sealed class DaprObservedEventTypeStore : IObservedEventTypeStore
+internal sealed class DaprObservedEventTypeStore : IRoutedObservedEventTypeStore
 {
     /// <summary>TTL applied on every write — 2x the widest supported observation window (48h = 2×24h).</summary>
     internal static readonly TimeSpan KeyTtl = TimeSpan.FromHours(48);
 
     /// <summary>Cap on the per-tenant discovery-index cardinality (Delta #10).</summary>
     internal const long AggregatesIndexCardinalityCap = 1024;
+
+    /// <summary>Maximum distinct active prefixes retained within one event-type observation.</summary>
+    internal const int SourcePrefixCardinalityCap = 256;
 
     /// <summary>Bounded retry budget for ETag optimistic-concurrency conflicts.</summary>
     private const int MaxConcurrencyRetries = 8;
@@ -64,11 +67,33 @@ internal sealed class DaprObservedEventTypeStore : IObservedEventTypeStore
         _logger = logger;
     }
 
-    public async Task RecordObservationAsync(
+    public Task RecordObservationAsync(
         string tenantId,
         string aggregateType,
         string eventType,
         DateTimeOffset observedAt,
+        CancellationToken cancellationToken)
+        => RecordObservationCoreAsync(tenantId, aggregateType, eventType, observedAt, null, cancellationToken);
+
+    /// <inheritdoc/>
+    public Task RecordRoutedObservationAsync(
+        string tenantId,
+        string aggregateType,
+        string eventType,
+        DateTimeOffset observedAt,
+        string matchedSourcePrefix,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(matchedSourcePrefix);
+        return RecordObservationCoreAsync(tenantId, aggregateType, eventType, observedAt, matchedSourcePrefix, cancellationToken);
+    }
+
+    private async Task RecordObservationCoreAsync(
+        string tenantId,
+        string aggregateType,
+        string eventType,
+        DateTimeOffset observedAt,
+        string? matchedSourcePrefix,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
@@ -86,7 +111,8 @@ internal sealed class DaprObservedEventTypeStore : IObservedEventTypeStore
 
         try
         {
-            bool observationsSaved = await UpdateObservationsAsync(tenantId, aggregateType, eventType, observedAt, cancellationToken)
+            bool observationsSaved = await UpdateObservationsAsync(
+                    tenantId, aggregateType, eventType, observedAt, matchedSourcePrefix, cancellationToken)
                 .ConfigureAwait(false);
             if (!observationsSaved)
             {
@@ -153,17 +179,20 @@ internal sealed class DaprObservedEventTypeStore : IObservedEventTypeStore
         ArgumentException.ThrowIfNullOrWhiteSpace(aggregateType);
         cancellationToken.ThrowIfCancellationRequested();
 
-        Dictionary<string, ObservationCounter>? observations = await _daprClient
-            .GetStateAsync<Dictionary<string, ObservationCounter>?>(
-                _stateStoreName, GetObservationsKey(tenantId, aggregateType), cancellationToken: cancellationToken)
+        Dictionary<string, ObservationCounter>? observations = await ReadObservationsAsync(tenantId, aggregateType, cancellationToken)
             .ConfigureAwait(false);
+        return ToTenantObservations(aggregateType, observations, (_timeProvider.GetUtcNow() - window).ToUnixTimeMilliseconds());
+    }
 
+    private static IReadOnlyList<ObservedEventType> ToTenantObservations(
+        string aggregateType,
+        Dictionary<string, ObservationCounter>? observations,
+        long minUnixMs)
+    {
         if (observations is null || observations.Count == 0)
         {
             return Array.Empty<ObservedEventType>();
         }
-
-        long minUnixMs = (_timeProvider.GetUtcNow() - window).ToUnixTimeMilliseconds();
 
         List<ObservedEventType> results = [];
         foreach (KeyValuePair<string, ObservationCounter> kvp in observations
@@ -186,6 +215,92 @@ internal sealed class DaprObservedEventTypeStore : IObservedEventTypeStore
 
         return results;
     }
+
+    /// <inheritdoc/>
+    public async Task<RoutedObservationSnapshot> GetRoutedObservationSnapshotAsync(
+        string tenantId,
+        TimeSpan window,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        List<string>? aggregateTypes = await _daprClient
+            .GetStateAsync<List<string>?>(_stateStoreName, GetDiscoveryIndexKey(tenantId), cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+        List<string>? writtenAggregates = await _daprClient
+            .GetStateAsync<List<string>?>(_stateStoreName, GetWrittenIndexKey(tenantId), cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+        HashSet<string> discovered = new(aggregateTypes ?? [], StringComparer.Ordinal);
+        bool isDiscoveryComplete = writtenAggregates is null
+            ? discovered.Count == 0
+            : writtenAggregates.All(discovered.Contains);
+        long minUnixMs = (_timeProvider.GetUtcNow() - window).ToUnixTimeMilliseconds();
+        List<ObservedEventType> tenantObservations = [];
+        List<RoutedObservedEventType> routedObservations = [];
+        foreach (string aggregateType in aggregateTypes ?? [])
+        {
+            Dictionary<string, ObservationCounter>? observations = await ReadObservationsAsync(tenantId, aggregateType, cancellationToken)
+                .ConfigureAwait(false);
+            IReadOnlyList<ObservedEventType> tenantRows = ToTenantObservations(aggregateType, observations, minUnixMs);
+            tenantObservations.AddRange(tenantRows);
+            foreach (ObservedEventType tenantRow in tenantRows)
+            {
+                ObservationCounter counter = observations![tenantRow.EventType];
+                if (counter.SourcePrefixes is null && counter.Unattributed is null && counter.LegacyUnattributed is null)
+                {
+                    // Legacy or mixed-version writers never proved attribution for this counter.
+                    routedObservations.Add(new(tenantRow, MatchedSourcePrefix: null) { IsLegacyUnattributed = true });
+                    continue;
+                }
+
+                if (counter.SourcePrefixes is not null)
+                {
+                    foreach ((string prefix, SourcePrefixObservationCounter prefixCounter) in counter.SourcePrefixes)
+                    {
+                        AddRoutedObservation(prefixCounter, prefix);
+                    }
+                }
+
+                if (counter.Unattributed is { } unattributed)
+                {
+                    AddRoutedObservation(unattributed, prefix: null);
+                }
+
+                if (counter.LegacyUnattributed is { } legacy)
+                {
+                    AddRoutedObservation(legacy, prefix: null, legacy: true);
+                }
+
+                void AddRoutedObservation(SourcePrefixObservationCounter part, string? prefix, bool legacy = false)
+                {
+                    if (part.LastSeenAtUnixMs < minUnixMs)
+                    {
+                        return;
+                    }
+
+                    try
+                    {
+                        routedObservations.Add(new(new(aggregateType, tenantRow.EventType, part.Count,
+                            DateTimeOffset.FromUnixTimeMilliseconds(part.LastSeenAtUnixMs)), prefix) { IsLegacyUnattributed = legacy });
+                    }
+                    catch (ArgumentOutOfRangeException)
+                    {
+                        // Apply the same corrupt-timestamp tolerance as the tenant-wide reader.
+                    }
+                }
+            }
+        }
+
+        return new(tenantObservations, routedObservations) { IsDiscoveryComplete = isDiscoveryComplete };
+    }
+
+    private Task<Dictionary<string, ObservationCounter>?> ReadObservationsAsync(
+        string tenantId,
+        string aggregateType,
+        CancellationToken cancellationToken)
+        => _daprClient.GetStateAsync<Dictionary<string, ObservationCounter>?>(
+            _stateStoreName, GetObservationsKey(tenantId, aggregateType), cancellationToken: cancellationToken);
 
     public async Task<IReadOnlyList<ObservedEventType>> GetAllObservedTypesAsync(
         string tenantId,
@@ -289,10 +404,12 @@ internal sealed class DaprObservedEventTypeStore : IObservedEventTypeStore
         string aggregateType,
         string eventType,
         DateTimeOffset observedAt,
+        string? matchedSourcePrefix,
         CancellationToken cancellationToken)
     {
         string key = GetObservationsKey(tenantId, aggregateType);
         long observedMs = observedAt.ToUnixTimeMilliseconds();
+        long trimBeforeMs = (_timeProvider.GetUtcNow() - KeyTtl).ToUnixTimeMilliseconds();
 
         for (int attempt = 0; attempt < MaxConcurrencyRetries; attempt++)
         {
@@ -302,9 +419,8 @@ internal sealed class DaprObservedEventTypeStore : IObservedEventTypeStore
                 .ConfigureAwait(false);
             observations ??= new(StringComparer.Ordinal);
 
-            observations[eventType] = observations.TryGetValue(eventType, out ObservationCounter? existing)
-                ? new ObservationCounter(existing.Count + 1, Math.Max(existing.LastSeenAtUnixMs, observedMs))
-                : new ObservationCounter(1, observedMs);
+            TrimPrefixHistory(observations, trimBeforeMs);
+            observations[eventType] = UpdateCounter(observations.GetValueOrDefault(eventType), matchedSourcePrefix, observedMs);
 
             StateOptions? concurrency = string.IsNullOrEmpty(etag) ? FirstWriteOptions : null;
             try
@@ -325,6 +441,72 @@ internal sealed class DaprObservedEventTypeStore : IObservedEventTypeStore
         }
 
         return false;
+    }
+
+    private static void TrimPrefixHistory(Dictionary<string, ObservationCounter> observations, long trimBeforeMs)
+    {
+        foreach (string eventType in observations.Where(entry => entry.Value.SourcePrefixes?.Values
+            .Any(part => part.LastSeenAtUnixMs < trimBeforeMs) == true).Select(entry => entry.Key).ToArray())
+        {
+            ObservationCounter counter = observations[eventType];
+            // A hot type renews the whole key's TTL. Keep an empty breakdown on quiet, modern types
+            // so that removing the last aged route cannot reclassify their totals as legacy data.
+            observations[eventType] = counter with
+            {
+                SourcePrefixes = counter.SourcePrefixes!
+                    .Where(part => part.Value.LastSeenAtUnixMs >= trimBeforeMs)
+                    .ToDictionary(part => part.Key, part => part.Value, StringComparer.Ordinal),
+            };
+        }
+    }
+
+    private static ObservationCounter UpdateCounter(
+        ObservationCounter? existing,
+        string? matchedSourcePrefix,
+        long observedMs)
+    {
+        Dictionary<string, SourcePrefixObservationCounter>? prefixes = null;
+        if (existing?.SourcePrefixes is { } storedPrefixes)
+        {
+            prefixes = new Dictionary<string, SourcePrefixObservationCounter>(StringComparer.OrdinalIgnoreCase);
+            foreach ((string prefix, SourcePrefixObservationCounter part) in storedPrefixes)
+            {
+                prefixes[prefix] = part;
+            }
+        }
+
+        SourcePrefixObservationCounter? unattributed = existing?.Unattributed;
+        SourcePrefixObservationCounter? legacyUnattributed = existing?.LegacyUnattributed;
+        if (existing is { SourcePrefixes: null, Unattributed: null, LegacyUnattributed: null })
+        {
+            legacyUnattributed = new(existing.Count, existing.LastSeenAtUnixMs);
+        }
+
+        if (matchedSourcePrefix is not null)
+        {
+            prefixes ??= new Dictionary<string, SourcePrefixObservationCounter>(StringComparer.OrdinalIgnoreCase);
+            SourcePrefixObservationCounter? previous = prefixes.GetValueOrDefault(matchedSourcePrefix);
+            if (previous is not null || prefixes.Count < SourcePrefixCardinalityCap)
+            {
+                prefixes[matchedSourcePrefix] = SourcePrefixObservationCounter.Increment(previous, observedMs);
+            }
+            else
+            {
+                // Preserve both the tenant total and the fact attribution is incomplete at capacity.
+                unattributed = SourcePrefixObservationCounter.Increment(unattributed, observedMs);
+            }
+        }
+        else
+        {
+            unattributed = SourcePrefixObservationCounter.Increment(unattributed, observedMs);
+        }
+
+        return new ObservationCounter((existing?.Count ?? 0) + 1, Math.Max(existing?.LastSeenAtUnixMs ?? observedMs, observedMs))
+        {
+            SourcePrefixes = prefixes,
+            Unattributed = unattributed,
+            LegacyUnattributed = legacyUnattributed,
+        };
     }
 
     private async Task EnsureWrittenIndexedAsync(
@@ -515,5 +697,15 @@ internal sealed class DaprObservedEventTypeStore : IObservedEventTypeStore
     }
 
     /// <summary>Serialized per-event-type observation counter (occurrence count + last-seen timestamp).</summary>
-    internal sealed record ObservationCounter(long Count, long LastSeenAtUnixMs);
+    internal sealed record ObservationCounter(long Count, long LastSeenAtUnixMs)
+    {
+        /// <summary>Older values omit this property and are read without attribution.</summary>
+        public Dictionary<string, SourcePrefixObservationCounter>? SourcePrefixes { get; init; }
+
+        /// <summary>Observations whose prefix is unavailable or could not be retained.</summary>
+        public SourcePrefixObservationCounter? Unattributed { get; init; }
+
+        /// <summary>Observations inherited from a writer that did not persist route attribution.</summary>
+        public SourcePrefixObservationCounter? LegacyUnattributed { get; init; }
+    }
 }

@@ -52,6 +52,24 @@ public sealed class EventIngestionTelemetryAdapterTests
     }
 
     [Fact]
+    public async Task AcceptedOutcome_WithMatchedPrefix_RecordsOneRoutedObservation()
+    {
+        TaskCompletionSource written = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IRoutedObservedEventTypeStore store = Substitute.For<IRoutedObservedEventTypeStore>();
+        store.RecordRoutedObservationAsync("acme", "Claims", "MyApp.Claims.ClaimSubmittedV2",
+            Arg.Any<DateTimeOffset>(), "/configured/team", Arg.Any<CancellationToken>())
+            .Returns(_ => { written.TrySetResult(); return Task.CompletedTask; });
+        using EventIngestionTelemetryAdapter adapter = BuildAdapter(store, enabled: true);
+
+        adapter.RecordIngestion("acme", "case-1", "evt-1", "Claims", "MyApp.Claims.ClaimSubmittedV2",
+            EventIngestionOutcome.Accepted, durationMs: 5, matchedSourcePrefix: "/configured/team");
+
+        await written.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        _ = store.DidNotReceive().RecordObservationAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<DateTimeOffset>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public void DuplicateOutcome_ShouldNotWriteToObservationStore_R3Dash8()
     {
         IObservedEventTypeStore store = Substitute.For<IObservedEventTypeStore>();

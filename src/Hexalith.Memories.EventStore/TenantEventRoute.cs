@@ -10,4 +10,8 @@ namespace Hexalith.Memories.EventStore;
 /// <param name="TenantId">The resolved tenant identifier.</param>
 /// <param name="CaseId">The resolved case identifier.</param>
 /// <param name="AggregateType">The aggregate type extracted from the CloudEvents <c>type</c> (see <see cref="AggregateTypeExtractor"/>).</param>
-public sealed record TenantEventRoute(string TenantId, string CaseId, string AggregateType);
+public sealed record TenantEventRoute(string TenantId, string CaseId, string AggregateType)
+{
+    /// <summary>Gets the configured prefix chosen by the resolver, not the incoming CloudEvent source.</summary>
+    public string? MatchedSourcePrefix { get; init; }
+}

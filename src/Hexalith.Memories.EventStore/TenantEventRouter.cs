@@ -64,12 +64,12 @@ internal sealed class TenantEventRouter : ITenantEventRouter, ITenantEventRouteC
 
         TenantEventRoutingOptions options = _options.CurrentValue;
 
-        string? tenantId = MatchTenant(envelope.Source, options.SourceToTenantMap);
-        if (tenantId is null)
+        if (MatchRoute(envelope.Source, options.SourceToTenantMap) is not { } matchedRoute || matchedRoute.Value is null)
         {
             return TenantEventRouteResolution.UnknownSource();
         }
 
+        string tenantId = matchedRoute.Value;
         EventStoreTenantStatus? status = await _tenantStatus
             .GetStatusAsync(tenantId, cancellationToken)
             .ConfigureAwait(false);
@@ -90,6 +90,8 @@ internal sealed class TenantEventRouter : ITenantEventRouter, ITenantEventRouteC
         }
 
         string aggregateType = AggregateTypeExtractor.Extract(envelope.Type);
+        TenantEventRouteResolution Accepted(string caseId) => TenantEventRouteResolution.Accepted(
+            new TenantEventRoute(tenantId, caseId, aggregateType) { MatchedSourcePrefix = matchedRoute.Key });
 
         // Curated search-index events write to a deterministic {tenantId}:mu:{aggregateId} key and never use a
         // case. Short-circuit here — after the authoritative tenant + status check — so they do not trigger
@@ -97,8 +99,7 @@ internal sealed class TenantEventRouter : ITenantEventRouter, ITenantEventRouteC
         // MaxAutoCreatedCasesPerTenant slot, and add a workflow + Redis round-trip on the first event).
         if (CuratedSearchIndexEventTypes.IsCuratedType(envelope.Type))
         {
-            return TenantEventRouteResolution.Accepted(
-                new TenantEventRoute(tenantId, string.Empty, aggregateType));
+            return Accepted(string.Empty);
         }
 
         ConcurrentDictionary<string, string> tenantCache = _caseCache
@@ -112,16 +113,14 @@ internal sealed class TenantEventRouter : ITenantEventRouter, ITenantEventRouteC
 
             if (string.Equals(currentCaseId, cachedCaseId, StringComparison.Ordinal))
             {
-                return TenantEventRouteResolution.Accepted(
-                    new TenantEventRoute(tenantId, cachedCaseId, aggregateType));
+                return Accepted(cachedCaseId);
             }
 
             _ = tenantCache.TryRemove(aggregateType, out _);
             if (!string.IsNullOrWhiteSpace(currentCaseId))
             {
                 tenantCache[aggregateType] = currentCaseId;
-                return TenantEventRouteResolution.Accepted(
-                    new TenantEventRoute(tenantId, currentCaseId, aggregateType));
+                return Accepted(currentCaseId);
             }
         }
 
@@ -131,8 +130,7 @@ internal sealed class TenantEventRouter : ITenantEventRouter, ITenantEventRouteC
         if (!string.IsNullOrWhiteSpace(persistedCaseId))
         {
             tenantCache[aggregateType] = persistedCaseId;
-            return TenantEventRouteResolution.Accepted(
-                new TenantEventRoute(tenantId, persistedCaseId, aggregateType));
+            return Accepted(persistedCaseId);
         }
 
         if (!options.AutoCreateCases)
@@ -157,8 +155,7 @@ internal sealed class TenantEventRouter : ITenantEventRouter, ITenantEventRouteC
             if (!string.IsNullOrWhiteSpace(persistedCaseId))
             {
                 tenantCache[aggregateType] = persistedCaseId;
-                return TenantEventRouteResolution.Accepted(
-                    new TenantEventRoute(tenantId, persistedCaseId, aggregateType));
+                return Accepted(persistedCaseId);
             }
         }
 
@@ -176,8 +173,7 @@ internal sealed class TenantEventRouter : ITenantEventRouter, ITenantEventRouteC
             if (!string.IsNullOrWhiteSpace(persistedCaseId))
             {
                 tenantCache[aggregateType] = persistedCaseId;
-                return TenantEventRouteResolution.Accepted(
-                    new TenantEventRoute(tenantId, persistedCaseId, aggregateType));
+                return Accepted(persistedCaseId);
             }
 
             if (await _caseMapStore.GetAggregateCountAsync(tenantId, cancellationToken).ConfigureAwait(false)
@@ -213,8 +209,7 @@ internal sealed class TenantEventRouter : ITenantEventRouter, ITenantEventRouteC
             }
 
             tenantCache[aggregateType] = caseId;
-            return TenantEventRouteResolution.Accepted(
-                new TenantEventRoute(tenantId, caseId, aggregateType));
+            return Accepted(caseId);
         }
         finally
         {
@@ -275,20 +270,18 @@ internal sealed class TenantEventRouter : ITenantEventRouter, ITenantEventRouteC
         return (false, null);
     }
 
-    private static string? MatchTenant(string source, IReadOnlyDictionary<string, string> map)
+    private static KeyValuePair<string, string>? MatchRoute(string source, IReadOnlyDictionary<string, string> map)
     {
-        string? bestPrefix = null;
-        string? bestTenant = null;
+        KeyValuePair<string, string>? best = null;
         foreach (KeyValuePair<string, string> entry in map)
         {
             if (source.StartsWith(entry.Key, StringComparison.OrdinalIgnoreCase)
-                && (bestPrefix is null || entry.Key.Length > bestPrefix.Length))
+                && (best is null || entry.Key.Length > best.Value.Key.Length))
             {
-                bestPrefix = entry.Key;
-                bestTenant = entry.Value;
+                best = entry;
             }
         }
 
-        return bestTenant;
+        return best;
     }
 }

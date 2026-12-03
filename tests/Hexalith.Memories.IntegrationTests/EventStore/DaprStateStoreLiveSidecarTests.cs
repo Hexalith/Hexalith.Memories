@@ -199,6 +199,54 @@ public sealed class DaprStateStoreLiveSidecarTests
     }
 
     [Fact]
+    public async Task RoutedObservations_ArePersistedPerPrefixAndPurgedOnlyForTheirTenant()
+    {
+        const string aggregate = "Claims";
+        const string eventType = "ClaimSubmitted";
+        const string corporate = "/enterprise";
+        const string hr = "/enterprise/hr";
+        FakeTimeProvider clock = new(DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+        DaprObservedEventTypeStore store = CreateObservedStore(clock);
+        string tenant = $"route-a-{Guid.NewGuid():N}"[..28];
+        string other = $"route-b-{Guid.NewGuid():N}"[..28];
+        DateTimeOffset now = clock.GetUtcNow();
+        CancellationToken token = TestContext.Current.CancellationToken;
+        TimeSpan window = TimeSpan.FromHours(2);
+
+        await store.RecordRoutedObservationAsync(tenant, aggregate, eventType, now.AddMinutes(-11), corporate, token);
+        await store.RecordRoutedObservationAsync(tenant, aggregate, eventType, now.AddMinutes(-5), hr, token);
+        await store.RecordRoutedObservationAsync(tenant, aggregate, eventType, now, hr, token);
+        await store.RecordRoutedObservationAsync(other, aggregate, eventType, now, hr, token);
+
+        string observationKey = $"{tenant}:eventstore:observed:{aggregate}";
+        Dictionary<string, DaprObservedEventTypeStore.ObservationCounter> persisted = await _fixture.DaprClient
+            .GetStateAsync<Dictionary<string, DaprObservedEventTypeStore.ObservationCounter>>(
+                _fixture.StateStoreName, observationKey, cancellationToken: token);
+        persisted[eventType].Count.ShouldBe(3);
+        persisted[eventType].SourcePrefixes.ShouldNotBeNull().Keys.ShouldBe([corporate, hr], ignoreOrder: true);
+        persisted[eventType].SourcePrefixes![hr].Count.ShouldBe(2);
+
+        DaprObservedEventTypeStore reopened = CreateObservedStore(clock);
+        RoutedObservationSnapshot routed = await reopened.GetRoutedObservationSnapshotAsync(tenant, window, token);
+        routed.RoutedObservations.ShouldBe(
+        [
+            new(new(aggregate, eventType, 1, now.AddMinutes(-11)), corporate),
+            new(new(aggregate, eventType, 2, now), hr),
+        ], ignoreOrder: true);
+        RoutedObservationSnapshot otherBefore = await reopened.GetRoutedObservationSnapshotAsync(other, window, token);
+        otherBefore.RoutedObservations.ShouldBe([new(new(aggregate, eventType, 1, now), hr)]);
+
+        await reopened.DeleteAllTenantDataAsync(tenant, token);
+
+        (await _fixture.DaprClient.GetStateAsync<Dictionary<string, DaprObservedEventTypeStore.ObservationCounter>?>(
+            _fixture.StateStoreName, observationKey, cancellationToken: token)).ShouldBeNull();
+        (await reopened.GetRoutedObservationSnapshotAsync(tenant, window, token)).RoutedObservations.ShouldBeEmpty();
+        RoutedObservationSnapshot otherAfter = await reopened.GetRoutedObservationSnapshotAsync(other, window, token);
+        otherAfter.TenantObservations.ShouldBe(otherBefore.TenantObservations);
+        otherAfter.RoutedObservations.ShouldBe(otherBefore.RoutedObservations);
+    }
+
+    [Fact]
     public async Task ObservedEventType_RecoversMissingDiscoveryAndRenewsIndexesAgainstLiveStatestore()
     {
         FakeTimeProvider clock = new(DateTimeOffset.UtcNow);

@@ -76,13 +76,14 @@ public sealed class HandlerRegistryServiceTests
         };
 
         DateTimeOffset now = DateTimeOffset.UtcNow;
-        IObservedEventTypeStore store = Substitute.For<IObservedEventTypeStore>();
-        store.GetAllObservedTypesAsync("acme", Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<IReadOnlyList<ObservedEventType>>(new[]
-            {
-                new ObservedEventType("Claims", "ClaimSubmittedV2", Count: 3, now.AddMinutes(-5)),
-                new ObservedEventType("Claims", "ClaimApprovedV2", Count: 2, now.AddMinutes(-10)),
-            }));
+        IRoutedObservedEventTypeStore store = Substitute.For<IRoutedObservedEventTypeStore>();
+        ObservedEventType[] observations =
+        [
+            new("Claims", "ClaimSubmittedV2", Count: 3, now.AddMinutes(-5)),
+            new("Claims", "ClaimApprovedV2", Count: 2, now.AddMinutes(-10)),
+        ];
+        store.GetRoutedObservationSnapshotAsync("acme", Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
+            .Returns(new RoutedObservationSnapshot(observations, [.. observations.Select(o => new RoutedObservedEventType(o, "acme.events"))]));
 
         DaprClient daprClient = BuildDaprClientReturningTenant(
             "acme",
@@ -152,7 +153,7 @@ public sealed class HandlerRegistryServiceTests
     }
 
     [Fact]
-    public async Task MultiplePrefixesSameTenant_ShouldCollapseOneReadAndEmitMultipleRows()
+    public async Task MultiplePrefixesSameTenant_ShouldReadOnceAndSeparateCountsByMatchedPrefix()
     {
         TenantEventRoutingOptions routing = new()
         {
@@ -166,12 +167,15 @@ public sealed class HandlerRegistryServiceTests
         };
 
         DateTimeOffset now = DateTimeOffset.UtcNow;
-        IObservedEventTypeStore store = Substitute.For<IObservedEventTypeStore>();
-        store.GetAllObservedTypesAsync("acme", Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<IReadOnlyList<ObservedEventType>>(new[]
-            {
-                new ObservedEventType("Claims", "ClaimSubmittedV2", Count: 3, now),
-            }));
+        IRoutedObservedEventTypeStore store = Substitute.For<IRoutedObservedEventTypeStore>();
+        store.GetRoutedObservationSnapshotAsync("acme", Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
+            .Returns(new RoutedObservationSnapshot(
+                [new("Claims", "ClaimSubmittedV2", 12, now)],
+                [
+                    new(new("Claims", "ClaimSubmittedV2", 3, now.AddMinutes(-2)), "ACME.CLAIMS"),
+                    new(new("Claims", "ClaimSubmittedV2", 2, now.AddMinutes(-1)), "acme.policies"),
+                    new(new("Claims", "ClaimSubmittedV2", 7, now), null),
+                ]));
 
         DaprClient daprClient = BuildDaprClientReturningTenant(
             "acme",
@@ -182,7 +186,39 @@ public sealed class HandlerRegistryServiceTests
 
         snapshot.Handlers.Count.ShouldBe(2);
         snapshot.Handlers.All(h => h.TenantId == "acme").ShouldBeTrue();
-        _ = await store.Received(1).GetAllObservedTypesAsync("acme", Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>());
+        HandlerRegistration claims = snapshot.Handlers.Single(handler => handler.SourcePrefix == "acme.claims");
+        claims.EventsProcessedCount.ShouldBe(3);
+        claims.LastEventAt.ShouldBe(now.AddMinutes(-2).ToString("O"));
+        HandlerRegistration policies = snapshot.Handlers.Single(handler => handler.SourcePrefix == "acme.policies");
+        policies.EventsProcessedCount.ShouldBe(2);
+        policies.LastEventAt.ShouldBe(now.AddMinutes(-1).ToString("O"));
+        _ = await store.Received(1).GetRoutedObservationSnapshotAsync("acme", Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task LegacyStoreSignalsSubscriptionTrafficWithoutCreditingAHandler()
+    {
+        TenantEventRoutingOptions routing = new()
+        {
+            Topic = "events",
+            SourceToTenantMap = { { "acme.claims", "acme" } },
+        };
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        IObservedEventTypeStore store = Substitute.For<IObservedEventTypeStore>();
+        store.GetAllObservedTypesAsync("acme", Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IReadOnlyList<ObservedEventType>>([new("Claims", "ClaimSubmittedV2", 3, now)]));
+        using DaprClient daprClient = BuildDaprClientReturningTenant(
+            "acme", new TenantRegistryEntry(new TenantInfo("acme", "Acme", TenantStatus.Active, now), null));
+        FakeTimeProvider clock = new(now);
+        HandlerRegistryService service = BuildService(routing, store, daprClient, clock);
+
+        HandlerRegistrationSnapshot snapshot = await service.GetSnapshotAsync(TestContext.Current.CancellationToken);
+
+        snapshot.SubscriptionStatus.ShouldBe(HandlerSubscriptionStatus.Active);
+        HandlerRegistration handler = snapshot.Handlers.Single();
+        handler.EventsProcessedCount.ShouldBe(0);
+        handler.LastEventAt.ShouldBeNull();
+        handler.ObservedEventTypes.ShouldBeEmpty();
     }
 
     [Fact]

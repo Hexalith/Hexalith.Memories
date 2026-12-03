@@ -97,9 +97,10 @@ public sealed class HandlerMismatchDetector
 
         int windowHours = (int)Math.Round(window.TotalHours, MidpointRounding.AwayFromZero);
 
-        IReadOnlyList<ObservedEventType> observedTypes = await _observedEventTypeStore
-            .GetAllObservedTypesAsync(tenantId, window, cancellationToken)
+        RoutedObservationSnapshot snapshot = await HandlerObservationReader
+            .ReadAsync(_observedEventTypeStore, tenantId, window, cancellationToken)
             .ConfigureAwait(false);
+        IReadOnlyList<ObservedEventType> observedTypes = snapshot.TenantObservations;
 
         List<KeyValuePair<string, string>> routedEntries = options.SourceToTenantMap
             .Where(kvp => string.Equals(kvp.Value, tenantId, StringComparison.Ordinal))
@@ -107,25 +108,35 @@ public sealed class HandlerMismatchDetector
 
         List<HandlerMismatch> mismatches = new();
 
-        // StaleHandler — canonical phrasing: observedTypes.Count == 0.
-        if (observedTypes.Count == 0)
+        // An unattributed observation or undiscovered aggregate could have come through any route.
+        if (snapshot.IsDiscoveryComplete && !snapshot.RoutedObservations.Any(row => row.MatchedSourcePrefix is null))
         {
-            foreach (KeyValuePair<string, string> entry in routedEntries)
+            HashSet<string> observedPrefixes = new(snapshot.RoutedObservations
+                .Select(row => row.MatchedSourcePrefix!), StringComparer.OrdinalIgnoreCase);
+            foreach (KeyValuePair<string, string> entry in routedEntries.Where(entry => !observedPrefixes.Contains(entry.Key)))
             {
                 mismatches.Add(BuildStaleHandlerMismatch(entry.Key, options.Topic, windowHours));
             }
         }
 
-        // UnhandledEventType — observed aggregates that don't map to any routed source-prefix's naming.
+        HashSet<string> routedPrefixes = new(routedEntries.Select(entry => entry.Key), StringComparer.OrdinalIgnoreCase);
         HashSet<string> routedPrefixTokens = new(
             routedEntries.Select(e => ProjectionBindingMatcher.GetRouteAggregateKey(e.Key)),
             StringComparer.Ordinal);
 
-        foreach (ObservedEventType o in observedTypes)
+        foreach (RoutedObservedEventType row in snapshot.RoutedObservations)
         {
-            if (!routedPrefixTokens.Contains(ProjectionBindingMatcher.NormalizeAggregateKey(o.AggregateType)))
+            if (row.MatchedSourcePrefix is { } prefix)
             {
-                mismatches.Add(BuildUnhandledMismatch(o, tenantId, windowHours, options.Topic));
+                if (!routedPrefixes.Contains(prefix))
+                {
+                    mismatches.Add(BuildUnhandledSourceMismatch(row.Observation, prefix, tenantId, windowHours, options.Topic));
+                }
+            }
+            else if (row.IsLegacyUnattributed
+                && !routedPrefixTokens.Contains(ProjectionBindingMatcher.NormalizeAggregateKey(row.Observation.AggregateType)))
+            {
+                mismatches.Add(BuildUnhandledMismatch(row.Observation, tenantId, windowHours, options.Topic));
             }
         }
 
@@ -378,6 +389,24 @@ public sealed class HandlerMismatchDetector
             Suggestion = string.Create(
             CultureInfo.InvariantCulture,
             $"Add an EventStoreIntegration:Routing:SourceToTenantMap entry for source starting with '{observed.AggregateType}' OR verify publisher is targeting the configured topic '{topic}'. See: https://docs.hexalith.dev/memories/runbooks/handler-unhandled-event-type."),
+        };
+
+    private static HandlerMismatch BuildUnhandledSourceMismatch(
+        ObservedEventType observed,
+        string sourcePrefix,
+        string tenantId,
+        int windowHours,
+        string topic) => new()
+        {
+            Category = HandlerMismatchCategory.UnhandledEventType,
+            Severity = HandlerMismatchSeverity.Warning,
+            Subject = string.Create(CultureInfo.InvariantCulture, $"{observed.AggregateType}/{observed.EventType} ({sourcePrefix})"),
+            Context = string.Create(
+                CultureInfo.InvariantCulture,
+                $"Observed {observed.Count} event(s) of type '{observed.EventType}' under source prefix '{sourcePrefix}' in the last {windowHours}h. This prefix no longer routes to tenant '{tenantId}'. Most recent observation: {observed.LastSeenAt:O}."),
+            Suggestion = string.Create(
+                CultureInfo.InvariantCulture,
+                $"Verify the current mapping for configured prefix '{sourcePrefix}' and its publisher on '{topic}'. See: https://docs.hexalith.dev/memories/runbooks/handler-unhandled-event-type."),
         };
 
     private static HandlerMismatch BuildProjectionBindingMissingMismatch(

@@ -740,8 +740,9 @@ memories --format table handlers list
 ```
 
 **When to check:** after a config-deploy that touched `EventStoreIntegration:Routing:SourceToTenantMap`, or when
-investigating "why didn't event X flow?" — the per-handler `eventsProcessedCount` + `lastEventAt` columns
-confirm traffic is landing.
+investigating "why didn't event X flow?" — the per-handler `eventsProcessedCount` and `lastEventAt` columns
+reflect observations attributed to that configured source prefix. Accepted events are attributed to the
+exact prefix selected by the longest-prefix router, not to the aggregate name or the raw CloudEvent source.
 
 ### §11.2 Mismatch categories
 
@@ -749,14 +750,14 @@ confirm traffic is landing.
 actionable suggestion. Each `Suggestion` ends with a runbook URL of the form
 `https://docs.hexalith.dev/memories/runbooks/handler-{category-kebab-case}`.
 
-1. **`UnhandledEventType` (Warning)** — an event was observed on a topic but no `SourceToTenantMap`
-   entry routes its aggregateType to any tenant. Example: publisher emits
-   `MyApp.Policies.PolicyCreatedV1` but only `SourceToTenantMap` entries for `acme.claims` exist —
-   the detector reports the unhandled aggregate "Policies" at Warning.
+1. **`UnhandledEventType` (Warning)** — a previously observed configured prefix no longer routes to
+   the tenant. Older, unattributed observations can still produce the historical aggregate-name
+   heuristic, which is not evidence that a specific publisher used that route.
 
-2. **`StaleHandler` (Info)** — a `SourceToTenantMap` entry is configured for a tenant but the
-   observation store returns an empty list for the tenant's observation window (24h by default, canonical definition:
-   `observedTypes.Count == 0`). Info severity, **not** Warning — low-volume publishers can
+2. **`StaleHandler` (Info)** — a `SourceToTenantMap` entry is configured for a tenant but has no attributed
+   observations within the effective tenant window. Fresh unattributed observations prevent this inference
+   because they could have landed through any of the tenant's routes. An incomplete discovery index also
+   suppresses this inference without hiding observations from known routes. Info severity, **not** Warning — low-volume publishers can
    legitimately go quiet for a day or more. The Suggestion explicitly acknowledges this (see
    ADR-9.3-004 enum minimalism below for why `Error` severity is absent).
 
@@ -784,6 +785,17 @@ per tenant and aggregate. A capped discovery index drives diagnostics. An uncapp
 lets tenant deletion enumerate every aggregate, including observations excluded by the discovery
 cap. On the next observation after discovery is lost, the store rebuilds that index from the
 surviving membership markers for written aggregates.
+
+The same event-type value keeps up to 256 recently seen configured prefixes alongside its tenant count.
+It stores count and last-seen time per prefix, not individual CloudEvent source values. At capacity, a new
+prefix contributes to the tenant count without route attribution or a speculative unhandled warning.
+Writes to the shared aggregate remove expired prefix metadata from quiet event types too. This does not
+change the observation keys, aggregate discovery, or what tenant purge removes.
+
+Pre-upgrade values had no prefix. During a rolling upgrade, an older writer can also overwrite the new
+optional attribution fields. Those observations still contribute to tenant-wide diagnostics, including
+version warnings, and are not counted against any handler. Use only refreshed writers for reliable
+per-handler attribution. No backfill guesses which handler received older observations.
 
 Writes and index refreshes use a fixed 48h TTL. Index updates retry rejected ETag writes within a
 bounded budget. Handler listings and mismatch reports both use a 24h last-seen cutoff unless
