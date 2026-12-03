@@ -89,6 +89,85 @@ public sealed class DaprApiTokenConfigurationTests
         exception.Message.ShouldNotContain(misplacedSecret);
     }
 
+    [Theory]
+    [InlineData("enabled", true)]
+    [InlineData("disabled", false)]
+    [InlineData(null, false)]
+    public void CaptureStandaloneEnvironment_ScrubsBothCredentialsAndPreservesMode(string? mode, bool enabled)
+    {
+        var environment = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            [DaprApiTokenConfiguration.ModeVariable] = mode,
+            [DaprApiTokenConfiguration.DaprTokenVariable] = "synthetic-sidecar",
+            [DaprApiTokenConfiguration.AppTokenVariable] = "synthetic-application",
+            ["Memories__AppHost__DaprAuth__SidecarToken"] = "synthetic-ambient-alias",
+            ["memories:apphost:daprauth:applicationtoken"] = "synthetic-ambient-alias",
+            ["UNRELATED"] = "preserved",
+        };
+
+        (string? daprToken, string? appToken) = DaprApiTokenConfiguration.CaptureStandaloneEnvironment(
+            environment.GetValueOrDefault,
+            (name, value) => environment[name] = value,
+            environment.Keys.ToArray());
+
+        daprToken.ShouldBe(enabled ? "synthetic-sidecar" : null);
+        appToken.ShouldBe(enabled ? "synthetic-application" : null);
+        environment[DaprApiTokenConfiguration.DaprTokenVariable].ShouldBeNull();
+        environment[DaprApiTokenConfiguration.AppTokenVariable].ShouldBeNull();
+        environment["Memories__AppHost__DaprAuth__SidecarToken"].ShouldBeNull();
+        environment["memories:apphost:daprauth:applicationtoken"].ShouldBeNull();
+        environment[DaprApiTokenConfiguration.ModeVariable].ShouldBe(mode);
+        environment["UNRELATED"].ShouldBe("preserved");
+    }
+
+    [Fact]
+    public void CaptureStandaloneEnvironment_InvalidModeScrubsBothValuesWithoutEchoingTheInput()
+    {
+        const string MisplacedSecret = "synthetic-misplaced-secret";
+        var writes = new Dictionary<string, string?>(StringComparer.Ordinal);
+        InvalidOperationException error = Should.Throw<InvalidOperationException>(
+            () => DaprApiTokenConfiguration.CaptureStandaloneEnvironment(
+                Environment(MisplacedSecret, "synthetic-sidecar", "synthetic-application"),
+                (name, value) => writes.Add(name, value),
+                []));
+
+        error.Message.ShouldNotContain(MisplacedSecret);
+        writes.Count.ShouldBe(2);
+        writes[DaprApiTokenConfiguration.DaprTokenVariable].ShouldBeNull();
+        writes[DaprApiTokenConfiguration.AppTokenVariable].ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData(DaprApiTokenConfiguration.DaprTokenVariable)]
+    [InlineData(DaprApiTokenConfiguration.AppTokenVariable)]
+    [InlineData("Memories__AppHost__DaprAuth__SidecarToken")]
+    [InlineData("memories:apphost:daprauth:applicationtoken")]
+    public void ResolveInProcess_AmbientTokensAreRefusedBeforeConfigResolution(string name)
+    {
+        InvalidOperationException error = Should.Throw<InvalidOperationException>(() => DaprApiTokenConfiguration.ResolveInProcess(
+            _ => throw new InvalidOperationException("Scoped configuration must not be used before ambient validation."),
+            [name]));
+
+        error.Message.ShouldStartWith("Unset DAPR_API_TOKEN and APP_API_TOKEN");
+    }
+
+    [Fact]
+    public void ResolveInProcess_UsesScopedConfigurationInsteadOfAmbientMode()
+    {
+        (string? daprToken, string? appToken) = DaprApiTokenConfiguration.ResolveInProcess(
+            name => name switch
+            {
+                DaprApiTokenConfiguration.ScopedModeKey => "enabled",
+                DaprApiTokenConfiguration.ScopedDaprTokenKey => "synthetic-sidecar",
+                DaprApiTokenConfiguration.ScopedAppTokenKey => "synthetic-application",
+                _ => null,
+            },
+            [DaprApiTokenConfiguration.ModeVariable]);
+
+        daprToken.ShouldBe("synthetic-sidecar");
+        appToken.ShouldBe("synthetic-application");
+    }
+
     private static Func<string, string?> Environment(string? mode, string? daprToken, string? appToken)
         => name => name switch
         {

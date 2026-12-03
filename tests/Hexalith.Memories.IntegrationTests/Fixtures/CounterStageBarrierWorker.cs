@@ -214,6 +214,7 @@ internal sealed class CounterStageBarrierWorker : IAsyncDisposable
         builder.Services.Replace(ServiceDescriptor.Singleton<IActorProxyFactory>(new ActorProxyFactory(new ActorProxyOptions
         {
             HttpEndpoint = fixture.DaprSidecarHttpEndpoint.ToString(),
+            DaprApiToken = fixture.DaprApiToken ?? string.Empty,
             JsonSerializerOptions = MemoriesJsonContext.Options,
             RequestTimeout = TimeSpan.FromSeconds(20),
         })));

@@ -11,7 +11,10 @@ using Aspire.Hosting.Testing;
 
 using CommunityToolkit.Aspire.Hosting.Dapr;
 
+using Hexalith.Memories.AppHost;
 using Hexalith.Memories.TestHelpers.Process;
+
+using Microsoft.Extensions.Configuration;
 
 using Shouldly;
 
@@ -68,5 +71,69 @@ public sealed class AppHostDaprComponentReferenceTests
             .ShouldBeEmpty("Only sidecar resources may carry Dapr component references.");
 
         await using DistributedApplication app = await builder.BuildAsync();
+    }
+
+    [Theory]
+    [InlineData("enabled", true)]
+    [InlineData("disabled", false)]
+    public async Task DaprTokens_AreSecretParametersOnExactlyTheDeclaredApplicationsAndSidecars(string mode, bool enabled)
+    {
+        using EnvVarScope aspNetCoreEnvironment = EnvVarScope.Set("ASPNETCORE_ENVIRONMENT", "Development");
+        using EnvVarScope dotNetEnvironment = EnvVarScope.Set("DOTNET_ENVIRONMENT", "Development");
+        using EnvVarScope enableKeycloak = EnvVarScope.Set("EnableKeycloak", "false");
+        using EnvVarScope randomizePorts = EnvVarScope.Set("MEMORIES_ASPIRE_RANDOMIZE_PROJECT_PORTS", "true");
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        await using IDistributedApplicationTestingBuilder builder = await DistributedApplicationTestingBuilder
+            .CreateAsync<Projects.Hexalith_Memories_AppHost>(
+                [],
+                (_, settings) =>
+                {
+                    var initial = new ConfigurationManager();
+                    initial.AddInMemoryCollection(new Dictionary<string, string?>(StringComparer.Ordinal)
+                    {
+                        [DaprApiTokenConfiguration.ScopedModeKey] = mode,
+                        [DaprApiTokenConfiguration.ScopedDaprTokenKey] = "synthetic-sidecar",
+                        [DaprApiTokenConfiguration.ScopedAppTokenKey] = "synthetic-application",
+                    });
+                    settings.Configuration = initial;
+                },
+                cancellationToken);
+
+        IResource[] resources = [.. builder.Resources];
+        var intended = new HashSet<IResource>(ReferenceEqualityComparer.Instance);
+        foreach (IResource owner in resources.Where(resource => _expectedSidecarComponents.ContainsKey(resource.Name)))
+        {
+            intended.Add(owner);
+            intended.Add(owner.Annotations.OfType<DaprSidecarAnnotation>().ShouldHaveSingleItem().Sidecar);
+        }
+
+        intended.Count.ShouldBe(2 * _expectedSidecarComponents.Count);
+        var execution = new DistributedApplicationExecutionContext(new DistributedApplicationExecutionContextOptions(DistributedApplicationOperation.Run));
+        foreach (IResource resource in resources.Concat(intended).Distinct())
+        {
+            var environment = new Dictionary<string, object>(StringComparer.Ordinal);
+            var context = new EnvironmentCallbackContext(execution, resource, environment, cancellationToken);
+            foreach (EnvironmentCallbackAnnotation callback in resource.Annotations.OfType<EnvironmentCallbackAnnotation>())
+            {
+                await callback.Callback(context);
+            }
+
+            bool expectsTokens = enabled && intended.Contains(resource);
+            await AssertScopeAsync(DaprApiTokenConfiguration.DaprTokenVariable, "dapr-api-token", "synthetic-sidecar");
+            await AssertScopeAsync(DaprApiTokenConfiguration.AppTokenVariable, "dapr-app-api-token", "synthetic-application");
+
+            async Task AssertScopeAsync(string variable, string parameterName, string expectedValue)
+            {
+                environment.TryGetValue(variable, out object? value).ShouldBe(expectsTokens, resource.Name);
+                if (expectsTokens)
+                {
+                    var parameter = value.ShouldBeOfType<ParameterResource>();
+                    parameter.Name.ShouldBe(parameterName);
+                    parameter.Secret.ShouldBeTrue();
+                    string.Equals(await parameter.GetValueAsync(cancellationToken), expectedValue, StringComparison.Ordinal)
+                        .ShouldBeTrue($"The scoped value for {variable} on {resource.Name} must match the configured input.");
+                }
+            }
+        }
     }
 }

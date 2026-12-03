@@ -1621,7 +1621,8 @@ archived: 2026-11-29
 origin: migrated from legacy ledger ("Deferred from: code review of 6-4-pipeline-state-persistence-and-zero-data-loss (2026-04-16)"), 2026-09-01
 location: src/Hexalith.Memories.AppHost/Program.cs:183-198
 reason: - **AppHost token propagation uses process-env side effects** — `ApplyProcessEnvironmentTokens` seeds `APP_API_TOKEN` / `DAPR_API_TOKEN` into the AppHost process environment because CommunityToolkit.Aspire.Hosting.Dapr 9.7 does not expose a sidecar-scoped env API. Tokens leak to every child container/subprocess and are never unset. Revisit when the toolkit exposes a sidecar-env builder. [src/Hexalith.Memories.AppHost/Program.cs:183-198]
-status: open
+status: done 2026-12-03
+resolution: Standalone AppHost capture preserves documented inputs and clears ambient credentials and aliases. The intended apps and Dapr sidecars receive the pair through scoped parameters. A real spawned child inherited neither credential, and seven enabled live integration tests passed. See [DW-249 implementation and verification](spec-dw-249-scope-local-dapr-tokens.md).
 note: 2026-11-24 — Skipped. The pinned toolkit can scope sidecar annotations, but Aspire child executables still inherit the documented ambient token inputs. Removing the redundant process assignments alone leaves that exposure. Closure needs an AppHost-scoped token source compatible with existing operators or verified filtering of inherited values.
 
 ### DW-250: Dictionary iteration order in `AxisDetails` / `Metadata` is not sorted

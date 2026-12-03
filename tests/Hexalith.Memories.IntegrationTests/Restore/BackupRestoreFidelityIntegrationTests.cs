@@ -339,7 +339,7 @@ public sealed class BackupRestoreFidelityIntegrationTests
         port.ShouldBeInRange(1, ushort.MaxValue);
         var builder = new DaprWorkflowClientBuilder();
         builder.UseGrpcEndpoint($"http://127.0.0.1:{port}");
-        if (Environment.GetEnvironmentVariable("DAPR_API_TOKEN") is { Length: > 0 } apiToken)
+        if (_fixture.DaprApiToken is { } apiToken)
         {
             builder.UseDaprApiToken(apiToken);
         }

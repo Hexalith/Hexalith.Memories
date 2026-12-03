@@ -168,7 +168,7 @@ public sealed class RetryFailureIntegrationTests(AspireIngestionPipelineFixture 
             after.Version.ShouldBe(fenced.Version);
             after.Entries.ShouldHaveSingleItem().ShouldBe(owner);
 
-            using HttpClient dapr = AspireIngestionPipelineFixture.CreateDaprSidecarClient(fixture.DaprSidecarHttpEndpoint);
+            using HttpClient dapr = fixture.CreateDaprSidecarClient(fixture.DaprSidecarHttpEndpoint);
             string actorId = Uri.EscapeDataString($"{tenantId}:{caseId}");
             CaseIngestionCounterState counter = (await dapr.GetFromJsonAsync<CaseIngestionCounterState>(
                 $"/v1.0/actors/{nameof(CaseIngestionCounterActor)}/{actorId}/state/counterState", token)).ShouldNotBeNull();
@@ -265,7 +265,7 @@ public sealed class RetryFailureIntegrationTests(AspireIngestionPipelineFixture 
             (api.TenantId, api.Id).ShouldBe((tenant, caseId));
             (api.QueuedCount, api.ExtractingCount, api.EmbeddingCount, api.IndexingCount).ShouldBe((1, 2, 3, 0));
 
-            using HttpClient dapr = AspireIngestionPipelineFixture.CreateDaprSidecarClient(fixture.DaprSidecarHttpEndpoint);
+            using HttpClient dapr = fixture.CreateDaprSidecarClient(fixture.DaprSidecarHttpEndpoint);
             string actorId = Uri.EscapeDataString($"{tenant}:{caseId}");
             string actorStateRoute = $"/v1.0/actors/{nameof(CaseIngestionCounterActor)}/{actorId}/state/counterState";
             CaseIngestionCounterState stored = (await dapr.GetFromJsonAsync<CaseIngestionCounterState>(

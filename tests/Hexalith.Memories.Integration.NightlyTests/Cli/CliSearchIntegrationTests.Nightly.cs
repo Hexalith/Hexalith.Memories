@@ -56,11 +56,7 @@ public sealed partial class CliSearchIntegrationTests
 
         await WaitForIngestionCompletionAsync(tenantId, accepted.InstanceId);
 
-        using var http = new HttpClient
-        {
-            BaseAddress = _fixture.MemoriesClient.BaseAddress,
-            Timeout = TimeSpan.FromSeconds(60),
-        };
+        using HttpClient http = _fixture.CreateDirectApplicationClient(_fixture.MemoriesClient.BaseAddress!);
         http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
             "Bearer",
             AspireIngestionPipelineFixture.MintServerBearer(tenantId));

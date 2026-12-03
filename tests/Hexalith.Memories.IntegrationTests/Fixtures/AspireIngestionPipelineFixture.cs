@@ -102,6 +102,7 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
     private readonly bool _allowPrivateHosts;
     private readonly bool _captureMcpTrace;
     private readonly Func<DistributedApplication, CancellationToken, Task>? _beforeClientSetup;
+    private readonly string? _daprTokenMode;
     private readonly string _openBaoRuntimeSeedJson;
     private readonly string _openBaoRuntimeCanary = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private byte[]? _accessTelemetryMarkerFingerprint;
@@ -123,7 +124,7 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         """(?<prefix>\bBearer\s+)(?<value>[A-Za-z0-9._~+/=-]+)""",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
     private static readonly Regex DiagnosticCredentialRegex = new(
-        """(?<prefix>\b(?:authorization|api[_-]?key|client[_-]?secret|dapr-api-token|(?:access|refresh|id|client)[_-]?token|secret|token)\b["']?\s*[:=]\s*["']?)(?<value>[^\s,"';}\]]+)""",
+        """(?<prefix>\b(?:authorization|api[_-]?key|client[_-]?secret|(?:dapr|app)[_-]api[_-]token|(?:access|refresh|id|client)[_-]?token|secret|token)\b["']?\s*[:=]\s*["']?)(?<value>[^\s,"';}\]]+)""",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
     private static readonly Regex DiagnosticJwtRegex = new(
         """\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b""",
@@ -159,6 +160,13 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         _allowPrivateHosts = allowPrivateHosts;
         _beforeClientSetup = beforeClientSetup;
         _captureMcpTrace = captureMcpTrace;
+        _daprTokenMode = Environment.GetEnvironmentVariable(DaprApiTokenConfiguration.ModeVariable);
+        if (string.Equals(_daprTokenMode, DaprApiTokenConfiguration.EnabledMode, StringComparison.OrdinalIgnoreCase))
+        {
+            DaprApiToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+            AppApiToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        }
+
         var runtimeSeeds = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             [OpenBaoRuntimeCanarySecretName] = _openBaoRuntimeCanary,
@@ -188,6 +196,12 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
 
     /// <summary>Gets the HTTP client for the MCP server resource (Story 10.1).</summary>
     public HttpClient McpClient { get; private set; } = null!;
+
+    /// <summary>Gets the per-fixture credential for accessing its Dapr sidecars when enabled.</summary>
+    internal string? DaprApiToken { get; }
+
+    /// <summary>Gets the per-fixture credential for accessing its Dapr-enabled applications when enabled.</summary>
+    internal string? AppApiToken { get; }
 
     /// <summary>Gets the endpoint URI for the MCP server resource (Story 10.1).</summary>
     public Uri McpEndpoint { get; private set; } = null!;
@@ -1426,18 +1440,44 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         return CreateDaprSidecarClient(endpoint);
     }
 
-    /// <summary>Creates a direct daprd HTTP client for an already resolved loopback endpoint.</summary>
+    /// <summary>Creates an authenticated direct client for a sidecar in this fixture.</summary>
     /// <param name="endpoint">The IPv4-loopback daprd HTTP endpoint.</param>
-    /// <returns>A client with a 30-second timeout and optional Dapr API token header.</returns>
-    internal static HttpClient CreateDaprSidecarClient(Uri endpoint)
+    /// <returns>A client using this fixture's token when enabled.</returns>
+    internal HttpClient CreateDaprSidecarClient(Uri endpoint)
+        => CreateDaprSidecarClient(endpoint, DaprApiToken);
+
+    /// <summary>Creates a direct application client, leaving bearer authentication to the caller.</summary>
+    /// <param name="endpoint">The local application endpoint allocated by the fixture.</param>
+    /// <returns>A client using this fixture's application token when enabled.</returns>
+    internal HttpClient CreateDirectApplicationClient(Uri endpoint)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
-        var client = new HttpClient
+
+        var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        {
+            BaseAddress = endpoint,
+            Timeout = TimeSpan.FromSeconds(60),
+        };
+        if (AppApiToken is not null)
+        {
+            client.DefaultRequestHeaders.Add("dapr-api-token", AppApiToken);
+        }
+
+        return client;
+    }
+
+    /// <summary>Creates a direct daprd HTTP client for an already resolved loopback endpoint.</summary>
+    /// <param name="endpoint">The IPv4-loopback daprd HTTP endpoint.</param>
+    /// <param name="daprApiToken">The explicit token, if the sidecar requires one.</param>
+    /// <returns>A client with a 30-second timeout and optional Dapr API token header.</returns>
+    internal static HttpClient CreateDaprSidecarClient(Uri endpoint, string? daprApiToken)
+    {
+        ArgumentNullException.ThrowIfNull(endpoint);
+        var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
         {
             BaseAddress = endpoint,
             Timeout = TimeSpan.FromSeconds(30),
         };
-        string? daprApiToken = Environment.GetEnvironmentVariable("DAPR_API_TOKEN");
         if (!string.IsNullOrWhiteSpace(daprApiToken))
         {
             client.DefaultRequestHeaders.TryAddWithoutValidation("dapr-api-token", daprApiToken);
@@ -1450,7 +1490,7 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         => ReconnectPrimaryDaprClients(
             endpoint,
             CreateDaprSidecarClient,
-            static () => new HttpClientHandler(),
+            static () => new HttpClientHandler { AllowAutoRedirect = false },
             static (options, handler) => new ActorProxyFactory(options, handler));
 
     /// <summary>Builds a complete client generation before replacing the active generation.</summary>
@@ -1477,6 +1517,7 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
                 HttpEndpoint = endpoint.ToString(),
                 RequestTimeout = TimeSpan.FromSeconds(30),
                 JsonSerializerOptions = MemoriesJsonContext.Options,
+                DaprApiToken = DaprApiToken ?? string.Empty,
             };
             nextActorHttpMessageHandler = createActorHandler();
             nextActorProxyFactory = createActorProxyFactory(nextActorOptions, nextActorHttpMessageHandler);
@@ -2454,6 +2495,9 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
                     initialConfiguration.AddInMemoryCollection(new Dictionary<string, string?>(StringComparer.Ordinal)
                     {
                         ["Parameters:openbao-runtime-seeds"] = _openBaoRuntimeSeedJson,
+                        [DaprApiTokenConfiguration.ScopedModeKey] = _daprTokenMode,
+                        [DaprApiTokenConfiguration.ScopedDaprTokenKey] = DaprApiToken,
+                        [DaprApiTokenConfiguration.ScopedAppTokenKey] = AppApiToken,
                     });
                     settings.Configuration = initialConfiguration;
                 },
@@ -2531,17 +2575,16 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
                 ?? throw new InvalidOperationException("The 'memories' resource did not expose an HTTP endpoint.");
         }
 
-        MemoriesClient = new HttpClient(new ServerBearerAuthHandler(new HttpClientHandler()))
+        MemoriesClient = new HttpClient(new ServerBearerAuthHandler(new HttpClientHandler { AllowAutoRedirect = false }))
         {
             BaseAddress = memoriesBaseAddress,
             Timeout = TimeSpan.FromSeconds(60),
         };
         // The fixture calls the application port directly. In token mode, present the same
         // application token that daprd would attach when forwarding a request to the app.
-        string? appApiToken = Environment.GetEnvironmentVariable("APP_API_TOKEN");
-        if (!string.IsNullOrWhiteSpace(appApiToken))
+        if (AppApiToken is not null)
         {
-            MemoriesClient.DefaultRequestHeaders.Add("dapr-api-token", appApiToken);
+            MemoriesClient.DefaultRequestHeaders.Add("dapr-api-token", AppApiToken);
         }
 
         // The AppHost resource-health wait above is the backend readiness gate. Use the liveness
@@ -2564,14 +2607,11 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
             .WaitAsync(ResourceHealthyTimeout, cancellationToken)
             .ConfigureAwait(false);
 
-        McpClient = _app.CreateHttpClient("memories-mcp");
-        McpClient.Timeout = TimeSpan.FromSeconds(60);
-        if (!string.IsNullOrWhiteSpace(appApiToken))
-        {
-            McpClient.DefaultRequestHeaders.Add("dapr-api-token", appApiToken);
-        }
-
         McpEndpoint = _app.GetEndpoint("memories-mcp", "http");
+        McpClient = AppApiToken is null
+            ? _app.CreateHttpClient("memories-mcp")
+            : CreateDirectApplicationClient(McpEndpoint);
+        McpClient.Timeout = TimeSpan.FromSeconds(60);
 
         await WaitForEndpointAsync(
             McpClient,

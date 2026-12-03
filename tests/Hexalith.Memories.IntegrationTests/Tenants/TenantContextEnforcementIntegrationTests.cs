@@ -11,6 +11,7 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 
+using Hexalith.Memories.AppHost;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
 using Hexalith.Memories.ServiceDefaults.Security;
@@ -206,21 +207,20 @@ public sealed class TenantContextEnforcementIntegrationTests
         // AC3 is fundamentally not unit-testable (DAPR runtime validates tokens). When the fixture
         // runs with DAPR_API_TOKEN_MODE=enabled the request must target the sidecar directly, not the
         // application endpoint, otherwise a 200 OK can be a false positive caused by bypassing DAPR.
+        (_fixture.DaprApiToken is not null).ShouldBe(TokenModeRequested());
         using HttpClient tokenlessClient = new() { BaseAddress = _fixture.DaprSidecarHttpEndpoint };
         using HttpResponseMessage response = await tokenlessClient.GetAsync("/v1.0/metadata");
 
-        if (string.Equals(Environment.GetEnvironmentVariable("DAPR_API_TOKEN_MODE"), "enabled", StringComparison.OrdinalIgnoreCase))
+        if (_fixture.DaprApiToken is not null)
         {
             response.StatusCode.ShouldBeOneOf(HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden);
 
-            string configuredToken = Environment.GetEnvironmentVariable("DAPR_API_TOKEN")
-                ?? throw new InvalidOperationException("Enabled token mode requires DAPR_API_TOKEN.");
             using var wrongTokenRequest = new HttpRequestMessage(HttpMethod.Get, "/v1.0/metadata");
-            wrongTokenRequest.Headers.Add("dapr-api-token", configuredToken + "-incorrect");
+            wrongTokenRequest.Headers.Add("dapr-api-token", $"incorrect-{Guid.NewGuid():N}");
             using HttpResponseMessage wrongTokenResponse = await tokenlessClient.SendAsync(wrongTokenRequest);
             wrongTokenResponse.StatusCode.ShouldBeOneOf(HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden);
 
-            using HttpClient validTokenClient = AspireIngestionPipelineFixture.CreateDaprSidecarClient(
+            using HttpClient validTokenClient = _fixture.CreateDaprSidecarClient(
                 _fixture.DaprSidecarHttpEndpoint);
             using HttpResponseMessage validTokenResponse = await validTokenClient.GetAsync("/v1.0/metadata");
             validTokenResponse.StatusCode.ShouldBe(HttpStatusCode.OK);
@@ -236,6 +236,7 @@ public sealed class TenantContextEnforcementIntegrationTests
     [Fact]
     public async Task DaprApplication_ProtectedRequest_EnforcesConfiguredAppToken()
     {
+        (_fixture.AppApiToken is not null).ShouldBe(TokenModeRequested());
         string tenantId = await _fixture.ProvisionActiveTenantAsync($"tenant-app-token-{Guid.NewGuid():N}");
         const string CaseId = "case-app-token";
         const string MemoryUnitId = "mu-app-token";
@@ -254,12 +255,9 @@ public sealed class TenantContextEnforcementIntegrationTests
             new AuthenticationHeaderValue("Bearer", AspireIngestionPipelineFixture.MintServerBearer(tenantId));
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
 
-        string? appToken = null;
-        if (string.Equals(Environment.GetEnvironmentVariable("DAPR_API_TOKEN_MODE"), "enabled", StringComparison.OrdinalIgnoreCase))
+        string? appToken = _fixture.AppApiToken;
+        if (appToken is not null)
         {
-            appToken = Environment.GetEnvironmentVariable(DaprApplicationTokenMiddleware.AppApiTokenEnvironmentVariable);
-            appToken.ShouldNotBeNullOrWhiteSpace();
-
             foreach (string? deniedToken in new string?[] { null, $"incorrect-{Guid.NewGuid():N}" })
             {
                 using HttpResponseMessage denied = await ReadMemoryAsync(deniedToken);
@@ -291,6 +289,10 @@ public sealed class TenantContextEnforcementIntegrationTests
             return await client.SendAsync(request, cancellationToken);
         }
     }
+
+    private static bool TokenModeRequested()
+        => string.Equals(Environment.GetEnvironmentVariable(DaprApiTokenConfiguration.ModeVariable),
+            DaprApiTokenConfiguration.EnabledMode, StringComparison.OrdinalIgnoreCase);
 
     private async Task SeedMemoryUnitHashAsync(
         string tenantId,

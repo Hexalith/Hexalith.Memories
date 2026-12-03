@@ -153,11 +153,7 @@ public sealed partial class AuditLogStreamIntegrationTests
 
     private async Task<string> CreateCaseAsync(string tenantId)
     {
-        using var http = new HttpClient
-        {
-            BaseAddress = _fixture.MemoriesClient.BaseAddress,
-            Timeout = TimeSpan.FromSeconds(60),
-        };
+        using HttpClient http = _fixture.CreateDirectApplicationClient(_fixture.MemoriesClient.BaseAddress!);
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
             "Bearer",
             AspireIngestionPipelineFixture.MintServerBearer(tenantId));
@@ -182,7 +178,8 @@ public sealed partial class AuditLogStreamIntegrationTests
         _output.WriteLine($"--- Last server stdout lines (max 50) ---");
         foreach (AspireIngestionPipelineFixture.CapturedLogEntry entry in AuditEventStreamReader.TailRawLogs(_fixture, logStartIndex, maxLines: 50))
         {
-            _output.WriteLine($"[{entry.Level}] {entry.Category}: {entry.Message}");
+            _output.WriteLine(AspireIngestionPipelineFixture.RedactSensitiveDiagnostics(
+                $"[{entry.Level}] {entry.Category}: {entry.Message}"));
         }
     }
 }

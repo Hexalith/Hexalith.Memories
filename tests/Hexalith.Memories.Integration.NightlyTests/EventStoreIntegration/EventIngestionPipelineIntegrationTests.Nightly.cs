@@ -39,7 +39,7 @@ public sealed partial class EventIngestionPipelineIntegrationTests
     {
         string tenantId = _fixture.EventStoreMappedTenantId;
         await EnsureTenantActiveAsync(tenantId, $"Tenant {tenantId}");
-        using HttpClient daprClient = AspireIngestionPipelineFixture.CreateDaprSidecarClient(_fixture.DaprSidecarHttpEndpoint);
+        using HttpClient daprClient = _fixture.CreateDaprSidecarClient(_fixture.DaprSidecarHttpEndpoint);
         await VerifyDualEmbeddingAsync(daprClient, tenantId, TimeSpan.FromSeconds(7));
     }
 
@@ -51,7 +51,7 @@ public sealed partial class EventIngestionPipelineIntegrationTests
         const int SampleCount = 50;
         string tenantId = _fixture.EventStoreMappedTenantId;
         await EnsureTenantActiveAsync(tenantId, $"Tenant {tenantId}");
-        using HttpClient daprClient = AspireIngestionPipelineFixture.CreateDaprSidecarClient(_fixture.DaprSidecarHttpEndpoint);
+        using HttpClient daprClient = _fixture.CreateDaprSidecarClient(_fixture.DaprSidecarHttpEndpoint);
         TimeSpan sampleTimeout = TimeSpan.FromSeconds(15);
         double[] elapsedMilliseconds = new double[SampleCount];
         for (int i = 0; i < elapsedMilliseconds.Length; i++)
@@ -281,7 +281,7 @@ public sealed partial class EventIngestionPipelineIntegrationTests
         string duplicateQuery = $"duplicate claim {marker}";
         const string subject = "claim-42";
 
-        using HttpClient daprClient = new() { BaseAddress = _fixture.DaprSidecarHttpEndpoint };
+        using HttpClient daprClient = _fixture.CreateDaprSidecarClient(_fixture.DaprSidecarHttpEndpoint);
 
         Stopwatch freshness = Stopwatch.StartNew();
         await PublishEventViaDaprAsync(daprClient, eventId, subject, firstText);

@@ -492,6 +492,19 @@ python tools/verify-integration-fast-coverage.py --results-directory TestResults
 The verifier exits with `0` when all required surfaces passed, `1` when usable TRX evidence lacks
 required surfaces, `2` for invalid input, and `3` when there are no usable passed results.
 
+To exercise Dapr token enforcement with the in-process Aspire integration fixture, set
+`DAPR_API_TOKEN_MODE=enabled` and leave `DAPR_API_TOKEN` and `APP_API_TOKEN` unset. The fixture generates
+its own token pair and passes it only to its Dapr apps, sidecars, and test clients. In Bash, for example:
+
+```bash
+env -u DAPR_API_TOKEN -u APP_API_TOKEN DAPR_API_TOKEN_MODE=enabled \
+  dotnet exec tests/Hexalith.Memories.IntegrationTests/bin/Debug/net11.0/Hexalith.Memories.IntegrationTests.dll \
+  -method 'Hexalith.Memories.IntegrationTests.Tenants.TenantContextEnforcementIntegrationTests.Dapr*'
+```
+
+Standalone AppHost launches still accept the legacy `DAPR_API_TOKEN` and `APP_API_TOKEN` inputs when
+token mode is enabled. Aspire's child launches do not inherit those inputs as defaults.
+
 The scheduled `.github/workflows/nightly.yml` workflow remains the Tier 3 slow integration bridge:
 
 ```powershell

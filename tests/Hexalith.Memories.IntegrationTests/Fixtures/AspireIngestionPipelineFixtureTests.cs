@@ -542,19 +542,27 @@ public sealed class AspireIngestionPipelineFixtureTests
         auxiliaryReadinessMethods.ShouldAllBe(method => !AsyncMethodCalls(fullTopologyRestart, method));
     }
 
-    [Fact]
-    public void CreateDaprSidecarClient_DirectEndpoint_UsesResolvedLoopbackAddressAndThirtySecondTimeout()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("synthetic-sidecar-token")]
+    public void CreateDaprSidecarClient_DirectEndpoint_UsesResolvedLoopbackAddressAndExplicitToken(string? token)
     {
         Uri endpoint = new("http://127.0.0.1:41002");
-        using HttpClient client = AspireIngestionPipelineFixture.CreateDaprSidecarClient(endpoint);
+        using HttpClient client = AspireIngestionPipelineFixture.CreateDaprSidecarClient(endpoint, token);
 
         client.BaseAddress.ShouldNotBeNull();
         client.BaseAddress!.Scheme.ShouldBe(Uri.UriSchemeHttp);
         client.BaseAddress.Host.ShouldBe("127.0.0.1");
         client.BaseAddress.Port.ShouldBe(41002);
         client.Timeout.ShouldBe(TimeSpan.FromSeconds(30));
-        client.DefaultRequestHeaders.Contains("dapr-api-token")
-            .ShouldBe(!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DAPR_API_TOKEN")));
+        if (token is null)
+        {
+            client.DefaultRequestHeaders.Contains("dapr-api-token").ShouldBeFalse();
+        }
+        else
+        {
+            client.DefaultRequestHeaders.GetValues("dapr-api-token").ShouldHaveSingleItem().ShouldBe(token);
+        }
     }
 
     [Fact]
@@ -1074,6 +1082,7 @@ public sealed class AspireIngestionPipelineFixtureTests
         const string sentinel = "diagnostic-token-sentinel-43891";
         string diagnostic =
             $"Authorization: Bearer {sentinel}; token=\"{sentinel}\"; " +
+            $"DAPR_API_TOKEN={sentinel}; APP_API_TOKEN={sentinel}; " +
             $"access_token={sentinel}; vault=hvs.{sentinel}; " +
             $"jwt=eyJhbGciOiJIUzI1NiJ9.{sentinel}.signature";
 

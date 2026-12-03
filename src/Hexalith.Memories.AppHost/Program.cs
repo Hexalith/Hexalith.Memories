@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text;
 
 using Aspire.Hosting.ApplicationModel;
@@ -12,15 +13,59 @@ using CommunityToolkit.Aspire.Hosting.Dapr;
 using Hexalith.EventStore.Aspire;
 using Hexalith.Memories.AppHost;
 
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Configuration.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
+// Aspire Testing executes this entry point inside its own process. Only the standalone
+// AppHost owns its process environment and can strip legacy inputs before DCP starts.
+bool isStandalone = Assembly.GetEntryAssembly() == typeof(DaprApiTokenConfiguration).Assembly;
+string[] initialEnvironmentNames = [.. Environment.GetEnvironmentVariables().Keys.Cast<string>()];
+(string? daprApiToken, string? appApiToken) = isStandalone
+    ? DaprApiTokenConfiguration.CaptureStandaloneEnvironment(
+        Environment.GetEnvironmentVariable, Environment.SetEnvironmentVariable, initialEnvironmentNames)
+    : default;
 IDistributedApplicationBuilder builder = DistributedApplication.CreateBuilder(args);
 OpenBaoDevelopmentProfile.EnsureAllowed(
     builder.ExecutionContext.IsRunMode,
     builder.Environment.IsDevelopment());
 builder.Services.AddHostedService<OpenBaoSessionLifetimeGuard>();
+
+if (!isStandalone)
+{
+    // The test fixture inserts its pair via settings.Configuration. Do not bind
+    // these internal inputs from a general environment or file provider.
+    MemoryConfigurationProvider[] fixtureConfiguration = [.. ((IConfigurationRoot)builder.Configuration)
+        .Providers.OfType<MemoryConfigurationProvider>().Reverse()];
+    (daprApiToken, appApiToken) = DaprApiTokenConfiguration.ResolveInProcess(
+        ReadFixtureConfiguration, initialEnvironmentNames);
+
+    string? ReadFixtureConfiguration(string key)
+    {
+        foreach (MemoryConfigurationProvider provider in fixtureConfiguration)
+        {
+            if (provider.TryGet(key, out string? value))
+            {
+                return value;
+            }
+        }
+
+        return null;
+    }
+}
+
+// Story 5.4 AC3 — the standalone AppHost still accepts DAPR_API_TOKEN_MODE and the legacy token
+// variables. DCP receives neither value as a default. Only the Dapr applications and
+// their sidecars below receive the secret parameters. Kubernetes secret injection and
+// the external tenant-authorization boundary (Story D8) are separate from local wiring.
+ParameterResource? daprApiTokenParameter = daprApiToken is null
+    ? null
+    : builder.AddParameter("dapr-api-token", daprApiToken, secret: true).Resource;
+ParameterResource? appApiTokenParameter = appApiToken is null
+    ? null
+    : builder.AddParameter("dapr-app-api-token", appApiToken, secret: true).Resource;
 
 AccessTelemetryDevelopmentSecrets accessTelemetryDevelopmentSecrets = AccessTelemetryDevelopmentSecrets.Create(
     builder.Configuration["Parameters:openbao-access-telemetry-seeds"]);
@@ -93,20 +138,6 @@ openBao.OnBeforeResourceStarted((resource, @event, cancellationToken) =>
 
 string? daprPlacementHostAddress = ResolveOptionalEnvironmentValue("MEMORIES_DAPR_PLACEMENT_HOST_ADDRESS");
 string? daprSchedulerHostAddress = ResolveOptionalEnvironmentValue("MEMORIES_DAPR_SCHEDULER_HOST_ADDRESS");
-
-// Story 5.4 AC3 — DAPR API token authentication.
-//
-// Tokens are only wired when DAPR_API_TOKEN_MODE=enabled is set in the environment (production/staging).
-// Any value other than enabled, disabled or unset stops the AppHost instead of silently disabling tokens.
-// They stay disabled for local development and for the Aspire integration-test fixture so the 39+ existing
-// integration tests continue to pass without needing to inject a token into every request. The sidecar
-// validates incoming app-to-sidecar calls using DAPR_API_TOKEN; the application validates incoming
-// sidecar-to-app calls using APP_API_TOKEN. In production both tokens must be injected via Kubernetes
-// Secrets / platform secret manager and the application port must NOT be exposed externally — direct
-// access to the app port bypasses the token check. Story D8 (Phase 1.5) adds a proper
-// TenantAuthorizationMiddleware for external callers.
-(string? daprApiToken, string? appApiToken) = DaprApiTokenConfiguration.Resolve(Environment.GetEnvironmentVariable);
-ApplyProcessEnvironmentTokens(daprApiToken, appApiToken);
 
 // Story 6.4: make Redis durability explicit instead of relying on image defaults.
 // The redis/redis-stack image auto-loads /redis-stack.conf from its /entrypoint.sh, so a
@@ -256,6 +287,7 @@ IResourceBuilder<ProjectResource> eventStoreGateway = builder
     .AddHexalithEventStoreGatewayProject()
     .WithDaprSidecar(sidecar =>
     {
+        ScopeDaprTokens(sidecar.Resource);
         _ = sidecar.WithOptions(CreateDaprSidecarOptions(
             appId: "eventstore",
             httpPort: 3501,
@@ -267,6 +299,7 @@ IResourceBuilder<ProjectResource> eventStoreGateway = builder
         _ = sidecar.WithReference(pubSub);
     })
     .WaitFor(redis);
+ScopeDaprTokens(eventStoreGateway.Resource);
 
 // Memories Server with DAPR sidecar
 // DAPR sidecar manages connections to Redis/FalkorDB via component config
@@ -278,6 +311,7 @@ IResourceBuilder<ProjectResource> server = builder
 #pragma warning restore CS0618
     .WithDaprSidecar(sidecar =>
     {
+        ScopeDaprTokens(sidecar.Resource);
         _ = sidecar.WithOptions(CreateDaprSidecarOptions(
                 appId: daprAppId,
                 httpPort: 3500,
@@ -303,6 +337,7 @@ IResourceBuilder<ProjectResource> server = builder
     .WaitFor(openBao)
     .WaitFor(secretStore)
     .WaitFor(conversationLlm);
+ScopeDaprTokens(server.Resource);
 server.OnBeforeResourceStarted(async (_, @event, cancellationToken) =>
 {
     // Start the probe deadline only after the container starts. Aspire can report Running before
@@ -328,23 +363,6 @@ server = server.WithEnvironment("Ingestion__AllowedDirectoryRoots__0", testDataR
 // Story 9.1: the controller subscription binding uses [Topic("pubsub", "$(MEMORIES_EVENTSTORE_TOPIC)")].
 // Keep the runtime env var aligned with the route/topic config so /dapr/subscribe is deterministic.
 server = server.WithEnvironment("MEMORIES_EVENTSTORE_TOPIC", "memories-events");
-
-// Story 5.4 AC3 — application-side token injection.
-// The AppHost now propagates both APP_API_TOKEN and DAPR_API_TOKEN to the application resource and the
-// DAPR sidecar when DAPR_API_TOKEN_MODE=enabled. Both values still come from the ambient environment so
-// local development and the Aspire integration-test fixture remain token-free by default.
-// Production deployments must inject the token values via Kubernetes Secrets / platform secret manager;
-// the application port must never be exposed externally — external traffic must terminate at the sidecar
-// for the token check to apply.
-if (appApiToken is not null)
-{
-    server = server.WithEnvironment("APP_API_TOKEN", appApiToken);
-}
-
-if (daprApiToken is not null)
-{
-    server = server.WithEnvironment("DAPR_API_TOKEN", daprApiToken);
-}
 
 server = security is null
     ? PropagateJwtBearerAuthenticationEnvironment(server)
@@ -374,6 +392,7 @@ IResourceBuilder<ProjectResource> accessTelemetryClock = builder
 #pragma warning restore CS0618
     .WithDaprSidecar(sidecar =>
     {
+        ScopeDaprTokens(sidecar.Resource);
         _ = sidecar.WithOptions(CreateDaprSidecarOptions(
             appId: "memories-access-telemetry-clock",
             httpPort: 3800,
@@ -394,6 +413,7 @@ IResourceBuilder<ProjectResource> accessTelemetryClock = builder
     .WaitFor(redis)
     .WaitFor(openBao)
     .WaitFor(accessTelemetrySecrets);
+ScopeDaprTokens(accessTelemetryClock.Resource);
 accessTelemetryClock = RandomizeProjectHttpEndpointIfRequested(accessTelemetryClock);
 
 #pragma warning disable CS0618 // Aspire 17 deprecates AddProject; keep the staged project model until a Project v2 migration.
@@ -404,6 +424,7 @@ IResourceBuilder<ProjectResource> accessTelemetry = builder
 #pragma warning restore CS0618
     .WithDaprSidecar(sidecar =>
     {
+        ScopeDaprTokens(sidecar.Resource);
         _ = sidecar.WithOptions(CreateDaprSidecarOptions(
             appId: "memories-access-telemetry",
             httpPort: 3700,
@@ -436,6 +457,7 @@ IResourceBuilder<ProjectResource> accessTelemetry = builder
     .WaitFor(accessTelemetryStore)
     .WaitFor(accessTelemetrySecrets)
     .WaitFor(accessTelemetryConfig);
+ScopeDaprTokens(accessTelemetry.Resource);
 accessTelemetry = RandomizeProjectHttpEndpointIfRequested(accessTelemetry);
 
 server = server.WaitFor(accessTelemetry).WaitFor(accessTelemetryClock);
@@ -459,6 +481,7 @@ IResourceBuilder<ProjectResource> mcp = builder
 #pragma warning restore CS0618
     .WithDaprSidecar(sidecar =>
     {
+        ScopeDaprTokens(sidecar.Resource);
         _ = sidecar.WithOptions(CreateDaprSidecarOptions(
                 appId: "memories-mcp",
                 httpPort: 3600,
@@ -469,16 +492,12 @@ IResourceBuilder<ProjectResource> mcp = builder
     })
     .WithEnvironment("MEMORIES_MCP_UPSTREAM_APP_ID", daprAppId)
     .WaitFor(server);
+ScopeDaprTokens(mcp.Resource);
 mcp = RandomizeProjectHttpEndpointIfRequested(mcp);
 
-if (appApiToken is not null)
+if (daprApiTokenParameter is not null)
 {
-    mcp = mcp.WithEnvironment("APP_API_TOKEN", appApiToken);
-}
-
-if (daprApiToken is not null)
-{
-    mcp = mcp.WithEnvironment("DAPR_API_TOKEN", daprApiToken);
+    mcp = mcp.WithEnvironment(DaprApiTokenConfiguration.ModeVariable, DaprApiTokenConfiguration.EnabledMode);
 }
 
 mcp = security is null
@@ -953,21 +972,20 @@ static string ResolveFalkorVolumeName()
         : configured.Trim();
 }
 
-static void ApplyProcessEnvironmentTokens(string? daprApiToken, string? appApiToken)
+void ScopeDaprTokens(IResource resource)
 {
-    // CommunityToolkit.Aspire.Hosting.Dapr 9.7 / Aspire 13.1 does not expose a sidecar-specific
-    // environment-builder API. When token mode is enabled, seed the AppHost process environment so
-    // the spawned daprd sidecar inherits the required variables, while still explicitly passing them
-    // to the application project resource below.
-    if (!string.IsNullOrWhiteSpace(appApiToken))
+    if (daprApiTokenParameter is null || appApiTokenParameter is null)
     {
-        Environment.SetEnvironmentVariable("APP_API_TOKEN", appApiToken);
+        return;
     }
 
-    if (!string.IsNullOrWhiteSpace(daprApiToken))
+    // The Dapr integration copies sidecar environment callbacks to its generated
+    // dapr CLI executable. This also scopes what the CLI forwards to daprd.
+    resource.Annotations.Add(new EnvironmentCallbackAnnotation(context =>
     {
-        Environment.SetEnvironmentVariable("DAPR_API_TOKEN", daprApiToken);
-    }
+        context.EnvironmentVariables[DaprApiTokenConfiguration.DaprTokenVariable] = daprApiTokenParameter;
+        context.EnvironmentVariables[DaprApiTokenConfiguration.AppTokenVariable] = appApiTokenParameter;
+    }));
 }
 
 static IResourceBuilder<ProjectResource> PropagateJwtBearerAuthenticationEnvironment(IResourceBuilder<ProjectResource> resource)

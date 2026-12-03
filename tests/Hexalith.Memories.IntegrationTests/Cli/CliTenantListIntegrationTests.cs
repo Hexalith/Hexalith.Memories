@@ -43,11 +43,7 @@ public sealed class CliTenantListIntegrationTests
         await EnsureTenantActiveAsync(tenantId, displayName);
 
         // Build the MemoriesClient against the fixture's endpoint (no packaging, no external process).
-        using var http = new HttpClient
-        {
-            BaseAddress = _fixture.MemoriesClient.BaseAddress,
-            Timeout = TimeSpan.FromSeconds(60),
-        };
+        using HttpClient http = _fixture.CreateDirectApplicationClient(_fixture.MemoriesClient.BaseAddress!);
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
             "Bearer",
             AspireIngestionPipelineFixture.MintServerBearer());
