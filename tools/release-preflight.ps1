@@ -21,6 +21,18 @@ $script:SemverPattern = [regex]::new(
     "(?:\+$buildIdentifier(?:\.$buildIdentifier)*)?\z")
 $script:DryRunReportedStaleCheckout = $false
 
+function Stop-GitCommandFailure {
+    param([string[]] $Arguments, [psobject] $Result)
+
+    $joinedOutput = ($Result.Output + $Result.StdErr) -join [Environment]::NewLine
+    $joinedOutput = $joinedOutput.Trim()
+    if ([string]::IsNullOrWhiteSpace($joinedOutput)) {
+        $joinedOutput = "<no output>"
+    }
+
+    throw "git $($Arguments -join ' ') failed with exit code $($Result.ExitCode). Output: $joinedOutput"
+}
+
 function Invoke-GitCommand {
     param(
         [Parameter(Mandatory)]
@@ -28,6 +40,10 @@ function Invoke-GitCommand {
 
         [int[]] $AllowedExitCodes = @(0)
     )
+
+    # Do not let a caller's native-command preference throw before Git exit codes
+    # and diagnostics can be classified. This override is local to this wrapper.
+    $PSNativeCommandUseErrorActionPreference = $false
 
     $stdoutLines = [System.Collections.Generic.List[string]]::new()
     $stderrLines = [System.Collections.Generic.List[string]]::new()
@@ -41,22 +57,16 @@ function Invoke-GitCommand {
         }
     }
 
-    $exitCode = $LASTEXITCODE
-    if ($AllowedExitCodes -notcontains $exitCode) {
-        $joinedOutput = (@($stdoutLines) + @($stderrLines)) -join [Environment]::NewLine
-        $joinedOutput = $joinedOutput.Trim()
-        if ([string]::IsNullOrWhiteSpace($joinedOutput)) {
-            $joinedOutput = "<no output>"
-        }
-
-        throw "git $($Arguments -join ' ') failed with exit code $exitCode. Output: $joinedOutput"
-    }
-
-    [pscustomobject]@{
-        ExitCode = $exitCode
+    $result = [pscustomobject]@{
+        ExitCode = $LASTEXITCODE
         Output = $stdoutLines.ToArray()
         StdErr = $stderrLines.ToArray()
     }
+    if ($AllowedExitCodes -notcontains $result.ExitCode) {
+        Stop-GitCommandFailure -Arguments $Arguments -Result $result
+    }
+
+    $result
 }
 
 function Get-ReleaseTagName {
@@ -229,6 +239,54 @@ function Test-LocalTagCollision {
     }
 }
 
+function Test-TransientRemoteTagFailure {
+    param([string[]] $Diagnostics)
+
+    # Git appends this generic trailer to SSH failures. Do not ignore other diagnostics:
+    # a transport-looking line must not mask a concurrent authentication or other error.
+    $sshTrailer = '\A(?:fatal: Could not read from remote repository\.|Please make sure you have the correct access rights|and the repository exists\.)\z'
+    $errors = @($Diagnostics | Where-Object {
+        ![string]::IsNullOrWhiteSpace($_) -and $_ -notmatch $sshTrailer
+    })
+    if ($errors.Count -eq 2) {
+        # OpenSSH can emit an ordered banner timeout pair instead of one prefixed error.
+        return ($errors[0] -ceq 'Connection timed out during banner exchange' -and
+                $errors[1] -cmatch '\AConnection to \S+ port \d+ timed out\z')
+    }
+    if ($errors.Count -ne 1) {
+        return $false
+    }
+
+    $timeout = '(?:(?:Operation|Resolving|Connection) timed out(?: after \d+ milliseconds(?: with \d+ bytes received)?)?|Timeout was reached)'
+    $reset = '(?:(?:Recv failure|Send failure): )?Connection reset by peer'
+    $httpsReason = "Could not resolve host: \S+|$timeout|$reset|Failed to connect to \S+ port \d+(?: after \d+ ms)?: (?:Connection timed out|Timeout was reached)"
+    $sshReason = 'Could not resolve hostname \S+: Temporary failure in name resolution|connect to host \S+ port \d+: (?:Connection timed out|Connection reset by peer)'
+    return ($errors[0] -cmatch "\Afatal: unable to access '[^\r\n]+': (?i:$httpsReason)\z" -or
+            $errors[0] -cmatch "\Assh: (?i:$sshReason)\z")
+}
+
+function Invoke-RemoteTagQuery {
+    param([string] $Remote, [string] $TagRef)
+
+    $arguments = @("ls-remote", "--tags", $Remote, $TagRef)
+    $maximumAttempts = 3
+    for ($attempt = 1; $attempt -le $maximumAttempts; $attempt++) {
+        $result = Invoke-GitCommand -Arguments $arguments -AllowedExitCodes @(0, 128)
+        if ($result.ExitCode -eq 0) {
+            return $result
+        }
+
+        # Refuse partial output rather than retrying past a possible observed collision.
+        if ($attempt -eq $maximumAttempts -or $result.Output.Count -ne 0 -or
+            !(Test-TransientRemoteTagFailure -Diagnostics $result.StdErr)) {
+            Stop-GitCommandFailure -Arguments $arguments -Result $result
+        }
+
+        Write-Warning "Transient Git transport failure checking $TagRef on remote '$Remote'. Retrying in $attempt second(s) (attempt $($attempt + 1) of $maximumAttempts)." -WarningAction Continue
+        Start-Sleep -Seconds $attempt
+    }
+}
+
 function Test-RemoteTagCollision {
     param(
         [Parameter(Mandatory)]
@@ -251,7 +309,7 @@ function Test-RemoteTagCollision {
         return
     }
 
-    $result = Invoke-GitCommand -Arguments @("ls-remote", "--tags", $Remote, $TagRef)
+    $result = Invoke-RemoteTagQuery -Remote $Remote -TagRef $TagRef
     foreach ($line in $result.Output) {
         $fields = "$line" -split "\s+"
         if ($fields.Count -lt 2) {

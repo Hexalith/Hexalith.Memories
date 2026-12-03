@@ -912,6 +912,120 @@ class ReleasePreflightTests(unittest.TestCase):
                 else:
                     self.assertIn("No stale release tag found for refs/tags/v1.2.3", result.stdout)
 
+    def test_remote_tag_probe_retries_transient_failures_on_each_path(self):
+        for mode in ("normal", "terminal", "guarded"):
+            with self.subTest(mode=mode), temporary_directory() as temp:
+                repo = Path(temp) / "work"
+                destination_probes = Path(temp) / "destination-probes.txt"
+                self._init_repo(repo)
+                self._git(repo, "remote", "add", "origin", str(Path(temp) / "unused.git"))
+                self._write_destination_probe(repo, 0, destination_probes)
+                probe = repo / "tools/check-release-destinations.py"
+                probe.write_text(
+                    "from pathlib import Path\n"
+                    "assert Path('remote-probed').read_text().splitlines() == ['yes'] * 3\n"
+                    + probe.read_text(encoding="utf-8"),
+                    encoding="utf-8",
+                )
+
+                result = self._run_git_fixture(repo, "recover", mode=mode)
+
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertEqual(["yes"] * 3, (repo / "remote-probed").read_text().splitlines())
+                self.assertEqual(["1", "2"], (repo / "retry-delays").read_text().splitlines())
+                self.assertIn("No stale release tag found for refs/tags/v1.2.3", result.stdout)
+                if mode == "terminal":
+                    self.assertFalse((repo / "github-output").exists())
+                else:
+                    self.assertEqual("next-version=1.2.3\n", (repo / "github-output").read_text())
+                if mode == "guarded":
+                    self.assertEqual(["--version", "1.2.3"], destination_probes.read_text().splitlines())
+                else:
+                    self.assertFalse(destination_probes.exists())
+
+    def test_remote_tag_probe_exhaustion_preserves_unverified_absence(self):
+        for mode in ("terminal", "guarded"):
+            with self.subTest(mode=mode), temporary_directory() as temp:
+                repo = Path(temp) / "work"
+                destination_probes = Path(temp) / "destination-probes.txt"
+                self._init_repo(repo)
+                self._git(repo, "remote", "add", "origin", str(Path(temp) / "unused.git"))
+                self._write_destination_probe(repo, 0, destination_probes)
+
+                result = self._run_git_fixture(repo, "exhaust", mode=mode)
+
+                self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+                self.assertEqual(["yes"] * 3, (repo / "remote-probed").read_text().splitlines())
+                self.assertEqual(["1", "2"], (repo / "retry-delays").read_text().splitlines())
+                self.assertIn("git ls-remote --tags origin refs/tags/v1.2.3 failed", result.stderr)
+                self.assertIn("Connection timed out", result.stderr)
+                self.assertNotIn("No stale release tag found", result.stdout)
+                self.assertFalse((repo / "github-output").exists())
+                self.assertFalse(destination_probes.exists())
+
+    def test_remote_tag_probe_classifies_native_exits_under_caller_stop_preferences(self):
+        with temporary_directory() as temp:
+            repo = Path(temp) / "work"
+            self._init_repo(repo)
+            self._git(repo, "remote", "add", "origin", str(Path(temp) / "unused.git"))
+
+            result = self._run_git_fixture(repo, "native-recover")
+
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertEqual(["yes"] * 2, (repo / "remote-probed").read_text().splitlines())
+            self.assertEqual(["1"], (repo / "retry-delays").read_text().splitlines())
+            self.assertEqual("next-version=1.2.3\n", (repo / "github-output").read_text())
+
+    def test_remote_tag_probe_retries_ordered_openssh_banner_timeout(self):
+        with temporary_directory() as temp:
+            repo = Path(temp) / "work"
+            self._init_repo(repo)
+            self._git(repo, "remote", "add", "origin", str(Path(temp) / "unused.git"))
+
+            result = self._run_git_fixture(repo, "banner-recover")
+
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertEqual(["yes"] * 2, (repo / "remote-probed").read_text().splitlines())
+            self.assertEqual(["1"], (repo / "retry-delays").read_text().splitlines())
+            self.assertEqual("next-version=1.2.3\n", (repo / "github-output").read_text())
+
+    def test_remote_tag_probe_fails_without_retrying_likely_permanent_errors(self):
+        for scenario, diagnostic in (
+            ("auth", "Authentication failed"),
+            ("mixed", "Authentication failed"),
+            ("banner-auth", "Authentication failed"),
+            ("unknown", "unexpected fixture error"),
+            ("partial", "a" * 40 + "\trefs/tags/v1.2.3"),
+            ("unclassified-exit", "exit code 2"),
+        ):
+            with self.subTest(scenario=scenario), temporary_directory() as temp:
+                repo = Path(temp) / "work"
+                self._init_repo(repo)
+                self._git(repo, "remote", "add", "origin", str(Path(temp) / "unused.git"))
+
+                result = self._run_git_fixture(repo, scenario)
+
+                self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+                self.assertEqual(["yes"], (repo / "remote-probed").read_text().splitlines())
+                self.assertFalse((repo / "retry-delays").exists())
+                self.assertIn(diagnostic, result.stderr)
+                self.assertNotIn("No stale release tag found", result.stdout)
+                self.assertFalse((repo / "github-output").exists())
+
+    def test_remote_tag_collision_after_retry_stops_without_another_attempt(self):
+        with temporary_directory() as temp:
+            repo = Path(temp) / "work"
+            self._init_repo(repo)
+            self._git(repo, "remote", "add", "origin", str(Path(temp) / "unused.git"))
+
+            result = self._run_git_fixture(repo, "collision")
+
+            self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+            self.assertEqual(["yes"] * 2, (repo / "remote-probed").read_text().splitlines())
+            self.assertEqual(["1"], (repo / "retry-delays").read_text().splitlines())
+            self.assertIn("refs/tags/v1.2.3 already exists on remote 'origin'", result.stderr)
+            self.assertFalse((repo / "github-output").exists())
+
     def _run_npm_fixture(self, repo: Path, records: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
         fake_bin = repo / "fake-bin"
         fake_bin.mkdir()
@@ -928,13 +1042,24 @@ class ReleasePreflightTests(unittest.TestCase):
         env["PREFLIGHT_FIXTURE_OUTPUT"] = "\n".join(records)
         return self._run_preflight(repo, env=env)
 
-    def _run_git_fixture(self, repo: Path, scenario: str) -> subprocess.CompletedProcess[str]:
+    def _run_git_fixture(
+        self, repo: Path, scenario: str, *, mode: str = "normal",
+    ) -> subprocess.CompletedProcess[str]:
         wrapper = repo / "preflight-fixture.ps1"
         wrapper.write_text(
-            "param([string] $ScriptPath, [string] $RepositoryPath, [string] $Scenario)\n"
+            "param([string] $ScriptPath, [string] $RepositoryPath, [string] $Scenario, [string] $Mode)\n"
             "$global:PreflightFixtureScenario = $Scenario\n"
             "$global:PreflightFixtureRepository = $RepositoryPath\n"
             "$global:PreflightFixtureRealGit = @(Get-Command git -CommandType Application)[0].Source\n"
+            "$global:PreflightFixtureProbeCount = 0\n"
+            "if ($Scenario -eq 'native-recover') {\n"
+            "    $PSNativeCommandUseErrorActionPreference = $true\n"
+            "    $WarningPreference = 'Stop'\n"
+            "}\n"
+            "function global:Start-Sleep {\n"
+            "    param([int] $Seconds)\n"
+            "    Add-Content -LiteralPath (Join-Path $global:PreflightFixtureRepository 'retry-delays') -Value $Seconds\n"
+            "}\n"
             "function global:git {\n"
             "    if ($args -contains 'show-ref') {\n"
             "        if ($global:PreflightFixtureScenario -eq 'ref-error') {\n"
@@ -948,7 +1073,11 @@ class ReleasePreflightTests(unittest.TestCase):
             "        }\n"
             "    }\n"
             "    if ($args -contains 'ls-remote') {\n"
-            "        Set-Content -LiteralPath (Join-Path $global:PreflightFixtureRepository 'remote-probed') -Value 'yes'\n"
+            "        if (($args[2..($args.Count - 1)] -join ' ') -cne 'ls-remote --tags origin refs/tags/v1.2.3') {\n"
+            "            throw 'unexpected remote probe arguments'\n"
+            "        }\n"
+            "        Add-Content -LiteralPath (Join-Path $global:PreflightFixtureRepository 'remote-probed') -Value 'yes'\n"
+            "        $global:PreflightFixtureProbeCount++\n"
             "        $global:LASTEXITCODE = 0\n"
             "        if ($global:PreflightFixtureScenario -eq 'peeled-exact') {\n"
             "            Write-Output ('a' * 40 + \"`trefs/tags/v1.2.3^{}\")\n"
@@ -958,18 +1087,60 @@ class ReleasePreflightTests(unittest.TestCase):
             "            Write-Output ('a' * 40 + \"`trefs/tags/v1.2.30^{}\")\n"
             "            return\n"
             "        }\n"
-            "        throw 'unexpected remote probe'\n"
+            "        $scenario = $global:PreflightFixtureScenario\n"
+            "        $attempt = $global:PreflightFixtureProbeCount\n"
+            "        $dnsError = \"fatal: unable to access 'https://origin.invalid/repository.git/': Could not resolve host: origin.invalid\"\n"
+            "        $authError = \"fatal: Authentication failed for 'https://origin.invalid/repository.git/'\"\n"
+            "        if ($scenario -eq 'native-recover') {\n"
+            "            if ($attempt -eq 1) {\n"
+            "                $env:PREFLIGHT_FIXTURE_NATIVE_DIAGNOSTIC = $dnsError\n"
+            "                & pwsh -NoLogo -NoProfile -Command '[Console]::Error.WriteLine($env:PREFLIGHT_FIXTURE_NATIVE_DIAGNOSTIC); exit 128'\n"
+            "            }\n"
+            "            return\n"
+            "        }\n"
+            "        if ($scenario -in ('banner-recover', 'banner-auth')) {\n"
+            "            if ($attempt -gt 1) { return }\n"
+            "            Write-Error 'Connection timed out during banner exchange' -ErrorAction Continue\n"
+            "            Write-Error 'Connection to origin.invalid port 22 timed out' -ErrorAction Continue\n"
+            "            Write-Error 'fatal: Could not read from remote repository.' -ErrorAction Continue\n"
+            "            if ($scenario -eq 'banner-auth') { Write-Error $authError -ErrorAction Continue }\n"
+            "            $global:LASTEXITCODE = 128\n"
+            "            return\n"
+            "        }\n"
+            "        if ($scenario -eq 'recover' -and $attempt -eq 3) { return }\n"
+            "        if ($scenario -eq 'collision' -and $attempt -eq 2) {\n"
+            "            Write-Output ('a' * 40 + \"`trefs/tags/v1.2.3\")\n"
+            "            return\n"
+            "        }\n"
+            "        if ($scenario -eq 'partial') { Write-Output ('a' * 40 + \"`trefs/tags/v1.2.3\") }\n"
+            "        if ($scenario -eq 'auth' -or $scenario -eq 'mixed') {\n"
+            "            Write-Error $authError -ErrorAction Continue\n"
+            "        }\n"
+            "        if ($scenario -in ('recover', 'collision', 'partial', 'mixed', 'unclassified-exit') -and $attempt -eq 1) {\n"
+            "            Write-Error $dnsError -ErrorAction Continue\n"
+            "        } elseif ($scenario -in ('recover', 'exhaust')) {\n"
+            "            Write-Error 'ssh: connect to host origin.invalid port 22: Connection timed out' -ErrorAction Continue\n"
+            "            Write-Error 'fatal: Could not read from remote repository.' -ErrorAction Continue\n"
+            "        } elseif ($scenario -eq 'unknown') {\n"
+            "            Write-Error 'fatal: unexpected fixture error' -ErrorAction Continue\n"
+            "        } elseif ($scenario -ne 'auth') { throw 'unexpected remote probe' }\n"
+            "        $global:LASTEXITCODE = if ($scenario -eq 'unclassified-exit') { 2 } else { 128 }\n"
+            "        return\n"
             "    }\n"
             "    & $global:PreflightFixtureRealGit @args\n"
             "}\n"
-            "& $ScriptPath -RepositoryPath $RepositoryPath -NextVersion '1.2.3'\n"
+            "$parameters = @{ CheckTerminalTag = ($Mode -eq 'terminal'); CheckDestinations = ($Mode -eq 'guarded') }\n"
+            "& $ScriptPath -RepositoryPath $RepositoryPath -NextVersion '1.2.3' @parameters\n"
             "exit $LASTEXITCODE\n",
             encoding="utf-8",
         )
         return subprocess.run(
-            [PWSH, "-NoLogo", "-NoProfile", "-File", str(wrapper), str(SCRIPT), str(repo), scenario],
+            [
+                PWSH, "-NoLogo", "-NoProfile", "-File", str(wrapper), str(SCRIPT), str(repo), scenario, mode,
+            ],
             check=False, text=True, capture_output=True, cwd=REPO_ROOT,
-            env=self._environment(), encoding="utf-8", errors="replace",
+            env={**self._environment(), "GITHUB_OUTPUT": str(repo / "github-output")},
+            encoding="utf-8", errors="replace",
         )
 
     @staticmethod

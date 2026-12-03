@@ -359,7 +359,8 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Deferred from: code review of 15-1-release-edge-case-preflight-hardening (2026-05-13)"), 2026-09-01
 location: tools/release-preflight.ps1
 reason: - **15.1-RV1 - accepted.** Transient network failure in `Test-RemoteTagCollision` aborts the release lane. - ID: 15.1-RV1 - Status: accepted - Source story: 15-1-release-edge-case-preflight-hardening - Target artifact: tools/release-preflight.ps1 - Re-open trigger: A release attempt fails because `git ls-remote` returns a transient network/DNS error and the preflight has no retry/backoff. - Rationale: The preflight currently has no retry. A DNS hiccup turns a recoverable error into a hard abort. Deferred because the right policy (number of retries, backoff window, idempotency boundary) is a release-owner decision rather than a clear patch. Story 19.3 (2026-06-30) buckets this as accept-until-trigger (no release has failed on it; the retry policy is a release-owner decision); natural future home: release-preflight script robustness sweep. Owner: release maintainer.
-status: open
+status: done 2026-12-03
+resolution: Bounded the read-only exact-tag query to three attempts for recognized transient transport failures. Guarded and terminal verification passed. See [the DW-57 verification](spec-dw-57-transient-tag-probe-retry.md).
 note: 2026-11-24 — Skipped. No qualifying release failure is linked, and the release owner has yet to choose a retry policy.
 
 ### DW-58: 15.1-RV2: accepted. Dry-run version regex hard-codes English semantic-release output.

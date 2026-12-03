@@ -904,6 +904,11 @@ If any member published, follow the incident instructions in [Failure And Recove
 Reopen S11-FC if the guarded path can publish after an exact tag collision or an inconclusive
 tag read.
 
+For the read-only remote check, preflight retries recognized transient DNS or transport failures
+after one and two seconds, with at most three attempts. A failed probe with partial output,
+an authorization error, unknown failure, or exhausted retry still blocks publication. An exact
+tag returned by a successful query is a collision even if an earlier attempt failed.
+
 ## Failure And Recovery Notes
 
 - If restore, build, or test fails, fix through a normal pull request. Wait for successful push
