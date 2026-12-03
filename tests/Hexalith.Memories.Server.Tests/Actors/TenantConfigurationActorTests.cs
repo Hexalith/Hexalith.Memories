@@ -26,6 +26,7 @@ using Shouldly;
 public class TenantConfigurationActorTests
 {
     private const string TenantId = "test-tenant";
+    private const string AlternateGoogleModel = "alternate-google-test-model";
 
     [Fact]
     public async Task GetEmbeddingConfigAsync_UnconfiguredTenant_ShouldReturnGoogleDefaults()
@@ -198,6 +199,55 @@ public class TenantConfigurationActorTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task SetEmbeddingConfigAsync_ModelOnlyChange_WithoutForceReindex_ReportsOnlyModel(bool fromAlternate)
+    {
+        (TenantConfigurationActor actor, IActorStateManager stateManager) = CreateActorWithMockState(ValidateTwoModelCatalog);
+        (TenantEmbeddingConfig current, TenantEmbeddingConfig proposed) = CreateModelOnlyChange(fromAlternate);
+        SetupExistingState(stateManager, current);
+
+        EmbeddingConfigChangeException exception = await Should.ThrowAsync<EmbeddingConfigChangeException>(
+            () => actor.SetEmbeddingConfigAsync(proposed, forceReindex: false));
+
+        exception.AffectedFields.ShouldBe(["model"]);
+        exception.CurrentConfig.ShouldBe(current);
+        exception.ProposedConfig.ShouldBe(proposed);
+        await stateManager.DidNotReceive().SetStateAsync(
+            "embeddingConfig", Arg.Any<StoredTenantEmbeddingConfig>(), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SetEmbeddingConfigAsync_ModelOnlyChange_WithForceReindex_PersistsReindexFlag(bool fromAlternate)
+    {
+        (TenantConfigurationActor actor, IActorStateManager stateManager) = CreateActorWithMockState(ValidateTwoModelCatalog);
+        (TenantEmbeddingConfig current, TenantEmbeddingConfig proposed) = CreateModelOnlyChange(fromAlternate);
+        SetupExistingState(stateManager, current);
+
+        await actor.SetEmbeddingConfigAsync(proposed, forceReindex: true);
+
+        await stateManager.Received(1).SetStateAsync(
+            "embeddingConfig", PersistenceModelMapper.ToStored(proposed with { ReindexRequired = true }), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task SetEmbeddingConfigAsync_ProductionCatalog_RejectsAlternateModelEvenWithForce()
+    {
+        (TenantConfigurationActor actor, IActorStateManager stateManager) = CreateActorWithMockState();
+        (TenantEmbeddingConfig current, TenantEmbeddingConfig proposed) = CreateModelOnlyChange(fromAlternate: false);
+        SetupExistingState(stateManager, current);
+
+        ArgumentException exception = await Should.ThrowAsync<ArgumentException>(
+            () => actor.SetEmbeddingConfigAsync(proposed, forceReindex: true));
+
+        exception.ParamName.ShouldBe(nameof(TenantEmbeddingConfig.Model));
+        await stateManager.DidNotReceive().SetStateAsync(
+            "embeddingConfig", Arg.Any<StoredTenantEmbeddingConfig>(), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task SetEmbeddingConfigAsync_ProviderSwitch_WithForceReindex_ShouldSaveAndSetReindexRequired(bool fromOllama)
     {
         (TenantConfigurationActor actor, IActorStateManager stateManager) = CreateActorWithMockState();
@@ -241,9 +291,13 @@ public class TenantConfigurationActorTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task SetEmbeddingConfigAsync_CasingOnlyUpdate_ShouldPreserveSpellingAndReindexFlag(bool reindexRequired)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task SetEmbeddingConfigAsync_CasingOnlyUpdate_ShouldPreserveSpellingAndReindexFlag(
+        bool reindexRequired,
+        bool forceReindex)
     {
         (TenantConfigurationActor actor, IActorStateManager stateManager) = CreateActorWithMockState();
         TenantEmbeddingConfig current = CreateOllamaOidcConfig() with { ReindexRequired = reindexRequired };
@@ -255,7 +309,7 @@ public class TenantConfigurationActorTests
             ReindexRequired = !reindexRequired,
         };
 
-        await actor.SetEmbeddingConfigAsync(proposed, forceReindex: false);
+        await actor.SetEmbeddingConfigAsync(proposed, forceReindex);
 
         object?[] writeArguments = stateManager.ReceivedCalls()
             .Where(call => call.GetMethodInfo().Name == nameof(IActorStateManager.SetStateAsync))
@@ -823,19 +877,39 @@ public class TenantConfigurationActorTests
                 and not nameof(IActorStateManager.ContainsStateAsync))
             .ShouldBeEmpty();
 
-    private static (TenantConfigurationActor Actor, IActorStateManager StateManager) CreateActorWithMockState()
+    private static (TenantConfigurationActor Actor, IActorStateManager StateManager) CreateActorWithMockState(
+        Action<TenantEmbeddingConfig>? validateEmbeddingConfig = null)
     {
         IActorStateManager stateManager = Substitute.For<IActorStateManager>();
 
         ActorHost host = ActorHost.CreateForTest<TenantConfigurationActor>(
             new ActorTestOptions { ActorId = new ActorId(TenantId) });
 
-        TenantConfigurationActor actor = new(host, NullLogger<TenantConfigurationActor>.Instance);
+        TenantConfigurationActor actor = validateEmbeddingConfig is null
+            ? new(host, NullLogger<TenantConfigurationActor>.Instance)
+            : new(host, NullLogger<TenantConfigurationActor>.Instance, migrationRedis: null, validateEmbeddingConfig);
 
         PropertyInfo? prop = typeof(Actor).GetProperty("StateManager", BindingFlags.Public | BindingFlags.Instance);
         prop?.SetValue(actor, stateManager);
 
         return (actor, stateManager);
+    }
+
+    private static (TenantEmbeddingConfig Current, TenantEmbeddingConfig Proposed) CreateModelOnlyChange(bool fromAlternate)
+    {
+        TenantEmbeddingConfig registered = EmbeddingProviderDefaults.Google();
+        TenantEmbeddingConfig alternate = registered with { Model = AlternateGoogleModel };
+        return fromAlternate ? (alternate, registered) : (registered, alternate);
+    }
+
+    private static void ValidateTwoModelCatalog(TenantEmbeddingConfig config)
+    {
+        // Only this one alternate model substitutes for the registered model at validation time.
+        // The actor compares and writes the actual input, and all other validation still runs.
+        TenantEmbeddingConfig registered = EmbeddingProviderDefaults.Google();
+        bool isAlternate = config.Provider == registered.Provider && config.Model == AlternateGoogleModel
+            && config.Dimensions == registered.Dimensions;
+        EmbeddingProviderDefaults.Validate(isAlternate ? config with { Model = registered.Model } : config);
     }
 
     private static void SetupEmptyState(IActorStateManager stateManager)

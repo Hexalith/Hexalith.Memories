@@ -27,6 +27,7 @@ internal sealed class TenantConfigurationActor : Actor, ITenantConfigurationActo
 
     private readonly ILogger<TenantConfigurationActor> _logger;
     private readonly IConnectionMultiplexer? _migrationRedis;
+    private readonly Action<TenantEmbeddingConfig> _validateEmbeddingConfig;
 
     /// <summary>Initializes a new instance of the <see cref="TenantConfigurationActor"/> class.</summary>
     /// <param name="host">The actor host provided by the DAPR runtime.</param>
@@ -36,10 +37,25 @@ internal sealed class TenantConfigurationActor : Actor, ITenantConfigurationActo
         ActorHost host,
         ILogger<TenantConfigurationActor> logger,
         [FromKeyedServices("redis")] IConnectionMultiplexer? migrationRedis = null)
+        : this(host, logger, migrationRedis, EmbeddingProviderDefaults.Validate)
+    {
+    }
+
+    /// <summary>Initializes an actor with an explicit validator for ordinary configuration reads and replacements.</summary>
+    /// <param name="host">The actor host provided by the DAPR runtime.</param>
+    /// <param name="logger">The logger.</param>
+    /// <param name="migrationRedis">The tenant migration marker connection.</param>
+    /// <param name="validateEmbeddingConfig">The validator for stored and proposed ordinary configurations.</param>
+    internal TenantConfigurationActor(
+        ActorHost host,
+        ILogger<TenantConfigurationActor> logger,
+        IConnectionMultiplexer? migrationRedis,
+        Action<TenantEmbeddingConfig> validateEmbeddingConfig)
         : base(host)
     {
         _logger = logger;
         _migrationRedis = migrationRedis;
+        _validateEmbeddingConfig = validateEmbeddingConfig ?? throw new ArgumentNullException(nameof(validateEmbeddingConfig));
     }
 
     /// <inheritdoc/>
@@ -60,7 +76,7 @@ internal sealed class TenantConfigurationActor : Actor, ITenantConfigurationActo
     public async Task SetEmbeddingConfigAsync(TenantEmbeddingConfig config, bool forceReindex)
     {
         ArgumentNullException.ThrowIfNull(config);
-        EmbeddingProviderDefaults.Validate(config);
+        _validateEmbeddingConfig(config);
         if (_migrationRedis is not null)
         {
             RedisValue phase = await _migrationRedis.GetDatabase().HashGetAsync(
@@ -80,21 +96,12 @@ internal sealed class TenantConfigurationActor : Actor, ITenantConfigurationActo
         }
 
         string[] affectedFields = EmbeddingProviderDefaults.GetBreakingChangeFields(current, config);
-
-        if (affectedFields.Length > 0)
+        if (affectedFields.Length > 0 && !forceReindex)
         {
-            if (!forceReindex)
-            {
-                throw new EmbeddingConfigChangeException(
-                    Id.GetId(),
-                    current,
-                    config,
-                    affectedFields);
-            }
+            throw new EmbeddingConfigChangeException(Id.GetId(), current, config, affectedFields);
         }
 
-        bool reindexRequired = current.ReindexRequired || (affectedFields.Length > 0 && forceReindex);
-        TenantEmbeddingConfig configToStore = config with { ReindexRequired = reindexRequired };
+        TenantEmbeddingConfig configToStore = config with { ReindexRequired = current.ReindexRequired || affectedFields.Length > 0 };
         await StateManager.SetStateAsync(StateName, PersistenceModelMapper.ToStored(configToStore)).ConfigureAwait(false);
     }
 
@@ -133,7 +140,7 @@ internal sealed class TenantConfigurationActor : Actor, ITenantConfigurationActo
             try
             {
                 TenantEmbeddingConfig config = PersistenceModelMapper.ToContract(result.Value);
-                EmbeddingProviderDefaults.Validate(config);
+                _validateEmbeddingConfig(config);
                 return config;
             }
             catch (ArgumentException ex)

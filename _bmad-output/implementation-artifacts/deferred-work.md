@@ -290,8 +290,9 @@ archived: 2026-11-29
 origin: migrated from legacy ledger ("Deferred from: code review of 15-2-provider-model-dimension-registry (2026-05-14)"), 2026-09-01
 location: tests/Hexalith.Memories.Server.Tests/Actors/TenantConfigurationActorTests.cs
 reason: - **15.2-RV2 - accepted.** Actor reindex tests lost same-Provider/different-Model isolation. - ID: 15.2-RV2 - Status: accepted - Source story: 15-2-provider-model-dimension-registry - Target artifact: tests/Hexalith.Memories.Server.Tests/Actors/TenantConfigurationActorTests.cs - Re-open trigger: Registry adds a second model under Google or Ollama, OR `GetBreakingChangeFields` regresses to flag only provider changes. - Rationale: Tests now switch Provider AND Model (Google→Ollama) instead of Model-only; same-provider/model-change reindex-trigger coverage cannot be restored inside this story because the closed registry currently lists exactly one model per provider. Story 19.4 (2026-06-30) confirmed the closed registry still lists exactly one model per provider (Google + Ollama only), so same-provider/different-model reindex coverage stays trigger-bound and accepted until a supported provider gains a second model or `GetBreakingChangeFields(...)` regresses. Natural future home: provider-registry model-expansion tests when a second model lands under one provider. Owner: Server test maintainer.
-status: open
+status: done 2026-12-03
 note: 2026-11-24 — Skipped. Each provider still has only one registered model, so a valid model-only actor transition cannot be constructed.
+resolution: The actor update tests use an isolated two-model fixture to verify model-only refusal without force and persisted reindexing with force in both directions. The normal actor constructor still rejects the unregistered model. The focused Server suites passed all 252 cases after review. See [the DW-46 verification](spec-dw-46-model-only-reindex.md).
 
 ### DW-47: 15.2-RV3: accepted. Other test files still use unregistered model literals.
 
