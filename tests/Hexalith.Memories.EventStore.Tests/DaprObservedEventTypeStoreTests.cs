@@ -18,6 +18,7 @@ using Hexalith.Memories.EventStore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 
 using NSubstitute;
 
@@ -40,6 +41,41 @@ public sealed class DaprObservedEventTypeStoreTests
     [Fact]
     public void KeyTtl_ShouldBeTwiceWindow()
         => DaprObservedEventTypeStore.KeyTtl.ShouldBe(TimeSpan.FromHours(48));
+
+    [Fact]
+    public async Task ConfiguredReadWindow_DoesNotShortenObservationOrIndexRetention()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        FakeTimeProvider clock = new(Now);
+        FakeDaprStateStore fake = new(clock);
+        using DaprClient client = fake.CreateClient();
+        DaprObservedEventTypeStore store = new(
+            client,
+            Options.Create(new EventStoreStateStoreOptions { StateStoreName = Store }),
+            clock,
+            NullLogger<DaprObservedEventTypeStore>.Instance);
+        TenantEventRoutingOptions shortWindow = new() { ObservationWindowHoursByTenant = { { "short", "4" } } };
+        string[] keys =
+        [
+            "short:eventstore:observed:Claims",
+            "short:eventstore:observed-agg-member:Claims",
+            "short:eventstore:observed-aggregates",
+            "short:eventstore:observed-written-aggregates",
+        ];
+
+        await store.RecordObservationAsync("short", "Claims", "ClaimSubmitted", Now, token);
+        clock.Advance(TimeSpan.FromHours(8));
+
+        (await store.GetAllObservedTypesAsync("short", shortWindow.GetObservationWindow("short"), token)).ShouldBeEmpty();
+        (await store.GetAllObservedTypesAsync("short", TimeSpan.FromHours(24), token)).Single().Count.ShouldBe(1);
+        keys.ShouldAllBe(key => fake.ContainsKey(key));
+
+        clock.Advance(TimeSpan.FromHours(39));
+        keys.ShouldAllBe(key => fake.ContainsKey(key));
+
+        clock.Advance(TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1));
+        keys.ShouldAllBe(key => !fake.ContainsKey(key));
+    }
 
     [Fact]
     public async Task RecordObservationAsync_WithRejectedTenantTag_ShouldThrowArgumentException()

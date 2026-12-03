@@ -26,9 +26,8 @@ using Microsoft.Extensions.Options;
 /// <c>Error = "OBSERVATION_READ_FAILED"</c> instead of a 500 that hides every healthy row.</remarks>
 public sealed class HandlerRegistryService
 {
-    /// <summary>Hardcoded observation window width. See Story 9.3 deferred-work
-    /// <c>Story-9.3-ObservationWindowConfig</c> for the config-extensibility follow-up.</summary>
-    public static readonly TimeSpan ObservationWindow = TimeSpan.FromHours(24);
+    /// <summary>Default observation window width when no tenant override is configured.</summary>
+    public static readonly TimeSpan ObservationWindow = TimeSpan.FromHours(TenantEventRoutingOptions.DefaultObservationWindowHours);
 
     /// <summary>Startup grace window for the <see cref="HandlerSubscriptionStatus"/> inference: for the
     /// first 2 minutes of process uptime we report <c>Unknown</c> rather than <c>Active</c> when no
@@ -95,7 +94,7 @@ public sealed class HandlerRegistryService
             .ToList();
 
         Task<IReadOnlyList<HandlerRegistration>>[] tenantTasks = tenantGroups
-            .Select(group => BuildRegistrationsForTenantAsync(group, cancellationToken))
+            .Select(group => BuildRegistrationsForTenantAsync(group, options.GetObservationWindow(group.Key), cancellationToken))
             .ToArray();
 
         IReadOnlyList<HandlerRegistration>[] perTenantResults = await Task.WhenAll(tenantTasks)
@@ -137,6 +136,7 @@ public sealed class HandlerRegistryService
 
     private async Task<IReadOnlyList<HandlerRegistration>> BuildRegistrationsForTenantAsync(
         IGrouping<string, KeyValuePair<string, string>> tenantGroup,
+        TimeSpan observationWindow,
         CancellationToken outerCancellation)
     {
         string tenantId = tenantGroup.Key;
@@ -167,7 +167,7 @@ public sealed class HandlerRegistryService
             }
 
             IReadOnlyList<ObservedEventType> observedTypes = await _observedEventTypeStore
-                .GetAllObservedTypesAsync(tenantId, ObservationWindow, outerCancellation)
+                .GetAllObservedTypesAsync(tenantId, observationWindow, outerCancellation)
                 .ConfigureAwait(false);
 
             List<HandlerRegistration> rows = new(tenantGroup.Count());

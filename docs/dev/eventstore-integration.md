@@ -755,7 +755,7 @@ actionable suggestion. Each `Suggestion` ends with a runbook URL of the form
    the detector reports the unhandled aggregate "Policies" at Warning.
 
 2. **`StaleHandler` (Info)** — a `SourceToTenantMap` entry is configured for a tenant but the
-   observation store returns an empty list for the 24h window (canonical definition:
+   observation store returns an empty list for the tenant's observation window (24h by default, canonical definition:
    `observedTypes.Count == 0`). Info severity, **not** Warning — low-volume publishers can
    legitimately go quiet for a day or more. The Suggestion explicitly acknowledges this (see
    ADR-9.3-004 enum minimalism below for why `Error` severity is absent).
@@ -785,22 +785,33 @@ lets tenant deletion enumerate every aggregate, including observations excluded 
 cap. On the next observation after discovery is lost, the store rebuilds that index from the
 surviving membership markers for written aggregates.
 
-Writes and index refreshes use a 48h TTL. Index updates retry rejected ETag writes within a bounded
-budget. Diagnostics apply a separate 24h last-seen cutoff at read time, so observations can leave
-the report before their state expires.
+Writes and index refreshes use a fixed 48h TTL. Index updates retry rejected ETag writes within a
+bounded budget. Handler listings and mismatch reports both use a 24h last-seen cutoff unless
+the exact tenant id has a whole-hour override in `EventStoreIntegration:Routing:ObservationWindowHoursByTenant`.
+For example, set `EventStoreIntegration__Routing__ObservationWindowHoursByTenant__acme=6` for a
+6h window. Overrides range from 1 to 24 hours so the existing retention remains at least twice
+the largest supported window.
+
+Use a map with scalar values. Configuration providers that produce the same flattened setting
+keys are equivalent, including numeric keys representing exact tenant ids.
+
+Increasing an override within that range reads only observations still retained at the time of
+the query. It does not backfill missing observations or restore expired state. Decreasing a window
+changes what the report shows, not how long state and its purge indexes are retained.
 
 **Why `StaleHandler` is Info, not Warning:** an event stream that sees one event per week is NOT
 stale, but a 24h window calls it stale every Monday. Info severity prevents paging rules firing on
 low-volume legitimate silence. Future work may add `--since 7d` to widen the window per-invocation
 (tracked as deferred-work `Story-9.3-SinceFlagForLowVolume`).
 
-The 24h cutoff is inclusive. An observation at `T` remains visible through `T + 24h`.
+The cutoff is inclusive. An observation at `T` remains visible through `T` plus the configured window,
+provided its state remains available.
 
 ### §11.4 Troubleshooting flows
 
 **Scenario A: publisher changed topic.** Operator suddenly sees `StaleHandler` rows accumulating.
 Check the publisher's topic configuration — if it changed from `events` to `events-v2` without a
-subscription update, the routing-map still points at the old topic and the 24h window will
+subscription update, the routing-map still points at the old topic and the tenant's observation window will
 progressively surface the silence. Fix: update `EventStoreIntegration:Routing:Topic` via
 appsettings or env-var and restart the server.
 

@@ -101,8 +101,7 @@ internal static class TenantDiagnosticsEndpoints
             }
 
             http.Response.Headers.Append("X-Memories-API-Experimental", "HXL002");
-            HandlerMismatchReport report = await detector.DetectAsync(
-                tenantId, HandlerRegistryService.ObservationWindow, cancellationToken);
+            HandlerMismatchReport report = await detector.DetectAsync(tenantId, cancellationToken);
             return Results.Ok(report);
         });
     }

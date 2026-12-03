@@ -15,7 +15,7 @@ using System.Threading.Tasks;
 /// write exceptions (callers should log a warning and continue). Reads are authoritative and MAY throw
 /// on connection failure.</summary>
 /// <remarks>Substrate separation: this store is DELIBERATELY separate from Story 7.5's 5m in-process
-/// <c>RollingCounterStore</c>. The observation window is 24h, the backing is Redis, and the access
+/// <c>RollingCounterStore</c>. The default observation window is 24h, the backing is Redis, and the access
 /// pattern is rare (operator-triggered). See ADR-9.3-002 for the full rationale. Future contributors
 /// MUST NOT extend the 5m ring to cover handler observation.</remarks>
 public interface IObservedEventTypeStore

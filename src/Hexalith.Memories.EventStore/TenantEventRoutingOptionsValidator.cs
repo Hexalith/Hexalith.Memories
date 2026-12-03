@@ -17,6 +17,17 @@ internal sealed class TenantEventRoutingOptionsValidator : IValidateOptions<Tena
     {
         ArgumentNullException.ThrowIfNull(options);
 
+        foreach (KeyValuePair<string, string> entry in options.ObservationWindowHoursByTenant)
+        {
+            if (string.IsNullOrWhiteSpace(entry.Key)
+                || !TenantEventRoutingOptions.TryParseObservationWindowHours(entry.Value, out _))
+            {
+                return ValidateOptionsResult.Fail(
+                    $"EventStoreIntegration:Routing:{nameof(TenantEventRoutingOptions.ObservationWindowHoursByTenant)} "
+                    + $"requires nonblank tenant ids and whole-hour windows from 1 to {DaprObservedEventTypeStore.KeyTtl.TotalHours / 2}.");
+            }
+        }
+
         if (string.IsNullOrWhiteSpace(options.Topic))
         {
             return ValidateOptionsResult.Success;

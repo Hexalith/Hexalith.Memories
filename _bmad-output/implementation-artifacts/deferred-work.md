@@ -1214,8 +1214,9 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Deferred from: Story 9.3 Handler Registration & Mismatch Detection (2026-04-24)"), 2026-09-01
 location: n/a
 reason: - **Story-9.3-ObservationWindowConfig.** The 24h observation window is hardcoded in `HandlerRegistryService.ObservationWindow`. Making it configurable per-tenant complicates Redis TTL (TTL must exceed the widest possible window) and global-config awkwardness. **Re-open trigger:** first operator explicitly requests a non-24h window in a real deployment.
-status: open
+status: done 2026-12-03
 note: 2026-11-24 — Skipped. No operator request defines the replacement window or how the observation retention should grow.
+resolution: Both handler endpoints resolve a validated 1–24 hour window by exact tenant ID, defaulting to 24 hours. Physical observation and discovery retention remains 48 hours. The reviewed Debug source builds and all 97 focused tests passed. See [the DW-193 verification](spec-dw-193-tenant-observation-window.md).
 
 ### DW-194: Story-9.3-ProjectionRegistryCrossCheck. The detector validates observed events against the ROUTING config (`SourceToTenantMap`), NOT against the set of projections the tenant's application code has bound at runtime. An event can be "handled from routing's POV" but silently ignored downstream by the application. A declarative projection registry (attribute-scanned, reflection-verified) is the right future solution. Re-open trigger: operator-driven demand for this gap to be closed.
 

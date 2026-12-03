@@ -5,10 +5,15 @@
 
 namespace Hexalith.Memories.EventStore;
 
+using System.Globalization;
+
 /// <summary>Configuration options for the EventStore pub/sub subscription binding.
 /// Bound from the <c>EventStoreIntegration:Routing</c> configuration section via <c>IOptions&lt;T&gt;</c>.</summary>
 public sealed class TenantEventRoutingOptions
 {
+    /// <summary>The handler observation window for tenants without an override.</summary>
+    public const int DefaultObservationWindowHours = 24;
+
     /// <summary>Gets or sets the name of the DAPR pub/sub component the subscription uses.
     /// Matches the component <c>metadata.name</c> in <c>deploy/dapr/components/pubsub.yaml</c>. Required.</summary>
     public string PubSubName { get; set; } = "pubsub";
@@ -19,6 +24,40 @@ public sealed class TenantEventRoutingOptions
     /// <summary>Gets the map of CloudEvents <c>source</c> prefix → tenant id. Longest-prefix wins, case-insensitive.
     /// Unknown sources are dropped with a warning at the subscription endpoint.</summary>
     public Dictionary<string, string> SourceToTenantMap { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Gets the whole-hour handler observation window overrides keyed by exact tenant id.
+    /// Valid values are 1 to 24 hours. Tenants without an override use 24 hours.</summary>
+    public Dictionary<string, string> ObservationWindowHoursByTenant { get; init; } = new(StringComparer.Ordinal);
+
+    /// <summary>Resolves the configured handler observation window for one tenant.</summary>
+    /// <param name="tenantId">The canonical tenant id.</param>
+    /// <returns>The configured window or the 24-hour default.</returns>
+    public TimeSpan GetObservationWindow(string tenantId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
+        if (!ObservationWindowHoursByTenant.TryGetValue(tenantId, out string? configured))
+        {
+            return TimeSpan.FromHours(DefaultObservationWindowHours);
+        }
+
+        return TryParseObservationWindowHours(configured, out int hours)
+            ? TimeSpan.FromHours(hours)
+            : throw new InvalidOperationException("The tenant's handler observation window is invalid.");
+    }
+
+    /// <summary>Parses and bounds a whole-hour window within the existing observation retention.</summary>
+    /// <param name="value">The configured value.</param>
+    /// <param name="hours">The parsed duration in whole hours on success.</param>
+    /// <returns>Whether the value is within the accepted interval.</returns>
+    internal static bool TryParseObservationWindowHours(string? value, out int hours)
+    {
+        hours = 0;
+        return value is { Length: > 0 }
+            && value.All(char.IsAsciiDigit)
+            && int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out hours)
+            && hours >= 1
+            && hours <= DaprObservedEventTypeStore.KeyTtl.TotalHours / 2;
+    }
 
     /// <summary>Gets or sets a value indicating whether the routed (index) tenants in
     /// <see cref="SourceToTenantMap"/> are auto-provisioned at startup when missing. Default: <c>false</c>

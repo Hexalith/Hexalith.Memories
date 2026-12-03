@@ -66,19 +66,35 @@ public sealed class HandlerMismatchDetector
         _logger = logger;
     }
 
-    /// <summary>Detects mismatches within the given tenant's observation window.</summary>
+    /// <summary>Detects mismatches within the configured observation window for one tenant.</summary>
     /// <param name="tenantId">The tenant to analyse.</param>
-    /// <param name="window">The observation window width (24h for 9.3).</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    public async Task<HandlerMismatchReport> DetectAsync(
+    /// <returns>The mismatch report for the effective observation window.</returns>
+    public Task<HandlerMismatchReport> DetectAsync(string tenantId, CancellationToken cancellationToken)
+    {
+        TenantEventRoutingOptions options = _routingOptions.CurrentValue;
+        return DetectAsync(tenantId, options.GetObservationWindow(tenantId), options, cancellationToken);
+    }
+
+    /// <summary>Detects mismatches within an explicit observation window.</summary>
+    /// <param name="tenantId">The tenant to analyse.</param>
+    /// <param name="window">The observation window width.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    public Task<HandlerMismatchReport> DetectAsync(
         string tenantId,
         TimeSpan window,
+        CancellationToken cancellationToken)
+        => DetectAsync(tenantId, window, _routingOptions.CurrentValue, cancellationToken);
+
+    private async Task<HandlerMismatchReport> DetectAsync(
+        string tenantId,
+        TimeSpan window,
+        TenantEventRoutingOptions options,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         cancellationToken.ThrowIfCancellationRequested();
 
-        TenantEventRoutingOptions options = _routingOptions.CurrentValue;
         int windowHours = (int)Math.Round(window.TotalHours, MidpointRounding.AwayFromZero);
 
         IReadOnlyList<ObservedEventType> observedTypes = await _observedEventTypeStore

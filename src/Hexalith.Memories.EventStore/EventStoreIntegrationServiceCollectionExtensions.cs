@@ -41,8 +41,16 @@ public static class EventStoreIntegrationServiceCollectionExtensions
         EventStoreIntegrationBuilder builder = new(services);
         string? resolvedTopic = ResolveConfiguredTopic(configuration);
 
+        IConfigurationSection routing = configuration.GetSection("EventStoreIntegration:Routing");
+        IConfigurationSection observationWindows =
+            routing.GetSection(nameof(TenantEventRoutingOptions.ObservationWindowHoursByTenant));
         services.AddOptions<TenantEventRoutingOptions>()
-            .Bind(configuration.GetSection("EventStoreIntegration:Routing"))
+            .Bind(routing)
+            // The binder can silently drop non-scalar dictionary entries before IValidateOptions sees them.
+            .Validate(
+                _ => observationWindows.Value is null
+                    && observationWindows.GetChildren().All(child => child.Value is not null && !child.GetChildren().Any()),
+                $"{observationWindows.Path} requires a map from tenant ids to scalar whole-hour values.")
             .ValidateOnStart();
 
         services.TryAddEnumerable(
