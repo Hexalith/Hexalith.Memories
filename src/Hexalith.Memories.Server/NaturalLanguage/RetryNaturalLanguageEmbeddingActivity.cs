@@ -40,7 +40,7 @@ internal sealed class RetryNaturalLanguageEmbeddingActivity(
             {
                 return new(false, "retry-payload-retired");
             }
-            EmbeddingResult vector = await embed.RunAsync(context,
+            EmbeddingResult vector = await embed.RunRetryAsync(context,
                 new EmbeddingInput(record.TenantId, description.Description, EmbeddingContentKind.NaturalLanguageDescription)).ConfigureAwait(false);
             if (await FailedNaturalLanguageEmbeddingRegistry.ReadCurrentAsync(redis.GetDatabase(), record.TenantId, record.MemoryUnitId).ConfigureAwait(false) != record)
             {

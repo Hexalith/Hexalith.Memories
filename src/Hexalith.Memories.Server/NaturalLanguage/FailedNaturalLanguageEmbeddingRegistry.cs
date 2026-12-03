@@ -67,9 +67,19 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
     }
 
     /// <inheritdoc/>
-    public async Task<IReadOnlyList<FailedNaturalLanguageEmbeddingRecord>> DequeueBatchAsync(
+    public Task<IReadOnlyList<FailedNaturalLanguageEmbeddingRecord>> DequeueBatchAsync(
+        string tenantId, int batchSize, CancellationToken cancellationToken)
+        => SelectBatchAsync(tenantId, batchSize, skipUnqualified: false, cancellationToken);
+
+    /// <inheritdoc/>
+    public Task<IReadOnlyList<FailedNaturalLanguageEmbeddingRecord>> SelectGuardedBatchAsync(
+        string tenantId, int batchSize, CancellationToken cancellationToken)
+        => SelectBatchAsync(tenantId, batchSize, skipUnqualified: true, cancellationToken);
+
+    private async Task<IReadOnlyList<FailedNaturalLanguageEmbeddingRecord>> SelectBatchAsync(
         string tenantId,
         int batchSize,
+        bool skipUnqualified,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
@@ -89,6 +99,15 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
             FailedNaturalLanguageEmbeddingRecord? parsed = payloads[i].HasValue
                 ? TryDeserialize(payloads[i].ToString())
                 : TryDeserialize(memoryUnitIds[i].ToString());
+            if (skipUnqualified && parsed is not null
+                && (!HasQualifiedShape(payloads[i].HasValue ? payloads[i].ToString() : memoryUnitIds[i].ToString())
+                    || parsed.TenantId != tenantId
+                    || (payloads[i].HasValue && parsed.MemoryUnitId != memoryUnitIds[i])
+                    || parsed.MemoryUnitId.Length > 512 || parsed.MemoryUnitId.Any(char.IsControl)))
+            {
+                continue;
+            }
+
             if (parsed is not null && payloads[i].HasValue && !HasQualifiedShape(payloads[i].ToString()))
                 throw new InvalidOperationException("nl-retry-legacy-lineage-reconciliation-required");
             if (parsed is not null && (parsed.TenantId != tenantId || (payloads[i].HasValue && parsed.MemoryUnitId != memoryUnitIds[i])))
@@ -106,10 +125,19 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
                         if (!HasQualifiedShape(memoryUnitIds[i].ToString())) throw new InvalidOperationException("nl-retry-legacy-lineage-reconciliation-required");
                         continue;
                     }
-                    if (current.TenantId != tenantId || current.MemoryUnitId != parsed.MemoryUnitId) throw new InvalidOperationException("nl-retry-payload-scope");
+                    if (current.TenantId != tenantId || current.MemoryUnitId != parsed.MemoryUnitId)
+                    {
+                        if (!skipUnqualified) throw new InvalidOperationException("nl-retry-payload-scope");
+                        continue;
+                    }
                     parsed = current;
                 }
                 if (!records.Any(record => record.MemoryUnitId == parsed.MemoryUnitId)) records.Add(parsed);
+                continue;
+            }
+
+            if (skipUnqualified)
+            {
                 continue;
             }
 

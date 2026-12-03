@@ -37,14 +37,43 @@ before rereading the actor; another server process can retain its prior value un
 that process's TTL expires. The cache stores the configuration contract, including
 the provider secret *name*, but never the resolved secret value.
 
-`GenerateEmbeddingActivity` makes one
-`TryConsumeWithCeilingAsync(rateLimitPerMinute)` actor call before its single provider
+`GenerateEmbeddingActivity` makes one actor admission call before its single provider
 call. `GenerateChunkEmbeddingsActivity` makes one admission call before each bounded
 provider batch (up to `Ingestion:Chunking:MaxChunksPerBatch`, default **32**, chunks per
 call). Each admission supplies the cached current ceiling; the actor updates that
 ceiling, consumes one token when admitted, and persists the tenant-scoped state before
 the provider call. A ceiling change is therefore applied by that process on its first
 admission after configuration refresh or invalidation.
+
+## Natural-language embedding retry backpressure
+
+`NaturalLanguage:RetryBackpressureEnabled` defaults to `false`. Leave it off until
+all replicas run a version that supports classified permits and legacy retry
+workers have drained. To transition, use `NaturalLanguage:RetryWorkerEnabled=false`
+on the existing workers, let in-flight retry work settle, set the policy consistently
+across the upgraded replicas, and then resume the workers. For rollback, pause and
+drain retry work again, turn the policy off across all replicas, then resume the
+legacy workers. Resolve any outstanding workflow scheduling obligations before
+reintroducing old workers. Do not clear the shared retry queues or leases.
+
+Single live embeddings and live chunk batches count toward the same provider
+quota as queued retries, but only live permits drive retry backpressure. An
+actor activation change or mixed use of classified and legacy permits leaves the
+current window unclassified. Retry admission fails closed until the existing
+window rolls over or is explicitly reset. A provider cooldown closes retry
+admission without spending starvation debt. Live requests still use the same
+tenant quota and provider Retry-After rules.
+
+Redis coordinates one due retry decision per tenant across replicas. Above
+80% live occupancy, the worker skips ten due ticks and then can commit at most
+one eligible queued record, logging debug event 9174 when it commits. A normal
+tick can inspect and process up to the configured batch size (bounded at 100),
+with up to four tenants processed concurrently per replica. These are upper
+bounds, not drain-rate guarantees. A short grant, active workflow, ambiguous
+workflow submission, or provider cooldown can defer work. Backlog above
+1,000 extends only that tenant's interval to five times baseline. Once the
+backlog recovers, the next tick is eligible at the baseline measured from the
+last tick start.
 
 ## Shared provider quota (Known Limitation)
 

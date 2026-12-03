@@ -28,6 +28,15 @@ public interface IFailedNaturalLanguageEmbeddingRegistry
         int batchSize,
         CancellationToken cancellationToken);
 
+    /// <summary>Selects bounded candidates for a guarded tick without letting an invalid head block healthy records.</summary>
+    /// <param name="tenantId">The exact tenant identifier.</param>
+    /// <param name="batchSize">Maximum records to inspect.</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <returns>Scoped candidates still subject to atomic retry admission.</returns>
+    Task<IReadOnlyList<FailedNaturalLanguageEmbeddingRecord>> SelectGuardedBatchAsync(
+        string tenantId, int batchSize, CancellationToken cancellationToken)
+        => throw new NotSupportedException("The retry registry does not support guarded selection.");
+
     /// <summary>Removes a record from the retry queue (retry succeeded).</summary>
     /// <param name="record">The record to remove.</param>
     /// <param name="cancellationToken">A cancellation token.</param>

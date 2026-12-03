@@ -26,6 +26,52 @@ public sealed class RateLimitingIntegrationTests
     public RateLimitingIntegrationTests(AspireIngestionPipelineFixture fixture) => _fixture = fixture;
 
     [Fact]
+    public async Task LiveAndRetryPermitsShareQuotaWithoutConfusingPressureAndCooldown()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        IEmbeddingRateLimiterActor actor = _fixture.CreateEmbeddingRateLimiterActorProxy($"tenant-pressure-{Guid.NewGuid():N}");
+        await actor.SetCeilingAsync(10);
+        await actor.ResetAsync();
+
+        for (int i = 0; i < 8; i++)
+        {
+            (await actor.TryConsumeLiveWithCeilingAsync(10)).ShouldBeTrue();
+        }
+
+        (await actor.TryConsumeRetryWithCeilingAsync(10)).ShouldBeTrue();
+        (await actor.TryConsumeLiveWithCeilingAsync(10)).ShouldBeTrue();
+        (await actor.TryConsumeLiveWithCeilingAsync(10)).ShouldBeFalse();
+        (await actor.TryConsumeRetryWithCeilingAsync(10)).ShouldBeFalse();
+        (await actor.GetStateAsync()).Remaining.ShouldBe(0);
+        (await actor.GetRetryPressureAsync()).ShouldBe(new EmbeddingRetryPressure(9, 10, false, true));
+
+        await actor.ReportRateLimitedAsync(3);
+        (await actor.TryConsumeRetryWithCeilingAsync(10)).ShouldBeFalse();
+        (await actor.GetRetryPressureAsync()).ShouldBe(new EmbeddingRetryPressure(9, 10, true, true));
+
+        // The provider window moves the same one-minute quota boundary, permitting a short real-clock test.
+        using var elapsed = CancellationTokenSource.CreateLinkedTokenSource(token);
+        elapsed.CancelAfter(TimeSpan.FromSeconds(10));
+        while ((await actor.GetRetryPressureAsync().WaitAsync(elapsed.Token)).ProviderCooldownActive)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(50), elapsed.Token);
+        }
+
+        (await actor.GetRetryPressureAsync()).ShouldBe(new EmbeddingRetryPressure(0, 10, false, true));
+        (await actor.TryConsumeLiveWithCeilingAsync(10)).ShouldBeTrue();
+        (await actor.GetStateAsync()).Remaining.ShouldBe(9);
+        (await actor.GetRetryPressureAsync()).ShouldBe(new EmbeddingRetryPressure(1, 10, false, true));
+        (await actor.TryConsumeWithCeilingAsync(10)).ShouldBeTrue();
+        (await actor.GetRetryPressureAsync()).IsAccountingComplete.ShouldBeFalse();
+        (await actor.TryConsumeLiveWithCeilingAsync(10)).ShouldBeTrue();
+        (await actor.GetStateAsync()).Remaining.ShouldBe(7);
+        (await actor.GetRetryPressureAsync()).IsAccountingComplete.ShouldBeFalse();
+        await actor.ResetAsync();
+        (await actor.GetRetryPressureAsync()).ShouldBe(new EmbeddingRetryPressure(0, 10, false, true));
+        (await actor.GetStateAsync()).Remaining.ShouldBe(10);
+    }
+
+    [Fact]
     public async Task TwoTenantIsolation_ShouldEnforceIndependentCeilings()
     {
         string unique = Guid.NewGuid().ToString("N");

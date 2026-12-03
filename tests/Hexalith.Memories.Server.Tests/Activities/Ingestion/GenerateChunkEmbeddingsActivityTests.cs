@@ -13,6 +13,7 @@ using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Actors;
 using Hexalith.Memories.Server.Ingestion;
+using Hexalith.Memories.Server.NaturalLanguage;
 using Hexalith.Memories.Server.Migration;
 
 using Microsoft.Extensions.Configuration;
@@ -79,12 +80,17 @@ public class GenerateChunkEmbeddingsActivityTests
             Arg.Any<CancellationToken>());
     }
 
-    [Fact]
-    public async Task RunAsync_MoreChunksThanBatchLimit_CallsBatchApiPerBoundedBatch()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RunAsync_MoreChunksThanBatchLimit_CallsBatchApiPerBoundedBatch(bool enabled)
     {
         TenantEmbeddingConfig config = EmbeddingProviderDefaults.Google() with { Dimensions = 3 };
         EmbeddingClient embeddingClient = CreateMockEmbeddingClient(config);
         IActorProxyFactory actorProxyFactory = CreateActorProxyFactory(config, out IEmbeddingRateLimiterActor rateLimiter);
+        rateLimiter.TryConsumeLiveWithCeilingAsync(config.RateLimitPerMinute).Returns(true);
+        var monitor = Substitute.For<IOptionsMonitor<NaturalLanguageDescriptionOptions>>();
+        monitor.CurrentValue.Returns(new NaturalLanguageDescriptionOptions { RetryBackpressureEnabled = enabled });
         GenerateChunkEmbeddingsActivity activity = new(
             embeddingClient,
             actorProxyFactory,
@@ -96,7 +102,10 @@ public class GenerateChunkEmbeddingsActivityTests
                 MaxChunksPerBatch = 2,
             }),
             NullLogger<GenerateChunkEmbeddingsActivity>.Instance,
-            CreateRedisWithoutMarker());
+            CreateRedisWithoutMarker(),
+            payloadStore: null,
+            tenantEmbeddingConfigProvider: null,
+            naturalLanguageOptions: monitor);
 
         ChunkEmbeddingBatchResult result = await activity.RunAsync(
             Substitute.For<WorkflowActivityContext>(),
@@ -113,7 +122,9 @@ public class GenerateChunkEmbeddingsActivityTests
             "tenant-a",
             config,
             Arg.Any<CancellationToken>());
-        await rateLimiter.Received(2).TryConsumeWithCeilingAsync(config.RateLimitPerMinute);
+        await rateLimiter.Received(enabled ? 0 : 2).TryConsumeWithCeilingAsync(config.RateLimitPerMinute);
+        await rateLimiter.Received(enabled ? 2 : 0).TryConsumeLiveWithCeilingAsync(config.RateLimitPerMinute);
+        await rateLimiter.DidNotReceive().TryConsumeRetryWithCeilingAsync(Arg.Any<int>());
         await rateLimiter.DidNotReceive().SetCeilingAsync(Arg.Any<int>());
         await rateLimiter.DidNotReceive().TryConsumeAsync();
     }

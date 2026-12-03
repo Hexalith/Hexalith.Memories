@@ -15,7 +15,9 @@ using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Actors;
 using Hexalith.Memories.Server.Ingestion;
+using Hexalith.Memories.Server.NaturalLanguage;
 using Hexalith.Memories.Server.Tests.Telemetry.Infrastructure;
+using Hexalith.Memories.Telemetry;
 
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -523,6 +525,64 @@ public class GenerateEmbeddingActivityTests
         state.Remaining.ShouldBe(0);
         await embeddingClient.Received(2).GenerateAsync(Arg.Any<string>(), TenantId, config, CancellationToken.None);
         await embeddingClient.DidNotReceive().GenerateAsync("over budget", TenantId, config, CancellationToken.None);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InProcessRetryPreservesTraceAndClassifiesOriginOnlyWhenEnabled(bool enabled)
+    {
+        const string traceParent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        TenantEmbeddingConfig config = EmbeddingProviderDefaults.Google();
+        IActorProxyFactory factory = CreateMockActorProxyFactory(allowed: true, out IEmbeddingRateLimiterActor rateLimiter);
+        rateLimiter.TryConsumeLiveWithCeilingAsync(config.RateLimitPerMinute).Returns(true);
+        rateLimiter.TryConsumeRetryWithCeilingAsync(config.RateLimitPerMinute).Returns(true);
+        var configProvider = Substitute.For<ITenantEmbeddingConfigProvider>();
+        configProvider.GetAsync(TenantId, Arg.Any<CancellationToken>()).Returns(config);
+        using var services = new ServiceCollection()
+            .Configure<NaturalLanguageDescriptionOptions>(opts => opts.RetryBackpressureEnabled = enabled)
+            .AddKeyedSingleton("redis", CreateRedisWithoutMarker())
+            .AddSingleton(CreateMockEmbeddingClient(new float[config.Dimensions]))
+            .AddSingleton<IJitterSource>(new FixedJitterSource(0))
+            .AddSingleton(configProvider)
+            .AddSingleton(factory)
+            .AddLogging()
+            .BuildServiceProvider();
+        var activity = ActivatorUtilities.CreateInstance<GenerateEmbeddingActivity>(services);
+        WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
+        var input = new EmbeddingInput(TenantId, TestText, EmbeddingContentKind.NaturalLanguageDescription)
+        {
+            TraceContext = new() { TraceParent = traceParent },
+        };
+        List<Activity> spans = [];
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == MemoriesActivitySource.SourceName,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = span =>
+            {
+                if (span.GetTagItem(MemoriesActivitySource.TagOperation) as string == nameof(GenerateEmbeddingActivity)
+                    && span.GetTagItem(MemoriesActivitySource.TagTenantId) as string == TenantId)
+                {
+                    spans.Add(span);
+                }
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        await activity.RunAsync(context, input);
+        await activity.RunRetryAsync(context, input);
+
+        spans.Count.ShouldBe(2);
+        foreach (Activity span in spans)
+        {
+            span.Links.ShouldHaveSingleItem().Context.TraceId.ToHexString().ShouldBe("4bf92f3577b34da6a3ce929d0e0e4736");
+            span.GetTagItem(MemoriesActivitySource.TagOutcome).ShouldBe("ok");
+        }
+
+        await rateLimiter.Received(enabled ? 1 : 0).TryConsumeLiveWithCeilingAsync(config.RateLimitPerMinute);
+        await rateLimiter.Received(enabled ? 1 : 0).TryConsumeRetryWithCeilingAsync(config.RateLimitPerMinute);
+        await rateLimiter.Received(enabled ? 0 : 2).TryConsumeWithCeilingAsync(config.RateLimitPerMinute);
     }
 
     private static GenerateEmbeddingActivity CreateActivity(

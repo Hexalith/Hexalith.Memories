@@ -32,6 +32,10 @@ public sealed class NaturalLanguageDescriptionOptions
     /// <summary>Gets or sets whether the retry worker may drain and schedule backlog records.</summary>
     public bool RetryWorkerEnabled { get; set; } = true;
 
+    /// <summary>Gets or sets coordinated retry admission based on real live usage.
+    /// Enable on all replicas only after legacy retry workers have drained.</summary>
+    public bool RetryBackpressureEnabled { get; set; }
+
     /// <summary>Gets or sets whether the owner has confirmed that all legacy retry schedulers are
     /// drained before erasing their historic instance IDs. Default false blocks matching legacy
     /// workflow mutation because Dapr cannot condition termination or purge on execution identity.</summary>

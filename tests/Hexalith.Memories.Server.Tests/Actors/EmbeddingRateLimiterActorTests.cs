@@ -273,6 +273,40 @@ public class EmbeddingRateLimiterActorTests
             () => actor.SetCeilingAsync(0));
     }
 
+    [Fact]
+    public async Task ActivationChangeWaitsForKnownWindowAndLegacyPathsUseOnlySharedQuotaState()
+    {
+        (EmbeddingRateLimiterActor actor, IActorStateManager state) = CreateActorWithMockState();
+        RateLimitState quota = new(7, DateTime.UtcNow, 10);
+        state.TryGetStateAsync<RateLimitState>("rateState", Arg.Any<CancellationToken>())
+            .Returns(_ => new ConditionalValue<RateLimitState>(true, quota));
+        state.SetStateAsync("rateState", Arg.Any<RateLimitState>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            quota = call.Arg<RateLimitState>();
+            return Task.CompletedTask;
+        });
+
+        (await actor.GetRetryPressureAsync()).IsAccountingComplete.ShouldBeFalse();
+        (await actor.TryConsumeLiveWithCeilingAsync(10)).ShouldBeTrue();
+        (await actor.GetRetryPressureAsync()).IsAccountingComplete.ShouldBeFalse();
+        await actor.ResetAsync();
+        (await actor.TryConsumeLiveWithCeilingAsync(10)).ShouldBeTrue();
+        (await actor.GetRetryPressureAsync()).ShouldBe(new EmbeddingRetryPressure(1, 10, false, true));
+
+        (EmbeddingRateLimiterActor replacement, IActorStateManager replacementState) = CreateActorWithMockState();
+        SetupExistingState(replacementState, quota);
+        (await replacement.GetRetryPressureAsync()).IsAccountingComplete.ShouldBeFalse();
+
+        state.ClearReceivedCalls();
+        (await actor.TryConsumeWithCeilingAsync(10)).ShouldBeTrue();
+        await actor.SetCeilingAsync(12);
+        await actor.ReportRateLimitedAsync(10);
+        await actor.ResetAsync();
+        (await actor.GetRetryPressureAsync()).ShouldBe(new EmbeddingRetryPressure(0, 12, false, true));
+        state.ReceivedCalls().Count(call => call.GetMethodInfo().Name == "SetStateAsync").ShouldBe(4);
+        state.ReceivedCalls().ShouldAllBe(call => (string)call.GetArguments()[0]! == "rateState");
+    }
+
     /// <summary>Creates a real embedding quota actor backed by a substitutable state manager.</summary>
     internal static (EmbeddingRateLimiterActor Actor, IActorStateManager StateManager) CreateActorWithMockState(
         ILogger<EmbeddingRateLimiterActor>? logger = null)

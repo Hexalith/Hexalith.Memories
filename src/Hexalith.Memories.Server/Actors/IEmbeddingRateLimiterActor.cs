@@ -19,6 +19,20 @@ public interface IEmbeddingRateLimiterActor : IActor
     /// <returns>True if the request is within budget; false if the rate limit is exhausted.</returns>
     Task<bool> TryConsumeWithCeilingAsync(int ceiling);
 
+    /// <summary>Consumes from the shared quota and counts the permit as classified live traffic.</summary>
+    /// <param name="ceiling">The current configured ceiling per minute.</param>
+    /// <returns>Whether a shared permit was available.</returns>
+    Task<bool> TryConsumeLiveWithCeilingAsync(int ceiling);
+
+    /// <summary>Consumes from the shared quota without counting a retry-queue permit as live traffic.</summary>
+    /// <param name="ceiling">The current configured ceiling per minute.</param>
+    /// <returns>Whether a shared permit was available.</returns>
+    Task<bool> TryConsumeRetryWithCeilingAsync(int ceiling);
+
+    /// <summary>Reads actual live permit consumption and provider cooldown independently of shared quota exhaustion.</summary>
+    /// <returns>The current retry admission pressure.</returns>
+    Task<EmbeddingRetryPressure> GetRetryPressureAsync();
+
     /// <summary>Resets the rate limit window to full budget.</summary>
     /// <returns>A task representing the asynchronous operation.</returns>
     Task ResetAsync();

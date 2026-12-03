@@ -17,6 +17,7 @@ using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Actors;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.Migration;
+using Hexalith.Memories.Server.NaturalLanguage;
 using Hexalith.Memories.Telemetry;
 
 using Microsoft.Extensions.Logging;
@@ -38,6 +39,7 @@ public sealed class GenerateEmbeddingActivity : WorkflowTraceLinkedActivity<Embe
     private readonly ILogger<GenerateEmbeddingActivity> _logger;
     private readonly IConnectionMultiplexer _redis;
     private readonly ITenantEmbeddingConfigProvider _tenantEmbeddingConfigProvider;
+    private readonly IOptionsMonitor<NaturalLanguageDescriptionOptions>? _naturalLanguageOptions;
 
     /// <summary>Initializes a new instance of the <see cref="GenerateEmbeddingActivity"/> class.</summary>
     /// <param name="embeddingClient">The embedding client for provider API calls.</param>
@@ -53,6 +55,26 @@ public sealed class GenerateEmbeddingActivity : WorkflowTraceLinkedActivity<Embe
         ILogger<GenerateEmbeddingActivity> logger,
         [FromKeyedServices("redis")] IConnectionMultiplexer redis,
         ITenantEmbeddingConfigProvider? tenantEmbeddingConfigProvider = null)
+        : this(embeddingClient, actorProxyFactory, jitterSource, logger, redis, tenantEmbeddingConfigProvider, null)
+    {
+    }
+
+    /// <summary>Initializes an embedding activity that can classify permits when retry admission is enabled.</summary>
+    /// <param name="embeddingClient">The embedding client.</param>
+    /// <param name="actorProxyFactory">The factory for tenant rate-limit proxies.</param>
+    /// <param name="jitterSource">The source of provider retry jitter.</param>
+    /// <param name="logger">The rate-limit logger.</param>
+    /// <param name="redis">The Redis connection for migration write guards.</param>
+    /// <param name="tenantEmbeddingConfigProvider">The cached tenant embedding configuration.</param>
+    /// <param name="naturalLanguageOptions">The options that enable classified retry admission.</param>
+    public GenerateEmbeddingActivity(
+        EmbeddingClient embeddingClient,
+        IActorProxyFactory actorProxyFactory,
+        IJitterSource jitterSource,
+        ILogger<GenerateEmbeddingActivity> logger,
+        [FromKeyedServices("redis")] IConnectionMultiplexer redis,
+        ITenantEmbeddingConfigProvider? tenantEmbeddingConfigProvider,
+        IOptionsMonitor<NaturalLanguageDescriptionOptions>? naturalLanguageOptions)
     {
         ArgumentNullException.ThrowIfNull(embeddingClient);
         ArgumentNullException.ThrowIfNull(actorProxyFactory);
@@ -64,6 +86,7 @@ public sealed class GenerateEmbeddingActivity : WorkflowTraceLinkedActivity<Embe
         _jitterSource = jitterSource;
         _logger = logger;
         _redis = redis;
+        _naturalLanguageOptions = naturalLanguageOptions;
         _tenantEmbeddingConfigProvider = tenantEmbeddingConfigProvider
             ?? new TenantEmbeddingConfigProvider(
                 actorProxyFactory,
@@ -72,9 +95,17 @@ public sealed class GenerateEmbeddingActivity : WorkflowTraceLinkedActivity<Embe
     }
 
     /// <inheritdoc/>
-    protected override async Task<EmbeddingResult> RunActivityAsync(
+    protected override Task<EmbeddingResult> RunActivityAsync(WorkflowActivityContext context, EmbeddingInput input)
+        => GenerateAsync(context, input, isRetry: false);
+
+    /// <summary>Runs a queued retry without serializing its origin or losing linked trace instrumentation.</summary>
+    internal Task<EmbeddingResult> RunRetryAsync(WorkflowActivityContext context, EmbeddingInput input)
+        => RunLinkedAsync(input, () => GenerateAsync(context, input, isRetry: true));
+
+    private async Task<EmbeddingResult> GenerateAsync(
         WorkflowActivityContext context,
-        EmbeddingInput input)
+        EmbeddingInput input,
+        bool isRetry)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentException.ThrowIfNullOrWhiteSpace(input.TenantId);
@@ -102,7 +133,7 @@ public sealed class GenerateEmbeddingActivity : WorkflowTraceLinkedActivity<Embe
                 new ActorId(input.TenantId),
                 nameof(EmbeddingRateLimiterActor));
 
-        bool allowed = await rateLimiter.TryConsumeWithCeilingAsync(config.RateLimitPerMinute).ConfigureAwait(false);
+        bool allowed = await ConsumePermitAsync(rateLimiter, config.RateLimitPerMinute, isRetry).ConfigureAwait(false);
         if (!allowed)
         {
             RateLimitingLog.LogRateLimitExceededLocally(_logger, input.TenantId);
@@ -151,6 +182,18 @@ public sealed class GenerateEmbeddingActivity : WorkflowTraceLinkedActivity<Embe
             await rateLimiter.ReportRateLimitedAsync(retryAfter).ConfigureAwait(false);
             throw new EmbeddingRateLimitException(input.TenantId, retryAfter);
         }
+    }
+
+    private Task<bool> ConsumePermitAsync(IEmbeddingRateLimiterActor rateLimiter, int ceiling, bool isRetry)
+    {
+        if (_naturalLanguageOptions?.CurrentValue.RetryBackpressureEnabled != true)
+        {
+            return rateLimiter.TryConsumeWithCeilingAsync(ceiling);
+        }
+
+        return isRetry
+            ? rateLimiter.TryConsumeRetryWithCeilingAsync(ceiling)
+            : rateLimiter.TryConsumeLiveWithCeilingAsync(ceiling);
     }
 
     private static void ClearRetryTracking(WorkflowActivityContext context)

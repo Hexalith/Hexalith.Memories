@@ -1327,7 +1327,8 @@ resolution: Tenant and routed occurrence counts now use bounded UTC-minute bucke
 origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing committed-branch (2026-04-24)"), 2026-09-01
 location: n/a
 reason: - **F1 — Retry backpressure + 9174 + exponential backoff** (Task 8.5 / D2). `NaturalLanguageEmbeddingRetryHostedService.TickAsync` has no rate-limiter utilization check, no skip counter, no `9174` LoggerMessage, and no interval multiplier when `backlog > 1000`. Re-open trigger: rate-limiter consistently >80% utilization with retry queue contributing >20% of total calls.
-status: open
+status: done 2026-12-03
+resolution: Added opt-in, tenant-wide retry backpressure with classified live permits, fenced dispatch and bounded cadence. Focused Redis/Dapr verification passed. See [the DW-206 evidence](spec-dw-206-tenant-retry-backpressure.md).
 note: 2026-11-24 — Skipped. The retry service lacks a utilization signal and needs an agreed backpressure and retry schedule.
 
 ### DW-207: F2: Tier-2 / Tier-3 integration test suite for AC #14/#15/#16 (Task 9.1–9.6). `DualEmbeddingRoundTripTests`, `OutOfOrderEventTests`, `DegradedNaturalLanguageEmbeddingTests`, `CorrelationRootEdgeTests`, `IngestionWorkflowReplaySafetyTests`, consistency verification NL cases. Deferred per Task 9 header; re-open when Tier-2 environment is stable.

@@ -15,6 +15,7 @@ using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Actors;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.Migration;
+using Hexalith.Memories.Server.NaturalLanguage;
 using Hexalith.Memories.Telemetry;
 
 using Microsoft.Extensions.Logging;
@@ -32,6 +33,7 @@ public sealed class GenerateChunkEmbeddingsActivity : WorkflowTraceLinkedActivit
     private readonly IWorkflowPayloadStore? _payloadStore;
     private readonly IConnectionMultiplexer _redis;
     private readonly ITenantEmbeddingConfigProvider _tenantEmbeddingConfigProvider;
+    private readonly IOptionsMonitor<NaturalLanguageDescriptionOptions>? _naturalLanguageOptions;
 
     /// <summary>Initializes a new instance of the <see cref="GenerateChunkEmbeddingsActivity"/> class.</summary>
     /// <param name="embeddingClient">The embedding client for provider batch API calls.</param>
@@ -49,6 +51,28 @@ public sealed class GenerateChunkEmbeddingsActivity : WorkflowTraceLinkedActivit
         [FromKeyedServices("redis")] IConnectionMultiplexer redis,
         IWorkflowPayloadStore? payloadStore = null,
         ITenantEmbeddingConfigProvider? tenantEmbeddingConfigProvider = null)
+        : this(embeddingClient, actorProxyFactory, options, logger, redis, payloadStore, tenantEmbeddingConfigProvider, null)
+    {
+    }
+
+    /// <summary>Initializes a chunk embedding activity that can classify live permits.</summary>
+    /// <param name="embeddingClient">The embedding client.</param>
+    /// <param name="actorProxyFactory">The factory for tenant rate-limit proxies.</param>
+    /// <param name="options">The content chunking options.</param>
+    /// <param name="logger">The rate-limit logger.</param>
+    /// <param name="redis">The Redis connection for migration write guards.</param>
+    /// <param name="payloadStore">The optional claim-check store.</param>
+    /// <param name="tenantEmbeddingConfigProvider">The cached tenant embedding configuration.</param>
+    /// <param name="naturalLanguageOptions">The options that enable classified retry admission.</param>
+    public GenerateChunkEmbeddingsActivity(
+        EmbeddingClient embeddingClient,
+        IActorProxyFactory actorProxyFactory,
+        IOptions<ContentChunkingOptions> options,
+        ILogger<GenerateChunkEmbeddingsActivity> logger,
+        [FromKeyedServices("redis")] IConnectionMultiplexer redis,
+        IWorkflowPayloadStore? payloadStore,
+        ITenantEmbeddingConfigProvider? tenantEmbeddingConfigProvider,
+        IOptionsMonitor<NaturalLanguageDescriptionOptions>? naturalLanguageOptions)
     {
         ArgumentNullException.ThrowIfNull(embeddingClient);
         ArgumentNullException.ThrowIfNull(actorProxyFactory);
@@ -61,6 +85,7 @@ public sealed class GenerateChunkEmbeddingsActivity : WorkflowTraceLinkedActivit
         _logger = logger;
         _payloadStore = payloadStore;
         _redis = redis;
+        _naturalLanguageOptions = naturalLanguageOptions;
         _tenantEmbeddingConfigProvider = tenantEmbeddingConfigProvider
             ?? new TenantEmbeddingConfigProvider(
                 actorProxyFactory,
@@ -128,7 +153,9 @@ public sealed class GenerateChunkEmbeddingsActivity : WorkflowTraceLinkedActivit
             for (int start = 0; start < chunks.Count; start += _options.MaxChunksPerBatch)
             {
                 ContentChunk[] batchChunks = [.. chunks.Skip(start).Take(_options.MaxChunksPerBatch)];
-                bool allowed = await rateLimiter.TryConsumeWithCeilingAsync(config.RateLimitPerMinute).ConfigureAwait(false);
+                bool allowed = await (_naturalLanguageOptions?.CurrentValue.RetryBackpressureEnabled == true
+                    ? rateLimiter.TryConsumeLiveWithCeilingAsync(config.RateLimitPerMinute)
+                    : rateLimiter.TryConsumeWithCeilingAsync(config.RateLimitPerMinute)).ConfigureAwait(false);
                 if (!allowed)
                 {
                     RateLimitingLog.LogRateLimitExceededLocally(_logger, input.TenantId);

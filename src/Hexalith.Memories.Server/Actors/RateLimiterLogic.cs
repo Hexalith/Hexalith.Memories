@@ -31,7 +31,7 @@ public sealed class RateLimiterLogic
         DateTime now = _timeProvider.GetUtcNow().UtcDateTime;
         RateLimitState state = currentState;
 
-        if (now - state.WindowStart >= WindowDuration)
+        if (IsElapsed(state, now))
         {
             state = state with { Remaining = state.CeilingPerMinute, WindowStart = now };
         }
@@ -44,6 +44,9 @@ public sealed class RateLimiterLogic
         state = state with { Remaining = state.Remaining - 1 };
         return (true, state);
     }
+
+    /// <summary>Tests the window boundary without mutating the shared quota snapshot.</summary>
+    internal static bool IsElapsed(RateLimitState state, DateTime now) => now - state.WindowStart >= WindowDuration;
 
     /// <summary>Applies a current ceiling and attempts to consume one rate limit token.</summary>
     /// <param name="currentState">The current rate limit state.</param>

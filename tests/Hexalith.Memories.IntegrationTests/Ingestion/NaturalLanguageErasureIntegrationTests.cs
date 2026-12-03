@@ -127,9 +127,10 @@ public sealed class NaturalLanguageErasureIntegrationTests(RedisStackFixture red
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ExactRetryAdmissionRejectsRecordReplacementDuringDescriptionOrEmbedding(bool duringEmbedding)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ExactRetryAdmissionRejectsRecordReplacementDuringDescriptionOrEmbedding(bool duringEmbedding, bool classifyRetry)
     {
         string tenant = "retry-replaced-" + Guid.NewGuid().ToString("N");
         var token = TestContext.Current.CancellationToken;
@@ -162,10 +163,14 @@ public sealed class NaturalLanguageErasureIntegrationTests(RedisStackFixture red
         });
         var actors = Substitute.For<IActorProxyFactory>(); var limiter = Substitute.For<IEmbeddingRateLimiterActor>();
         limiter.TryConsumeWithCeilingAsync(Arg.Any<int>()).Returns(true);
+        limiter.TryConsumeRetryWithCeilingAsync(Arg.Any<int>()).Returns(true);
         actors.CreateActorProxy<IEmbeddingRateLimiterActor>(Arg.Any<ActorId>(), Arg.Any<string>()).Returns(limiter);
         var provider = Substitute.For<ITenantEmbeddingConfigProvider>(); provider.GetAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(config);
+        var options = new NaturalLanguageDescriptionOptions { RetryBackpressureEnabled = classifyRetry };
+        var monitor = Substitute.For<IOptionsMonitor<NaturalLanguageDescriptionOptions>>();
+        monitor.CurrentValue.Returns(options);
         using var services = new ServiceCollection().AddLogging().AddKeyedSingleton<IConnectionMultiplexer>("redis", redis.Connection)
-            .AddSingleton(conversation).AddSingleton(Options.Create(new NaturalLanguageDescriptionOptions())).AddSingleton(embedding)
+            .AddSingleton(conversation).AddSingleton(Options.Create(options)).AddSingleton(monitor).AddSingleton(embedding)
             .AddSingleton(actors).AddSingleton(provider).AddSingleton(Substitute.For<IJitterSource>()).BuildServiceProvider();
         var result = await new RetryNaturalLanguageEmbeddingActivity(redis.Connection, services).RunAsync(Substitute.For<WorkflowActivityContext>(),
             new(tenant, unit, string.Empty, record.EventType, null, "case", config.Provider, config.Model, config.Dimensions));
@@ -173,6 +178,9 @@ public sealed class NaturalLanguageErasureIntegrationTests(RedisStackFixture red
         ((byte[])(await db.ExecuteAsync("DUMP", output))!).ShouldBe(before);
         (await FailedNaturalLanguageEmbeddingRegistry.ReadCurrentAsync(db, tenant, unit)).ShouldBe(replacement);
         if (!duringEmbedding) _ = embedding.DidNotReceiveWithAnyArgs().GenerateAsync(default!, default!, default!, default);
+        _ = limiter.Received(duringEmbedding && classifyRetry ? 1 : 0).TryConsumeRetryWithCeilingAsync(config.RateLimitPerMinute);
+        _ = limiter.Received(duringEmbedding && !classifyRetry ? 1 : 0).TryConsumeWithCeilingAsync(config.RateLimitPerMinute);
+        _ = limiter.DidNotReceive().TryConsumeLiveWithCeilingAsync(Arg.Any<int>());
     }
 
     [Fact]
