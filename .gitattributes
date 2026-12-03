@@ -30,6 +30,7 @@ Dockerfile text eol=lf
 *.md whitespace=-trailing-space
 _bmad-output/**/*.patch whitespace=-trailing-space
 _bmad-output/**/*.diff whitespace=-trailing-space
+_bmad-output/implementation-artifacts/dw-787-overlay-candidate.patch text eol=lf
 _bmad-output/implementation-artifacts/review-7-2/bundle.txt whitespace=-trailing-space
 
 # Preserve the authentic selected-run mapping regression bytes.
