@@ -99,11 +99,9 @@ public sealed class OpenBaoPlatformDocumentationTests
     private const string SmokeTestWaitCommand =
         "kubectl -n openbao wait --for=condition=complete job/hexalith-keys-smoke-test --timeout=2m";
 
-    /// <summary>Vocabulary AC2 forbids around either accepted limitation. With three Raft voters a reader
-    /// can easily mistake process-level failover for real availability, so the ban covers the accepted
-    /// limitations, the availability narrative, and the measured-profile table — the sections where such a
-    /// claim would actually be written. Spaced and hyphenated spellings are both listed because the
-    /// document is hard-wrapped and either form reads the same to a reviewer.</summary>
+    /// <summary>Strength claims forbidden anywhere in the runbook by AC2. Three Raft voters on one node
+    /// can provide process-level failover without removing the single-node failure domain. Some claims
+    /// are listed in both spaced and hyphenated forms.</summary>
     private static readonly string[] ForbiddenStrengthClaims =
     [
         "hardened",
@@ -151,31 +149,24 @@ public sealed class OpenBaoPlatformDocumentationTests
     [Fact]
     public void AcceptedLimitations_AreNeverDescribedWithStrengthVocabulary()
     {
-        var document = new MarkdownContractDocument(ReadDoc());
-
-        // AC2 bans the claim in the limitation rows AND in any surrounding prose about either limitation.
-        // The availability narrative and the measured-profile table are in scope because that is where a
-        // three-voter platform would most plausibly be overclaimed; the two H3 limitation subsections need
-        // no separate entry, since GetSection already includes them in the H2 range. Whitespace is
-        // normalized first, otherwise a multi-word claim such as "highly available" would evade the ban
-        // simply by falling across a line break in this hard-wrapped document.
-        // Story 31.1 second-pass code review 2026-07-28: the three configured scopes were also redundant —
-        // GetSection includes subordinate sections — while the document PREAMBLE and five H2 sections
-        // (`Owned manifests`, `Named divergences`, `Dapr secret boundaries`, `Health and access checks`,
-        // `Rotation and recovery`) were unguarded. Writing "This is a production-ready secrets platform."
-        // into the preamble, the most prominent position in the file, defeated AC2 entirely. The ban is now
-        // document-wide: there is no section of an operations document for this platform in which a
-        // strength claim would be true.
-        string whole = NormalizeWhitespace(ReadDoc());
-
-        foreach (string claim in ForbiddenStrengthClaims)
-        {
-            whole.ShouldNotContain(
-                claim,
-                Case.Insensitive,
-                $"This platform must never be described as '{claim}' anywhere in the document (AC2).");
-        }
+        // Keep the entire document in scope, including the preamble and availability narrative.
+        FindForbiddenStrengthClaim(ReadDoc()).ShouldBeNull("AC2 forbids strength claims anywhere in the runbook.");
     }
+
+    [Theory]
+    [InlineData("Production had 4/4 of each.", null)]
+    [InlineData("The seal remains unhardened.", null)]
+    [InlineData("The seal is hardened.", "hardened")]
+    [InlineData("Production-HA.", "production-HA")]
+    [InlineData("(pRoDuCtIoN Ha)", "production HA")]
+    [InlineData("_Production\r\nHA_", "production HA")]
+    [InlineData("Highly available.", "highly available")]
+    [InlineData("High availability.", "high availability")]
+    [InlineData("Production-ready.", "production-ready")]
+    [InlineData("Production ready.", "production ready")]
+    [InlineData("Production-grade.", "production-grade")]
+    public void FindForbiddenStrengthClaim_MatchesCompleteWordsAndPhrases(string text, string? expectedClaim)
+        => FindForbiddenStrengthClaim(text).ShouldBe(expectedClaim);
 
     [Fact]
     public void AvailabilityProfile_IsBoundToTheMeasuredPlatformNotTheManifest()
@@ -959,6 +950,18 @@ public sealed class OpenBaoPlatformDocumentationTests
     /// <c>**done** gate</c> collapse to the same readable phrase as <c>done gate</c>.</summary>
     private static string StripMarkdownPunctuation(string text)
         => Regex.Replace(text, @"[`*_~\[\]#]", string.Empty, RegexOptions.None, TimeSpan.FromSeconds(5));
+
+    private static string? FindForbiddenStrengthClaim(string text)
+    {
+        string normalized = NormalizeWhitespace(text);
+
+        // Letters, marks, and numbers continue a word. Markdown emphasis can still bound a claim.
+        return ForbiddenStrengthClaims.FirstOrDefault(claim => Regex.IsMatch(
+            normalized,
+            $$"""(?<![\p{L}\p{M}\p{N}]){{Regex.Escape(claim)}}(?![\p{L}\p{M}\p{N}])""",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+            TimeSpan.FromSeconds(5)));
+    }
 
     private static IReadOnlyList<string> ReadProfileRow(MarkdownContractDocument document, string key)
         => document.GetTableRows(ProfileHeading).Single(row => string.Equals(row[0], key, StringComparison.Ordinal));
