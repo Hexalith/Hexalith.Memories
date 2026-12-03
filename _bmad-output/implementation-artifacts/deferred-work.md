@@ -715,8 +715,10 @@ archived: 2026-11-29
 origin: migrated from legacy ledger ("Deferred from: code review of story-13.3 (2026-05-02)"), 2026-09-01
 location: src/Hexalith.Memories.Server/Ingestion/EmbeddingClient.cs:213-234
 reason: - **13.3-RV9 — No per-tenant circuit-breaker on persistent OIDC 401s.** `src/Hexalith.Memories.Server/Ingestion/EmbeddingClient.cs:213-234` — AC5 mandates "exactly once" per request. Across many requests with a misconfigured client, each call still hits the IdP. Re-open trigger: a production incident where Keycloak traffic spikes correlate with embedding 401 storms.
-status: open
+status: done 2026-12-03
 note: 2026-11-24 — Skipped. The trigger requires a production OIDC retry storm, and circuit-breaker timing and tenant partitioning need an operational decision.
+resolution: Persistent gateway or token-endpoint 401s now trip a tenant- and configuration-scoped cooldown with one generation-protected recovery probe. Debug source build and 210 focused embedding/OIDC tests passed. See [the DW-114 verification](spec-dw-114-oidc-unauthorized-circuit.md).
+
 
 ### DW-115: 13.3-RV10: No 429/Retry-After test on the Ollama path. `tests/Hexalith.Memories.Server.Tests/Ingestion/EmbeddingClientTests.cs` — 429 mapping is provider-agnostic and reused for Ollama, but no test exercises it via the Ollama dispatch. Re-open trigger: Story 13.7 production hardening pass or a real Ollama gateway 429 incident.
 

@@ -17,6 +17,7 @@ using Hexalith.Memories.Server.Ingestion;
 
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Time.Testing;
 
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
@@ -628,6 +629,475 @@ public class EmbeddingClientTests
     }
 
     [Fact]
+    public async Task OllamaRepeated401_FailsFastAcrossSingleAndBatchButNotAcrossTenantOrCredentials()
+    {
+        int requests = 0;
+        using DaprClient daprClient = CreateDaprClientWithSecret("memories-embedding-client-secret", TestClientSecret);
+        IOidcTokenProvider tokenProvider = CreateTokenProvider(TestAccessToken, refreshedAccessToken: "new-token");
+        TenantEmbeddingConfig config = CreateOllamaConfig();
+        TestDelegatingHandler handler = new((_, _) =>
+        {
+            int attempt = Interlocked.Increment(ref requests);
+            return Task.FromResult(attempt <= 2
+                ? CreateJsonResponse(HttpStatusCode.Unauthorized, $"{TestClientSecret} {TestAccessToken} {TestText}")
+                : CreateJsonResponse(HttpStatusCode.OK, CreateOllamaResponse(CreateVector(2560))));
+        });
+        EmbeddingClient client = new(CreateHttpClientFactory(handler), daprClient, CreateConfiguration(),
+            CreateHostEnvironment(), tokenProvider, new FakeTimeProvider());
+        CancellationToken ct = TestContext.Current.CancellationToken;
+
+        EmbeddingApiException refused = await Should.ThrowAsync<EmbeddingApiException>(
+            () => client.GenerateAsync(TestText, TenantId, config, ct));
+        refused.StatusCode.ShouldBe(401);
+        refused.ResponseBody!.ShouldNotContain(TestClientSecret);
+        refused.ResponseBody!.ShouldNotContain(TestAccessToken);
+        refused.ResponseBody!.ShouldNotContain(TestText);
+
+        EmbeddingApiException paused = await Should.ThrowAsync<EmbeddingApiException>(
+            () => client.GenerateBatchAsync([TestText, "second text"], TenantId, config, ct));
+        paused.StatusCode.ShouldBe(401);
+        paused.TenantId.ShouldBe(TenantId);
+        paused.ResponseBody!.ShouldContain("temporarily paused");
+        paused.Message.ShouldNotContain(TestText);
+        requests.ShouldBe(2);
+        await tokenProvider.Received(1).GetAccessTokenAsync(
+            config.OidcTokenEndpoint!, config.OidcClientId!, TestClientSecret, config.OidcScope, ct);
+        await tokenProvider.Received(1).InvalidateAndRefreshAsync(
+            config.OidcTokenEndpoint!, config.OidcClientId!, TestClientSecret, config.OidcScope, ct);
+
+        (await client.GenerateAsync(TestText, "other-tenant", config, ct)).Length.ShouldBe(2560);
+        (await client.GenerateAsync(TestText, TenantId, config with { OidcClientId = "new-oidc-client" }, ct)).Length.ShouldBe(2560);
+        requests.ShouldBe(4);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OllamaElapsedCooldown_AdmitsOneProbeAndReleasesItOnSuccessOrCancellation(bool cancelProbe)
+    {
+        int requests = 0;
+        TaskCompletionSource probeArrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseProbe = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using CancellationTokenSource probeCancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using DaprClient daprClient = CreateDaprClientWithSecret("memories-embedding-client-secret", TestClientSecret);
+        TenantEmbeddingConfig config = CreateOllamaConfig();
+        FakeTimeProvider clock = new();
+        TestDelegatingHandler handler = new(async (_, token) =>
+        {
+            int attempt = Interlocked.Increment(ref requests);
+            if (attempt <= 2)
+            {
+                return CreateJsonResponse(HttpStatusCode.Unauthorized, "token rejected");
+            }
+
+            if (attempt == 3)
+            {
+                probeArrived.SetResult();
+                await releaseProbe.Task.WaitAsync(token).ConfigureAwait(false);
+            }
+
+            return CreateJsonResponse(HttpStatusCode.OK, CreateOllamaResponse(CreateVector(2560)));
+        });
+        EmbeddingClient client = new(CreateHttpClientFactory(handler), daprClient, CreateConfiguration(),
+            CreateHostEnvironment(), CreateTokenProvider(TestAccessToken), clock);
+
+        await Should.ThrowAsync<EmbeddingApiException>(() => client.GenerateAsync(TestText, TenantId, config, ct));
+        clock.Advance(EmbeddingOidcUnauthorizedCircuit.Cooldown);
+        Task<float[]> probe = client.GenerateAsync(TestText, TenantId, config, probeCancellation.Token);
+        try
+        {
+            await probeArrived.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            var otherCalls = Enumerable.Range(0, 8).Select(_ => Should.ThrowAsync<EmbeddingApiException>(
+                () => client.GenerateAsync(TestText, TenantId, config, ct)));
+            foreach (EmbeddingApiException failure in await Task.WhenAll(otherCalls))
+            {
+                failure.StatusCode.ShouldBe(401);
+                failure.ResponseBody!.ShouldContain("temporarily paused");
+            }
+
+            requests.ShouldBe(3);
+            if (cancelProbe)
+            {
+                await probeCancellation.CancelAsync();
+                await Should.ThrowAsync<OperationCanceledException>(() => probe);
+            }
+            else
+            {
+                releaseProbe.SetResult();
+                (await probe).Length.ShouldBe(2560);
+            }
+
+            (await client.GenerateAsync(TestText, TenantId, config, ct)).Length.ShouldBe(2560);
+            requests.ShouldBe(4);
+        }
+        finally
+        {
+            await probeCancellation.CancelAsync();
+            _ = releaseProbe.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task OllamaOlderSuccess_DoesNotCloseALaterCooldown()
+    {
+        int requests = 0;
+        TaskCompletionSource olderRequestArrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseOlderSuccess = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using DaprClient daprClient = CreateDaprClientWithSecret("memories-embedding-client-secret", TestClientSecret);
+        TenantEmbeddingConfig config = CreateOllamaConfig();
+        TestDelegatingHandler handler = new(async (_, token) =>
+        {
+            if (Interlocked.Increment(ref requests) != 1)
+            {
+                return CreateJsonResponse(HttpStatusCode.Unauthorized, "token rejected");
+            }
+
+            olderRequestArrived.SetResult();
+            await releaseOlderSuccess.Task.WaitAsync(token).ConfigureAwait(false);
+            return CreateJsonResponse(HttpStatusCode.OK, CreateOllamaResponse(CreateVector(2560)));
+        });
+        EmbeddingClient client = new(CreateHttpClientFactory(handler), daprClient, CreateConfiguration(),
+            CreateHostEnvironment(), CreateTokenProvider(TestAccessToken), new FakeTimeProvider());
+
+        Task<float[]> olderRequest = client.GenerateAsync(TestText, TenantId, config, ct);
+        try
+        {
+            await olderRequestArrived.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await Should.ThrowAsync<EmbeddingApiException>(() => client.GenerateAsync(TestText, TenantId, config, ct));
+        }
+        finally
+        {
+            _ = releaseOlderSuccess.TrySetResult();
+        }
+
+        (await olderRequest).Length.ShouldBe(2560);
+        EmbeddingApiException failure = await Should.ThrowAsync<EmbeddingApiException>(
+            () => client.GenerateAsync(TestText, TenantId, config, ct));
+        failure.StatusCode.ShouldBe(401);
+        failure.ResponseBody!.ShouldContain("temporarily paused");
+        requests.ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task OllamaOlderRejection_DoesNotReopenARecoveredScope()
+    {
+        int requests = 0;
+        TaskCompletionSource olderRequestArrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseOlderRejection = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using DaprClient daprClient = CreateDaprClientWithSecret("memories-embedding-client-secret", TestClientSecret);
+        TenantEmbeddingConfig config = CreateOllamaConfig();
+        FakeTimeProvider clock = new();
+        TestDelegatingHandler handler = new(async (_, token) =>
+        {
+            int attempt = Interlocked.Increment(ref requests);
+            if (attempt == 1)
+            {
+                olderRequestArrived.SetResult();
+                await releaseOlderRejection.Task.WaitAsync(token).ConfigureAwait(false);
+            }
+
+            return attempt is 4 or 6
+                ? CreateJsonResponse(HttpStatusCode.OK, CreateOllamaResponse(CreateVector(2560)))
+                : CreateJsonResponse(HttpStatusCode.Unauthorized, "upstream rejection");
+        });
+        EmbeddingClient client = new(CreateHttpClientFactory(handler), daprClient, CreateConfiguration(),
+            CreateHostEnvironment(), CreateTokenProvider(TestAccessToken), clock);
+
+        Task<float[]> olderRequest = client.GenerateAsync(TestText, TenantId, config, ct);
+        try
+        {
+            await olderRequestArrived.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await Should.ThrowAsync<EmbeddingApiException>(() => client.GenerateAsync(TestText, TenantId, config, ct));
+            clock.Advance(EmbeddingOidcUnauthorizedCircuit.Cooldown);
+            (await client.GenerateAsync(TestText, TenantId, config, ct)).Length.ShouldBe(2560);
+        }
+        finally
+        {
+            _ = releaseOlderRejection.TrySetResult();
+        }
+
+        EmbeddingApiException staleFailure = await Should.ThrowAsync<EmbeddingApiException>(() => olderRequest);
+        staleFailure.ResponseBody.ShouldBe("upstream rejection");
+        (await client.GenerateAsync(TestText, TenantId, config, ct)).Length.ShouldBe(2560);
+        requests.ShouldBe(6);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.OK, false)]
+    [InlineData(HttpStatusCode.TooManyRequests, false)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, false)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, true)]
+    public async Task OllamaInconclusiveProbe_ReleasesOwnershipWithoutClosingCooldown(HttpStatusCode probeStatus, bool throwOnDispose)
+    {
+        int requests = 0;
+        TaskCompletionSource nextProbeArrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseProbe = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using DaprClient daprClient = CreateDaprClientWithSecret("memories-embedding-client-secret", TestClientSecret);
+        TenantEmbeddingConfig config = CreateOllamaConfig();
+        FakeTimeProvider clock = new();
+        TestDelegatingHandler handler = new(async (_, token) =>
+        {
+            int attempt = Interlocked.Increment(ref requests);
+            if (attempt <= 2)
+            {
+                return CreateJsonResponse(HttpStatusCode.Unauthorized, "upstream rejection");
+            }
+
+            if (attempt == 3)
+            {
+                HttpResponseMessage response = CreateJsonResponse(probeStatus, "{}");
+                if (throwOnDispose)
+                {
+                    response.Content.Dispose();
+                    response.Content = new ThrowingContent(new IOException("response disposal failed"), "{}");
+                }
+
+                return response;
+            }
+
+            if (attempt == 4)
+            {
+                nextProbeArrived.SetResult();
+                await releaseProbe.Task.WaitAsync(token).ConfigureAwait(false);
+            }
+
+            return CreateJsonResponse(HttpStatusCode.OK, CreateOllamaResponse(CreateVector(2560)));
+        });
+        EmbeddingClient client = new(CreateHttpClientFactory(handler), daprClient, CreateConfiguration(),
+            CreateHostEnvironment(), CreateTokenProvider(TestAccessToken), clock);
+
+        await Should.ThrowAsync<EmbeddingApiException>(() => client.GenerateAsync(TestText, TenantId, config, ct));
+        clock.Advance(EmbeddingOidcUnauthorizedCircuit.Cooldown);
+        if (throwOnDispose)
+        {
+            await Should.ThrowAsync<IOException>(() => client.GenerateAsync(TestText, TenantId, config, ct));
+        }
+        else if (probeStatus == HttpStatusCode.TooManyRequests)
+        {
+            await Should.ThrowAsync<EmbeddingRateLimitException>(() => client.GenerateAsync(TestText, TenantId, config, ct));
+        }
+        else
+        {
+            await Should.ThrowAsync<EmbeddingApiException>(() => client.GenerateAsync(TestText, TenantId, config, ct));
+        }
+
+        Task<float[]> next = client.GenerateAsync(TestText, TenantId, config, ct);
+        try
+        {
+            await nextProbeArrived.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            EmbeddingApiException paused = await Should.ThrowAsync<EmbeddingApiException>(
+                () => client.GenerateAsync(TestText, TenantId, config, ct));
+            paused.StatusCode.ShouldBe(401);
+            requests.ShouldBe(4);
+        }
+        finally
+        {
+            _ = releaseProbe.TrySetResult();
+        }
+
+        (await next).Length.ShouldBe(2560);
+    }
+
+    [Fact]
+    public async Task OllamaProbeRepeated401_StartsANewCooldown()
+    {
+        int requests = 0;
+        using DaprClient daprClient = CreateDaprClientWithSecret("memories-embedding-client-secret", TestClientSecret);
+        TenantEmbeddingConfig config = CreateOllamaConfig();
+        FakeTimeProvider clock = new();
+        TestDelegatingHandler handler = new((_, _) =>
+        {
+            int attempt = Interlocked.Increment(ref requests);
+            return Task.FromResult(attempt <= 4
+                ? CreateJsonResponse(HttpStatusCode.Unauthorized, "upstream rejection")
+                : CreateJsonResponse(HttpStatusCode.OK, CreateOllamaResponse(CreateVector(2560))));
+        });
+        EmbeddingClient client = new(CreateHttpClientFactory(handler), daprClient, CreateConfiguration(),
+            CreateHostEnvironment(), CreateTokenProvider(TestAccessToken), clock);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+
+        await Should.ThrowAsync<EmbeddingApiException>(() => client.GenerateAsync(TestText, TenantId, config, ct));
+        clock.Advance(EmbeddingOidcUnauthorizedCircuit.Cooldown);
+        EmbeddingApiException rejectedProbe = await Should.ThrowAsync<EmbeddingApiException>(
+            () => client.GenerateAsync(TestText, TenantId, config, ct));
+        rejectedProbe.ResponseBody.ShouldBe("upstream rejection");
+        clock.Advance(EmbeddingOidcUnauthorizedCircuit.Cooldown - TimeSpan.FromTicks(1));
+        EmbeddingApiException paused = await Should.ThrowAsync<EmbeddingApiException>(
+            () => client.GenerateAsync(TestText, TenantId, config, ct));
+        paused.ResponseBody!.ShouldContain("temporarily paused");
+        requests.ShouldBe(4);
+        clock.Advance(TimeSpan.FromTicks(1));
+        (await client.GenerateAsync(TestText, TenantId, config, ct)).Length.ShouldBe(2560);
+        requests.ShouldBe(5);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden, HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.Forbidden, HttpStatusCode.Unauthorized)]
+    public async Task Ollama403InEitherExchange_DoesNotOpen401Circuit(HttpStatusCode initial, HttpStatusCode afterRefresh)
+    {
+        int requests = 0;
+        using DaprClient daprClient = CreateDaprClientWithSecret("memories-embedding-client-secret", TestClientSecret);
+        TenantEmbeddingConfig config = CreateOllamaConfig();
+        TestDelegatingHandler handler = new((_, _) =>
+        {
+            HttpStatusCode status = Interlocked.Increment(ref requests) % 2 == 1 ? initial : afterRefresh;
+            return Task.FromResult(CreateJsonResponse(status, "upstream rejection"));
+        });
+        EmbeddingClient client = new(CreateHttpClientFactory(handler), daprClient, CreateConfiguration(),
+            CreateHostEnvironment(), CreateTokenProvider(TestAccessToken), new FakeTimeProvider());
+        CancellationToken ct = TestContext.Current.CancellationToken;
+
+        foreach (int _ in Enumerable.Range(0, 2))
+        {
+            EmbeddingApiException failure = await Should.ThrowAsync<EmbeddingApiException>(
+                () => client.GenerateAsync(TestText, TenantId, config, ct));
+            failure.StatusCode.ShouldBe((int)afterRefresh);
+            failure.ResponseBody.ShouldBe("upstream rejection");
+        }
+
+        requests.ShouldBe(4);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized, false)]
+    [InlineData(HttpStatusCode.Unauthorized, true)]
+    [InlineData(HttpStatusCode.Forbidden, false)]
+    [InlineData(HttpStatusCode.Forbidden, true)]
+    [InlineData(HttpStatusCode.TooManyRequests, false)]
+    [InlineData(HttpStatusCode.TooManyRequests, true)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, false)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, true)]
+    public async Task OllamaOidcIdpRejection_OnlyTyped401OpensCircuit(HttpStatusCode status, bool duringRefresh)
+    {
+        int requests = 0;
+        using DaprClient daprClient = CreateDaprClientWithSecret("memories-embedding-client-secret", TestClientSecret);
+        TenantEmbeddingConfig config = CreateOllamaConfig();
+        OidcTokenAcquisitionException original = new(status, string.Empty, config.OidcTokenEndpoint!, config.OidcClientId!,
+            "correlation-id", "test IdP rejection");
+        IOidcTokenProvider tokenProvider = CreateTokenProvider(TestAccessToken);
+        if (duringRefresh)
+        {
+            tokenProvider.InvalidateAndRefreshAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string?>(), Arg.Any<CancellationToken>()).Returns(_ => Task.FromException<string>(original));
+        }
+        else
+        {
+            tokenProvider.GetAccessTokenAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string?>(), Arg.Any<CancellationToken>()).Returns(_ => Task.FromException<string>(original));
+        }
+
+        TestDelegatingHandler handler = new((_, _) =>
+        {
+            _ = Interlocked.Increment(ref requests);
+            return Task.FromResult(CreateJsonResponse(HttpStatusCode.Unauthorized, "upstream rejection"));
+        });
+        EmbeddingClient client = new(CreateHttpClientFactory(handler), daprClient, CreateConfiguration(),
+            CreateHostEnvironment(), tokenProvider, new FakeTimeProvider());
+        CancellationToken ct = TestContext.Current.CancellationToken;
+
+        EmbeddingApiException first = await Should.ThrowAsync<EmbeddingApiException>(
+            () => client.GenerateAsync(TestText, TenantId, config, ct));
+        first.InnerException.ShouldBeSameAs(original);
+        first.StatusCode.ShouldBeNull();
+        EmbeddingApiException second = await Should.ThrowAsync<EmbeddingApiException>(
+            () => client.GenerateAsync(TestText, TenantId, config, ct));
+
+        int admitted = status == HttpStatusCode.Unauthorized ? 1 : 2;
+        tokenProvider.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IOidcTokenProvider.GetAccessTokenAsync))
+            .ShouldBe(admitted);
+        tokenProvider.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IOidcTokenProvider.InvalidateAndRefreshAsync))
+            .ShouldBe(duringRefresh ? admitted : 0);
+        requests.ShouldBe(duringRefresh ? admitted : 0);
+        if (status == HttpStatusCode.Unauthorized)
+        {
+            second.StatusCode.ShouldBe(401);
+            second.InnerException.ShouldBeNull();
+            second.Message.ShouldNotContain(config.OidcClientId!);
+            second.Message.ShouldNotContain(config.OidcTokenEndpoint!);
+        }
+        else
+        {
+            second.StatusCode.ShouldBeNull();
+            second.InnerException.ShouldBeSameAs(original);
+        }
+    }
+
+    [Fact]
+    public void OllamaCircuit_RespectsCapacityAndDoesNotEvictAProbe()
+    {
+        FakeTimeProvider clock = new();
+        TenantEmbeddingConfig config = CreateOllamaConfig();
+        EmbeddingOidcUnauthorizedCircuit circuit = new(clock);
+        for (int i = 0; i < EmbeddingOidcUnauthorizedCircuit.MaximumScopes; i++)
+        {
+            var admission = circuit.Begin(i.ToString(CultureInfo.InvariantCulture), config)!.Value;
+            circuit.Finish(admission.Scope, admission.Generation, admission.IsProbe, authenticationRejected: true, parsed: false);
+        }
+
+        circuit.Begin("overflow", config).ShouldBeNull();
+        Should.Throw<EmbeddingApiException>(() => circuit.Begin("0", config));
+
+        clock.Advance(TimeSpan.FromMinutes(10));
+        var probe = circuit.Begin("0", config)!.Value;
+        probe.IsProbe.ShouldBeTrue();
+        var overflow = circuit.Begin("overflow", config)!.Value;
+        circuit.Finish(overflow.Scope, overflow.Generation, overflow.IsProbe, authenticationRejected: true, parsed: false);
+        Should.Throw<EmbeddingApiException>(() => circuit.Begin("overflow", config));
+        Should.Throw<EmbeddingApiException>(() => circuit.Begin("0", config));
+        circuit.Finish(probe.Scope, probe.Generation, probe.IsProbe, authenticationRejected: false, parsed: true);
+        circuit.Begin("0", config)!.Value.IsProbe.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void OllamaCircuit_HealthyScopesAreRemovedAfterTheLastRequest()
+    {
+        TenantEmbeddingConfig config = CreateOllamaConfig();
+        EmbeddingOidcUnauthorizedCircuit circuit = new(new FakeTimeProvider());
+        for (int i = 0; i <= EmbeddingOidcUnauthorizedCircuit.MaximumScopes; i++)
+        {
+            var admission = circuit.Begin(i.ToString(CultureInfo.InvariantCulture), config)!.Value;
+            circuit.Finish(admission.Scope, admission.Generation, admission.IsProbe, authenticationRejected: false, parsed: true);
+        }
+    }
+
+    [Fact]
+    public void OllamaCircuit_UsesNormalizedEndpointsAndEveryCredentialField()
+    {
+        TenantEmbeddingConfig config = CreateOllamaConfig() with { BaseUrl = "https://llm.tache.ai/gateway/" };
+        EmbeddingOidcUnauthorizedCircuit circuit = new(new FakeTimeProvider());
+        var admission = circuit.Begin(TenantId, config)!.Value;
+        circuit.Finish(admission.Scope, admission.Generation, admission.IsProbe, authenticationRejected: true, parsed: false);
+        Should.Throw<EmbeddingApiException>(() => circuit.Begin(TenantId, config with
+        {
+            BaseUrl = "https://LLM.tache.ai:443/gateway",
+            OidcTokenEndpoint = "https://AUTH.tache.ai:443/realms/tache/protocol/openid-connect/token",
+        }));
+
+        TenantEmbeddingConfig[] distinct =
+        [
+            config with { BaseUrl = "https://different.tache.ai/gateway" },
+            config with { BaseUrl = "https://llm.tache.ai/Gateway" },
+            config with { BaseUrl = "https://llm.tache.ai:8443/gateway" },
+            config with { OidcTokenEndpoint = config.OidcTokenEndpoint + "/" },
+            config with { OidcClientId = "other-id" },
+            config with { OidcScope = "other-scope" },
+            config with { ApiSecretKeyName = "other-secret-reference" },
+        ];
+        foreach (TenantEmbeddingConfig alternate in distinct)
+        {
+            var other = circuit.Begin(TenantId, alternate)!.Value;
+            other.Scope.ShouldNotBe(admission.Scope);
+            circuit.Finish(other.Scope, other.Generation, other.IsProbe, authenticationRejected: false, parsed: true);
+        }
+    }
+
+    [Fact]
     public async Task GenerateAsync_Ollama_RetryRebuildsSameBodyWithRefreshedToken()
     {
         // Arrange
@@ -1143,19 +1613,30 @@ public class EmbeddingClientTests
     private sealed class ThrowingContent : HttpContent
     {
         private readonly Exception _exception;
+        private readonly byte[]? _bytes;
 
-        public ThrowingContent(Exception exception)
+        public ThrowingContent(Exception exception, string? content = null)
         {
             _exception = exception;
+            _bytes = content is null ? null : Encoding.UTF8.GetBytes(content);
         }
 
         protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context)
-            => Task.FromException(_exception);
+            => _bytes is null ? Task.FromException(_exception) : stream.WriteAsync(_bytes).AsTask();
 
         protected override bool TryComputeLength(out long length)
         {
-            length = 0;
+            length = _bytes?.Length ?? 0;
             return true;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing && _bytes is not null)
+            {
+                throw _exception;
+            }
         }
     }
 }

@@ -19,13 +19,16 @@ internal sealed class EmbeddingProviderTransport
     private const string HttpClientName = "EmbeddingClient";
 
     private readonly IHttpClientFactory _httpClientFactory;
+    private readonly EmbeddingOidcUnauthorizedCircuit _oidcUnauthorizedCircuit;
 
     /// <summary>Initializes a new instance of the <see cref="EmbeddingProviderTransport"/> class.</summary>
     /// <param name="httpClientFactory">The HTTP client factory for creating the named embedding HTTP client.</param>
-    public EmbeddingProviderTransport(IHttpClientFactory httpClientFactory)
+    /// <param name="timeProvider">The clock for measuring the OIDC authentication cooldown.</param>
+    public EmbeddingProviderTransport(IHttpClientFactory httpClientFactory, TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(httpClientFactory);
         _httpClientFactory = httpClientFactory;
+        _oidcUnauthorizedCircuit = new(timeProvider ?? TimeProvider.System);
     }
 
     /// <summary>Executes a single or batch embedding exchange for the supplied provider: authenticate, send, retry once on
@@ -46,24 +49,37 @@ internal sealed class EmbeddingProviderTransport
         bool batch,
         CancellationToken ct)
     {
-        List<string?> sensitiveValues = [];
-        EmbeddingProviderCredentials credentials = await provider
-            .AuthenticateAsync(tenantId, config, ct)
-            .ConfigureAwait(false);
-        sensitiveValues.AddRange(credentials.SensitiveValues);
+        (string Scope, long Generation, bool IsProbe)? attempt = null;
+        if (provider is OllamaEmbeddingProvider
+            && string.Equals(config.AuthMode, EmbeddingProviderDefaults.OidcClientCredentialsAuthMode, StringComparison.OrdinalIgnoreCase))
+        {
+            ct.ThrowIfCancellationRequested();
+            attempt = _oidcUnauthorizedCircuit.Begin(tenantId, config);
+        }
 
-        HttpClient httpClient = _httpClientFactory.CreateClient(HttpClientName);
-
-        HttpResponseMessage response = await SendAsync(httpClient, provider, texts, config, credentials, batch, tenantId, ct).ConfigureAwait(false);
+        bool authenticationRejected = false;
+        bool parsed = false;
+        HttpResponseMessage? response = null;
         try
         {
-            if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            List<string?> sensitiveValues = [];
+            EmbeddingProviderCredentials credentials = await provider
+                .AuthenticateAsync(tenantId, config, ct)
+                .ConfigureAwait(false);
+            sensitiveValues.AddRange(credentials.SensitiveValues);
+
+            HttpClient httpClient = _httpClientFactory.CreateClient(HttpClientName);
+            response = await SendAsync(httpClient, provider, texts, config, credentials, batch, tenantId, ct).ConfigureAwait(false);
+            HttpStatusCode initialStatus = response.StatusCode;
+            if (initialStatus is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             {
                 response.Dispose();
                 credentials = await provider.RefreshCredentialsAsync(tenantId, config, ct).ConfigureAwait(false);
                 sensitiveValues.AddRange(credentials.SensitiveValues);
                 response = await SendAsync(httpClient, provider, texts, config, credentials, batch, tenantId, ct).ConfigureAwait(false);
             }
+
+            authenticationRejected = initialStatus == HttpStatusCode.Unauthorized && response.StatusCode == HttpStatusCode.Unauthorized;
 
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
@@ -81,11 +97,31 @@ internal sealed class EmbeddingProviderTransport
                     tenantId);
             }
 
-            return provider.ParseResponse(responseBody, texts.Count, config.Dimensions, tenantId, batch);
+            IReadOnlyList<float[]> result = provider.ParseResponse(responseBody, texts.Count, config.Dimensions, tenantId, batch);
+            parsed = true;
+            return result;
+        }
+        catch (EmbeddingApiException exception) when (attempt is not null
+            && exception.InnerException is OidcTokenAcquisitionException { StatusCode: HttpStatusCode.Unauthorized })
+        {
+            // A typed IdP rejection identifies invalid credentials without a second token call.
+            // Preserve the original wrapped exception for the request that observed it.
+            authenticationRejected = true;
+            throw;
         }
         finally
         {
-            response.Dispose();
+            try
+            {
+                response?.Dispose();
+            }
+            finally
+            {
+                if (attempt is { } admission)
+                {
+                    _oidcUnauthorizedCircuit.Finish(admission.Scope, admission.Generation, admission.IsProbe, authenticationRejected, parsed);
+                }
+            }
         }
     }
 

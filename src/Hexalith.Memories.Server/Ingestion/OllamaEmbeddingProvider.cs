@@ -71,12 +71,12 @@ internal sealed class OllamaEmbeddingProvider : IEmbeddingProvider
     /// <inheritdoc/>
     public HttpRequestMessage BuildRequest(IReadOnlyList<string> texts, TenantEmbeddingConfig config, EmbeddingProviderCredentials credentials, bool batch)
     {
-        string endpointUrl = BuildEndpointUrl(config);
+        Uri endpointUri = BuildEndpointUri(config);
         string requestJson = batch
             ? JsonSerializer.Serialize(new { model = config.Model, input = texts })
             : JsonSerializer.Serialize(new { model = config.Model, input = texts[0] });
 
-        HttpRequestMessage request = new(HttpMethod.Post, endpointUrl);
+        HttpRequestMessage request = new(HttpMethod.Post, endpointUri);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credentials.PrimaryValue);
         request.Content = new StringContent(requestJson, Encoding.UTF8, "application/json");
         return request;
@@ -88,7 +88,10 @@ internal sealed class OllamaEmbeddingProvider : IEmbeddingProvider
             ? ParseBatchResponse(responseBody, expectedCount, expectedDimensions, tenantId)
             : [ParseSingleResponse(responseBody, expectedDimensions, tenantId)];
 
-    private static string BuildEndpointUrl(TenantEmbeddingConfig config)
+    /// <summary>Resolves the effective embedding request URI used for transport and circuit identity.</summary>
+    /// <param name="config">The Ollama configuration.</param>
+    /// <returns>The effective gateway URI.</returns>
+    internal static Uri BuildEndpointUri(TenantEmbeddingConfig config)
     {
         if (string.IsNullOrWhiteSpace(config.BaseUrl) ||
             !Uri.TryCreate(config.BaseUrl.Trim(), UriKind.Absolute, out Uri? baseUri) ||
@@ -98,7 +101,7 @@ internal sealed class OllamaEmbeddingProvider : IEmbeddingProvider
         }
 
         string normalized = baseUri.ToString().TrimEnd('/') + "/";
-        return new Uri(new Uri(normalized, UriKind.Absolute), "api/embed").ToString();
+        return new Uri(new Uri(normalized, UriKind.Absolute), "api/embed");
     }
 
     private static async Task<string> GetAccessTokenWrappedAsync(

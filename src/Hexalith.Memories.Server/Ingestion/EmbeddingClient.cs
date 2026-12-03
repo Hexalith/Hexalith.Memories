@@ -57,11 +57,30 @@ public class EmbeddingClient
         IConfiguration configuration,
         IHostEnvironment hostEnvironment,
         IOidcTokenProvider? oidcTokenProvider)
+        : this(httpClientFactory, daprClient, configuration, hostEnvironment, oidcTokenProvider, TimeProvider.System)
+    {
+    }
+
+    /// <summary>Initializes a new instance of the <see cref="EmbeddingClient"/> class with a clock for OIDC recovery.</summary>
+    /// <param name="httpClientFactory">The HTTP client factory for creating HTTP clients.</param>
+    /// <param name="daprClient">The DAPR client for secret retrieval.</param>
+    /// <param name="configuration">The application configuration.</param>
+    /// <param name="hostEnvironment">The current host environment.</param>
+    /// <param name="oidcTokenProvider">The OIDC token provider used by Ollama client-credentials authentication, or <c>null</c> when no Ollama tenants are configured.</param>
+    /// <param name="timeProvider">The clock used for OIDC authentication cooldowns.</param>
+    public EmbeddingClient(
+        IHttpClientFactory httpClientFactory,
+        DaprClient daprClient,
+        IConfiguration configuration,
+        IHostEnvironment hostEnvironment,
+        IOidcTokenProvider? oidcTokenProvider,
+        TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(httpClientFactory);
         ArgumentNullException.ThrowIfNull(daprClient);
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(hostEnvironment);
+        ArgumentNullException.ThrowIfNull(timeProvider);
 
         _useFakeEmbedding = configuration.GetValue<bool>(FakeEmbeddingConfigKey);
 
@@ -74,7 +93,7 @@ public class EmbeddingClient
         // comes from the single Configure()-seeded options seam — no parallel IConfiguration re-bind.
         string googleApiBaseUrl = NormalizeApiBaseUrl(EmbeddingProviderDefaults.CurrentOptions.Google.ApiBaseUrl);
         EmbeddingSecretStore secretStore = new(daprClient, configuration);
-        _transport = new EmbeddingProviderTransport(httpClientFactory);
+        _transport = new EmbeddingProviderTransport(httpClientFactory, timeProvider);
         _providerRegistry = new EmbeddingProviderRegistry(
             new GoogleEmbeddingProvider(secretStore, googleApiBaseUrl),
             new OllamaEmbeddingProvider(secretStore, oidcTokenProvider));
