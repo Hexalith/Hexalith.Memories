@@ -203,7 +203,8 @@ archived: 2026-11-29
 origin: migrated from legacy ledger ("Deferred from: code review of 15-5-deferred-register-triage-sweep (2026-05-15)"), 2026-09-01
 location: n/a
 reason: - **15.5-RV2 — `sprint-status.yaml:last_updated` not advanced when post-implementation commit `c2e575c` landed.** Cosmetic drift; the dev-story timestamp `2026-05-15T12:45:15+02:00` predates the 15:55 follow-on commit. Re-open trigger: a tool starts treating `last_updated` as a freshness proxy across all commits on a story.
-status: open
+status: done 2026-12-04
+resolution: Historical only. The missing May 15 timestamp described a past follow-on commit. The current sprint status uses last_updated for the registry, not per-commit history, so no backfill is required.
 note: 2026-11-24 — Skipped. The sprint timestamp is current. The missing timestamp on the 2026-05-15 commit is historical, and backdating the current registry would be inaccurate.
 note: 2026-11-30 — Skipped in the sprint-tracking batch. Current tooling uses last_updated for the registry as a whole. The missing commit-era timestamp remains a historical observation.
 
@@ -248,7 +249,8 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Closed/Accepted by: Story 15.3 Live Migration Coordination Policy (2026-05-14)"), 2026-09-01
 location: src/Hexalith.Memories.Server/Migration/EmbeddingVectorMigrationService.cs
 reason: - **13.6-RV3 - accepted.** The migration command keeps its local nullable string/tuple helper shape for `ValidateOptions(...)` and `TryBuildTargetConfig(...)`, with `EmbeddingMigrationResult` plus stable exit codes as the project-approved equivalent for this command surface. - ID: 13.6-RV3 - Status: accepted - Source story: 15-3-live-migration-coordination-policy - Target artifact: src/Hexalith.Memories.Server/Migration/EmbeddingVectorMigrationService.cs - Re-open trigger: Migration errors need `ApplicationError` metadata beyond a flat operator message, or `Hexalith.Memories.Server` adopts `Hexalith.Commons.ValueOrError<T>` as an approved dependency across this boundary. - Rationale: The helper results are private to `EmbeddingVectorMigrationService`, immediately converted into `EmbeddingMigrationResult`, and already produce automation-readable `Plumbing`, `DomainError`, and `Cancelled` exit codes with sanitized messages. Introducing `Hexalith.Commons.ValueOrError<T>` here would add cross-project reference churn without improving the public migration command contract.
-status: open
+status: done 2026-12-04
+resolution: Restore Story 15.3's accepted disposition. The private helpers feed the existing structured EmbeddingMigrationResult and stable exit codes. A future requirement for richer error metadata is a separate change.
 note: 2026-11-24 — Skipped. The migration already exposes stable structured results and richer Commons metadata is outside this private helper scope.
 
 ### DW-41: 13.1-RV6: resolved. Provider validation now has a shared maximum
@@ -1340,7 +1342,8 @@ note: 2026-11-24 — Skipped. A new dead-letter command is outside the retained 
 origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing committed-branch (2026-04-24)"), 2026-09-01
 location: n/a
 reason: - **F5 — Logprobs extraction for confidence promotion** (Task 2.5 / D1). Blocked on Dapr.AI 1.17.6 SDK surface. Re-open when `ConversationClient` exposes `logprobs` or the equivalent shape on `ConversationResponse`.
-status: open
+status: done 2026-12-04
+resolution: Consolidated under DW-292, which retains the same Task 2.5/D1 confidence extraction and the upstream SDK prerequisite. This closure does not claim that log probabilities are supported.
 note: 2026-11-24 — Skipped. The pinned Dapr.AI SDK does not expose token log probabilities on conversation choices.
 
 ### DW-211: F6: Per-tenant LLM configuration. Phase 2. MVP is single system-wide `conversation.openai` component; operators swap via YAML.
@@ -1438,7 +1441,8 @@ archived: 2026-12-02
 origin: migrated from legacy ledger ("Deferred from: code review of 1-6-ingestion-workflow-orchestration (2026-03-29)"), 2026-09-01
 location: n/a
 reason: - **SaveDedupKeyActivity: no TTL on dedup keys** — Dedup keys persist forever in DAPR state store, preventing re-ingestion of deleted content. Cleanup mechanism belongs to Epic 8 (Story 8.2 consistency verification).
-status: open
+status: done 2026-12-04
+resolution: Superseded by the [stable-ID contract](../../docs/dev/memory-unit-id-stability.md), which requires committed source-URI dedup records to stay TTL-less. Changing that guarantee requires a new retention and identity decision.
 note: 2026-11-24 — Skipped. Expiring permanent deduplication keys changes replay and duplicate-ingestion behavior and needs a retention policy.
 note: 2026-11-28 — Skipped. The current stable-ID contract explicitly requires the committed source-URI record to remain TTL-less. Expiry requires a separate retention and identity decision.
 
@@ -1516,7 +1520,8 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Deferred from: 3-5-memory-unit-deletion-and-case-deletion (2026-04-12)"), 2026-09-01
 location: n/a
 reason: - **Dedup key orphaning after MU deletion** — Deleting a memory unit removes it from RediSearch, Redis Vector, and FalkorDB, but the DAPR state store dedup key persists. Re-ingesting identical content is silently blocked by dedup detection, returning a stale MU ID. Fix: add dedup key TTL or explicit dedup key deletion during MU deletion. Belongs in Epic 8 (Story 8.2 consistency verification).
-status: open
+status: done 2026-12-04
+resolution: Superseded by the [stable-ID contract](../../docs/dev/memory-unit-id-stability.md), which expressly rules out deleting permanent dedup records during normal cleanup. Ordinary unit deletion does not retire the canonical source identity.
 note: 2026-11-24 — Skipped. Dedup deletion must coordinate with the existing reservation and publication authorities to keep retries consistent.
 note: 2026-11-28 — Skipped. The current failure-recovery runbook explicitly preserves indexed-unit deduplication after delete. Removing the key would change that contract and needs a coordinated owner and publication policy.
 
@@ -1703,7 +1708,8 @@ archived: 2026-11-29
 origin: migrated from legacy ledger ("Deferred from: code review of 8-2-consistency-verification-and-repair (2026-04-20)"), 2026-09-01
 location: src/Hexalith.Memories.Server/Consistency/SemanticIndexer.cs:84
 reason: - **Semantic re-index remains intentionally unsupported in `SemanticIndexer`** — `SemanticIndexer.ReIndexFromSyntacticAsync` still throws `NotSupportedException`, so `ReIndexSemantic` / `ReIndexSemanticAndGraph` remain documented follow-up work rather than live repair paths. [src/Hexalith.Memories.Server/Consistency/SemanticIndexer.cs:84]
-status: open
+status: done 2026-12-04
+resolution: Superseded by [Story 34.30](../planning-artifacts/epics.md#story-3430-repair-only-from-authoritative-revisions). Repair must use authoritative EventStore revisions and active write fencing, not syntactic projection hashes. Story 34.30 remains backlog work.
 note: 2026-11-24 — Skipped. The requested syntactic-hash repair has been superseded by Story 34.30. Repair now requires an authoritative EventStore revision and active write fencing before regenerating vectors.
 
 ### DW-267: Classification metadata is not persisted into the syntactic export source of truth
@@ -1885,7 +1891,8 @@ note: 2026-11-24 — Skipped. The pinned Dapr.AI 1.19.1 ConversationResultChoice
 origin: migrated from legacy ledger ("Deferred from: Session 5 — 9-2 review follow-up (2026-04-24)"), 2026-09-01
 location: 9170/9179
 reason: - **Retry backpressure `9174 RetryBackpressureOverride` deferred.** Decision D2 was originally resolved "implement now" but on inspection the `EmbeddingRateLimiterActor` public surface does not currently expose a read-side "budget utilization %" API that the retry hosted service can consume without a new actor method + DI wiring. Shipping a partial implementation risks either (a) always-dequeue (false-negative backpressure) or (b) always-skip until manual bypass (stampede when LLM recovers). Re-open trigger: add `EmbeddingRateLimiterActor.GetCurrentUtilizationAsync()` as part of a follow-up Task 8.5.1, then layer the skip-counter + 9174 override + exponential backoff over the top. The current hosted service's `9170/9179` backlog Warning/Error + the underlying rate-limiter's throttling on the LLM calls themselves cover the acute failure mode (doubled API volume rate-limited at the embedding layer).
-status: open
+status: done 2026-12-04
+resolution: Implemented by DW-206 in commit `f248f87bbb5190caa6379234e568e404d51bff86`. The tenant retry policy reads rate-limiter pressure, bounds skips at ten, emits event 9174 on override, and applies backoff.
 note: 2026-11-24 — Skipped. The embedding rate limiter exposes no utilization query. The ledger assigns that prerequisite to Task 8.5.1 before retry-aware backpressure can be added.
 
 ### DW-294: S6-F1. Comparer-rebuild guard test/analyzer for `new Dictionary<string, MetadataField>(...)` without explicit comparer.
@@ -2096,7 +2103,8 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Deferred from: code review of stories 11-1 + 11-2 (2026-04-26)"), 2026-09-01
 location: n/a
 reason: - **W20. Release workflow runs build+restore+test+pack twice.** Pre-release validation + semantic-release internal pack pipeline duplicate work; optimize when CI minutes become a constraint.
-status: open
+status: done 2026-12-04
+resolution: Superseded by the shared release path. The current [release runbook](../../docs/dev/release-runbook.md) assigns application testing to exact-source CI and build preparation to the pinned shared action, replacing the duplicative pre-release test pipeline.
 note: 2026-11-24 — Skipped. The cited release pipeline predates the shared Builds release cutover. No measured CI-minutes constraint or equivalent redundant-stage proof is linked.
 
 ### DW-327: W21. `tools/test.sh` Slow/Integration arms collapsed via `|`.
@@ -2594,7 +2602,8 @@ note: 2026-11-24 — Skipped. The migration contract keeps the marker until clea
 origin: migrated from legacy ledger ("Deferred from: code review of 15-3-live-migration-coordination-policy (2026-05-14)"), 2026-09-01
 location: _bmad-output/implementation-artifacts/deferred-work.md:210-219
 reason: - **15.3-RV22. `13.6-RV2` swept in based on "Story 15.3 touched the file substantively, gained copyright header" rationale.** `_bmad-output/implementation-artifacts/deferred-work.md:210-219` — borderline-compliant with the spec's "records why they became in scope" clause; rationale could be sharper about *why* file-touch resolves the deferred risk. Re-open trigger: another `13.6-RV*` ID is closed with the same weak rationale and triggers a governance question.
-status: open
+status: done 2026-12-04
+resolution: Historical review observation. The migrated entry retains the original concern and evidence. No active closure uses the historical rationale as proof of a current fix.
 note: 2026-11-24 — Skipped. This is a governance note about a historical ledger rationale. The cited line range predates the ledger migration, and no later 13.6-RV closure has raised the recorded governance question.
 
 ### DW-408: 15.3-RV24. Story status moved `ready-for-dev` → `review` without an `in-progress` step.
@@ -2602,7 +2611,8 @@ note: 2026-11-24 — Skipped. This is a governance note about a historical ledge
 origin: migrated from legacy ledger ("Deferred from: code review of 15-3-live-migration-coordination-policy (2026-05-14)"), 2026-09-01
 location: n/a
 reason: - **15.3-RV24. Story status moved `ready-for-dev` → `review` without an `in-progress` step.** `sprint-status.yaml` — process flag only, not code; create-story → dev-story workflow could record an explicit `in-progress` transition. Re-open trigger: any tooling that breaks on missing `in-progress` history.
-status: open
+status: done 2026-12-04
+resolution: Historical transition omission. No current status reader requires that unrecorded past in-progress step. Preserve the observed history without fabricating a transition.
 note: 2026-11-24 — Skipped. This is a process-only observation with no code change, and no tooling depends on an in-progress history entry.
 note: 2026-11-30 — Skipped in the sprint-tracking batch. The missing historical transition was never recorded. Optional transition rationale supports documented evidence, and no current reader requires the missing step.
 
@@ -2659,7 +2669,8 @@ archived: 2026-11-29
 origin: migrated from legacy ledger ("Deferred from: code review of 1-1-project-scaffolding-and-single-command-boot (2026-05-16)"), 2026-09-01
 location: src/Hexalith.Memories.ServiceDefaults/Extensions.cs
 reason: - **1.1-RR6. `AddJsonConsole` plus OTEL logger create dual log sinks.** ServiceDefaults registers OpenTelemetry logging (with scopes + formatted message) and `AddJsonConsole` simultaneously, producing two log records per emission when the OTLP exporter is also active. - ID: 1.1-RR6 - Status: accepted - Source story: 1-1-project-scaffolding-and-single-command-boot - Target artifact: src/Hexalith.Memories.ServiceDefaults/Extensions.cs - Re-open trigger: A log-volume budget overrun in production is traced to dual-sink output, or downstream log shipping fails because of duplicated records. - Rationale: AC #3 explicitly calls for structured JSON logging via ServiceDefaults; the JSON console is the local-dev/Aspire dashboard surface, the OTEL exporter is the production sink. Both running side-by-side is the intended design for visibility parity.
-status: open
+status: done 2026-12-04
+resolution: Restore Story 1.1's accepted disposition. Structured JSON console logs for local visibility and OTLP export for production are intentional, not an open duplication defect. The original trigger remains recorded.
 note: 2026-11-24 — Skipped. The JSON console and OTLP sinks are the intended design for local visibility and production export. No log-volume or shipping incident is recorded; DW-578 tracks the related privacy reconciliation.
 
 ### DW-418: 1.1-RR7. `ResolveAllocatedEndpoint` `Single()` failure lacks context.
@@ -3104,7 +3115,8 @@ archived: 2026-11-29
 origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
 location: src/Hexalith.Memories.Web/Components/Evidence/MemoriesSourceCitationStack.razor`; `src/Hexalith.Memories.Web/Components/Evidence/MemoriesRetrievalAxisBreakdown.razor
 reason: - ID: 17.1-CR14 - Status: accepted - Source story: 17-1-evidence-cockpit-and-trust-components - Target artifact: `src/Hexalith.Memories.Web/Components/Evidence/MemoriesSourceCitationStack.razor`; `src/Hexalith.Memories.Web/Components/Evidence/MemoriesRetrievalAxisBreakdown.razor` - Re-open trigger: `SourceType` or axis values become provider-authored, user-authored, localized free text, or otherwise leave the controlled-vocabulary contract. - Rationale: Current values are enum-like controlled contract terms. Applying `SafeText` everywhere is acceptable future hardening, but not needed until the contract loosens.
-status: open
+status: done 2026-12-04
+resolution: Already addressed under DW-471 and Story 25.7. The evidence components localize the controlled SourceType and use SafeText for rendered axis values. The original free-text contract trigger remains recorded.
 note: 2026-11-25 — Skipped. Story 25.7 already localizes the controlled SourceType enum and sanitizes both rendered axis lists. The recorded trigger for a free-text source type has not occurred.
 
 ### DW-490: ID: 17.1-CR15
@@ -3443,7 +3455,8 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Deferred from: code review of 25-3-shared-route-table-and-client-consolidation (2026-07-11)"), 2026-09-01
 location: _bmad-output/implementation-artifacts/25-3-shared-route-table-and-client-consolidation.md
 reason: - source_spec: `_bmad-output/implementation-artifacts/25-3-shared-route-table-and-client-consolidation.md` summary: Published commit `8e92fe7` advanced five root submodule pointers even though Story 25.3 excluded submodule edits. evidence: Removing those historical gitlink changes now would require rewriting published history or rolling dependencies back across later `main` commits. The user finalized remediation commit `eb959d7` without authorizing either destructive operation, so the scope deviation remains documented rather than mutating current dependency state.
-status: open
+status: done 2026-12-04
+resolution: Historical scope deviation recorded in [Story 25.3](25-3-shared-route-table-and-client-consolidation.md). Closing the bookkeeping record does not reverse the published gitlinks or authorize history rewriting and dependency rollback.
 note: 2026-11-26 — Skipped. The published scope deviation is recorded in Story 25.3. The remaining options would rewrite published history or roll back current dependencies.
 
 ### DW-543: NonDisposingRateLimiter has no disposed-state guard; a host-shutdown ordering race can call a disposed inner limiter and throw ObjectDisposedException on an in-flight request.
@@ -3549,7 +3562,8 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Deferred from: code review of story-26.2 (2026-07-13)"), 2026-09-01
 location: _bmad-output/implementation-artifacts/26-2-backup-and-restore.md
 reason: - source_spec: `_bmad-output/implementation-artifacts/26-2-backup-and-restore.md` summary: [LOW — hygiene, not a defect] Line-ending normalization churn folded into the feature commits. evidence: ~2,500 diff lines are LF→CRLF flips (correct direction, toward the repo's required CRLF standard), including `src/Hexalith.Memories.Server/Hosting/MemoriesServerServiceCollectionExtensions.cs` (959 lines, 0 substantive changes). Mixing a mass line-ending normalization into `feat` commits inflates the diff and can mask real edits. Re-open trigger: next time a bulk normalization is needed — isolate it in a dedicated `chore` commit.
-status: open
+status: done 2026-12-04
+resolution: Historical review hygiene, not a current defect. Repository line endings are governed by .gitattributes, and the original guidance to isolate future bulk normalization remains recorded.
 note: 2026-11-26 — Skipped. This records historical line-ending churn and a rule for the next bulk normalization. This batch has no bulk normalization to isolate.
 
 ### DW-559: 26.3-PRIVATE-HOST-FIXTURE: accepted. The shared Aspire ingestion fixture sets `Ingestion__UrlFetcher__AllowPrivateHosts=true` before AppHost startup and cannot vary that startup-only option per test.
@@ -3693,7 +3707,8 @@ archived: 2026-12-03
 origin: migrated from legacy ledger ("Deferred from: code review of spec-infrastructure-dependency-abstraction (2026-07-17)"), 2026-09-01
 location: _bmad-output/implementation-artifacts/spec-infrastructure-dependency-abstraction.md
 reason: - source_spec: `_bmad-output/implementation-artifacts/spec-infrastructure-dependency-abstraction.md` summary: Remove unreferenced `RedisPlaceholder` port-constant compat surface on the next owned breaking major (F9). evidence: See structured entry `IDA-F9-REDISPLACEHOLDER-REMOVAL` (appended 2026-08-09).
-status: open
+status: done 2026-12-04
+resolution: Consolidated under DW-651, the structured IDA-F9-REDISPLACEHOLDER-REMOVAL entry. The breaking-release or external-consumer-audit prerequisite remains open there.
 note: 2026-11-26 — Skipped. The public Redis port constants still require the package's owned compatibility decision and external-consumer audit under IDA-F9-REDISPLACEHOLDER-REMOVAL.
 
 ### DW-582: Reconcile the canonical project context's stale Aspire AppHost SDK version with the repository pin.
@@ -3731,7 +3746,8 @@ archived: 2026-11-29
 origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-21)"), 2026-09-01
 location: src/Hexalith.Memories.AccessTelemetry/Lifecycle/DaprAccessTelemetryStateStore.cs
 reason: - Concurrency safety of the Dapr access-telemetry state store under actor-failover split-brain. - ID: 27.3-CR1 - Status: carried-forward - Source story: 27-3-production-adapter-and-deployment-profile (code review, chunk 1/3) - Target artifact: src/Hexalith.Memories.AccessTelemetry/Lifecycle/DaprAccessTelemetryStateStore.cs - Re-open trigger: the pending C1 two-writer / partial-commit deployment probe runs against PG-ONPREM-1. - Rationale: WriteRecordAndIndexAsync/DeleteAndVerifyAsync have no retry loop and empty-etag FirstWrite on first bucket/catalog creation is last-write-wins, so a rare split-brain window could drop an expiry-index entry. Not reachable under the single global turn-based AccessTelemetryLifecycleActor in normal operation, and fail-closed (ETag conflict throws -> at-least-once retry; orphaned record bounded by its own TTL). The ADR assigns two-writer collision / partial-commit proof to the C1 deployment probe, not unit tests.
-status: open
+status: done 2026-12-04
+resolution: Superseded by DW-730, which retains production-shaped multi-writer, partial-commit and actor recovery qualification. This closes the old profile's duplicate tracking, not the concurrency proof.
 note: 2026-11-27 — Skipped. DW-730 owns the parked production-shaped two-writer and failover proof. The lifecycle deployment remains disabled.
 
 ### DW-588: Live test-count totals recorded in the 27.3 Change Log predate current HEAD.
@@ -4067,7 +4083,8 @@ archived: 2026-11-29
 origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
 location: _bmad-output/implementation-artifacts/spec-gh-29354084222-fix-ci-cd-issues.md
 reason: - source_spec: `_bmad-output/implementation-artifacts/spec-gh-29354084222-fix-ci-cd-issues.md` summary: Historical container rebuilds are not bit-identical, so re-running Recover Partial Release after a successful image push hits immutable digest conflicts with no release-only workflow path. evidence: 2.6.5 first push succeeded then evidence failed; second run conflicted on config digest. 2.6.0-2.6.4 Releases had to be completed offline from already-present remote tags.
-status: open
+status: done 2026-12-04
+resolution: Historical incident recovered. [The qualification record](spec-gh-29354084222-fix-ci-cd-issues.md) records all eight releases completed from successful publication evidence or already-present images. Current-set recovery uses retained bytes. No historical rebuild reproducibility is claimed.
 note: 2026-11-27 — Skipped. The historical-only recovery path requires a Hexalith.CiCd-owned workflow change. The affected releases were recovered and current releases reuse retained bytes.
 
 ### DW-636: Workflow 2-or-4 Server/MCP evidence gates are only source-text pinned in CiTestInventoryTests, not executed as PowerShell.
@@ -4081,7 +4098,8 @@ archived: 2026-11-29
 origin: migrated from legacy ledger ("Deferred from: code review of 27-3-production-adapter-and-deployment-profile (2026-07-31)"), 2026-09-01
 location: _bmad-output/implementation-artifacts/spec-gh-29354084222-fix-ci-cd-issues.md
 reason: - source_spec: `_bmad-output/implementation-artifacts/spec-gh-29354084222-fix-ci-cd-issues.md` summary: PARTIAL PUBLISH incidents for 2.6.0-2.6.7 were already closed before evidence-backed recovery completed. evidence: Issues #22-#33 show closedAt before the 2026-08-08 recovery; complete-partial-release only closes open issues.
-status: open
+status: done 2026-12-04
+resolution: Historical incident timing recorded in the [2.6.0–2.6.7 recovery record](spec-gh-29354084222-fix-ci-cd-issues.md). All eight releases were subsequently verified. Closing this record does not alter historical issue timestamps or certify the original closure order.
 note: 2026-11-27 — Skipped. The 2.6.0–2.6.7 incident closure dates are historical. Current completion verifies release evidence before closing open incidents.
 
 ### DW-638: Align Story 24.6 Cross-Tenant Negative Evidence with the three axis-specific search classes required before removing the all-axis test.
@@ -4223,7 +4241,8 @@ archived: 2026-11-29
 origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-12)"), 2026-09-01
 location: _bmad-output/implementation-artifacts/24-6-graph-content-level-tenant-isolation-evidence.md
 reason: - **The story embeds the Epic 23 checklist-preservation shell loop.** - ID: 24.6-CR-W9 - Status: carried-forward - Source story: spec-24-6-graph-content-level-tenant-isolation-evidence - Target artifact: _bmad-output/implementation-artifacts/24-6-graph-content-level-tenant-isolation-evidence.md - Rationale: The inline loop is executable and preserves the exact evidence used at review time; replacing it with only a document citation would reduce local reproducibility, while deduplicating governance commands is outside the proof closure. - Re-open trigger: The embedded command diverges from `spec-keep-epic-23-ingestion-invariants-on-epic-24-and-epic-25-review-checklists.md` or becomes non-rerunnable.
-status: open
+status: done 2026-12-04
+resolution: No outstanding remediation. The embedded checklist remains runnable with the same six invariants as the [canonical spec](spec-keep-epic-23-ingestion-invariants-on-epic-24-and-epic-25-review-checklists.md). The historical command and its drift trigger are preserved.
 note: 2026-11-27 — Skipped. Ran the embedded checklist command against the tracked Epic 24 and 25 contexts. It still passes and preserves the same six invariants as the canonical spec.
 
 ### DW-661: Some traversal response assertions do not prove JSON wire presence.
@@ -4395,7 +4414,8 @@ archived: 2026-11-29
 origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
 location: _bmad-output/implementation-artifacts/spec-mark-completed-pushall-specs-done.md
 reason: - source_spec: `_bmad-output/implementation-artifacts/spec-mark-completed-pushall-specs-done.md` summary: Backfill unavailable historical command-level validation and pruning logs for the five completed pushall synchronization specs. evidence: The specs list intended validation commands but do not retain their contemporaneous output; the current repository proves the landed commits and absence of remaining branches but cannot reconstruct exact historical command results.
-status: open
+status: done 2026-12-04
+resolution: Historical output was not retained and cannot be reconstructed. The [pushall close-out spec](spec-mark-completed-pushall-specs-done.md) explicitly preserves that evidence gap. No retrospective command success or pruning log is claimed.
 note: 2026-11-27 — Skipped. The landed commits remain verifiable, but the contemporaneous outputs were never retained and cannot be reconstructed from Git history.
 
 ### DW-689: Make first creation of the aggregate-to-case mapping index concurrency-safe.
