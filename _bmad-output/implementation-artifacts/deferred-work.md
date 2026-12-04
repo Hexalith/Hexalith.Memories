@@ -1177,7 +1177,8 @@ note: 2026-11-24 — Skipped. Accurate budgets need a tokenizer contract shared 
 origin: migrated from legacy ledger ("Deferred from: Story 10.1 MCP Server & Tool Registration (2026-04-25)"), 2026-09-01
 location: n/a
 reason: - **Story-10.x-TraverseSemanticPrimaryPath.** Story 10.2 traversal truncation preserves a BFS shortest path to the deepest node before pruning branches. A semantically weighted primary path (`causedBy` > `correlatedWith`, etc.) may produce better narratives under tight budgets, but edge weights are not exposed today. Re-open when traversal edge weights become available.
-status: open
+status: done 2026-12-04
+resolution: Budgeted Server traversal now prefers causal edges, then correlation, then valid confidence among shortest routes to the same target. Wire contracts and unbudgeted output are unchanged. The focused Debug run passed 25 cases and the independent Release run passed 32. See [DW-189 verification](spec-dw-189-semantic-traversal-path.md).
 note: 2026-11-24 — Skipped. Traversal edges do not expose weights, and the narrative ranking policy is undefined.
 note: 2026-11-30 — Skipped during the bounded retrieval batch. The current traversal contract has no edge weights for a weighted primary-path ranking.
 

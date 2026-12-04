@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Search;
 
 using Hexalith.Memories.Contracts.V1;
+using PathScore = (int Causal, int Correlated, double Confidence);
 
 /// <summary>Applies conservative token-budget truncation to ranked and traversal responses.</summary>
 internal static class TokenBudgetTruncator
@@ -56,7 +57,8 @@ internal static class TokenBudgetTruncator
     }
 
     /// <summary>
-    /// Truncates traversal nodes by pruning leaf branches before the primary causal path.
+    /// Truncates traversal nodes by pruning leaf branches before the primary shortest path.
+    /// When shortest paths tie in hop count, prefers causal edges, then correlation, then confidence.
     /// Negative estimator values are treated as zero to keep the helper robust against caller bugs.
     /// </summary>
     /// <param name="nodes">The traversal nodes.</param>
@@ -74,12 +76,12 @@ internal static class TokenBudgetTruncator
         int[] estimates = nodes.Select(node => Math.Max(0, tokenEstimator(node))).ToArray();
         long estimatedTokensTotal = estimates.Sum(static estimate => (long)estimate);
 
-        if (tokenBudget is null)
+        long budget = Math.Max(0, tokenBudget.GetValueOrDefault());
+        if (tokenBudget is null || estimatedTokensTotal <= budget)
         {
             return (nodes, 0, estimatedTokensTotal, OmittedReason.None, true);
         }
 
-        long budget = Math.Max(0, tokenBudget.Value);
         HashSet<string> primaryPath = FindPrimaryPath(nodes);
         HashSet<string> retainedIds = nodes
             .Select(static node => node.MemoryUnitId)
@@ -147,43 +149,94 @@ internal static class TokenBudgetTruncator
             return new HashSet<string>(StringComparer.Ordinal);
         }
 
-        TraversalNode root = nodes.OrderBy(static node => node.HopDistance).First();
-        TraversalNode deepest = nodes.OrderByDescending(static node => node.HopDistance).First();
+        TraversalNode root = nodes.MinBy(static node => node.HopDistance)!;
+        TraversalNode deepest = nodes.MaxBy(static node => node.HopDistance)!;
 
         Dictionary<string, TraversalNode> byId = nodes.ToDictionary(static node => node.MemoryUnitId, StringComparer.Ordinal);
-        Dictionary<string, string?> previous = new(StringComparer.Ordinal) { [root.MemoryUnitId] = null };
-        Queue<string> queue = new();
-        queue.Enqueue(root.MemoryUnitId);
+        Dictionary<string, int> depths = new(StringComparer.Ordinal) { [root.MemoryUnitId] = 0 };
+        List<TraversalNode> discoveryOrder = [root];
 
-        while (queue.Count > 0)
+        // Discover the shortest hop counts first. Edges remain incident adjacencies, regardless
+        // of their direction label, just as in the original breadth-first traversal.
+        for (int i = 0; i < discoveryOrder.Count; i++)
         {
-            string current = queue.Dequeue();
-            if (string.Equals(current, deepest.MemoryUnitId, StringComparison.Ordinal))
+            TraversalNode current = discoveryOrder[i];
+            int depth = depths[current.MemoryUnitId];
+            if (depths.TryGetValue(deepest.MemoryUnitId, out int endDepth) && depth == endDepth)
             {
                 break;
             }
 
-            foreach (string connectedId in byId[current].Edges.Select(static edge => edge.ConnectedNodeId))
+            foreach (TraversalEdgeInfo edge in current.Edges)
             {
-                if (!byId.ContainsKey(connectedId) || previous.ContainsKey(connectedId))
+                if (byId.TryGetValue(edge.ConnectedNodeId, out TraversalNode? next) && depths.TryAdd(next.MemoryUnitId, depth + 1))
+                {
+                    discoveryOrder.Add(next);
+                }
+            }
+        }
+
+        if (!depths.TryGetValue(deepest.MemoryUnitId, out int targetDepth))
+        {
+            return new HashSet<string>(StringComparer.Ordinal) { root.MemoryUnitId };
+        }
+
+        // Walk those layers backward to choose the best suffix per node instead of enumerating
+        // paths. Resolve equal scores by first neighbor discovery, even when a later parallel
+        // edge gives that neighbor its best score or independently discovered branches converge.
+        Dictionary<string, (string? NextId, PathScore Score)> bestSuffixes = new(StringComparer.Ordinal)
+        {
+            [deepest.MemoryUnitId] = (null, default),
+        };
+        for (int i = discoveryOrder.Count - 1; i >= 0; i--)
+        {
+            TraversalNode current = discoveryOrder[i];
+            int depth = depths[current.MemoryUnitId];
+            if (depth >= targetDepth)
+            {
+                continue;
+            }
+
+            (string? NextId, PathScore Score) best = default;
+            int bestNeighborIndex = int.MaxValue;
+            Dictionary<string, int> firstNeighborIndices = new(StringComparer.Ordinal);
+            foreach (TraversalEdgeInfo edge in current.Edges)
+            {
+                if (!bestSuffixes.TryGetValue(edge.ConnectedNodeId, out var suffix) || depths[edge.ConnectedNodeId] != depth + 1)
                 {
                     continue;
                 }
 
-                previous[connectedId] = current;
-                queue.Enqueue(connectedId);
+                if (!firstNeighborIndices.TryGetValue(edge.ConnectedNodeId, out int neighborIndex))
+                {
+                    neighborIndex = firstNeighborIndices.Count;
+                    firstNeighborIndices.Add(edge.ConnectedNodeId, neighborIndex);
+                }
+
+                PathScore candidate = (
+                    suffix.Score.Causal + (edge.EdgeType == EdgeType.CausedBy ? 1 : 0),
+                    suffix.Score.Correlated + (edge.EdgeType == EdgeType.CorrelatedWith ? 1 : 0),
+                    suffix.Score.Confidence + (edge.Confidence is >= 0 and <= 1 ? edge.Confidence : 0));
+                int comparison = candidate.CompareTo(best.Score);
+                if (best.NextId is null || comparison > 0 || (comparison == 0 && neighborIndex < bestNeighborIndex))
+                {
+                    best = (edge.ConnectedNodeId, candidate);
+                    bestNeighborIndex = neighborIndex;
+                }
+            }
+
+            if (best.NextId is not null)
+            {
+                bestSuffixes.Add(current.MemoryUnitId, best);
             }
         }
 
         HashSet<string> path = new(StringComparer.Ordinal);
-        string? cursor = previous.ContainsKey(deepest.MemoryUnitId)
-            ? deepest.MemoryUnitId
-            : root.MemoryUnitId;
-
+        string? cursor = root.MemoryUnitId;
         while (cursor is not null)
         {
             _ = path.Add(cursor);
-            cursor = previous[cursor];
+            cursor = bestSuffixes[cursor].NextId;
         }
 
         return path;
