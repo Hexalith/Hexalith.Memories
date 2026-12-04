@@ -1,0 +1,21 @@
+diff --git a/deploy/kubernetes/overlays/qualification/physical-evidence-reporter-job.yaml b/deploy/kubernetes/overlays/qualification/physical-evidence-reporter-job.yaml
+--- a/deploy/kubernetes/overlays/qualification/physical-evidence-reporter-job.yaml
++++ b/deploy/kubernetes/overlays/qualification/physical-evidence-reporter-job.yaml
+@@ -21,7 +21,7 @@
+     app.kubernetes.io/component: physical-evidence-reporter
+ spec:
+   suspend: true
+-  backoffLimit: 2
++  backoffLimit: 0
+   template:
+     metadata:
+       labels:
+@@ -29,7 +29,7 @@
+         app.kubernetes.io/component: physical-evidence-reporter
+       annotations:
+         dapr.io/enabled: "true"
+-        dapr.io/sidecar-image: ghcr.io/dapr/daprd:1.18.1@sha256:b7f7d296f01f0b4b82bf3c5f087ecf26165ce08caf3e87f94b8c72b9e11873f8
++        dapr.io/sidecar-image: ghcr.io/dapr/daprd:1.19.2@sha256:7839fbb66d4be24ec52e347bec2dca66a91bef3079d8c8d57676f6d3ef92654f
+         dapr.io/app-id: access-telemetry-adapter
+         dapr.io/config: memories-access-telemetry-config
+         dapr.io/api-token-secret: dapr-api-token
