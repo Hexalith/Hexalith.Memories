@@ -157,8 +157,8 @@ was never produced. Repair the row, or restate the story status.
 
 `tools/check-story-review-readiness.py` enforces the mechanically checkable
 subset of this policy: File List completeness against the story's diff, required
-ledger rows with non-placeholder cells, a recognised status, sprint-status
-agreement, and evidence-row status. It does NOT verify count arithmetic,
+ledger rows with non-placeholder cells, a recognised status, the v7 plan-to-ticket
+join or legacy sprint-status agreement, and evidence-row status. It does NOT verify count arithmetic,
 discovery evidence, or whether a recorded command was truly run — those remain
 with the code-review ledger auditor. **A green gate is a floor, never a
 ceiling.**

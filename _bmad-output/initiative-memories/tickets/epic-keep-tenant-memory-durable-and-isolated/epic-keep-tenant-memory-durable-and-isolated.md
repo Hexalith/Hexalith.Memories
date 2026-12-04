@@ -10,11 +10,11 @@ sources: ["_bmad-output/initiative-memories/archive-v6/epics.md"]
 
 ## Description
 
-**Audit follow-up, 2026-11-20.** Use the existing 34.1/34.3/34.4 chain for current-revision completion and 34.11/35.6 for Redis authority and isolation evidence. The recovery correction below updates the premise of 34.24. The [20 November audit correction](sprint-change-proposal-2026-11-20.md) maps the remaining findings to owners and verification without changing the dependency order.
+**Audit follow-up, 2026-11-20.** Use the existing 34.1/34.3/34.4 chain for current-revision completion and 34.11/35.6 for Redis authority and isolation evidence. The recovery correction below updates the premise of 34.24. The [20 November audit correction](../../sprint-change-proposal-2026-11-20.md) maps the remaining findings to owners and verification without changing the dependency order.
 
 ## Outcome
 
-**Audit follow-up, 2026-11-20.** Use the existing 34.1/34.3/34.4 chain for current-revision completion and 34.11/35.6 for Redis authority and isolation evidence. The recovery correction below updates the premise of 34.24. The [20 November audit correction](sprint-change-proposal-2026-11-20.md) maps the remaining findings to owners and verification without changing the dependency order.
+**Audit follow-up, 2026-11-20.** Use the existing 34.1/34.3/34.4 chain for current-revision completion and 34.11/35.6 for Redis authority and isolation evidence. The recovery correction below updates the premise of 34.24. The [20 November audit correction](../../sprint-change-proposal-2026-11-20.md) maps the remaining findings to owners and verification without changing the dependency order.
 
 ## Requirements
 
@@ -44,7 +44,7 @@ Only the source scope, gates and dependency decisions apply. Do not infer comple
 
 ## Done when
 
-**Audit follow-up, 2026-11-20.** Use the existing 34.1/34.3/34.4 chain for current-revision completion and 34.11/35.6 for Redis authority and isolation evidence. The recovery correction below updates the premise of 34.24. The [20 November audit correction](sprint-change-proposal-2026-11-20.md) maps the remaining findings to owners and verification without changing the dependency order.
+**Audit follow-up, 2026-11-20.** Use the existing 34.1/34.3/34.4 chain for current-revision completion and 34.11/35.6 for Redis authority and isolation evidence. The recovery correction below updates the premise of 34.24. The [20 November audit correction](../../sprint-change-proposal-2026-11-20.md) maps the remaining findings to owners and verification without changing the dependency order.
 
 ## References
 

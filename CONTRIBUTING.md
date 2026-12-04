@@ -84,10 +84,10 @@ The story scope check discovers the artifact owner key in the same order locally
 2. a commit trailer named `Story:` or `Story-Key:`
 3. a branch name containing a full story key, such as `feature/12-3-story-file-scope-enforcement`
 
-An owner key can be a numeric sprint story key or the exact filename stem of a standalone
-`spec-*` artifact. A standalone spec is eligible only when its artifact exists under
-`_bmad-output/implementation-artifacts/` and carries the same parseable `## File Scope` contract as
-a story. Keep the full spec key aligned across sources, for example:
+An owner key can be a migrated story's exact v6 key, or `spec-<slug>` for a new
+ticket. The v7 build plan must join its live ticket and carry the same parseable
+`## File Scope` contract as a legacy story. Retained legacy standalone specs
+still resolve by their exact stem. Keep the key aligned across sources:
 
 ```text
 branch: fix/spec-resolve-story-gate-commit-path
@@ -210,26 +210,14 @@ python tools/check-tenant-isolation-evidence.py --story-key <your-story-key> --c
 python tools/check-tenant-isolation-evidence.py --branch-name feature/<your-story-key> --changed-files-file changed-files.txt --commit-message-file commit-message.txt
 ```
 
-## Sprint Status History Conventions
+## Ticket Status History
 
-`_bmad-output/implementation-artifacts/sprint-status.yaml` records current story
-states as scalar values under `development_status`. Record the reason for a
-story transition in `transition_rationales` under the same story key, with the
-date (`YYYY-MM-DD`), `from` and `to` statuses, a short `rationale`, and an
-`evidence` reference to a durable artifact or commit. Keep earlier entries in
-the story's list. Existing files without transition records still load.
-
-The sprint planning script's `status` JSON exposes `transition_rationales` by
-story key. Its `validate` command reports malformed records. Both ordinary
-regeneration and `generate --fresh` retain the recorded history, including
-entries for stories that have since left the active plan.
-Regeneration warns about malformed history and preserves it for explicit repair.
-
-- Reference detailed evidence in the story artifact, deferred-work entry, run
-  log, or review or retrospective document from the `evidence` field. Keep
-  narratives and validation transcripts in the linked artifact.
-- Preserve historical status lines. Add records of earlier transitions when
-  the prior state, new state, date, and reason have a documented source.
+The joined v7 build plan owns the story's current status. When advancing it,
+record the date, prior and new status, a short rationale, and a durable evidence
+reference in the plan's existing change history. Preserve earlier records.
+The read-only v6 sprint tracker and its `transition_rationales` are retained in
+`_bmad-output/initiative-memories/archive-v6/sprint-status.yaml`. Do not update it
+as a second board.
 
 ## Story Review Readiness
 
@@ -381,7 +369,7 @@ review.
 - List every targeted deferred ID in the story's Dev Agent Record completion
   notes and mark each one `resolved`, `accepted`, or `carried-forward` using the
   schema documented at the top of
-  `_bmad-output/implementation-artifacts/deferred-work.md`.
+  `_bmad-output/initiative-memories/deferred-work.md`.
 - Discussing an item is not closure. Closure requires code, test, documentation,
   or explicit acceptance evidence captured in the entry's `Evidence:` or
   `Rationale:` field.
@@ -647,9 +635,9 @@ show why that tolerance is safe and how an operator or reviewer will notice when
 happens. Record the rationale in the PR description under a `Tolerance Justification:` section,
 with a link to the operator alert mechanism or recovery path.
 
-Canonical source: `_bmad-output/implementation-artifacts/epic-11-retro-2026-04-30.md` (refreshed
+Canonical source: `_bmad-output/initiative-memories/archive-v6/retrospectives/epic-11-retro-2026-04-30.md` (refreshed
 Epic 11 carry-forward finding "Tolerant defaults repeatedly hid failure"). The original record is
-`_bmad-output/implementation-artifacts/epic-11-retro-2026-04-26.md` Pattern 3. The auto-memory
+`_bmad-output/initiative-memories/archive-v6/retrospectives/epic-11-retro-2026-04-26.md` Pattern 3. The auto-memory
 name `feedback_tolerance_idioms.md` is referenced by planning artifacts but is not present as a
 repository file at the time of this commit.
 

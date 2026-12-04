@@ -277,7 +277,7 @@ origin: migrated from legacy ledger ("Closed/Accepted by: Story 15.2 Provider Mo
 location: src/Hexalith.Memories.Server/Ingestion/EmbeddingClient.cs
 reason: - **13.3-RV8 - accepted.** The persisted provider/model parser continues to lowercase the provider and preserve the model string after the first colon. - ID: 13.3-RV8 - Status: accepted - Source story: 15-2-provider-model-dimension-registry - Target artifact: src/Hexalith.Memories.Server/Ingestion/EmbeddingClient.cs - Re-open trigger: A persisted provider/model identifier with mixed casing fails a real runtime path, migration path, or equality comparison because provider and model casing are handled asymmetrically. - Rationale: Provider names are registry keys and safe to normalize for dispatch, while model tags can contain embedded colons and may be case-sensitive in provider-specific APIs. Story 15.2 pins the behavior with `EmbeddingClientTests.ParseEmbeddingProvider_NormalizesProviderAndPreservesModelAfterFirstColon` and leaves runtime parsing unchanged.
 status: done 2026-12-03
-resolution: Single and batch embedding requests use the matched registry model name without changing stored model casing or attribution. Four case-sensitive request regressions failed before the fix, and all 410 focused cases passed after review. See [DW-44 implementation and verification](spec-dw-44-embedding-model-wire-casing.md).
+resolution: Single and batch embedding requests use the matched registry model name without changing stored model casing or attribution. Four case-sensitive request regressions failed before the fix, and all 410 focused cases passed after review. See [DW-44 implementation and verification](../implementation-artifacts/spec-dw-44-embedding-model-wire-casing.md).
 note: 2026-11-24 — Skipped. Existing parser and indexing tests protect legacy mixed-case identifiers, and no runtime divergence is linked.
 
 ### DW-45: 15.2-RV1: accepted. AC5 contract-tier serialization test not updated.
@@ -358,7 +358,7 @@ origin: migrated from legacy ledger ("Deferred from: code review of 15-1-release
 location: tools/release-preflight.ps1
 reason: - **15.1-RV1 - accepted.** Transient network failure in `Test-RemoteTagCollision` aborts the release lane. - ID: 15.1-RV1 - Status: accepted - Source story: 15-1-release-edge-case-preflight-hardening - Target artifact: tools/release-preflight.ps1 - Re-open trigger: A release attempt fails because `git ls-remote` returns a transient network/DNS error and the preflight has no retry/backoff. - Rationale: The preflight currently has no retry. A DNS hiccup turns a recoverable error into a hard abort. Deferred because the right policy (number of retries, backoff window, idempotency boundary) is a release-owner decision rather than a clear patch. Story 19.3 (2026-06-30) buckets this as accept-until-trigger (no release has failed on it; the retry policy is a release-owner decision); natural future home: release-preflight script robustness sweep. Owner: release maintainer.
 status: done 2026-12-03
-resolution: Bounded the read-only exact-tag query to three attempts for recognized transient transport failures. Guarded and terminal verification passed. See [the DW-57 verification](spec-dw-57-transient-tag-probe-retry.md).
+resolution: Bounded the read-only exact-tag query to three attempts for recognized transient transport failures. Guarded and terminal verification passed. See [the DW-57 verification](../implementation-artifacts/spec-dw-57-transient-tag-probe-retry.md).
 note: 2026-11-24 — Skipped. No qualifying release failure is linked, and the release owner has yet to choose a retry policy.
 
 ### DW-58: 15.1-RV2: accepted. Dry-run version regex hard-codes English semantic-release output.
@@ -367,7 +367,7 @@ origin: migrated from legacy ledger ("Deferred from: code review of 15-1-release
 location: tools/release-preflight.ps1
 reason: - **15.1-RV2 - accepted.** Dry-run version regex hard-codes English semantic-release output. - ID: 15.1-RV2 - Status: accepted - Source story: 15-1-release-edge-case-preflight-hardening - Target artifact: tools/release-preflight.ps1 - Re-open trigger: semantic-release ever rewords `The next release version is X.Y.Z` or ships i18n output that no longer matches the regex, and the preflight starts mis-detecting the next version. - Rationale: Bound to current semantic-release output. A more stable contract would be `semantic-release --dry-run --debug` JSON or a plugin hook, but switching is out of scope for Story 15.1. Story 19.3 (2026-06-30) buckets this as accept-until-trigger (no current failure or trigger; the fix is a release-owner decision); natural future home: release-preflight script robustness sweep. Owner: release maintainer.
 status: done 2026-12-03
-resolution: Automatic preflight reads the structured pinned API result and retains the stale-checkout, tag, and destination checks. See [the DW-58 verification](spec-dw-58-structured-release-version.md).
+resolution: Automatic preflight reads the structured pinned API result and retains the stale-checkout, tag, and destination checks. See [the DW-58 verification](../implementation-artifacts/spec-dw-58-structured-release-version.md).
 note: 2026-11-24 — Skipped. The current parser contract still applies, and no release output drift is linked.
 
 ### DW-59: 15.1-RV3: accepted. Final `catch` block loses inner-exception and stack trace.
@@ -922,7 +922,7 @@ status: resolved 2026-10-28
 resolution: `spec-five-deferred-ci-inventory.md` — ReadAcceptedReleaseFilters_TwoPairsAndCommentDecoys_PreserveExactAssociations pins two distinct pairs with misleading comment directives; comment-only directives are ignored. ReadAcceptedReleaseFilters_SecondFilterWithoutFreshKey_FailsLoudly preserves per-filter key consumption. Final inventory suite passed 117/117 cases and the complete CLI assembly passed 564/564, with no failures/skips.
 reopen_trigger: A release workflow or deferred-register format change escapes or falsely fails the corresponding inventory regression.
 
-### DW-149: 12.6-RV4: Discoverability breadcrumb removed from `tools/test-release.ps1`. Along with the `$projectFilters` block went the only on-script reference to deferred-work bookkeeping. Consider a one-line trailing comment such as `# No per-project baseline waivers; if one becomes necessary, register it in _bmad-output/implementation-artifacts/deferred-work.md and pair it here.` so a future maintainer searching the script for "baseline" finds the policy. (`tools/test-release.ps1:25`)
+### DW-149: 12.6-RV4: Discoverability breadcrumb removed from `tools/test-release.ps1`. Along with the `$projectFilters` block went the only on-script reference to deferred-work bookkeeping. Consider a one-line trailing comment such as `# No per-project baseline waivers; if one becomes necessary, register it in _bmad-output/initiative-memories/deferred-work.md and pair it here.` so a future maintainer searching the script for "baseline" finds the policy. (`tools/test-release.ps1:25`)
 
 status: done 2026-11-24
 origin: migrated from legacy ledger ("Deferred from: code review of story-12.6 (2026-05-02)"), 2026-09-01
@@ -1078,7 +1078,7 @@ status: done 2026-09-01
 origin: migrated from legacy ledger ("Deferred from: code review of story-12.3 (2026-05-01)"), 2026-09-01
 archived: 2026-11-23
 
-### DW-174: W10: closed. AC #6 in Story 11.1 was marked `[x]` while branch protection remained pending maintainer action; `docs/dev/branch-protection.md` already documented the dependency but the task checkboxes alone were misleading. Course correction added an explicit `External Action Pending` status line at the top of `_bmad-output/implementation-artifacts/11-1-github-actions-build-and-test-pipeline.md` calling out the maintainer-only GitHub-settings step. AC #6 task checkboxes (3.4, 3.5, 4.4) remain `[x]` because they cover the documentation work, which is complete; the in-GitHub apply step lives outside the repository and is now visible at the top of the story file rather than buried in the AC text. P1 (`git add package-lock.json`) was resolved separately by commit `5eecf4c` which bundled `package-lock.json` with the rest of the 11.1 + 11.2 work.
+### DW-174: W10: closed. AC #6 in Story 11.1 was marked `[x]` while branch protection remained pending maintainer action; `docs/dev/branch-protection.md` already documented the dependency but the task checkboxes alone were misleading. Course correction added an explicit `External Action Pending` status line at the top of `_bmad-output/initiative-memories/archive-v6/build-records/11-1-github-actions-build-and-test-pipeline.md` calling out the maintainer-only GitHub-settings step. AC #6 task checkboxes (3.4, 3.5, 4.4) remain `[x]` because they cover the documentation work, which is complete; the in-GitHub apply step lives outside the repository and is now visible at the top of the story file rather than buried in the AC text. P1 (`git add package-lock.json`) was resolved separately by commit `5eecf4c` which bundled `package-lock.json` with the rest of the 11.1 + 11.2 work.
 
 status: done 2026-09-01
 origin: migrated from legacy ledger ("Closed by: course correction (2026-04-26)"), 2026-09-01
@@ -1180,7 +1180,7 @@ origin: migrated from legacy ledger ("Deferred from: Story 10.1 MCP Server & Too
 location: n/a
 reason: - **Story-10.x-TraverseSemanticPrimaryPath.** Story 10.2 traversal truncation preserves a BFS shortest path to the deepest node before pruning branches. A semantically weighted primary path (`causedBy` > `correlatedWith`, etc.) may produce better narratives under tight budgets, but edge weights are not exposed today. Re-open when traversal edge weights become available.
 status: done 2026-12-04
-resolution: Budgeted Server traversal now prefers causal edges, then correlation, then valid confidence among shortest routes to the same target. Wire contracts and unbudgeted output are unchanged. The focused Debug run passed 25 cases and the independent Release run passed 32. See [DW-189 verification](spec-dw-189-semantic-traversal-path.md).
+resolution: Budgeted Server traversal now prefers causal edges, then correlation, then valid confidence among shortest routes to the same target. Wire contracts and unbudgeted output are unchanged. The focused Debug run passed 25 cases and the independent Release run passed 32. See [DW-189 verification](../implementation-artifacts/spec-dw-189-semantic-traversal-path.md).
 note: 2026-11-24 — Skipped. Traversal edges do not expose weights, and the narrative ranking policy is undefined.
 note: 2026-11-30 — Skipped during the bounded retrieval batch. The current traversal contract has no edge weights for a weighted primary-path ranking.
 
@@ -1310,7 +1310,7 @@ origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-emb
 location: n/a
 reason: - **F1 — Retry backpressure + 9174 + exponential backoff** (Task 8.5 / D2). `NaturalLanguageEmbeddingRetryHostedService.TickAsync` has no rate-limiter utilization check, no skip counter, no `9174` LoggerMessage, and no interval multiplier when `backlog > 1000`. Re-open trigger: rate-limiter consistently >80% utilization with retry queue contributing >20% of total calls.
 status: done 2026-12-03
-resolution: Added opt-in, tenant-wide retry backpressure with classified live permits, fenced dispatch and bounded cadence. Focused Redis/Dapr verification passed. See [the DW-206 evidence](spec-dw-206-tenant-retry-backpressure.md).
+resolution: Added opt-in, tenant-wide retry backpressure with classified live permits, fenced dispatch and bounded cadence. Focused Redis/Dapr verification passed. See [the DW-206 evidence](../implementation-artifacts/spec-dw-206-tenant-retry-backpressure.md).
 note: 2026-11-24 — Skipped. The retry service lacks a utilization signal and needs an agreed backpressure and retry schedule.
 
 ### DW-207: F2: Tier-2 / Tier-3 integration test suite for AC #14/#15/#16 (Task 9.1–9.6). `DualEmbeddingRoundTripTests`, `OutOfOrderEventTests`, `DegradedNaturalLanguageEmbeddingTests`, `CorrelationRootEdgeTests`, `IngestionWorkflowReplaySafetyTests`, consistency verification NL cases. Deferred per Task 9 header; re-open when Tier-2 environment is stable.
@@ -1709,7 +1709,7 @@ origin: migrated from legacy ledger ("Deferred from: code review of 8-2-consiste
 location: src/Hexalith.Memories.Server/Consistency/SemanticIndexer.cs:84
 reason: - **Semantic re-index remains intentionally unsupported in `SemanticIndexer`** — `SemanticIndexer.ReIndexFromSyntacticAsync` still throws `NotSupportedException`, so `ReIndexSemantic` / `ReIndexSemanticAndGraph` remain documented follow-up work rather than live repair paths. [src/Hexalith.Memories.Server/Consistency/SemanticIndexer.cs:84]
 status: done 2026-12-04
-resolution: Superseded by [Story 34.30](../planning-artifacts/epics.md#story-3430-repair-only-from-authoritative-revisions). Repair must use authoritative EventStore revisions and active write fencing, not syntactic projection hashes. Story 34.30 remains backlog work.
+resolution: Superseded by [Story 34.30](archive-v6/epics.md#story-3430-repair-only-from-authoritative-revisions). Repair must use authoritative EventStore revisions and active write fencing, not syntactic projection hashes. Story 34.30 remains backlog work.
 note: 2026-11-24 — Skipped. The requested syntactic-hash repair has been superseded by Story 34.30. Repair now requires an authoritative EventStore revision and active write fencing before regenerating vectors.
 
 ### DW-267: Classification metadata is not persisted into the syntactic export source of truth
@@ -1726,7 +1726,7 @@ origin: migrated from legacy ledger ("Deferred from: 9-1-event-auto-discovery-an
 location: tests/Hexalith.Memories.EventStore.Tests/
 reason: - **Tier-3 Aspire end-to-end integration tests for EventStore subscription** — Task 6 guard tests that require a running DAPR sidecar + Redis + FalkorDB are deferred to a follow-up Tier-3 / nightly harness. This covers: `EventIngestionRoundTripTests` (publish via DAPR → search within 5 s, NFR6), `EventIngestionSubscriptionDiscoveryTests.DaprSubscribeEndpoint_ListsConfiguredTopic` + `Startup_FailsFast_WhenSubscribeEndpointEmpty`, `EventIngestionReplayAfterRestoreTests.ReplayedEvent_AfterTenantRestore_BlockedByIdempotency`, and `EventIngestionLatencyTests.SingleEvent_P50Under3s_Enforcement` / `SingleEvent_P95Under5s_Observation`. The existing Tier-1 (65 tests, `tests/Hexalith.Memories.EventStore.Tests/`) + Tier-2 (10 tests, `tests/Hexalith.Memories.Server.Tests/EventStoreIntegration/` — outcome mapping, middleware-order, documentation completeness) coverage pins every non-end-to-end guard test from the story's risk table. Rationale: standing up the full Aspire topology for one subscription round-trip is disproportionate to the risk the Tier-2 tests already cover at the controller / outcome-mapping level; the replay-after-restore case is behaviorally correct as long as `CheckIdempotencyActivity` runs (a Tier-2 concern covered by `CheckIdempotencyActivityTests`). The nightly Aspire harness is the right place to catch sidecar / broker wiring regressions.
 status: done 2026-12-03
-resolution: Hardened configured Dapr subscription startup and verified nightly discovery, freshness, and supported retained-history replay. See [the DW-268 verification](spec-dw-268-verify-event-subscription.md).
+resolution: Hardened configured Dapr subscription startup and verified nightly discovery, freshness, and supported retained-history replay. See [the DW-268 verification](../implementation-artifacts/spec-dw-268-verify-event-subscription.md).
 note: 2026-11-24 — Skipped. Nightly already verifies the Dapr publish-to-search path and duplicate delivery. The full suite still needs a supported restore-and-replay procedure for the same tenant, which is pending DW-733, plus a latency sampling harness.
 
 ### DW-269: Review findings from the planning validation (Review Findings block in the story file)
@@ -2594,14 +2594,14 @@ origin: migrated from legacy ledger ("Deferred from: code review of 15-3-live-mi
 location: src/Hexalith.Memories.Server/Migration/RedisEmbeddingMigrationStore.cs:198-199
 reason: - **15.3-RV18. Active-marker hash has no TTL; orphaned markers block tenant ingestion until manual cleanup.** `src/Hexalith.Memories.Server/Migration/RedisEmbeddingMigrationStore.cs:198-199` — spec explicitly says marker is retained until clean completion. Operator alerting / manual-clearance command is a follow-up. Re-open trigger: an operator escalation where a crashed migration left a tenant blocked with no automated alert.
 status: done 2026-12-03
-resolution: A bounded hosted observer now distinguishes unowned active markers from unverified state without mutating Redis. Existing owner-checked recovery is documented. Verified by 16 focused Redis integration cases. See [DW-406 implementation and evidence](spec-dw-406-report-unowned-migration-markers.md).
+resolution: A bounded hosted observer now distinguishes unowned active markers from unverified state without mutating Redis. Existing owner-checked recovery is documented. Verified by 16 focused Redis integration cases. See [DW-406 implementation and evidence](../implementation-artifacts/spec-dw-406-report-unowned-migration-markers.md).
 note: 2026-11-24 — Skipped. The migration contract keeps the marker until clean completion, so a TTL would release a tenant mid-migration. Alerting and a clearance command need an operator design, and new operator commands require an approved Hexalith.McpCli capability.
 
 ### DW-407: 15.3-RV22. `13.6-RV2` swept in based on "Story 15.3 touched the file substantively, gained copyright header" rationale.
 
 origin: migrated from legacy ledger ("Deferred from: code review of 15-3-live-migration-coordination-policy (2026-05-14)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/deferred-work.md:210-219
-reason: - **15.3-RV22. `13.6-RV2` swept in based on "Story 15.3 touched the file substantively, gained copyright header" rationale.** `_bmad-output/implementation-artifacts/deferred-work.md:210-219` — borderline-compliant with the spec's "records why they became in scope" clause; rationale could be sharper about *why* file-touch resolves the deferred risk. Re-open trigger: another `13.6-RV*` ID is closed with the same weak rationale and triggers a governance question.
+location: _bmad-output/initiative-memories/deferred-work.md:210-219
+reason: - **15.3-RV22. `13.6-RV2` swept in based on "Story 15.3 touched the file substantively, gained copyright header" rationale.** `_bmad-output/initiative-memories/deferred-work.md:210-219` — borderline-compliant with the spec's "records why they became in scope" clause; rationale could be sharper about *why* file-touch resolves the deferred risk. Re-open trigger: another `13.6-RV*` ID is closed with the same weak rationale and triggers a governance question.
 status: done 2026-12-04
 resolution: Historical review observation. The migrated entry retains the original concern and evidence. No active closure uses the historical rationale as proof of a current fix.
 note: 2026-11-24 — Skipped. This is a governance note about a historical ledger rationale. The cited line range predates the ledger migration, and no later 13.6-RV closure has raised the recorded governance question.
@@ -3069,8 +3069,8 @@ archived: 2026-11-29
 ### DW-482: ID: 17.1-CR7
 
 origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
-location: _bmad-output/planning-artifacts/epics.md` (Story 17.7 Runnable Web Specimen and Browser/AT Accessibility Gap Closure); `tests/Hexalith.Memories.Web.Tests/Components/Validation/*
-reason: - ID: 17.1-CR7 - Status: carried-forward - Source story: 17-1-evidence-cockpit-and-trust-components - Target artifact: `_bmad-output/planning-artifacts/epics.md` (Story 17.7 Runnable Web Specimen and Browser/AT Accessibility Gap Closure); `tests/Hexalith.Memories.Web.Tests/Components/Validation/*` - Re-open trigger: before any product-route accessibility claim, release note, or stakeholder acceptance says the web surface is validated beyond component-specimen bUnit evidence. - Rationale: Forced-colors, focus return, touch target, and no-overlap checks need a runnable host or specimen app. Component tests alone cannot close browser/AT validation.
+location: _bmad-output/initiative-memories/archive-v6/epics.md` (Story 17.7 Runnable Web Specimen and Browser/AT Accessibility Gap Closure); `tests/Hexalith.Memories.Web.Tests/Components/Validation/*
+reason: - ID: 17.1-CR7 - Status: carried-forward - Source story: 17-1-evidence-cockpit-and-trust-components - Target artifact: `_bmad-output/initiative-memories/archive-v6/epics.md` (Story 17.7 Runnable Web Specimen and Browser/AT Accessibility Gap Closure); `tests/Hexalith.Memories.Web.Tests/Components/Validation/*` - Re-open trigger: before any product-route accessibility claim, release note, or stakeholder acceptance says the web surface is validated beyond component-specimen bUnit evidence. - Rationale: Forced-colors, focus return, touch target, and no-overlap checks need a runnable host or specimen app. Component tests alone cannot close browser/AT validation.
 status: open
 note: 2026-11-25 — Skipped. Story 17.7 supplied Chromium specimen evidence. Live assistive-technology and focus return, target-device touch, data-heavy overflow and product-route checks remain open.
 
@@ -3152,32 +3152,32 @@ archived: 2026-11-29
 ### DW-495: ID: 17-WEB-AD1-COMMAND-PALETTE-SCOPE
 
 origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
-location: _bmad-output/planning-artifacts/epics.md` (future web story: Command Surface Scope and Redaction Safety); `src/Hexalith.Memories.Web/Components/Interaction/*
-reason: - ID: 17-WEB-AD1-COMMAND-PALETTE-SCOPE - Status: carried-forward - Source story: epic-17-retro-2026-06-24 - Target artifact: `_bmad-output/planning-artifacts/epics.md` (future web story: Command Surface Scope and Redaction Safety); `src/Hexalith.Memories.Web/Components/Interaction/*` - Re-open trigger: before the Memories web command palette becomes user-facing or a web action needs global, page-local, or role-density-scoped discovery. - Rationale: Command-palette scope changes user reachability, disabled reasons, tenant/case reset behavior, and redaction obligations. It is bounded with the command-surface story instead of patched inside a display component.
+location: _bmad-output/initiative-memories/archive-v6/epics.md` (future web story: Command Surface Scope and Redaction Safety); `src/Hexalith.Memories.Web/Components/Interaction/*
+reason: - ID: 17-WEB-AD1-COMMAND-PALETTE-SCOPE - Status: carried-forward - Source story: epic-17-retro-2026-06-24 - Target artifact: `_bmad-output/initiative-memories/archive-v6/epics.md` (future web story: Command Surface Scope and Redaction Safety); `src/Hexalith.Memories.Web/Components/Interaction/*` - Re-open trigger: before the Memories web command palette becomes user-facing or a web action needs global, page-local, or role-density-scoped discovery. - Rationale: Command-palette scope changes user reachability, disabled reasons, tenant/case reset behavior, and redaction obligations. It is bounded with the command-surface story instead of patched inside a display component.
 status: open
 note: 2026-11-25 — Skipped. The command surface is a component and specimen callback. Product placement and role-based discovery still need a shared policy.
 
 ### DW-496: ID: 17-WEB-AD2-REFRESH-PERSISTENCE
 
 origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
-location: _bmad-output/planning-artifacts/epics.md` (future web story: Tenant-Scoped Refresh Persistence Policy); `src/Hexalith.Memories.Web/Components/Interaction/*
-reason: - ID: 17-WEB-AD2-REFRESH-PERSISTENCE - Status: carried-forward - Source story: epic-17-retro-2026-06-24 - Target artifact: `_bmad-output/planning-artifacts/epics.md` (future web story: Tenant-Scoped Refresh Persistence Policy); `src/Hexalith.Memories.Web/Components/Interaction/*` - Re-open trigger: before preserving tenant, case, filter, selected packet/source, grid sort/page, or expanded evidence across browser refresh is claimed or implemented. - Rationale: Refresh persistence is not just convenience state; it can leak stale tenant/case context if it is not tenant-scoped and invalidated. It needs an explicit state-policy story before implementation; Story 17.7 can validate browser behavior but does not decide persistence semantics.
+location: _bmad-output/initiative-memories/archive-v6/epics.md` (future web story: Tenant-Scoped Refresh Persistence Policy); `src/Hexalith.Memories.Web/Components/Interaction/*
+reason: - ID: 17-WEB-AD2-REFRESH-PERSISTENCE - Status: carried-forward - Source story: epic-17-retro-2026-06-24 - Target artifact: `_bmad-output/initiative-memories/archive-v6/epics.md` (future web story: Tenant-Scoped Refresh Persistence Policy); `src/Hexalith.Memories.Web/Components/Interaction/*` - Re-open trigger: before preserving tenant, case, filter, selected packet/source, grid sort/page, or expanded evidence across browser refresh is claimed or implemented. - Rationale: Refresh persistence is not just convenience state; it can leak stale tenant/case context if it is not tenant-scoped and invalidated. It needs an explicit state-policy story before implementation; Story 17.7 can validate browser behavior but does not decide persistence semantics.
 status: open
 note: 2026-11-25 — Skipped. There is no approved tenant-scoped persistence and invalidation policy for restoring browser context.
 
 ### DW-497: ID: 17-WEB-AD3-MOBILE-GRID-STRATEGY
 
 origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
-location: _bmad-output/planning-artifacts/epics.md` (Story 17.7 Runnable Web Specimen and Browser/AT Accessibility Gap Closure); `src/Hexalith.Memories.Web/Components/Lenses/*`; `src/Hexalith.Memories.Web/Components/Evidence/*
-reason: - ID: 17-WEB-AD3-MOBILE-GRID-STRATEGY - Status: carried-forward - Source story: epic-17-retro-2026-06-24 - Target artifact: `_bmad-output/planning-artifacts/epics.md` (Story 17.7 Runnable Web Specimen and Browser/AT Accessibility Gap Closure); `src/Hexalith.Memories.Web/Components/Lenses/*`; `src/Hexalith.Memories.Web/Components/Evidence/*` - Re-open trigger: before a mobile product surface claims data grids, timelines, or source lists remain usable without horizontal scrolling at phone/tablet widths. - Rationale: Mobile grid/card/timeline behavior needs real viewport evidence and trust-field preservation checks. Keep it tied to the runnable host validation story.
+location: _bmad-output/initiative-memories/archive-v6/epics.md` (Story 17.7 Runnable Web Specimen and Browser/AT Accessibility Gap Closure); `src/Hexalith.Memories.Web/Components/Lenses/*`; `src/Hexalith.Memories.Web/Components/Evidence/*
+reason: - ID: 17-WEB-AD3-MOBILE-GRID-STRATEGY - Status: carried-forward - Source story: epic-17-retro-2026-06-24 - Target artifact: `_bmad-output/initiative-memories/archive-v6/epics.md` (Story 17.7 Runnable Web Specimen and Browser/AT Accessibility Gap Closure); `src/Hexalith.Memories.Web/Components/Lenses/*`; `src/Hexalith.Memories.Web/Components/Evidence/*` - Re-open trigger: before a mobile product surface claims data grids, timelines, or source lists remain usable without horizontal scrolling at phone/tablet widths. - Rationale: Mobile grid/card/timeline behavior needs real viewport evidence and trust-field preservation checks. Keep it tied to the runnable host validation story.
 status: open
 note: 2026-11-25 — Skipped. The specimen has bounded Chromium viewport evidence. A product mobile grid strategy and target-device validation are still required before making the compatibility claim.
 
 ### DW-498: ID: 17-WEB-AD4-ROLE-AUTHORIZATION-MODEL
 
 origin: migrated from legacy ledger ("Triage: Story 17.1 deferred web items and architecture decisions (2026-07-06)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/17-4-role-specific-web-inspection-lenses.md`; `docs/dev/adr-10.2-004-auth-granularity.md`; `_bmad-output/planning-artifacts/epics.md` (Epic 20 authorization evidence)
-reason: - ID: 17-WEB-AD4-ROLE-AUTHORIZATION-MODEL - Status: accepted - Source story: epic-17-retro-2026-06-24 - Target artifact: `_bmad-output/implementation-artifacts/17-4-role-specific-web-inspection-lenses.md`; `docs/dev/adr-10.2-004-auth-granularity.md`; `_bmad-output/planning-artifacts/epics.md` (Epic 20 authorization evidence) - Re-open trigger: a product/security requirement introduces role-scoped web permissions, per-tool scopes, read-only agent access, or separate ingestion delegation. - Rationale: Current role-specific web lenses are evidence-density profiles over the same canonical Evidence Packet, not a permission model. The accepted auth model is authenticated caller plus matching tenant claim, with per-tool/role scopes deferred until a real consumer requires them. Adding role authorization now would invent policy outside the current product requirement.
+location: _bmad-output/initiative-memories/archive-v6/build-records/17-4-role-specific-web-inspection-lenses.md`; `docs/dev/adr-10.2-004-auth-granularity.md`; `_bmad-output/initiative-memories/archive-v6/epics.md` (Epic 20 authorization evidence)
+reason: - ID: 17-WEB-AD4-ROLE-AUTHORIZATION-MODEL - Status: accepted - Source story: epic-17-retro-2026-06-24 - Target artifact: `_bmad-output/initiative-memories/archive-v6/build-records/17-4-role-specific-web-inspection-lenses.md`; `docs/dev/adr-10.2-004-auth-granularity.md`; `_bmad-output/initiative-memories/archive-v6/epics.md` (Epic 20 authorization evidence) - Re-open trigger: a product/security requirement introduces role-scoped web permissions, per-tool scopes, read-only agent access, or separate ingestion delegation. - Rationale: Current role-specific web lenses are evidence-density profiles over the same canonical Evidence Packet, not a permission model. The accepted auth model is authenticated caller plus matching tenant claim, with per-tool/role scopes deferred until a real consumer requires them. Adding role authorization now would invent policy outside the current product requirement.
 status: open
 note: 2026-11-25 — Skipped. The approved authorization model remains tenant-based. No current product requirement adds role-scoped commands or read-only agent privileges.
 
@@ -3267,8 +3267,8 @@ archived: 2026-11-23
 ### DW-512: 23.7-APPHOST-EVENTSTORE-FULLSTACK: accepted. Current package/source compilation and the
 
 origin: migrated from legacy ledger ("Deferred from: story-21.2 dev (2026-07-04)"), 2026-09-01
-location: _bmad-output/planning-artifacts/epics.md` (Story 28.1)
-reason: - **23.7-APPHOST-EVENTSTORE-FULLSTACK - accepted.** Current package/source compilation and the Memories-owned Aspire Redis/FalkorDB + Dapr ingestion lane pass, but the AppHost does not provision an `eventstore` gateway resource and current source/package identities do not match EventStore Story 1.20's exact approved pins. The focused event-ingestion lane publishes directly to Memories and is not EventStore-to-Memories proof. This preserves the original Story 21.2 finding: case, annotation, memory-unit, and case-deletion mutations target the `Hexalith.EventStore.Client` gateway at Dapr app-id `eventstore` by default, while topology/deployment work remained outside the A3 write-boundary closure. The historical 2120-server-test result remains provenance, not current full-stack evidence. - ID: 23.7-APPHOST-EVENTSTORE-FULLSTACK - Status: accepted - Source story: story-21.2 dev; Epic 23 retrospective corrective action - Target artifact: `_bmad-output/planning-artifacts/epics.md` (Story 28.1) - Rationale: the AppHost lacks the approved `eventstore` gateway topology and the current Memories-owned ingestion lane is not EventStore-to-Memories proof, so Story 28.1 retains the full-stack work and its explicit evidence requirements. - Resolution criteria: adopt the exact owner-approved EventStore source/package identities; compose one `eventstore` gateway resource with unambiguous `statestore`/`pubsub` ownership; run a real EventStore-originating publish through Dapr into Memories; prove persisted/searchable Redis and FalkorDB outcomes plus ignored duplicate replay; attach tenant-isolation negative evidence. - Re-open trigger: Story 28.1 is selected; any story or review claims EventStore-to-Memories or unqualified full-stack EventStore proof; or the AppHost adds an `eventstore` resource without closing every resolution criterion. - **Correction (2026-09-01):** Re-open trigger fired — Story 28.1 was selected and implemented. Source and package identity adoption, and the single `eventstore` gateway resource (unambiguous `statestore`/`pubsub` ownership), are both done and verified. The remaining resolution criterion — "run a real EventStore-originating publish through Dapr into Memories, prove persisted/searchable Redis and FalkorDB outcomes plus ignored duplicate replay, attach tenant-isolation negative evidence" — is not met and, per `epics.md`'s Story 28.1 final Given/When/Then clause ("Given adoption exposes a behavioral incompatibility... fails closed and routes that behavior change to a separately approved compatibility story rather than expanding silently") and spec-28-1's own "Never redesign ingestion/projection/deployment topology beyond identity adoption plus the one `eventstore` resource" boundary, is not attempted further within Story 28.1. (Note: neither the spec nor `epics.md` numbers this clause "AC7" — that was an earlier miscitation, corrected here.) See new entry `28.1-TASK4-FULLSTACK-PROOF-NEEDS-DOMAIN-SERVICE` below for the precise remaining gap and candidate resolutions. This entry stays `accepted` (not `resolved`) until that gap closes.
+location: _bmad-output/initiative-memories/archive-v6/epics.md` (Story 28.1)
+reason: - **23.7-APPHOST-EVENTSTORE-FULLSTACK - accepted.** Current package/source compilation and the Memories-owned Aspire Redis/FalkorDB + Dapr ingestion lane pass, but the AppHost does not provision an `eventstore` gateway resource and current source/package identities do not match EventStore Story 1.20's exact approved pins. The focused event-ingestion lane publishes directly to Memories and is not EventStore-to-Memories proof. This preserves the original Story 21.2 finding: case, annotation, memory-unit, and case-deletion mutations target the `Hexalith.EventStore.Client` gateway at Dapr app-id `eventstore` by default, while topology/deployment work remained outside the A3 write-boundary closure. The historical 2120-server-test result remains provenance, not current full-stack evidence. - ID: 23.7-APPHOST-EVENTSTORE-FULLSTACK - Status: accepted - Source story: story-21.2 dev; Epic 23 retrospective corrective action - Target artifact: `_bmad-output/initiative-memories/archive-v6/epics.md` (Story 28.1) - Rationale: the AppHost lacks the approved `eventstore` gateway topology and the current Memories-owned ingestion lane is not EventStore-to-Memories proof, so Story 28.1 retains the full-stack work and its explicit evidence requirements. - Resolution criteria: adopt the exact owner-approved EventStore source/package identities; compose one `eventstore` gateway resource with unambiguous `statestore`/`pubsub` ownership; run a real EventStore-originating publish through Dapr into Memories; prove persisted/searchable Redis and FalkorDB outcomes plus ignored duplicate replay; attach tenant-isolation negative evidence. - Re-open trigger: Story 28.1 is selected; any story or review claims EventStore-to-Memories or unqualified full-stack EventStore proof; or the AppHost adds an `eventstore` resource without closing every resolution criterion. - **Correction (2026-09-01):** Re-open trigger fired — Story 28.1 was selected and implemented. Source and package identity adoption, and the single `eventstore` gateway resource (unambiguous `statestore`/`pubsub` ownership), are both done and verified. The remaining resolution criterion — "run a real EventStore-originating publish through Dapr into Memories, prove persisted/searchable Redis and FalkorDB outcomes plus ignored duplicate replay, attach tenant-isolation negative evidence" — is not met and, per `epics.md`'s Story 28.1 final Given/When/Then clause ("Given adoption exposes a behavioral incompatibility... fails closed and routes that behavior change to a separately approved compatibility story rather than expanding silently") and spec-28-1's own "Never redesign ingestion/projection/deployment topology beyond identity adoption plus the one `eventstore` resource" boundary, is not attempted further within Story 28.1. (Note: neither the spec nor `epics.md` numbers this clause "AC7" — that was an earlier miscitation, corrected here.) See new entry `28.1-TASK4-FULLSTACK-PROOF-NEEDS-DOMAIN-SERVICE` below for the precise remaining gap and candidate resolutions. This entry stays `accepted` (not `resolved`) until that gap closes.
 status: open
 note: 2026-11-25 — Skipped. The single EventStore gateway exists, but the required EventStore-originating full-stack proof still depends on the separate approved domain-service topology tracked by DW-713.
 
@@ -3354,7 +3354,7 @@ archived: 2026-11-29
 
 origin: migrated from legacy ledger ("Deferred from: bmad-dev-auto review of spec-24-5-hot-path-write-amplification-cleanup (2026-07-06)"), 2026-09-01
 location: src/Hexalith.Memories.Server/Ingestion/RedisIngestionWorkflowInFlightRegistry.cs
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-24-5-hot-path-write-amplification-cleanup.md` summary: The ingestion in-flight registry has no TTL or size cap and is pruned only by status polls or the startup gate, so un-polled fire-and-forget ingestions accumulate terminal entries unboundedly and inflate the next startup drain. evidence: `RedisIngestionWorkflowInFlightRegistry.TrackAsync` (src/Hexalith.Memories.Server/Ingestion/RedisIngestionWorkflowInFlightRegistry.cs:33-46) only ever adds; the `IngestionWorkflow` and its activities never call `RemoveAsync`, and the only prunes are `DaprIngestionWorkflowStateReader.GetWorkflowStateAsync` (fires only when a client polls `/api/ingest/{instanceId}`) and the startup gate. A long-lived server whose ingestions are never polled grows `ingestion-workflow:in-flight` (sorted set) and `:members` (hash) without bound; the next restart's `TryCountInFlightAsync` (src/Hexalith.Memories.Server/Hosting/WorkflowReplaySafetyHostedService.cs:113-160) then issues one sequential `GetWorkflowStateAsync` (10s per-query timeout) per dead entry and can exceed the 5-minute `TotalTimeout`, so the replay gate proceeds (`event 9172`) without confirming the drain. `RemoveAsync`'s lookup-miss fallback (`FindMembersByInstanceIdAsync`, :159-174) also degrades to a full O(N) sorted-set read, compounding the drain cost. Needs terminal-state removal on workflow completion plus a TTL/size bound and batched status reads. - ID: 24.5-INFLIGHT-REGISTRY-UNBOUNDED - Status: open - Source story: 24-5-hot-path-write-amplification-cleanup - Target artifact: `src/Hexalith.Memories.Server/Ingestion/RedisIngestionWorkflowInFlightRegistry.cs` - Evidence: `TrackAsync` adds entries but workflows never remove terminal entries directly; cleanup depends on polling or startup gating, which can leave unpolled terminal ingestions in Redis indefinitely. - Re-open trigger: the in-flight registry keys grow without bound, or the replay gate times out (`event 9172`) on a normal restart.
+reason: - source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-24-5-hot-path-write-amplification-cleanup.md` summary: The ingestion in-flight registry has no TTL or size cap and is pruned only by status polls or the startup gate, so un-polled fire-and-forget ingestions accumulate terminal entries unboundedly and inflate the next startup drain. evidence: `RedisIngestionWorkflowInFlightRegistry.TrackAsync` (src/Hexalith.Memories.Server/Ingestion/RedisIngestionWorkflowInFlightRegistry.cs:33-46) only ever adds; the `IngestionWorkflow` and its activities never call `RemoveAsync`, and the only prunes are `DaprIngestionWorkflowStateReader.GetWorkflowStateAsync` (fires only when a client polls `/api/ingest/{instanceId}`) and the startup gate. A long-lived server whose ingestions are never polled grows `ingestion-workflow:in-flight` (sorted set) and `:members` (hash) without bound; the next restart's `TryCountInFlightAsync` (src/Hexalith.Memories.Server/Hosting/WorkflowReplaySafetyHostedService.cs:113-160) then issues one sequential `GetWorkflowStateAsync` (10s per-query timeout) per dead entry and can exceed the 5-minute `TotalTimeout`, so the replay gate proceeds (`event 9172`) without confirming the drain. `RemoveAsync`'s lookup-miss fallback (`FindMembersByInstanceIdAsync`, :159-174) also degrades to a full O(N) sorted-set read, compounding the drain cost. Needs terminal-state removal on workflow completion plus a TTL/size bound and batched status reads. - ID: 24.5-INFLIGHT-REGISTRY-UNBOUNDED - Status: open - Source story: 24-5-hot-path-write-amplification-cleanup - Target artifact: `src/Hexalith.Memories.Server/Ingestion/RedisIngestionWorkflowInFlightRegistry.cs` - Evidence: `TrackAsync` adds entries but workflows never remove terminal entries directly; cleanup depends on polling or startup gating, which can leave unpolled terminal ingestions in Redis indefinitely. - Re-open trigger: the in-flight registry keys grow without bound, or the replay gate times out (`event 9172`) on a normal restart.
 status: open
 note: 2026-11-25 — Skipped. The replay registry deliberately retains unchecked active and suspended workflows. A hard cap or TTL requires an overflow or admission policy that preserves their visibility. Terminal cleanup and bounded startup queries can be designed with that policy.
 note: 2026-11-28 — Skipped. Existing cleanup removes by workflow instance ID alone, which Dapr can reuse for a newer execution. The registry becomes authoritative after the legacy drain marker. A safe size or age bound needs a generation-fenced cleanup and an admission/overflow policy that keeps unresolved executions visible. All 37 existing gate/reader cases passed.
@@ -3453,10 +3453,10 @@ archived: 2026-11-23
 ### DW-542: Published commit `8e92fe7` advanced five root submodule pointers even though Story 25.3 excluded submodule edits.
 
 origin: migrated from legacy ledger ("Deferred from: code review of 25-3-shared-route-table-and-client-consolidation (2026-07-11)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/25-3-shared-route-table-and-client-consolidation.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/25-3-shared-route-table-and-client-consolidation.md` summary: Published commit `8e92fe7` advanced five root submodule pointers even though Story 25.3 excluded submodule edits. evidence: Removing those historical gitlink changes now would require rewriting published history or rolling dependencies back across later `main` commits. The user finalized remediation commit `eb959d7` without authorizing either destructive operation, so the scope deviation remains documented rather than mutating current dependency state.
+location: _bmad-output/initiative-memories/archive-v6/build-records/25-3-shared-route-table-and-client-consolidation.md
+reason: - source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/25-3-shared-route-table-and-client-consolidation.md` summary: Published commit `8e92fe7` advanced five root submodule pointers even though Story 25.3 excluded submodule edits. evidence: Removing those historical gitlink changes now would require rewriting published history or rolling dependencies back across later `main` commits. The user finalized remediation commit `eb959d7` without authorizing either destructive operation, so the scope deviation remains documented rather than mutating current dependency state.
 status: done 2026-12-04
-resolution: Historical scope deviation recorded in [Story 25.3](25-3-shared-route-table-and-client-consolidation.md). Closing the bookkeeping record does not reverse the published gitlinks or authorize history rewriting and dependency rollback.
+resolution: Historical scope deviation recorded in [Story 25.3](archive-v6/build-records/25-3-shared-route-table-and-client-consolidation.md). Closing the bookkeeping record does not reverse the published gitlinks or authorize history rewriting and dependency rollback.
 note: 2026-11-26 — Skipped. The published scope deviation is recorded in Story 25.3. The remaining options would rewrite published history or roll back current dependencies.
 
 ### DW-543: NonDisposingRateLimiter has no disposed-state guard; a host-shutdown ordering race can call a disposed inner limiter and throw ObjectDisposedException on an in-flight request.
@@ -3480,8 +3480,8 @@ archived: 2026-12-03
 ### DW-546: [Decision resolved — release-PR action] The intentional breaking route/CLR cutover landed as `feat:` with no `BREAKING CHANGE:` footer (and test-only commit `94eb4c8` is mislabeled `feat:Add`).
 
 origin: migrated from legacy ledger ("Deferred from: code review of spec-25-4-contract-persistence-separation-and-route-versioning (2026-07-12)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-25-4-contract-persistence-separation-and-route-versioning.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-25-4-contract-persistence-separation-and-route-versioning.md` summary: [Decision resolved — release-PR action] The intentional breaking route/CLR cutover landed as `feat:` with no `BREAKING CHANGE:` footer (and test-only commit `94eb4c8` is mislabeled `feat:Add`). evidence: User decision 2026-07-12: leave landed commit messages as-is (no history rewrite) and add a `BREAKING CHANGE:` footer to the eventual release/squash-merge PR so the generated CHANGELOG flags the `/api/v1` route + public-CLR-rename cutover as breaking for downstream consumers. Pre-GA (0.x) semver impact is limited, but the CHANGELOG breaking flag and Design-Notes intent ("must be released as a breaking refactor") require the footer. Action owner: whoever cuts the Epic 25 release PR.
+location: _bmad-output/initiative-memories/archive-v6/build-records/spec-25-4-contract-persistence-separation-and-route-versioning.md
+reason: - source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-25-4-contract-persistence-separation-and-route-versioning.md` summary: [Decision resolved — release-PR action] The intentional breaking route/CLR cutover landed as `feat:` with no `BREAKING CHANGE:` footer (and test-only commit `94eb4c8` is mislabeled `feat:Add`). evidence: User decision 2026-07-12: leave landed commit messages as-is (no history rewrite) and add a `BREAKING CHANGE:` footer to the eventual release/squash-merge PR so the generated CHANGELOG flags the `/api/v1` route + public-CLR-rename cutover as breaking for downstream consumers. Pre-GA (0.x) semver impact is limited, but the CHANGELOG breaking flag and Design-Notes intent ("must be released as a breaking refactor") require the footer. Action owner: whoever cuts the Epic 25 release PR.
 status: open
 note: 2026-11-26 — Skipped. The recorded action belongs to the release or squash-merge PR. This batch pushes directly to main and does not cut a release.
 
@@ -3500,8 +3500,8 @@ archived: 2026-11-29
 ### DW-549: [MEDIUM — hardening beyond AC] No NetworkPolicies or Pod Security Standards in the production deployment.
 
 origin: migrated from legacy ledger ("Deferred from: code review of spec-26-1-production-deployment-artifacts (2026-07-12)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-26-1-production-deployment-artifacts.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-26-1-production-deployment-artifacts.md` summary: [MEDIUM — hardening beyond AC] No NetworkPolicies or Pod Security Standards in the production deployment. evidence: `deploy/kubernetes/base/**` has zero `NetworkPolicy` and no `pod-security` namespace labels; app port 8080 (no Service) is reachable by pod IP cluster-wide and health endpoints are anonymous. Not required by any AC. Re-open trigger: production network-segmentation / PSS requirement.
+location: _bmad-output/initiative-memories/archive-v6/build-records/spec-26-1-production-deployment-artifacts.md
+reason: - source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-26-1-production-deployment-artifacts.md` summary: [MEDIUM — hardening beyond AC] No NetworkPolicies or Pod Security Standards in the production deployment. evidence: `deploy/kubernetes/base/**` has zero `NetworkPolicy` and no `pod-security` namespace labels; app port 8080 (no Service) is reachable by pod IP cluster-wide and health endpoints are anonymous. Not required by any AC. Re-open trigger: production network-segmentation / PSS requirement.
 status: open
 note: 2026-11-26 — Skipped. Access telemetry already has dedicated policies. A production-wide policy and Pod Security enforcement require platform-owned ingress, CNI, Dapr, and external egress decisions.
 
@@ -3514,16 +3514,16 @@ archived: 2026-11-29
 ### DW-551: [LOW — cleanup] Two divergent DAPR config sources, plus an orphaned in-namespace `eventstore` identity.
 
 origin: migrated from legacy ledger ("Deferred from: code review of spec-26-1-production-deployment-artifacts (2026-07-12)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-26-1-production-deployment-artifacts.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-26-1-production-deployment-artifacts.md` summary: [LOW — cleanup] Two divergent DAPR config sources, plus an orphaned in-namespace `eventstore` identity. evidence: `deploy/dapr/config.yaml` + `deploy/dapr/components/*` were rewritten but are not consumed by the authoritative `kubectl kustomize` render (which uses `deploy/kubernetes/base/dapr/*`); they must be hand-synced (one file is load-bearing only because the Server `.csproj` copies it into the image). `eventstore` gets a namespace-local ServiceAccount/Role/RoleBinding with no workload deployed here (external publisher by design). Re-open trigger: any DAPR component/config edit, to avoid the two copies drifting.
+location: _bmad-output/initiative-memories/archive-v6/build-records/spec-26-1-production-deployment-artifacts.md
+reason: - source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-26-1-production-deployment-artifacts.md` summary: [LOW — cleanup] Two divergent DAPR config sources, plus an orphaned in-namespace `eventstore` identity. evidence: `deploy/dapr/config.yaml` + `deploy/dapr/components/*` were rewritten but are not consumed by the authoritative `kubectl kustomize` render (which uses `deploy/kubernetes/base/dapr/*`); they must be hand-synced (one file is load-bearing only because the Server `.csproj` copies it into the image). `eventstore` gets a namespace-local ServiceAccount/Role/RoleBinding with no workload deployed here (external publisher by design). Re-open trigger: any DAPR component/config edit, to avoid the two copies drifting.
 status: open
 note: 2026-11-26 — Skipped. Standalone and Kubernetes templates still serve separate documented consumers. Retiring the reserved EventStore publisher identity requires the owning platform and downstream publishers to confirm their migration.
 
 ### DW-552: [LOW — hardening] Server/MCP images are tag-only with `imagePullPolicy: IfNotPresent` while data stores are digest-pinned (`@sha256:`).
 
 origin: migrated from legacy ledger ("Deferred from: code review of spec-26-1-production-deployment-artifacts (2026-07-12)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-26-1-production-deployment-artifacts.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-26-1-production-deployment-artifacts.md` summary: [LOW — hardening] Server/MCP images are tag-only with `imagePullPolicy: IfNotPresent` while data stores are digest-pinned (`@sha256:`). evidence: `deploy/kubernetes/base/{server,mcp}-deployment.yaml`. Safe only while semantic-release tags stay immutable; a reused tag lets nodes silently run a stale cached layer with no digest to detect it. Re-open trigger: a supply-chain/image-provenance hardening decision.
+location: _bmad-output/initiative-memories/archive-v6/build-records/spec-26-1-production-deployment-artifacts.md
+reason: - source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-26-1-production-deployment-artifacts.md` summary: [LOW — hardening] Server/MCP images are tag-only with `imagePullPolicy: IfNotPresent` while data stores are digest-pinned (`@sha256:`). evidence: `deploy/kubernetes/base/{server,mcp}-deployment.yaml`. Safe only while semantic-release tags stay immutable; a reused tag lets nodes silently run a stale cached layer with no digest to detect it. Re-open trigger: a supply-chain/image-provenance hardening decision.
 status: open
 note: 2026-11-26 — Skipped. Production deploy and recovery currently consume release-generated tags. Digest promotion needs a coordinated release and rollback policy.
 
@@ -3560,8 +3560,8 @@ archived: 2026-11-23
 ### DW-558: [LOW — hygiene, not a defect] Line-ending normalization churn folded into the feature commits.
 
 origin: migrated from legacy ledger ("Deferred from: code review of story-26.2 (2026-07-13)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/26-2-backup-and-restore.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/26-2-backup-and-restore.md` summary: [LOW — hygiene, not a defect] Line-ending normalization churn folded into the feature commits. evidence: ~2,500 diff lines are LF→CRLF flips (correct direction, toward the repo's required CRLF standard), including `src/Hexalith.Memories.Server/Hosting/MemoriesServerServiceCollectionExtensions.cs` (959 lines, 0 substantive changes). Mixing a mass line-ending normalization into `feat` commits inflates the diff and can mask real edits. Re-open trigger: next time a bulk normalization is needed — isolate it in a dedicated `chore` commit.
+location: _bmad-output/initiative-memories/archive-v6/build-records/26-2-backup-and-restore.md
+reason: - source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/26-2-backup-and-restore.md` summary: [LOW — hygiene, not a defect] Line-ending normalization churn folded into the feature commits. evidence: ~2,500 diff lines are LF→CRLF flips (correct direction, toward the repo's required CRLF standard), including `src/Hexalith.Memories.Server/Hosting/MemoriesServerServiceCollectionExtensions.cs` (959 lines, 0 substantive changes). Mixing a mass line-ending normalization into `feat` commits inflates the diff and can mask real edits. Re-open trigger: next time a bulk normalization is needed — isolate it in a dedicated `chore` commit.
 status: done 2026-12-04
 resolution: Historical review hygiene, not a current defect. Repository line endings are governed by .gitattributes, and the original guidance to isolate future bulk normalization remains recorded.
 note: 2026-11-26 — Skipped. This records historical line-ending churn and a rule for the next bulk normalization. This batch has no bulk normalization to isolate.
@@ -4084,7 +4084,7 @@ origin: migrated from legacy ledger ("Deferred from: code review of 27-3-product
 location: _bmad-output/implementation-artifacts/spec-gh-29354084222-fix-ci-cd-issues.md
 reason: - source_spec: `_bmad-output/implementation-artifacts/spec-gh-29354084222-fix-ci-cd-issues.md` summary: Historical container rebuilds are not bit-identical, so re-running Recover Partial Release after a successful image push hits immutable digest conflicts with no release-only workflow path. evidence: 2.6.5 first push succeeded then evidence failed; second run conflicted on config digest. 2.6.0-2.6.4 Releases had to be completed offline from already-present remote tags.
 status: done 2026-12-04
-resolution: Historical incident recovered. [The qualification record](spec-gh-29354084222-fix-ci-cd-issues.md) records all eight releases completed from successful publication evidence or already-present images. Current-set recovery uses retained bytes. No historical rebuild reproducibility is claimed.
+resolution: Historical incident recovered. [The qualification record](../implementation-artifacts/spec-gh-29354084222-fix-ci-cd-issues.md) records all eight releases completed from successful publication evidence or already-present images. Current-set recovery uses retained bytes. No historical rebuild reproducibility is claimed.
 note: 2026-11-27 — Skipped. The historical-only recovery path requires a Hexalith.CiCd-owned workflow change. The affected releases were recovered and current releases reuse retained bytes.
 
 ### DW-636: Workflow 2-or-4 Server/MCP evidence gates are only source-text pinned in CiTestInventoryTests, not executed as PowerShell.
@@ -4099,7 +4099,7 @@ origin: migrated from legacy ledger ("Deferred from: code review of 27-3-product
 location: _bmad-output/implementation-artifacts/spec-gh-29354084222-fix-ci-cd-issues.md
 reason: - source_spec: `_bmad-output/implementation-artifacts/spec-gh-29354084222-fix-ci-cd-issues.md` summary: PARTIAL PUBLISH incidents for 2.6.0-2.6.7 were already closed before evidence-backed recovery completed. evidence: Issues #22-#33 show closedAt before the 2026-08-08 recovery; complete-partial-release only closes open issues.
 status: done 2026-12-04
-resolution: Historical incident timing recorded in the [2.6.0–2.6.7 recovery record](spec-gh-29354084222-fix-ci-cd-issues.md). All eight releases were subsequently verified. Closing this record does not alter historical issue timestamps or certify the original closure order.
+resolution: Historical incident timing recorded in the [2.6.0–2.6.7 recovery record](../implementation-artifacts/spec-gh-29354084222-fix-ci-cd-issues.md). All eight releases were subsequently verified. Closing this record does not alter historical issue timestamps or certify the original closure order.
 note: 2026-11-27 — Skipped. The 2.6.0–2.6.7 incident closure dates are historical. Current completion verifies release evidence before closing open incidents.
 
 ### DW-638: Align Story 24.6 Cross-Tenant Negative Evidence with the three axis-specific search classes required before removing the all-axis test.
@@ -4239,10 +4239,10 @@ archived: 2026-11-29
 ### DW-660: The story embeds the Epic 23 checklist-preservation shell loop.
 
 origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence (2026-08-12)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/24-6-graph-content-level-tenant-isolation-evidence.md
-reason: - **The story embeds the Epic 23 checklist-preservation shell loop.** - ID: 24.6-CR-W9 - Status: carried-forward - Source story: spec-24-6-graph-content-level-tenant-isolation-evidence - Target artifact: _bmad-output/implementation-artifacts/24-6-graph-content-level-tenant-isolation-evidence.md - Rationale: The inline loop is executable and preserves the exact evidence used at review time; replacing it with only a document citation would reduce local reproducibility, while deduplicating governance commands is outside the proof closure. - Re-open trigger: The embedded command diverges from `spec-keep-epic-23-ingestion-invariants-on-epic-24-and-epic-25-review-checklists.md` or becomes non-rerunnable.
+location: _bmad-output/initiative-memories/archive-v6/build-records/24-6-graph-content-level-tenant-isolation-evidence.md
+reason: - **The story embeds the Epic 23 checklist-preservation shell loop.** - ID: 24.6-CR-W9 - Status: carried-forward - Source story: spec-24-6-graph-content-level-tenant-isolation-evidence - Target artifact: _bmad-output/initiative-memories/archive-v6/build-records/24-6-graph-content-level-tenant-isolation-evidence.md - Rationale: The inline loop is executable and preserves the exact evidence used at review time; replacing it with only a document citation would reduce local reproducibility, while deduplicating governance commands is outside the proof closure. - Re-open trigger: The embedded command diverges from `spec-keep-epic-23-ingestion-invariants-on-epic-24-and-epic-25-review-checklists.md` or becomes non-rerunnable.
 status: done 2026-12-04
-resolution: No outstanding remediation. The embedded checklist remains runnable with the same six invariants as the [canonical spec](spec-keep-epic-23-ingestion-invariants-on-epic-24-and-epic-25-review-checklists.md). The historical command and its drift trigger are preserved.
+resolution: No outstanding remediation. The embedded checklist remains runnable with the same six invariants as the [canonical spec](../implementation-artifacts/spec-keep-epic-23-ingestion-invariants-on-epic-24-and-epic-25-review-checklists.md). The historical command and its drift trigger are preserved.
 note: 2026-11-27 — Skipped. Ran the embedded checklist command against the tracked Epic 24 and 25 contexts. It still passes and preserves the same six invariants as the canonical spec.
 
 ### DW-661: Some traversal response assertions do not prove JSON wire presence.
@@ -4412,10 +4412,10 @@ archived: 2026-11-29
 ### DW-688: Backfill unavailable historical command-level validation and pruning logs for the five completed pushall synchronization specs.
 
 origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
-location: _bmad-output/implementation-artifacts/spec-mark-completed-pushall-specs-done.md
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-mark-completed-pushall-specs-done.md` summary: Backfill unavailable historical command-level validation and pruning logs for the five completed pushall synchronization specs. evidence: The specs list intended validation commands but do not retain their contemporaneous output; the current repository proves the landed commits and absence of remaining branches but cannot reconstruct exact historical command results.
+location: _bmad-output/initiative-memories/archive-v6/one-shots/spec-mark-completed-pushall-specs-done.md
+reason: - source_spec: `_bmad-output/initiative-memories/archive-v6/one-shots/spec-mark-completed-pushall-specs-done.md` summary: Backfill unavailable historical command-level validation and pruning logs for the five completed pushall synchronization specs. evidence: The specs list intended validation commands but do not retain their contemporaneous output; the current repository proves the landed commits and absence of remaining branches but cannot reconstruct exact historical command results.
 status: done 2026-12-04
-resolution: Historical output was not retained and cannot be reconstructed. The [pushall close-out spec](spec-mark-completed-pushall-specs-done.md) explicitly preserves that evidence gap. No retrospective command success or pruning log is claimed.
+resolution: Historical output was not retained and cannot be reconstructed. The [pushall close-out spec](archive-v6/one-shots/spec-mark-completed-pushall-specs-done.md) explicitly preserves that evidence gap. No retrospective command success or pruning log is claimed.
 note: 2026-11-27 — Skipped. The landed commits remain verifiable, but the contemporaneous outputs were never retained and cannot be reconstructed from Git history.
 
 ### DW-689: Make first creation of the aggregate-to-case mapping index concurrency-safe.
@@ -4573,8 +4573,8 @@ archived: 2026-11-23
 ### DW-713: Task 4 full-stack proof needs an EventStore domain-service resource Story 28.1 is not scoped to add.
 
 origin: migrated from legacy ledger ("Deferred from: spec-28-1-adopt-owner-approved-eventstore-runtime-identity dev (2026-09-01)"), 2026-09-01
-location: _bmad-output/planning-artifacts/epics.md` (Epic 28, a new follow-up story)
-reason: - **Task 4 full-stack proof needs an EventStore domain-service resource Story 28.1 is not scoped to add.** - ID: 28.1-TASK4-FULLSTACK-PROOF-NEEDS-DOMAIN-SERVICE - Status: accepted - Source story: spec-28-1-adopt-owner-approved-eventstore-runtime-identity - Target artifact: `_bmad-output/planning-artifacts/epics.md` (Epic 28, a new follow-up story) - Rationale: Story 28.1's Task 3 correctly added exactly one `eventstore` gateway resource to Memories' AppHost (`src/Hexalith.Memories.AppHost/Program.cs`), per the spec's own "Never redesign ingestion/projection/deployment topology beyond identity adoption plus the one `eventstore` resource" boundary. EventStore's own full-stack proof pattern (`references/Hexalith.EventStore/tests/Hexalith.EventStore.IntegrationTests/Fixtures/AspirePubSubProofTestFixture.cs` + `ContractTests/PubSubDeliveryProofTests.cs`) submits a command to the Gateway HTTP API and asserts a Dapr-published CloudEvent, but that pattern's domain logic (e.g. the `counter` sample domain) is compiled into a **separate** Aspire-composed domain-service resource (`Hexalith.EventStore.AppHost/Program.cs:119`, `AddProject<Projects.Hexalith_EventStore_Sample>("sample")`) that Memories' AppHost has no equivalent of. `SandboxCommandRequest.cs`'s own doc comment confirms any command requires "the domain service Handle method" to exist. Adding one would expand Story 28.1's topology beyond its approved scope — exactly the case `epics.md`'s Story 28.1 final Given/When/Then clause ("Given adoption exposes a behavioral incompatibility... fails closed and routes that behavior change to a separately approved compatibility story rather than expanding silently") anticipates, and consistent with spec-28-1's own "Never redesign ingestion/projection/deployment topology beyond identity adoption plus the one `eventstore` resource" boundary. (Note: this is not a numbered "AC7" in either document; an earlier pass of this entry miscited it as one.) - Candidate resolutions (neither attempted, both need a human/architecture decision, not a unilateral dev choice): (1) add a Memories-owned EventStore domain-service resource to the AppHost so a real EventStore-originating command can be submitted and its Dapr-published event traced into Memories — the direct analog of EventStore's own proof pattern; or (2) route Memories' own existing Tenant/Case domain commands (which already reach the live `eventstore` gateway) back through `hexalith-eventstore/*` topic naming into Memories' own ingestion — investigated and set aside this session because no existing tenant-routing config maps that back to Memories' ingestion, and wiring one up risks an unverified self-referential duplicate-indexing loop. - Resolution criteria (per the original 23.7 entry, unchanged): a real EventStore-originating publish reaches Memories through Dapr; the resulting memory is persisted and searchable through Redis and FalkorDB; duplicate replay is ignored; negative evidence proves no cross-tenant result leakage. - Re-open trigger: a follow-up story is selected to close this gap; or any story/review claims EventStore-to-Memories full-stack proof without meeting every resolution criterion above.
+location: _bmad-output/initiative-memories/archive-v6/epics.md` (Epic 28, a new follow-up story)
+reason: - **Task 4 full-stack proof needs an EventStore domain-service resource Story 28.1 is not scoped to add.** - ID: 28.1-TASK4-FULLSTACK-PROOF-NEEDS-DOMAIN-SERVICE - Status: accepted - Source story: spec-28-1-adopt-owner-approved-eventstore-runtime-identity - Target artifact: `_bmad-output/initiative-memories/archive-v6/epics.md` (Epic 28, a new follow-up story) - Rationale: Story 28.1's Task 3 correctly added exactly one `eventstore` gateway resource to Memories' AppHost (`src/Hexalith.Memories.AppHost/Program.cs`), per the spec's own "Never redesign ingestion/projection/deployment topology beyond identity adoption plus the one `eventstore` resource" boundary. EventStore's own full-stack proof pattern (`references/Hexalith.EventStore/tests/Hexalith.EventStore.IntegrationTests/Fixtures/AspirePubSubProofTestFixture.cs` + `ContractTests/PubSubDeliveryProofTests.cs`) submits a command to the Gateway HTTP API and asserts a Dapr-published CloudEvent, but that pattern's domain logic (e.g. the `counter` sample domain) is compiled into a **separate** Aspire-composed domain-service resource (`Hexalith.EventStore.AppHost/Program.cs:119`, `AddProject<Projects.Hexalith_EventStore_Sample>("sample")`) that Memories' AppHost has no equivalent of. `SandboxCommandRequest.cs`'s own doc comment confirms any command requires "the domain service Handle method" to exist. Adding one would expand Story 28.1's topology beyond its approved scope — exactly the case `epics.md`'s Story 28.1 final Given/When/Then clause ("Given adoption exposes a behavioral incompatibility... fails closed and routes that behavior change to a separately approved compatibility story rather than expanding silently") anticipates, and consistent with spec-28-1's own "Never redesign ingestion/projection/deployment topology beyond identity adoption plus the one `eventstore` resource" boundary. (Note: this is not a numbered "AC7" in either document; an earlier pass of this entry miscited it as one.) - Candidate resolutions (neither attempted, both need a human/architecture decision, not a unilateral dev choice): (1) add a Memories-owned EventStore domain-service resource to the AppHost so a real EventStore-originating command can be submitted and its Dapr-published event traced into Memories — the direct analog of EventStore's own proof pattern; or (2) route Memories' own existing Tenant/Case domain commands (which already reach the live `eventstore` gateway) back through `hexalith-eventstore/*` topic naming into Memories' own ingestion — investigated and set aside this session because no existing tenant-routing config maps that back to Memories' ingestion, and wiring one up risks an unverified self-referential duplicate-indexing loop. - Resolution criteria (per the original 23.7 entry, unchanged): a real EventStore-originating publish reaches Memories through Dapr; the resulting memory is persisted and searchable through Redis and FalkorDB; duplicate replay is ignored; negative evidence proves no cross-tenant result leakage. - Re-open trigger: a follow-up story is selected to close this gap; or any story/review claims EventStore-to-Memories full-stack proof without meeting every resolution criterion above.
 status: open
 note: 2026-11-27 — Skipped. The Phase 1.5/L2 exception retains this proof until a successor story approves the Memories-owned domain-service topology. Epic 28 retrospective item 76 still tracks that routing decision.
 decision: 2026-09-01 Own a domain service — Add a Memories-owned EventStore domain-service resource and prove commands through it end to end.
@@ -4596,7 +4596,7 @@ archived: 2026-11-23
 
 origin: code review of spec-28-1-adopt-owner-approved-eventstore-runtime-identity, 2026-09-01
 location: .github/workflows/ci.yml; .github/workflows/nightly.yml; src/Hexalith.Memories.AppHost/Program.cs
-reason: - source_spec: `_bmad-output/implementation-artifacts/spec-28-1-adopt-owner-approved-eventstore-runtime-identity.md` summary: `tools/ci/provision-eventstore-local-feed.sh`'s ~9-line invocation is copy-pasted verbatim into 7 CI job definitions across `ci.yml`/`nightly.yml` instead of a shared composite action, and local dev follows a separate, independently-maintained manual procedure (recorded in the spec's Verification section) for producing the same artifact rather than invoking the same script. evidence: confirmed by direct inspection of both workflow files -- the identical step comment and `run:` line appear in `build`, `test-unit-contract`, `web-e2e-specimen`, `integration-fast` (ci.yml) and `integration-fast`, `integration-slow`, `benchmark` (nightly.yml). Real DRY/drift risk (a future SHA/version rotation needs 7+ synchronized edits plus the local dev docs), but not a correctness defect in the current diff, and refactoring into a composite action is a real engineering task, not a trivial patch. **Partially mitigated (2026-09-01 follow-up patch pass):** the two hardcoded literals (`fa2d1c9910f8976553adb33dcdb1c9ff2ea75594` / `999.1.20-proof.fa2d1c9910f8`) that were duplicated across all 7 CI call sites are now centralized in each workflow file's top-level `env:` block (`EVENTSTORE_APPROVED_SHA` / `EVENTSTORE_APPROVED_VERSION`), reducing the literal-duplication surface from ~14 hardcoded values to 2 per workflow file. The *step itself* (name, comment, `run:` line referencing those env vars) is still repeated 7 times -- collapsing that into a shared composite action remains the open, real-engineering-task portion of this finding. -- source_spec: same. summary: No explicit Aspire `WaitFor` ordering is established between the `memories` resource (which reaches `eventstore` via Dapr service invocation) and the new `eventStoreGateway` resource, so it's unclear whether Memories Server could attempt to invoke the `eventstore` app-id before that resource/sidecar is ready. evidence: `src/Hexalith.Memories.AppHost/Program.cs`'s new `eventStoreGateway` only has `.WaitFor(redis)`; no `WaitFor(eventStoreGateway)` was added to the `memories`/`server` resource. Whether this is a real race depends on Dapr's own service-invocation retry/resiliency semantics, which needs an architect's judgment call rather than a mechanical fix -- do not guess at an ordering constraint without confirming Dapr's actual behavior here. - Re-open trigger: a follow-up story touches this CI wiring or the AppHost resource graph again, a flaky/racy `eventstore` invocation is observed at runtime, or (specific to the rebuild-and-self-sign CI provisioning workaround as a whole) EventStore's own team reseals Story 1.20's proof packet under Memories' mandated SDK `10.0.400` -- at that point `tools/ci/provision-eventstore-local-feed.sh`, `tools/nuget-local-feeds/`, and every CI step wired to them become retirable in favor of restoring the now-reproducible, originally-approved package hash directly, and this whole workaround (script, local-dev config, per-run signing) should be removed rather than kept running indefinitely alongside a now-available real fix.
+reason: - source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-28-1-adopt-owner-approved-eventstore-runtime-identity.md` summary: `tools/ci/provision-eventstore-local-feed.sh`'s ~9-line invocation is copy-pasted verbatim into 7 CI job definitions across `ci.yml`/`nightly.yml` instead of a shared composite action, and local dev follows a separate, independently-maintained manual procedure (recorded in the spec's Verification section) for producing the same artifact rather than invoking the same script. evidence: confirmed by direct inspection of both workflow files -- the identical step comment and `run:` line appear in `build`, `test-unit-contract`, `web-e2e-specimen`, `integration-fast` (ci.yml) and `integration-fast`, `integration-slow`, `benchmark` (nightly.yml). Real DRY/drift risk (a future SHA/version rotation needs 7+ synchronized edits plus the local dev docs), but not a correctness defect in the current diff, and refactoring into a composite action is a real engineering task, not a trivial patch. **Partially mitigated (2026-09-01 follow-up patch pass):** the two hardcoded literals (`fa2d1c9910f8976553adb33dcdb1c9ff2ea75594` / `999.1.20-proof.fa2d1c9910f8`) that were duplicated across all 7 CI call sites are now centralized in each workflow file's top-level `env:` block (`EVENTSTORE_APPROVED_SHA` / `EVENTSTORE_APPROVED_VERSION`), reducing the literal-duplication surface from ~14 hardcoded values to 2 per workflow file. The *step itself* (name, comment, `run:` line referencing those env vars) is still repeated 7 times -- collapsing that into a shared composite action remains the open, real-engineering-task portion of this finding. -- source_spec: same. summary: No explicit Aspire `WaitFor` ordering is established between the `memories` resource (which reaches `eventstore` via Dapr service invocation) and the new `eventStoreGateway` resource, so it's unclear whether Memories Server could attempt to invoke the `eventstore` app-id before that resource/sidecar is ready. evidence: `src/Hexalith.Memories.AppHost/Program.cs`'s new `eventStoreGateway` only has `.WaitFor(redis)`; no `WaitFor(eventStoreGateway)` was added to the `memories`/`server` resource. Whether this is a real race depends on Dapr's own service-invocation retry/resiliency semantics, which needs an architect's judgment call rather than a mechanical fix -- do not guess at an ordering constraint without confirming Dapr's actual behavior here. - Re-open trigger: a follow-up story touches this CI wiring or the AppHost resource graph again, a flaky/racy `eventstore` invocation is observed at runtime, or (specific to the rebuild-and-self-sign CI provisioning workaround as a whole) EventStore's own team reseals Story 1.20's proof packet under Memories' mandated SDK `10.0.400` -- at that point `tools/ci/provision-eventstore-local-feed.sh`, `tools/nuget-local-feeds/`, and every CI step wired to them become retirable in favor of restoring the now-reproducible, originally-approved package hash directly, and this whole workaround (script, local-dev config, per-run signing) should be removed rather than kept running indefinitely alongside a now-available real fix.
 status: open
 note: 2026-11-27 — Skipped. Current CI no longer invokes the proof-feed workaround. The remaining gateway readiness and retry proof is blocked by the baseline AppHost EventStore gateway exit 134.
 decision: 2026-09-01 Prove retry behavior — Extract the action, regression-test Dapr retry behavior, document it, and retain no WaitFor only if safe.
@@ -4660,7 +4660,7 @@ archived: 2026-11-29
 
 ### DW-725: ID: 27.3-CR17 — production-deployment-verification lane never proved green against the reviewed Story 27.3 source; the entry recording its discharge was never written to this register.
 origin: code review of 27-3-production-adapter-and-deployment-profile (2026-09-02), reconstructing a discharge the story file had cited at this ID since 2026-09-01 without a corresponding register entry
-location: _bmad-output/implementation-artifacts/27-3-production-adapter-and-deployment-profile.md:817 (C2 checkpoint row)
+location: _bmad-output/initiative-memories/archive-v6/build-records/27-3-production-adapter-and-deployment-profile.md:817 (C2 checkpoint row)
 source_spec: n/a — Story 27.3 own checkpoint C2
 severity: high
 reason: C2 requires the `production-deployment-verification` job in `.github/workflows/ci.yml` to report `success` with no skipped render/apply/health/evidence-validation step, at a run/commit the story's reviewed source actually reaches. Independently verified 2026-09-02 via `gh run view 33400812038 --repo Hexalith/Hexalith.Memories --json status,conclusion,headSha` (`completed`/head SHA `8f8c00d57345394b470efd5f1148a361c4bf6731`, matching the story's cited reviewed HEAD `8f8c00d5`) and `gh api repos/Hexalith/Hexalith.Memories/actions/jobs/99516369413` — job `production-deployment-verification`, conclusion `success`, all four required steps (`Publish local release OCI archives`, `Verify disposable production rollout`, `Validate production deployment evidence`, `Upload production deployment evidence`) `success`, none skipped. `gh api repos/Hexalith/Hexalith.Memories/actions/runs/33400812038/artifacts` confirms artifact `9761351293`, `production-deployment-evidence`, `436886781` bytes, `expired: false` — matching the story's cited figures exactly. Disclosure: the overall workflow run's conclusion is `failure`, caused by the unrelated `test-unit-contract` job at the same run; this does not affect the `production-deployment-verification` job's own independent conclusion, which C2's text scopes to.
@@ -4668,7 +4668,7 @@ status: resolved 2026-09-02 by code review, on the evidence above
 
 ### DW-726: ID: 27.3-CR29 — the redesigned staged-OpenBao production-deployment-verification lane was never confirmed to actually exercise the OpenBao secret-resolution path; the entry recording its discharge was never written to this register.
 origin: code review of 27-3-production-adapter-and-deployment-profile (2026-09-02), reconstructing a discharge the story file had cited at this ID since 2026-09-01 without a corresponding register entry
-location: _bmad-output/implementation-artifacts/27-3-production-adapter-and-deployment-profile.md:817,1039 (C2 checkpoint row and AC6 verification row)
+location: _bmad-output/initiative-memories/archive-v6/build-records/27-3-production-adapter-and-deployment-profile.md:817,1039 (C2 checkpoint row and AC6 verification row)
 source_spec: n/a — split from 27.3-CR17's Story 31.2 arm
 severity: high
 reason: Discharge requires the qualifying run's `secret-store-substitution.json` to show the production `secretstores.hashicorp.vault` Components resolving `secretKeyRef`s through a live OpenBao rather than a merge-patched substitute. Independently verified 2026-09-02 against run `33400812038` / job `99516369413` (see DW-725 for the run/job-level CI verification) — the artifact was not re-downloaded and re-parsed in this pass (436 MB; no local copy available), so the specific `substitutionPerformed: false` / `substitutionVerified: true` / `dapr-statestore: Healthy` packet contents the story cites are accepted on the job-level `success` conclusion plus the story's own detailed 2026-08-31 dev-story transcription of that packet, not independently re-parsed byte-for-byte in this pass.
@@ -4680,7 +4680,7 @@ Story 31.2 current deployment, 2026-11-22T15:23Z: the 14:44Z preflight had faile
 
 ### DW-727: ID: 27.3-CR30 — same reachable-OpenBao/secretKeyRef-resolution discharge condition as 27.3-CR29, tracked as a separate ID; the entry recording its discharge was never written to this register.
 origin: code review of 27-3-production-adapter-and-deployment-profile (2026-09-02), reconstructing a discharge the story file had cited at this ID since 2026-09-01 without a corresponding register entry
-location: _bmad-output/implementation-artifacts/27-3-production-adapter-and-deployment-profile.md:817,1039 (C2 checkpoint row and AC6 verification row)
+location: _bmad-output/initiative-memories/archive-v6/build-records/27-3-production-adapter-and-deployment-profile.md:817,1039 (C2 checkpoint row and AC6 verification row)
 source_spec: n/a — same discharge evidence as 27.3-CR29
 severity: high
 reason: See DW-726 — same run/job/artifact evidence, same job-level-verified/packet-level-accepted disclosure.
@@ -4694,7 +4694,7 @@ Story 31.2 current deployment, 2026-11-22T15:23Z: the 14:44Z preflight had faile
 
 status: done 2026-09-05
 origin: code review of spec-28-1-adopt-owner-approved-eventstore-runtime-identity, 2026-09-05, discovered by actually running a new runtime-health test this review added (`tests/Hexalith.Memories.IntegrationTests/EventStoreIntegration/EventStoreAppHostResourceGraphTests.cs`, `EventStoreResource_StartsAndBecomesHealthy`, currently `[Fact(Skip = ...)]`)
-source_spec: `_bmad-output/implementation-artifacts/spec-28-1-adopt-owner-approved-eventstore-runtime-identity.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-28-1-adopt-owner-approved-eventstore-runtime-identity.md`
 severity: high
 archived: 2026-11-23
 
@@ -4704,7 +4704,7 @@ archived: 2026-11-23
 
 status: done 2026-11-28
 origin: Deferred from: code review of 31-1-openbao-platform-hardening-and-documentation.md (2026-09-07)
-source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-31-1-openbao-platform-hardening-and-documentation.md`
 severity: medium (unverified)
 archived: 2026-11-29
 
@@ -4712,7 +4712,7 @@ archived: 2026-11-29
 
 status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from: code review of 31-1-openbao-platform-hardening-and-documentation.md (2026-09-07)"), 2026-11-27
-source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
 severity: medium
 archived: 2026-11-29
 
@@ -4720,14 +4720,14 @@ archived: 2026-11-29
 
 status: done 2026-12-03
 origin: migrated from legacy ledger 860ad0b6:L4758, 2026-12-03
-source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
 archived: 2026-12-03
 
 ### DW-770: `DaprTokenEnvironmentCollection` comment and duplicate `UseSetting` paths disagree with the overlay design.
 
 status: done 2026-11-28
 origin: migrated from attended ledger ('Deferred from: code review of 31-1-openbao-platform-hardening-and-documentation.md (2026-09-07)'), 2026-11-28
-source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
 severity: low
 archived: 2026-11-29
 
@@ -4735,7 +4735,7 @@ archived: 2026-11-29
 
 status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from: code review of 31-1-openbao-platform-hardening-and-documentation.md (2026-09-07)"), 2026-11-27
-source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
 severity: medium
 archived: 2026-11-29
 
@@ -4743,36 +4743,36 @@ archived: 2026-11-29
 
 status: done 2026-12-03
 origin: migrated from legacy ledger 860ad0b6:L4779, 2026-12-03
-source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
 archived: 2026-12-03
 
 ### DW-832: Publish the approved MIT commitment in the README
 
 status: done 2026-11-30
 origin: migrated from Epic 31 planning review (2026-09-07), 2026-11-30
-source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
 archived: 2026-12-02
 
 ### DW-836: G1 is rewritten as a hard protocol with no owning story while FR17/FR25 remain partial.
 
 status: done 2026-12-03
 origin: migrated from legacy ledger 860ad0b6:L4791, 2026-12-03
-source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
 archived: 2026-12-03
 
 ### DW-757: After Dapr reconnect, `AspireIngestionPipelineFixture` waits for HTTP listen and does not call the OpenBao sidecar matrix wait.
 
 status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from: code review of 31-1-openbao-platform-hardening-and-documentation.md (2026-09-07)"), 2026-11-27
-source_spec: `_bmad-output/implementation-artifacts/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-31-1-openbao-platform-hardening-and-documentation-2.md`
 severity: medium
 archived: 2026-11-29
 
 ### DW-730: Production access-telemetry lifecycle qualification (parked full campaign) — reopens only when a Production deployment path enables lifecycle writes.
 
-origin: Story 27.4 scope reset, `_bmad-output/planning-artifacts/sprint-change-proposal-2026-11-01.md` (owner "yes" to D1–D4), 2026-11-01
-location: docs/operations/access-telemetry-full-qualification.md (34-row historical inventory); _bmad-output/planning-artifacts/epics.md Story 27.4 historical full-campaign acceptance criteria
-reason: - source_spec: `_bmad-output/planning-artifacts/sprint-change-proposal-2026-11-01.md` summary: Qualify the PostgreSQL access-telemetry lifecycle store for Production before any Production deployment enables lifecycle writes. Parked from Story 27.4 together with the former Story 27.3 Tasks 2–8 transferred scope and the 34 checkpoints of the historical inventory (C0, C1.1–C1.25, C1 aggregate, C2–C6, terminal validation, A41 publication), all `pending`/`open` when parked. Parked acceptance criteria, verbatim from epics.md Story 27.4: (AC1) **Given** the approved immutable profile, a short test retention window, and a production-shaped deployment, **When** old and new access events cross the expiry boundary across at least two Server writers and controlled workload, sidecar, actor, Placement, Scheduler, and backend-fault recovery, **Then** focused evidence proves exact acknowledgement, durable recovery, expired-record unavailability and purge, newer-record preservation, required audit emission continuity, and tenant/privacy denial before dependencies. (AC2) **Given** the ratified Production duration and exact adapter profile, **When** operators deploy, monitor, change, fail over, recover, or roll back the policy, **Then** telemetry, deployment configuration, capacity, monitoring, incident, recovery, adapter-reclamation, and decommission documentation identifies the owner, configuration, defaults, storage impact, purge verification, alarms, rollback, RPO/RTO limits, and assurance boundary. (AC3) **Given** C2-C6, terminal validation, and publish verification all pass against the unchanged approved profile, **When** A41 is closed, **Then** `20.5-A41-ACCESS-TELEMETRY-RETENTION` is reconciled from `carried-forward`, the matching sprint action is closed, architecture and all A41 summaries cite the same canonical evidence, and Epic 20/Story 20.5 remain historical `done` records rather than being reopened. (On reopening, AC3 converts the DW-17 accepted debt into a qualified closure.)
+origin: Story 27.4 scope reset, `_bmad-output/initiative-memories/sprint-change-proposal-2026-11-01.md` (owner "yes" to D1–D4), 2026-11-01
+location: docs/operations/access-telemetry-full-qualification.md (34-row historical inventory); _bmad-output/initiative-memories/archive-v6/epics.md Story 27.4 historical full-campaign acceptance criteria
+reason: - source_spec: `_bmad-output/initiative-memories/sprint-change-proposal-2026-11-01.md` summary: Qualify the PostgreSQL access-telemetry lifecycle store for Production before any Production deployment enables lifecycle writes. Parked from Story 27.4 together with the former Story 27.3 Tasks 2–8 transferred scope and the 34 checkpoints of the historical inventory (C0, C1.1–C1.25, C1 aggregate, C2–C6, terminal validation, A41 publication), all `pending`/`open` when parked. Parked acceptance criteria, verbatim from epics.md Story 27.4: (AC1) **Given** the approved immutable profile, a short test retention window, and a production-shaped deployment, **When** old and new access events cross the expiry boundary across at least two Server writers and controlled workload, sidecar, actor, Placement, Scheduler, and backend-fault recovery, **Then** focused evidence proves exact acknowledgement, durable recovery, expired-record unavailability and purge, newer-record preservation, required audit emission continuity, and tenant/privacy denial before dependencies. (AC2) **Given** the ratified Production duration and exact adapter profile, **When** operators deploy, monitor, change, fail over, recover, or roll back the policy, **Then** telemetry, deployment configuration, capacity, monitoring, incident, recovery, adapter-reclamation, and decommission documentation identifies the owner, configuration, defaults, storage impact, purge verification, alarms, rollback, RPO/RTO limits, and assurance boundary. (AC3) **Given** C2-C6, terminal validation, and publish verification all pass against the unchanged approved profile, **When** A41 is closed, **Then** `20.5-A41-ACCESS-TELEMETRY-RETENTION` is reconciled from `carried-forward`, the matching sprint action is closed, architecture and all A41 summaries cite the same canonical evidence, and Epic 20/Story 20.5 remain historical `done` records rather than being reopened. (On reopening, AC3 converts the DW-17 accepted debt into a qualified closure.)
 status: open
 note: 2026-11-27 — Skipped. The parked qualification reopens only when the production deployment enables lifecycle writes. No production activation was selected for this batch.
 decision: 2026-11-01 keep-open — parked. Reopens only on the trigger: any Production deployment path (the Memories overlay or Platform composition through manifest reference `accesstelemetrylifecycle-enabled`) that sets `AccessTelemetryLifecycle:Enabled=true` or runs a lifecycle Deployment above zero replicas. "Do recommended", an available schedule window or new Platform capability does not reopen it. When triggered, re-plan from scratch against the real Production target; the 2026-10-25 → 2026-10-31 synthetic-target preparation (Spec 14 continuations, specs 15–26) is anti-template. Owner: Jérôme Piquot. Review: 2027-05-01 with DW-17. Follow-up, not scheduled: the five access-telemetry tooling CI lanes (`.github/workflows/ci.yml:368-397`) could move to nightly or be retired while this entry stays parked.
@@ -4781,13 +4781,13 @@ note: 2026-11-30 — Skipped. Production lifecycle qualification remains parked 
 
 ## Deferred from: DW-719 independent review (2026-10-03)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-plane-identity-4.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-27-21-runtime-control-plane-identity-4.md`
   summary: Reject duplicate Dapr metadata JSON properties before overwritten decoded secrets can escape C1.15 validation.
   evidence: Independent review and root fake-target verification reproduced earlier Unicode-escaped diagnostic canaries and credential properties overwritten by benign duplicates. Both the canonical pre-change collector at 42995692634af9ba35982ec0e1aedec4f5576e71 and the current collector return exit zero, producerStatus observed, and no blocker. This is a verified medium pre-existing parser defect; preserve every property during scanning or reject duplicates before conversion, with regression coverage. It does not reopen the completed DW-719 decoded-object walk or supply gate acceptance.
   status: resolved 2026-10-03
   resolution: `spec-27-21-runtime-control-plane-identity-5.md` — Disposable bounded JSON preflight rejects repeated decoded names, including nested objects/arrays and undecodable Unicode names, before lossy conversion. Encoded-secret and high/low surrogate collision regressions block safely without later alpha probes or metadata provenance. `PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -m unittest discover -s tests/tooling/access_telemetry_c1 -p '*_test.py' -v` passed 27/27 methods in 246.606 seconds. Only this parser follow-up resolves; DW-718 remains open, the operator handoff remains awaiting-operator, C1.15 pending/not complete, and Story 27.21 in-progress.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-plane-identity-4.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-27-21-runtime-control-plane-identity-4.md`
   summary: Preserve Dapr metadata JSON root shape and reject a singleton array containing an otherwise valid object.
   evidence: Independent review and root fake-target verification reproduced [valid_metadata] returning exit zero and producerStatus observed on both the canonical pre-change collector at 42995692634af9ba35982ec0e1aedec4f5576e71 and the current collector because ConvertFrom-Json unwraps the root array. This is a verified medium pre-existing parser defect requiring an object-root check and a focused regression; C1.15 and operator capture/review remain pending.
   status: resolved 2026-10-03
@@ -4795,7 +4795,7 @@ note: 2026-11-30 — Skipped. Production lifecycle qualification remains parked 
 
 ## Deferred from: Story 27.21 capture review (2026-10-04)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-plane-identity-6.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-27-21-runtime-control-plane-identity-6.md`
   ID: 27.21-C1.15-EVIDENCE-RETENTION
   Status: open
   Source story: 27-21-runtime-and-control-plane-identity
@@ -4811,14 +4811,14 @@ note: 2026-11-30 — Skipped. Production lifecycle qualification remains parked 
 
 status: done 2026-12-03
 origin: migrated from legacy ledger 860ad0b6:L4843, 2026-12-03
-source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-plane-identity-6.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-27-21-runtime-control-plane-identity-6.md`
 archived: 2026-12-03
 
 ### DW-819: Require raw scalar identity values in legacy C1.15 Pod comparisons
 
 status: done 2026-11-30
 origin: migrated from attended ledger (Deferred from: Story 27.21 capture review (2026-10-04)), 2026-11-30
-source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-plane-identity-6.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-27-21-runtime-control-plane-identity-6.md`
 severity: low
 archived: 2026-12-02
 
@@ -4828,7 +4828,7 @@ archived: 2026-12-02
 
 status: done 2026-11-30
 origin: migrated from attended ledger (Deferred from: Story 27.21 final framed review (2026-10-04)), 2026-11-30
-source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-plane-identity-6.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-27-21-runtime-control-plane-identity-6.md`
 severity: medium
 archived: 2026-12-02
 
@@ -4836,7 +4836,7 @@ archived: 2026-12-02
 
 status: done 2026-11-28
 origin: migrated from attended ledger ('Deferred from: Story 27.21 final framed review (2026-10-04)'), 2026-11-28
-source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-plane-identity-6.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-27-21-runtime-control-plane-identity-6.md`
 severity: medium
 archived: 2026-11-29
 
@@ -4844,7 +4844,7 @@ archived: 2026-11-29
 
 status: done 2026-11-30
 origin: migrated from attended ledger (Deferred from: Story 27.21 final framed review (2026-10-04)), 2026-11-30
-source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-plane-identity-6.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-27-21-runtime-control-plane-identity-6.md`
 severity: medium
 archived: 2026-12-02
 
@@ -4852,7 +4852,7 @@ archived: 2026-12-02
 
 status: done 2026-12-03
 origin: migrated from legacy ledger 860ad0b6:L4889, 2026-12-03
-source_spec: `_bmad-output/implementation-artifacts/spec-27-21-runtime-control-plane-identity-6.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-27-21-runtime-control-plane-identity-6.md`
 archived: 2026-12-03
 
 ### DW-839: Preserve container incarnation when shared C1 capture coherence must exclude in-Pod restarts.
@@ -4897,70 +4897,70 @@ archived: 2026-12-02
 
 status: done 2026-12-03
 origin: migrated from legacy ledger 860ad0b6:L4935, 2026-12-03
-source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-27-22-component-and-backend-identity.md`
 archived: 2026-12-03
 
 ### DW-842: Deployment Adapter Developer must execute the emitted session query contract in an isolated PostgreSQL 18.6 environment before live C1.16 collection.
 
 status: done 2026-12-03
 origin: migrated from legacy ledger 860ad0b6:L4940, 2026-12-03
-source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-27-22-component-and-backend-identity.md`
 archived: 2026-12-03
 
 ### DW-843: V3 remains open after real isolated PostgreSQL 18.6 execution exposed the emitted client-address contract mismatch.
 
 status: done 2026-12-03
 origin: migrated from legacy ledger 860ad0b6:L4945, 2026-12-03
-source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-2.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-27-22-component-and-backend-identity-2.md`
 archived: 2026-12-03
 
 ### DW-844: The user-authorized V3 client-address projection correction passes isolated execution; V3 closure is pending independent review.
 
 status: done 2026-12-03
 origin: migrated from legacy ledger 860ad0b6:L4949, 2026-12-03
-source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-2.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-27-22-component-and-backend-identity-2.md`
 archived: 2026-12-03
 
 ### DW-845: V3 isolated PostgreSQL emitted-SQL prerequisite closed after independent review and complete parent verification; B6 and live C1.16 remain open.
 
 status: done 2026-12-03
 origin: migrated from legacy ledger 860ad0b6:L4955, 2026-12-03
-source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-2.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-27-22-component-and-backend-identity-2.md`
 archived: 2026-12-03
 
 ### DW-846: B6 target binding and bounded live preparation fulfilled; actual C1.16 capture is independently blocked by the collector capability contract.
 
 status: done 2026-12-03
 origin: migrated from legacy ledger 860ad0b6:L4959, 2026-12-03
-source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-3.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-27-22-component-and-backend-identity-3.md`
 archived: 2026-12-03
 
 ### DW-847: Approved capability correction and fresh V3 verified; live identity succeeds but actual Scheduler reminder lookup returns HTTP500 before linkage.
 
 status: done 2026-12-03
 origin: migrated from legacy ledger 860ad0b6:L4964, 2026-12-03
-source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-3.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-27-22-component-and-backend-identity-3.md`
 archived: 2026-12-03
 
 ### DW-848: The reminder diagnosis is resolved by bounded external transport; fresh attributable C1.16 capture and acceptance remain required.
 
 status: done 2026-12-03
 origin: migrated from legacy ledger 860ad0b6:L4968, 2026-12-03
-source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-3.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-27-22-component-and-backend-identity-3.md`
 archived: 2026-12-03
 
 ### DW-849: Canonical exact-one linkage refused two actual startup pool sessions; a separate full-set observer is being prepared without changing its contract.
 
 status: done 2026-12-03
 origin: migrated from legacy ledger 860ad0b6:L4972, 2026-12-03
-source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-3.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-27-22-component-and-backend-identity-3.md`
 archived: 2026-12-03
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-3.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-27-22-component-and-backend-identity-3.md`
   summary: Actual C1.16 identity and separate full-set independent linkage are accepted; only the canonical tool's future multi-session limitation remains.
   evidence: 2026-10-06 — Independent accepted disposition SHA-256 `ad2d3024dff5cd00cb8518a3e65b16d006acf596046d193373d0ae55ea2cff70` in external capture-pool-20261006T150600Z-3c2f874a verifies 176 files/96 actual sequential ledgers, both identical neutral identities, all 2 selected-IP idle TLS runtime sessions, exactly PID 25584 advancing both clocks on a real native 0 complete 204/empty body GET while PID 25585 remains unchanged, before/after 404/actor 0, source/clock/incarnation/policy/timer proof and restored controls. Supplemental packet b8331c3a, post 82d3a5e4, controls 71b3832d and immutable handoff/inventories are linked from Story 27.22; root reads back 176/176 and 824/824 snapshot files. This supersedes the unresolved actual C1.16 identity/linkage/exclusive-window/archive/review prerequisites only. Prior failed attempts retain their failed dispositions. Owner: Deployment Adapter Developer. Residual consequence: unchanged canonical Observe still exits 1/session-attribution-ambiguous for two startup sessions; the accepted result uses separately authorized/reviewed external full-set evidence, with no filtered canonical input or fabricated success. Reopen trigger: future capture uses fresh approved source/authority/window and independent full-set review, or separately authorize/validate permanent canonical multi-session support. Any source/query/profile drift reopens affected V3 verification. C1.16 checkpoint completed 2026-10-06; Story 27.22 review pending full build review. Producer fields remain neutral, actual Production reference false (no Server-process uptake claim), no Lease, no other-gate/security/Production/Story 27.4/A41 credit. Archive is persistent local 0444/fsync/readback without off-site/WORM protection.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-22-component-and-backend-identity-3.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-27-22-component-and-backend-identity-3.md`
   summary: Story 27.22 completed after accepted actual C1.16 and all three build reviews; canonical multi-session support remains a separately owned future limitation.
   evidence: 2026-10-06 — Accepted captured identity/full-set linkage disposition SHA-256 `ad2d3024dff5cd00cb8518a3e65b16d006acf596046d193373d0ae55ea2cff70`; full build review `2ccb4a78a125a34fdd71785ccd36dbd96b39c0111b2e5a4da2e9a508aaa05552` classifies 10 claims, resolves 6 documentation/ledger claims and rejects 4 with evidence. Final code-review rows reconcile 9/9 reviewed paths, comparable 86 C1/19 SQL methods, phase +0 and cumulative +1 C1/+0 SQL; retained 20/26/19 no-skip suites are unchanged. Protected-clone cleanup `62e05cd6795510647af07f4f5ce4ad00d8e5af53600f2abff15536e6c0d11430` proves actual owned-clone removal and preserved original linked configuration; closed live controls remain independently verified restored. This supersedes only the preceding full-build-review pending statement. Story 27.22/spec/sprint are done; every earlier failed packet stays failed. Owner: Deployment Adapter Developer. Residual consequence: canonical Observe still refuses two startup sessions; accepted linkage uses the separately reviewed external full-set procedure. Reopen trigger: fresh scoped authority/source/window plus independent review for future capture, or separate authorization/verification for permanent canonical multi-session support; source/query/profile drift reopens V3. No Production activation, Lease, other-gate, Story 27.4 or A41 credit; no off-site/WORM claim.
 
@@ -5103,18 +5103,18 @@ archived: 2026-11-29
 
 status: done 2026-12-03
 origin: migrated from legacy ledger 860ad0b6:L5115, 2026-12-03
-source_spec: `_bmad-output/implementation-artifacts/spec-5-4-tenant-context-requalification.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-5-4-tenant-context-requalification.md`
 archived: 2026-12-03
 
 ### DW-749: Add live non-health-route denial checks for absent and wrong APP_API_TOKEN values.
 
 status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from: offline resumption review of spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md (2026-10-07)"), 2026-11-27
-source_spec: `_bmad-output/implementation-artifacts/spec-5-4-tenant-context-requalification.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-5-4-tenant-context-requalification.md`
 severity: medium
 archived: 2026-11-29
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-5-4-tenant-context-requalification.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-5-4-tenant-context-requalification.md`
   summary: Enroll the enabled Dapr sidecar token test in a routine verification lane.
   evidence: Review V1 (medium, pre-existing). CI and nightly run integration filters without DAPR_API_TOKEN_MODE=enabled, so neither the prior enabled branch nor the new missing/wrong/valid token assertions execute routinely. Reopen with a focused token-enabled CI invocation and its fixture prerequisites.
   note: 2026-11-27 — Skipped. Hosted selection remains under Hexalith.CiCd. DW-749 and DW-750 passed locally in enabled and default modes.
@@ -5124,7 +5124,7 @@ archived: 2026-11-29
 
 status: done 2026-11-27
 origin: migrated from attended ledger ("Deferred from: offline resumption review of spec-27-4-retention-verification-operations-runbook-and-a41-close-out-4.md (2026-10-07)"), 2026-11-27
-source_spec: `_bmad-output/implementation-artifacts/spec-5-4-tenant-context-requalification.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-5-4-tenant-context-requalification.md`
 severity: medium
 archived: 2026-11-29
 
@@ -5132,14 +5132,14 @@ archived: 2026-11-29
 
 status: done 2026-12-03
 origin: migrated from legacy ledger 860ad0b6:L5143, 2026-12-03
-source_spec: `_bmad-output/implementation-artifacts/spec-5-4-live-tenant-isolation-evidence.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-5-4-live-tenant-isolation-evidence.md`
 archived: 2026-12-03
 
 ### DW-736: Add live authenticated HTTP proof that tenant A's bearer cannot traverse tenant B's graph route.
 
 status: done 2026-11-24
 origin: migrated from legacy ledger on 2026-11-24
-source_spec: _bmad-output/implementation-artifacts/spec-5-4-live-tenant-isolation-evidence.md
+source_spec: _bmad-output/initiative-memories/archive-v6/build-records/spec-5-4-live-tenant-isolation-evidence.md
 archived: 2026-11-29
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-five-deferred-story-scope.md`
@@ -5181,23 +5181,23 @@ archived: 2026-12-03
 
 > 2026-11-01: parked under DW-730 by the approved Story 27.4 scope reset; S3 calibration admission is withdrawn work. Revisit only if DW-730 reopens.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-14.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-14.md`
   summary: Medium-unverified: measure actual writer/validator credential-to-IAM-principal bindings before S3 calibration admission.
   evidence: B5; owner Jérôme Piquot / Platform Operations. Current outside-approved plan pins declared principal IDs and credential digests, but implementation/tests did not inspect real credentials or native IAM ownership. Distinct access-key pairs alone do not establish distinct principals. Reopen with current native, source-bound principal/scope evidence for both actual credential digests before admission; no independent identity, live qualification or Production credit is granted.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-14.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-14.md`
   summary: Medium-unverified: measure the selected Scaleway bucket's actual owning project before S3 calibration admission.
   evidence: B6; owner Jérôme Piquot / Platform Operations. Fixed endpoint/bucket/project and signed provider reservation bind owner assertions; x-amz-meta-project-id proves metadata round-trip only. No native current bucket-owner/project observation was executed. Reopen with authoritative current bucket/project evidence bound to the actual destination and reservation before admission; no ownership, live qualification or A41 closure is inferred.
 
 
 ## Deferred from: Story 27.4 workspace package-boundary verification (2026-10-30)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-14.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-14.md`
   summary: Add a genuinely owner-only package fixture to the shared source-package boundary verification.
   evidence: Review B2 verified the existing ByteAether.Ulid assertion predates this correction and shared Builds already declares that package; it cannot prove preservation of an owner-only addition. This pre-existing coverage gap can miss a future regression dropping an owner-specific package. Current resolver correction and 92-case result remain valid; no package loss was observed. Owner: Platform qualification maintainers; reopen when strengthening source-packages.props coverage.
   note: 2026-11-28 — Skipped. The fixture is owned by Hexalith.Platform's eng/helm-qualification suite.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-14.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-27-4-retention-verification-operations-runbook-and-a41-close-out-14.md`
   summary: Assert exact single-occurrence cryptography catalogue pins in the Commons source-package boundary evaluation.
   evidence: Review B3 verified both original and corrected tests apply pin assertions to Platform composition, while Commons evaluation checks only ByteAether.Ulid presence. This pre-existing coverage gap could miss Commons-specific pin removal or duplication; no current incorrect version was demonstrated. Owner: Platform qualification maintainers; reopen with the Commons boundary test-hardening change.
   note: 2026-11-28 — Skipped. The fixture is owned by Hexalith.Platform's eng/helm-qualification suite.
@@ -5208,7 +5208,7 @@ archived: 2026-12-03
   summary: Deployed non-Production environments, such as the Qualification overlay, still honor `Hexalith:Dapr:ApplicationTokenOverride`, and nothing requires the Dapr tokens at their startup.
   evidence: Blind Hunter review. `deploy/kubernetes/overlays/qualification/qualification-enabled-patch.yaml:14,35,48` sets `DOTNET_ENVIRONMENT=Qualification` for `memories`, `memories-access-telemetry` and `memories-access-telemetry-clock`, which carry `APP_API_TOKEN`. Retro item 62 scoped the guard to Production only. There the override adds no capability beyond unsetting `APP_API_TOKEN`, because `DaprTokenStartupValidator` validates only Production. The gap is pre-existing and not caused by this change. Hardening options: honor the override only in Development; require both tokens and reject the override in Qualification; log a warning at construction when the override is honored; add a deployment-artifacts test asserting no `deploy/` manifest sets the key. Related: `deferred-work.md:5574`. Owner: Memories security maintainers. Reopen when a deployed non-Production environment must fail closed like Production.
   status: resolved 2026-12-01
-  resolution: Qualification startup requires both Dapr tokens and rejects the application-token override. Protected requests also refuse an absent or blank application token when middleware runs independently. The local render verified matching sidecar annotations and required Secret references for all three Qualification workloads. All 146 focused tests passed. See [the Qualification verification](spec-dapr-tokens-qualification.md).
+  resolution: Qualification startup requires both Dapr tokens and rejects the application-token override. Protected requests also refuse an absent or blank application token when middleware runs independently. The local render verified matching sidecar annotations and required Secret references for all three Qualification workloads. All 146 focused tests passed. See [the Qualification verification](../implementation-artifacts/spec-dapr-tokens-qualification.md).
 
 ### DW-855: The planned empty-override overlay for `TelemetryWebAppFactory` (`deferred-work.md:5570`) would make that factory's derived Production host fail startup.
 
@@ -5251,7 +5251,7 @@ archived: 2026-12-02
   summary: While the lifecycle is disabled, the Server Role `memories-dapr-secret-reader` still grants `get` on the Kubernetes Secret `access-telemetry-marker-key`, and `memories-config` still allow-lists that name for `access-telemetry-secrets`; neither grant is used by any component the Server loads.
   evidence: Review finding EC5 (low; pre-existing). The intent limited this change to removing the Server's grant on `openbao-access-telemetry-bootstrap`. In the Production render, no component scoped to `memories` references `access-telemetry-marker-key`, and the marker itself is read from OpenBao through `access-telemetry-secrets`, which the Server no longer loads. Removing both is one more JSON6902 test+remove pair each (`/rules/0/resourceNames/6`, `/spec/secrets/scopes/1`) plus render assertions. Owner: Jérôme Piquot. Reopen with the DW-730 pre-enablement register (retro item 67) or the next Production least-privilege pass.
   status: resolved 2026-12-01
-  resolution: The Production least-privilege pass removed the Kubernetes Role grant. The Server Dapr lifecycle store now denies all secrets, and the Qualification Server and lifecycle sidecar retain their required grants. All 24 deployment artifact tests passed. See [the EC5 verification](spec-epic-27-ec5-server-marker-secret-denial.md).
+  resolution: The Production least-privilege pass removed the Kubernetes Role grant. The Server Dapr lifecycle store now denies all secrets, and the Qualification Server and lifecycle sidecar retain their required grants. All 24 deployment artifact tests passed. See [the EC5 verification](../implementation-artifacts/spec-epic-27-ec5-server-marker-secret-denial.md).
 
 ## Deferred from: Story 30.3 review — Production protection readback (2026-11-02)
 
@@ -5259,12 +5259,12 @@ archived: 2026-12-02
 
 status: done 2026-12-03
 origin: migrated from legacy ledger 860ad0b6:L5265, 2026-12-03
-source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
 archived: 2026-12-03
 
 ## Deferred from: Story 30.3 review — Current five-image recovery deployment shape (2026-11-02)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
   summary: Make current five-image recovery accept the real four-image deployment asset without treating DomainService as a deployed workload.
   evidence: Round 2 Blind 1 and 2 (high). `publish-containers.ps1` publishes DomainService but has no render parameter for it; `complete-partial-release.ps1` requires every published image in the deployment, and the fixture invents a DomainService reference. Story 30.5 owns current-set recovery and should use the actual renderer output. Owner: Story 30.5 release maintainer. Consequence: current five-image releases cannot be recovered by this workflow. Reopen trigger: Story 30.5 implements the actual renderer deployment shape.
   status: resolved 2026-11-15
@@ -5276,13 +5276,13 @@ archived: 2026-12-03
 
 status: done 2026-11-29
 origin: migrated from attended ledger ("Deferred from: Story 30.3 review — NuGet duplicate after absence probe (2026-11-02)"), 2026-11-29
-source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
 severity: high
 archived: 2026-12-02
 
 ## Deferred from: Story 30.3 review — Recovery publication approval (2026-11-02)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
   summary: Put partial-release recovery publication behind an authorized production approval gate.
   evidence: Round 2 Blind 6 (high). `recover-partial-release.yml` can publish missing images and create a GitHub Release without `environment: production`; this route predates Story 30.3. Story 30.5 owns recovery authorization. Owner: Story 30.5 release maintainer. Consequence: recovery publication lacks the guarded release approval gate. Reopen trigger: Story 30.5 adds production approval to recovery.
   status: resolved 2026-11-15
@@ -5290,7 +5290,7 @@ archived: 2026-12-02
 
 ## Deferred from: Story 30.3 review — Recovery exact-source CI proof (2026-11-02)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
   summary: Bind recovery tooling to a reviewed source and exact successful push CI before it can publish.
   evidence: Round 2 Blind 7 (high). Recovery copies executable tools from its dispatched main checkout before proving that checkout is the live main tip or has successful exact-source push CI. Story 30.5 owns the recovery source/version proof. Owner: Story 30.5 release maintainer. Consequence: recovery tooling can run without exact-source CI proof. Reopen trigger: Story 30.5 binds and proves the recovery source.
   status: resolved 2026-11-15
@@ -5298,7 +5298,7 @@ archived: 2026-12-02
 
 ## Deferred from: Story 30.3 review — Historical recovery registry scope (2026-11-02)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
   summary: Scope registry write checks for historical recovery to repositories present in the tagged release.
   evidence: Round 2 Blind 8 (medium). `recover-partial-release.yml` checks the verifier's current five repositories before checkout of a historical two- or four-image tag, so lost access to an unused newer repository blocks old recovery. Story 30.5 owns the tagged-set contract. Owner: Story 30.5 release maintainer. Consequence: a historical recovery can be blocked by an unused current repository. Reopen trigger: Story 30.5 scopes registry checks to the tagged set.
   status: resolved 2026-11-15
@@ -5306,7 +5306,7 @@ archived: 2026-12-02
 
 ## Deferred from: Story 30.3 review — Five-image project mapping identity (2026-11-02)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
   summary: Qualify the five image project-to-repository mappings as a single publication set.
   evidence: Round 2 Blind 9 (medium). The destination preflight checks the five repository names but cannot detect a project remap that keeps those names; the current publisher owns project mappings. Story 30.4 explicitly owns their verification. Owner: Story 30.4 release maintainer. Consequence: repository-name absence alone cannot detect a project remap. Reopen trigger: Story 30.4 qualifies each project-to-repository mapping.
   status: resolved 2026-11-03
@@ -5314,7 +5314,7 @@ archived: 2026-12-02
 
 ## Deferred from: Story 30.3 review — Complete current image set for recovery (2026-11-02)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
   summary: Require exactly the approved five image members when completing a ten-package current release.
   evidence: Round 2 Edge 1 (high). The existing recovery guard requires DomainService for ten packages but accepts a four-member summary omitting the telemetry clock, then can close the incident. Story 30.5 owns full current-set recovery. Owner: Story 30.5 release maintainer. Consequence: current-set completion is unsupported and remains fail-closed. Reopen trigger: Story 30.5 verifies all five images with the ten-package unit.
   status: resolved 2026-11-15
@@ -5326,11 +5326,11 @@ archived: 2026-12-02
 
 status: done 2026-11-29
 origin: migrated from attended ledger ('Deferred from: code review of spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md (2026-11-02)'), 2026-11-29
-source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
 severity: medium
 archived: 2026-12-02
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
   summary: The pinned NuGet absence probe is eventually consistent, and `--skip-duplicate` records HTTP 409 as pushed; together they leave a window where an occupied version reads as absent and then as successfully published.
   evidence: Review findings BH17 and AA10b (pre-existing). The pinned helper probes `api.nuget.org/v3-flatcontainer`, which returns 404 while a pushed package is still validating, and `test_post_probe_duplicate_response_does_not_create_failure_summary` formalizes the existing 409-as-pushed behaviour. This extends the Round 2 Blind 5 entry above rather than duplicating it. Owner: Jérôme Piquot. Reopen trigger: Story 30.5 implements immutable partial-release reconciliation.
   status: resolved 2026-11-29
@@ -5346,13 +5346,13 @@ archived: 2026-12-02
 
 status: done 2026-11-29
 origin: migrated from attended ledger ("Deferred from: Story 30.3 final review — External version floor (2026-11-02)"), 2026-11-29
-source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
 severity: medium
 archived: 2026-12-02
 
 ## Deferred from: code review of spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md (2026-11-03)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
   summary: Align the container child summary's recovery text with the current-release boundary.
   evidence: Round 2 Verification Gap finding (low). `tools/publish-containers.ps1:277` still writes `dispatch Recover Partial Release from main` into `artifacts/containers/release/publish-summary.json`. Since Story 30.3, `recover-partial-release.yml` refuses every current ten-package release, while the aggregate summary (`publish-release.ps1`) and the PARTIAL PUBLISH issue already give the current guidance. No `publish_containers` test asserts the container `recovery` text. Deferred because `tools/publish-containers.ps1` is a Story 30.4-owned path, and the original text becomes correct once Story 30.5 lands complete-set recovery. Owner: Jérôme Piquot. Consequence: after a failed current-release image push, the uploaded container summary contradicts the aggregate summary. Reopen trigger: Story 30.4 edits `publish-containers.ps1`, or Story 30.5 enables current-set recovery, whichever comes first.
   status: resolved 2026-11-03
@@ -5360,7 +5360,7 @@ archived: 2026-12-02
 
 ## Deferred from: Story 30.3 resumed build review (2026-11-03)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
   summary: Validate a tagged recovery set before the first registry mutation.
   evidence: Round 3 Blind 2 (high; pre-existing). The recovery workflow invokes staged publish-containers.ps1 with -Push before validating the supported historical image/package counts; baseline ordering is identical. Current-set completion refusal does not prevent earlier image pushes. Owner: Story 30.5 recovery maintainer. Consequence: a mistakenly dispatched current tag can mutate the registry before unsupported-set rejection. Reopen trigger: Story 30.5 introduces tagged-set authorization and pre-publication validation.
   status: resolved 2026-11-15
@@ -5370,11 +5370,11 @@ archived: 2026-12-02
 
 status: done 2026-11-29
 origin: migrated from attended ledger ("Deferred from: Story 30.3 resumed build review (2026-11-03)"), 2026-11-29
-source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
 severity: medium
 archived: 2026-12-02
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
   summary: Retain exact prepared package bytes after partial publication failures.
   evidence: Round 3 Blind 7 (medium; pre-existing). Release package upload still requires overall success, as at baseline, while failure evidence uploads only summaries. Owner: Story 30.5 recovery maintainer. Consequence: missing/unpublished prepared package bytes can be lost when the runner disappears, complicating immutable reconciliation. Reopen trigger: Story 30.5 extends failed-release artifact retention.
   status: resolved 2026-11-15
@@ -5384,21 +5384,21 @@ archived: 2026-12-02
 
 status: done 2026-11-29
 origin: migrated from attended ledger ("Deferred from: Story 30.3 resumed build review (2026-11-03)"), 2026-11-29
-source_spec: `_bmad-output/implementation-artifacts/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-3-guarded-release-dispatch-and-shared-caller-adoption.md`
 severity: medium
 archived: 2026-12-02
 
 ## Deferred from: code review of spec-30-4-five-image-publication-contract.md (2026-11-03)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-4-five-image-publication-contract.md`
   summary: Verify server-side tag immutability for the current skopeo release transport before claiming race-free publication (unverified high impact).
   evidence: Review E5 identifies an absence-check/copy race if another writer can mutate a tag; actual deployed policy is unknown. Owner: Jérôme Piquot; consequence: no race-free registry credit; reopen trigger: authorized immutability-policy readback or an isolated competing-writer registry fixture. No registry setting or publication was changed.
   Follow-up 2026-11-10: authorized credentialed runs 42108808279 (v3.0.24) and 42134622308 (v3.0.25) published through skopeo with no immutability-policy readback and no competing writer, so this trigger has not fired. The entry stays open.
   note: 2026-11-29 — Skipped. Server-side policy depends on the deployed Zot repository permissions. No authoritative deployed policy or equivalent owner-provided fixture was available.
   status: resolved 2026-12-01
-  resolution: Authenticated registry policy readback identified the scoped publisher and update grant for the five Memories repositories. The release runbook records the dated policy and image evidence, points of verification, and the separate server evidence required for an atomic-refusal claim. See [the E5 verification](spec-30-4-e5-registry-immutability-verification.md).
+  resolution: Authenticated registry policy readback identified the scoped publisher and update grant for the five Memories repositories. The release runbook records the dated policy and image evidence, points of verification, and the separate server evidence required for an atomic-refusal claim. See [the E5 verification](archive-v6/build-records/spec-30-4-e5-registry-immutability-verification.md).
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-4-five-image-publication-contract.md`
   summary: Reconcile the independently advanced dependency cohort with the approved CI qualification profile and source-build references.
   evidence: External commit 8c0b907e0a200164d2c6ee7a732daefb9b29546d advanced six gitlinks during Story 30.4. The parent dispatch run passed 16/17; test_release_pin_is_approved_and_profile_tracks_the_gitlink fails because Builds gitlink 725754075e1d6369430a3adf94d46fb71e6eaf9e differs from approved profile 6e7011fc754e74ac2a8864da1ce0b6d8f7178a48. The recorded source Debug build also has CS1704 for EventStore.Contracts 4.0.4 versus 3.132.2. Owner: Jérôme Piquot; consequence: broad qualification and current CI cannot receive green credit; reopen trigger: explicitly approved dependency/profile reconciliation followed by the recorded exact commands. Story 30.4 changes no dependency pin or approval identity.
   Follow-up 2026-11-03: external commit 3d6e466238fe7f78dc6216918f5e749f513cca9b restored the approved Builds gitlink. Aligning the clean checkout to the recorded 6e7011fc revision restores dispatch pin parity (17/17 passed). The broader source/cohort qualification portion remains open; the earlier pin mismatch is historical.
@@ -5406,7 +5406,7 @@ archived: 2026-12-02
   status: resolved 2026-11-10
   resolution: The remaining exact-source CI condition is met. Push CI succeeded for the corrected story tree 4dac7decfdd33b3d048de3c77e9cb1562bb95c6f (run 41775358363), the two authorized release sources 859680b38a77f04cc8f81ab7a5fe7f40a617cc2a (42040080659) and 246157a7ff8e2dcd8d356c833a77a02514490d2f (42132182708), and current HEAD 4ff3e6866ecb6d1a497e7063e972c24259252c40 (42220908958). Each run includes the test-unit-contract "Run container publish fixtures" step, source-debug and the `build` gate. Both release logs show `[release-source] pass` naming 42040080659 and 42132182708. On current HEAD, with every gitlink at its recorded commit (Builds 5fa2b97c8b22047c2c33e2c9f7017fd5d604c9ef from owner commits 38572369 and 246157a7), the recorded exact commands pass. release_dispatch passed 17/17, including the pin/profile parity test, and builds_publication_qualification passed 70/70. `dotnet build Hexalith.Memories.slnx --configuration Debug -p:UseHexalithProjectReferences=true --no-restore -m:1 -v:m` finished with 0 warnings and 0 errors (45 outputs, source EventStore.Contracts). That build first failed on a stale local restore (MSB4018 for a missing restored 3.132.2 Contracts file, plus AngleSharp and MCP API errors). `dotnet restore` of the declared dependencies, with no pin change, cleared it. Story 30.4 changed no dependency. Review R3-B9a (2026-11-10): the explicitly approved dependency/profile reconciliation this trigger requires is the owner's own pair of commits. 38572369ce83ea10e720993eb772860d8eca3f6c (Jérôme Piquot, 2026-11-05) moved the qualification profile `buildsSha` from 6e7011fc to fc212224, and 246157a7ff8e2dcd8d356c833a77a02514490d2f (Jérôme Piquot, 2026-11-06) moved the profile and the Builds gitlink together to 5fa2b97c.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-4-five-image-publication-contract.md`
   summary: Prove the 120-minute release job budget covers five multi-RID OCI builds, five Docker builds and ten digest-bound health runs (five under QEMU) before the first publication-enabled release (unverified high).
   evidence: Review R2-B7/R2-E5. During this review, external commit 10ac2d676f8a61dc5359d46574b9709db28012a5 raised the release job budget from 45 to 120 minutes and the preflight step from 10 to 20. That narrows the risk but proves nothing. No publication-enabled release run exists, and the enabled-flag-off runs (7–24 min) never build containers. A timeout cancels the job after irreversible pushes, and the pre-existing `if: failure()` alert does not run on cancellation. Owner: Jérôme Piquot. Consequence: a cancelled publication may skip the partial-publish incident. Reopen trigger: a timed publication dry run (build plus health without push) on ubuntu-24.04, or the first authorized credentialed run's step timings. This story changes no job timeout.
   status: resolved 2026-11-10
@@ -5416,17 +5416,17 @@ archived: 2026-12-02
 
 status: done 2026-11-29
 origin: migrated from attended ledger ("Deferred from: code review of spec-30-4-five-image-publication-contract.md (2026-11-03)"), 2026-11-29
-source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-4-five-image-publication-contract.md`
 severity: medium
 archived: 2026-12-02
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-4-five-image-publication-contract.md`
   summary: Verify that a real multi-RID `PublishContainer` OCI archive carries the approved provenance labels on both children (unverified medium).
   evidence: Review R2-B3. MSBuild evaluation of `RebindContainerProvenanceLabels` with the exact multi-RID arguments emits labels identical to the single-RID case, but the SDK's multi-RID inner-build label reconstruction was not exercised. The approved validator would refuse at prepareCmd, before any tag or write. Owner: Jérôme Piquot. Consequence: a release could fail closed at archive preparation. Reopen trigger: one real multi-RID PublishContainer archive passes `archive_graph` with the approved validator, or the first authorized credentialed run.
   status: resolved 2026-11-10
   resolution: The first authorized credentialed run fired the trigger. Runs 42108808279 (v3.0.24) and 42134622308 (v3.0.25) built every OCI archive with `RuntimeIdentifiers="linux-musl-x64;linux-musl-arm64"`, and each `build-oci.log` shows both inner builds. The approved Builds 81c88b34 validator's `archive_graph` accepted all five archives (`<member>/local/oci-validation.json` `result: pass`). In the retained v3.0.25 packet, both children of every image record the seven approved provenance labels (revision 246157a7ff8e2dcd8d356c833a77a02514490d2f, version 3.0.25, source, documentation, url and both created labels). Each raw `child-linux-<arch>.config.raw` carries the same labels. A read-only `docker buildx imagetools inspect` on 2026-11-10 returned the same labels and architecture for all ten registry child digests, and the v3.0.24 packet cross-checks the same way. Receipt SHA-256: v3.0.25 dfa54c81c8da35e002e99527f80a29a1bf8a0b3574876056bb3b81335f1d5c9f, v3.0.24 55f0f5352bcd38c15c0ed58b0608d3cd7cf3bd2e9b4426080c6a4e532b146449; both match the downloaded release assets.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-4-five-image-publication-contract.md`
   summary: Align the release workflow's 90-day diagnostics retention request with the repository's 30-day artifact retention maximum.
   evidence: Live reconciliation 2026-11-10. `.github/workflows/release.yml` uploads `release-publication-evidence` with `retention-days: 90`. Both authorized runs (42108808279, 42134622308) logged "Retention days cannot be greater than the maximum allowed retention set within the repository. Using 30 instead.", and artifact 13465662617 expires 2026-12-06, 30 days after creation. Successful packets are unaffected because they are durable GitHub release assets. Review round 3 (R3-B5) aligned `docs/dev/release-runbook.md` with the effective 30-day cap and the authorized-run evidence, so only the workflow/repository-setting mismatch remains. Owner: Jérôme Piquot. Consequence: a failed release's diagnostic packet expires after 30 days, not the 90 the workflow requests. Reopen trigger: the repository artifact retention maximum is raised to at least 90 days, or `release.yml` requests the effective cap.
   status: resolved 2026-11-11
@@ -5434,7 +5434,7 @@ archived: 2026-12-02
 
 ## Deferred from: code review of spec-30-4-five-image-publication-contract.md round 3 (2026-11-10)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-4-five-image-publication-contract.md`
   summary: Do not deploy the published v3.0.20 through v3.0.25 Server images; both children of each carry `PATH=/app` (high).
   evidence: Review R3-B1, widened in review round 4 (R4-B1, R4-B3). SDK 10.0.403 multi-RID inner builds rebuild container environment variables with `Split(':')[1]`, so the Server's declared `PATH=/app:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` shipped as `PATH=/app`. Read-only `docker buildx imagetools inspect` reads on 2026-11-10 show that each of 3.0.20, 3.0.21, 3.0.22, 3.0.23, 3.0.24 and 3.0.25 holds all five two-platform image indexes, and `registry.hexalith.com/memories` returned `PATH=/app` for linux/amd64 and linux/arm64 of every one. The 3.0.20 and 3.0.21 Server children also keep the relative `dotnet` entrypoint, which `PATH=/app` cannot resolve, so they cannot start; 3.0.22 onward use the absolute `/usr/share/dotnet/dotnet`. 3.0.19 pushed no image. The Production overlay's `wget` exec startup, readiness and liveness probes exit 127 on every affected Server image and can never pass; R3-B1 recorded that the live cluster stays Ready only because it runs the older single-platform `71e49b6e` image. The tags stay deployable: the v3.0.23, v3.0.24 and v3.0.25 GitHub releases each carry a `hexalith-memories-production.yaml` asset rendered against their own images, v3.0.25 was then the repository's Latest release (superseded by corrected v3.0.26 on 2026-11-11), and v3.0.20–v3.0.22 have no GitHub release. Published tags are immutable, so nothing was retagged, overwritten or deleted, and no remote action was taken. The fix (`RebindMultiRidContainerEnvironmentVariables` in `Directory.Build.targets`) and a child-versus-deployment-archive runtime-config parity check before the publish preflight and any registry write shipped with the qualified v3.0.26 release from f807701e; its packet proves full PATH and parity on both children. This does not withdraw old assets. Owner action (Jérôme Piquot): mark the v3.0.23, v3.0.24 and v3.0.25 GitHub releases do-not-deploy, and make the Story 30.6 cutover refuse the v3.0.20–v3.0.25 tags. Owner: Jérôme Piquot. Consequence: no v3.0.20–v3.0.25 Server image may be deployed, and the historical affected releases still offer those assets; corrected v3.0.26 has independently qualified children. Reopen trigger: the owner marks the affected GitHub releases do-not-deploy and the Story 30.6 cutover refuses those tags; a later fixed release alone does not close this entry.
   status: open
@@ -5445,16 +5445,16 @@ archived: 2026-12-02
 
 status: done 2026-11-28
 origin: migrated from attended ledger ('Deferred from: code review of spec-30-4-five-image-publication-contract.md round 3 (2026-11-10)'), 2026-11-28
-source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-4-five-image-publication-contract.md`
 severity: low
 archived: 2026-11-29
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-4-five-image-publication-contract.md`
   summary: Establish whether the shared CI Builds workflow pin is meant to differ from the Builds publication qualification profile (unverified medium).
   evidence: Review R3-B9b. `.github/workflows/ci.yml:171` calls `Hexalith/Hexalith.Builds/.github/workflows/domain-ci.yml@6e7011fc754e74ac2a8864da1ce0b6d8f7178a48`, while `tools/builds-publication-qualification.json` binds `buildsSha` 5fa2b97c8b22047c2c33e2c9f7017fd5d604c9ef (moved by owner commits 38572369 and 246157a7). No test asserts the intended relation. Owner: Jérôme Piquot. Consequence, if unintended: CI runs a Builds workflow revision other than the qualified one. Settle with an owner statement of the intended relation, or a pin-relation test that encodes it.
   note: 2026-11-29 — Skipped. Already resolved. Commit 3662d5be aligns the shared CI Workflow ref, builds-execution-sha, qualification profile and Builds gitlink at aebabdadadffa108801992253c7910f37437b115.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-4-five-image-publication-contract.md`
   summary: Record the provenance of the re-pinned qualification curl 8.20.0 musl asset hashes (unverified medium-to-high).
   evidence: Review R3-B10. External commit 49c913da (`fix(release): refresh pinned qualification curl hashes`) changed the SHA-256 pins in `tools/stage-qualification-curl.py` for the same-named `curl-linux-*-musl-8.20.0.tar.xz` assets and updated the tests to match, with no recorded reason. These binaries ship in `/app` of the Production Server image. Owner: Jérôme Piquot. Consequence, if the upstream bytes were not legitimately re-released: an unreviewed binary substitution entered the release image. Settle by comparing the pins with the upstream release's published checksums or re-release notice, and record the source next to the pins.
   status: resolved 2026-11-16
@@ -5466,13 +5466,13 @@ archived: 2026-11-29
 
 status: done 2026-11-28
 origin: migrated from the Story 30.4 round 4 review (R4-E13), 2026-11-10
-source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-4-five-image-publication-contract.md`
 severity: medium
 archived: 2026-11-29
 
 ## Deferred from: resumed verification of spec-30-4-five-image-publication-contract.md (2026-11-11)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-4-five-image-publication-contract.md`
   summary: Reconcile the current Builds gitlink with the approved CI qualification profile.
   evidence: HEAD db769a95e2966dd42f5523ce091e7f8f317f22a4 advanced the Builds gitlink and checkout to 891886ddc60a9924d053bb74bf6bcc73e101b2ce, while tools/builds-publication-qualification.json still binds 5fa2b97c8b22047c2c33e2c9f7017fd5d604c9ef. `python3 -m unittest discover -s tests/tooling/release_dispatch -p '*_test.py' -v` passed 16/17; its pin/profile parity test fails. `python3 -m unittest discover -s tests/tooling/builds_publication_qualification -p '*_test.py' -v` attempted 60 tests with 3 failures and 9 errors after the harness refused builds-gitlink-mismatch; 28 focused profile/release-set/committed-evidence/document cases passed within that run. The source Debug solution build initially found a stale EventStore.Contracts 4.2.0/4.1.0 assembly conflict; after a cache-only restore with package sources cleared, the identical build passed with 0 warnings and 0 errors (18.01 s). The focused Debug CLI build and 138 inventory tests also pass. The earlier cohort resolution remains historical evidence for its own source. Owner: Jérôme Piquot. Consequence: current dispatch and broad Builds qualification cannot receive green credit. Reopen trigger: explicitly approved reconciliation of the current Builds gitlink and qualification profile, followed by both exact failing commands passing and exact-source push CI succeeding. Story 30.4 changes no pin, reference, setting or approval identity; no remote restore was attempted.
   local_resolution: 2026-11-11 — The user's follow-up authorized reconciling the Builds profile. Aligned tools/builds-publication-qualification.json and the qualification test's PINNED_SHA with the existing gitlink/checkout 891886ddc60a9924d053bb74bf6bcc73e101b2ce, preserving the approved release-publication revision 81c88b34d09d34260b92d7f0928dbbc1c7446baa. Both exact failed commands now pass: release_dispatch 17/17 (0.295 s) and builds_publication_qualification 70/70 (25.119 s), the latter using the isolated XDG_CACHE_HOME recorded in the spec. No submodule update, approval change, commit, push or release occurred.
@@ -5481,7 +5481,7 @@ archived: 2026-11-29
 
 ## Deferred from: authorized Story 30.4 release preparation failure (2026-11-11)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-4-five-image-publication-contract.md`
   summary: Retain the failed 3.0.26 MCP preparation evidence and verify the repaired source in CI and an authorized corrected release.
   evidence: Authorized guarded Release run 43012088139 selected 3.0.26 from source f2c1d8a813e7a03d8f3ac5e1217c283fe8af33bb and set baeee36366281ed440bcbcb6920a887b6ae4fae79cb07d06ee5d282cc2c069cb, but failed before publication in the SDK multi-RID MCP label parser (MSB4184). External commit 1143ba17a2336f0d718fcff71e049c06350a45a2 added `not retired; see` to Description; its literal semicolon splits the SDK's transported description labels before the approved provenance rebinding target can run. Artifact release-publication-evidence 13850599888 has verified ZIP SHA-256 cb9e403a3d7c77a88e45c6433a94db9eff00d05424a96f37b9dcec75fefa1ee9. The parent's diagnostic verifier confirms tar SHA-256 a723baeecc4e9150598afc459af955e1e5e30ed91182b936ec48ce71dbdd0729 and 48/48 re-hashed manifest entries. Server, lifecycle, clock and DomainService passed build/config parity, including the Server's full declared PATH on both unpublished children, but no publish hook ran. All five registry tag reads, ten NuGet version reads and the Git tag read found no 3.0.26 publication. Diagnostic packet, receipt verification and side-effect readback remain under /tmp/memories-30-4-release-20261111-u6vf60k8/; this is diagnostic/build evidence, not release success.
   local_resolution: Replaced only the MCP Description prefix punctuation with `not retired. See`, preserving the compatibility/removal-gate text and all other project bytes. The new real SDK ComputeContainerConfig/inner-parser regression was red on both RIDs before the fix and green after it, while both old-semicolon controls still reproduce MSB4184. Focused publication-contract selection passed 46/46 (47 discovered, exactly the Docker pull case excluded), and the MCP source Debug project-reference build passed with 0 warnings/errors. Local logs remain under /tmp/memories-30-4-mcp-20261111-ylbho0j4/. No SDK/shared helper, dependency, setting or publication changed.
@@ -5494,33 +5494,33 @@ archived: 2026-11-29
 
 status: done 2026-12-03
 origin: migrated from legacy ledger 860ad0b6:L5497, 2026-12-03
-source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-4-five-image-publication-contract.md`
 archived: 2026-12-03
 
 ## Deferred from: code review of spec-30-4-five-image-publication-contract.md round 6 (2026-11-11)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-4-five-image-publication-contract.md`
   summary: Amend the Story 30.4 owned paths in `epics.md` to the delivered File Scope, including the edit to the 30.3-owned `CiTestInventoryTests.cs`.
   evidence: Review R6-H2. `epics.md:5805` lists four owned paths. Story 30.4 also edited `tests/Hexalith.Memories.Cli.Tests/Ci/CiTestInventoryTests.cs` (named as Story 30.3's at `epics.md:5754` and in `epic-30-context.md`), `.github/workflows/release.yml`, `.releaserc.json`, `tests/tooling/release_dispatch/release_dispatch_test.py`, `Directory.Build.targets` and `src/Hexalith.Memories.Mcp/Hexalith.Memories.Mcp.csproj`. The spec records these as declared cross-story edits. The delivered breadth was ratified under the owner's standing review preference and is listed for veto. Owner: Jérôme Piquot. Consequence: the next reader of `epics.md` sees a narrower ownership than the code history. Reopen trigger: the next correct-course or story creation that touches Epic 30 planning text.
   status: resolved 2026-11-15
   resolution: Story 30.6 — Dated R6-H2 note at Story 30.4 owned paths points to the delivered File Scope and records the declared cross-story C# inventory edit.
 
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-4-five-image-publication-contract.md`
   summary: Register the Runtime config parity checkpoint in the `epics.md` Story 30.4 checkpoint table.
   evidence: Review R6-H3a. The round-3 loopback (R3-B1) added a 14th row, Runtime config parity, with its own owner, artifact, review state and completion state. `epics.md:5812-5826` still registers only 13 rows. The check corrects the platform/health contract inside the frozen intent, so it is not a hidden slice. Owner: Jérôme Piquot. Consequence: the planning record understates the story's verified contract. Reopen trigger: the next correct-course or story creation that touches Epic 30 planning text.
   status: resolved 2026-11-15
   resolution: Story 30.6 — Dated R6-H3a note registers the fourteenth runtime-config checkpoint with owner, exact retained packet/run, review state and completion state.
 
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-4-five-image-publication-contract.md`
   summary: Register a v3.0.20–v3.0.25 tag-refusal criterion in Story 30.6, or rewrite the do-not-deploy reopen trigger so it does not depend on unregistered scope.
   evidence: Review R6-H4. The round-3 do-not-deploy entry's reopen trigger requires that "the Story 30.6 cutover refuses those tags", but Story 30.6 (`epics.md:5860-5894`) has no such acceptance criterion or checkpoint. Owner: Jérôme Piquot. Consequence: the do-not-deploy entry can never close through its own trigger. Reopen trigger: Story 30.6 creation or the next Epic 30 correct-course.
   status: resolved 2026-11-15
   resolution: Story 30.6 — D3 release rollback now explicitly refuses v3.0.19–v3.0.25 and the pre-30.3 caller in the runbook and parity matrix. The do-not-deploy entry remains open solely on the owner's external release-marking action.
 
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-4-five-image-publication-contract.md`
   summary: Correct the stale Story 30.4 planning text in `epics.md` against the verified story record.
   evidence: Review R6-P4. `epics.md:5774` reads `Status: backlog`. `:5810` says "All artifacts below are planned; no gate has passed", and all 13 checkpoint rows read `pending | not complete`. The zot "Known risk (carried, not yet re-verified)" at `:5801` was re-verified: authorized Release 43018206370 pushed every image through the skopeo authfile path, so the challenge-response 401 did not block publication. The story's Epic AC Verification table records the corrected values. Owner: Jérôme Piquot. Consequence: the planning artifact contradicts the completed story. Reopen trigger: the next correct-course or story creation that touches Epic 30 planning text.
   status: resolved 2026-11-15
@@ -5531,7 +5531,7 @@ archived: 2026-12-03
 
 status: done 2026-12-03
 origin: migrated from legacy ledger 860ad0b6:L5532, 2026-12-03
-source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-4-five-image-publication-contract.md`
 archived: 2026-12-03
 
 ### DW-760: Verify mutation sensitivity of the clock startup ordering regression under controlled Redis allocation and readiness delay.
@@ -5544,7 +5544,7 @@ archived: 2026-11-29
 
 ## Deferred from: Story 30.4 round-6 remediation verification (2026-11-15)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-4-five-image-publication-contract.md`
   summary: Reconcile the current Builds gitlink and qualification profile without changing the Story 30.4 publication approval.
   evidence: Unchanged HEAD b7e19503 selects Builds gitlink 73e60af8a1fcdf3f06726d5d1b6e1199cce778ee; tools/builds-publication-qualification.json and its qualification tests select ae77d5690a9411a2154fa4ed5231edc373942573. Neither file nor gitlink was changed by this remediation. Exact commands: `python3 -B -m unittest discover -s tests/tooling/release_dispatch -p '*_test.py' -v` passes 16/17, failing only test_release_pin_is_approved_and_profile_tracks_the_gitlink. `python3 -B -m unittest discover -s tests/tooling/builds_publication_qualification -p '*_test.py' -v` attempts 60 cases with 3 failures/9 errors after builds-gitlink-mismatch; 70 methods are discoverable and a separate ProfileTests/ReleaseSetTests/CommittedEvidenceTests/DocumentTests selection passes 28/28. Owner: Jérôme Piquot / workspace-release maintainer. Consequence: the current broad qualification gates are not green and Story 30.4 remains in-progress; no current CI or publication qualification is inferred from the released f807701e packet. Reopen trigger: explicitly authorized reconciliation of the current gitlink/profile identities, both exact commands passing and exact-source push CI succeeding. The five-image contract approval remains 81c88b34d09d34260b92d7f0928dbbc1c7446baa; no dependency, profile or protected setting was changed.
   local_resolution: 2026-11-15 — The user explicitly authorized aligning only tools/builds-publication-qualification.json buildsSha and the qualification test PINNED_SHA with existing gitlink/checkout 73e60af8a1fcdf3f06726d5d1b6e1199cce778ee. Both previously failing suites now pass through run-with-temp: release_dispatch 17/17, zero skips (0.333 s), and builds_publication_qualification 70/70, zero skips (34.748 s). Logs are retained under artifacts/verification/story-30-4-remediation/reconciled-*.log. Current source publication helpers/workflow pins remain ae77d5690a9411a2154fa4ed5231edc373942573; the 81c88b34 reference in the original evidence describes the historical released-source approval. All relevant compared helper/provenance/workflow bytes are identical between ae77d5690a9411a2154fa4ed5231edc373942573 and 73e60af8a1fcdf3f06726d5d1b6e1199cce778ee. The identity mismatch is locally fixed, but this entry stays open pending successful exact-source push CI and qualification. Owner, consequence and remaining CI trigger are unchanged; no publication authorization is inferred. No gitlink, release pin, protected setting, commit, push or release changed.
@@ -5558,7 +5558,7 @@ archived: 2026-11-29
 
 status: done 2026-11-28
 origin: migrated from the Story 30.4 round 7 review (R7-B1), 2026-11-15
-source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-4-five-image-publication-contract.md`
 severity: medium
 archived: 2026-11-29
 
@@ -5566,7 +5566,7 @@ archived: 2026-11-29
 
 origin: migrated from attended ledger ('Deferred from: Story 30.4 round-7 cumulative review (2026-11-15)'), 2026-11-29
 location: .github/workflows/release.yml; .releaserc.json
-source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-4-five-image-publication-contract.md`
 severity: medium
 reason: R7-B8; both original baseline d959bdae5af9c22f53573eda71c091cb5c0aae4c and current workflow mint the temporary key before semantic-release packing. The 120-minute job limit exceeds the key lifetime, but no reviewed execution demonstrates expiry before push. Owner: workspace-release maintainer. Consequence if confirmed: slow preparation can fail package publication despite successful earlier gates. Reopen trigger: key-to-push elapsed timing or a controlled delayed-prepare test demonstrates the boundary, followed by an explicitly approved credential refresh/order change.
 status: open
@@ -5576,7 +5576,7 @@ note: 2026-11-29 — Skipped. Read-only Actions timing covered 19 credentialed a
 
 status: done 2026-12-03
 origin: migrated from legacy ledger 860ad0b6:L5575, 2026-12-03
-source_spec: `_bmad-output/implementation-artifacts/spec-30-4-five-image-publication-contract.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-4-five-image-publication-contract.md`
 archived: 2026-12-03
 
 ### DW-796: Repair a retained tracked annotation scheduling acknowledgement after Dapr accepts it.
@@ -5593,17 +5593,17 @@ archived: 2026-11-29
 
 status: done 2026-11-29
 origin: migrated from attended ledger ("Deferred from: Story 30.5 owner scope decision D3 (2026-11-15)"), 2026-11-29
-source_spec: `_bmad-output/implementation-artifacts/spec-30-5-partial-release-recovery.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-5-partial-release-recovery.md`
 severity: medium
 archived: 2026-12-02
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-5-partial-release-recovery.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-5-partial-release-recovery.md`
   summary: Verify whether an interrupted GitHub CLI release create can leave only the generated recovery packet receipt, then qualify resume from retained recovery-run packet bytes if reachable (unverified medium).
   evidence: Review R1 BH3; current code refuses receipt-only recovery packets, but concurrent CLI upload ordering is not established from local source. An isolated actual CLI interruption fixture or authoritative implementation trace would settle reachability. Ordinary release packet/receipt subsets are handled in Story 30.5.
   status: resolved 2026-11-15
   resolution: R2 EC2 confirmed concurrent GitHub CLI uploads from its authoritative implementation. Recovery now creates an empty draft, uploads the packet before its receipt sequentially, and verifies all assets before publishing. Interrupted draft/packet/receipt and completed rerun fixtures pass; no live publication credit.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-5-partial-release-recovery.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-5-partial-release-recovery.md`
   summary: Require authoritative registry tag-immutability/race evidence for atomic protection against another writer between the terminal recovery probe and skopeo copy.
   status: open
   evidence: Review R2 EC1; Story 30.5 repeats the authenticated probe after archive materialization, but client-side absence checks cannot provide atomic exclusion. Owner: Jérôme Piquot. Consequence: no server-side race-free no-overwrite guarantee or live registry policy credit is claimed. Reopen trigger: authoritative registry tag-immutability policy readback or an isolated concurrent-writer registry fixture establishes atomic refusal. No settings or live publication are authorized by this story.
@@ -5611,9 +5611,9 @@ archived: 2026-12-02
 
 ## Deferred from: code review of spec-30-5-partial-release-recovery.md (2026-11-15)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-5-partial-release-recovery.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-5-partial-release-recovery.md`
   summary: Record dated planning corrections in `epics.md` Story 30.5 for the two `corrected` Epic AC claims. The owned paths were widened from two files to the 19 implementation/test/doc paths in the story File Scope, and the activation gate's Builds evidence is now owner-approved for `81c88b34` and `ae77d569` (D2).
-  evidence: Code review 2026-11-15 (Historical Slice Guard F6). `_bmad/custom/epic-ac-verification.md` requires a planning-artifact correction or a dated note at the claim. `_bmad-output/planning-artifacts/epics.md:5832` (activation gate) and `:5847` (owned paths) still carry the pre-story text, and `:5830` still reads `Status: backlog`. Editing `epics.md` is outside the Story 30.5 File Scope. Owner: Jérôme Piquot. Consequence: the next reader of `epics.md` sees a two-file ownership claim and an unqualified activation gate that the code no longer matches. Reopen trigger: the next correct-course or epic-planning pass that touches Epic 30, or Story 30.6 creation, whichever comes first.
+  evidence: Code review 2026-11-15 (Historical Slice Guard F6). `_bmad/custom/epic-ac-verification.md` requires a planning-artifact correction or a dated note at the claim. `_bmad-output/initiative-memories/archive-v6/epics.md:5832` (activation gate) and `:5847` (owned paths) still carry the pre-story text, and `:5830` still reads `Status: backlog`. Editing `epics.md` is outside the Story 30.5 File Scope. Owner: Jérôme Piquot. Consequence: the next reader of `epics.md` sees a two-file ownership claim and an unqualified activation gate that the code no longer matches. Reopen trigger: the next correct-course or epic-planning pass that touches Epic 30, or Story 30.6 creation, whichever comes first.
   status: resolved 2026-11-15
   resolution: Story 30.6 — Dated F6 notes at Story 30.5 status, activation gate and owned paths record done, the approved 81c88b34/ae77d569 recovery identities and the delivered File Scope. Historical planning text and evidence remain intact.
 
@@ -5622,13 +5622,13 @@ archived: 2026-12-02
 
 status: done 2026-11-29
 origin: migrated from attended ledger ("Deferred from: code review of spec-30-5-partial-release-recovery.md (2026-11-15)"), 2026-11-29
-source_spec: `_bmad-output/implementation-artifacts/spec-30-5-partial-release-recovery.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-5-partial-release-recovery.md`
 severity: low
 archived: 2026-12-02
 
 ## Deferred from: Story 30.5 remaining prerequisites and validation (2026-11-15)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-5-partial-release-recovery.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-5-partial-release-recovery.md`
   summary: Configure the owner-required NuGet recovery Trusted Publishing policy (D1).
   status: open
   evidence: Frozen D1 requires policy `Hexalith/Hexalith.Memories/recover-partial-release.yml/production`, with `vars.NUGET_USER`. Owner: Jérôme Piquot. Consequence: absent-package recovery refuses at NuGet/login until the policy exists; image/asset-only recovery can proceed. Reopen trigger: owner configures the policy and an explicitly authorized exact-source recovery login retains successful policy-bound proof. No policy setting or live login was attempted during implementation.
@@ -5638,7 +5638,7 @@ archived: 2026-12-02
 
 status: done 2026-11-28
 origin: migrated from attended ledger ('Deferred from: Story 30.5 remaining prerequisites and validation (2026-11-15)'), 2026-11-28
-source_spec: `_bmad-output/implementation-artifacts/spec-30-5-partial-release-recovery.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-5-partial-release-recovery.md`
 severity: medium
 archived: 2026-11-29
 
@@ -5646,7 +5646,7 @@ archived: 2026-11-29
 
 status: done 2026-12-01
 origin: Story 30.5 remaining prerequisites and validation (2026-11-15), numbered 2026-12-01
-source_spec: `_bmad-output/implementation-artifacts/spec-30-5-partial-release-recovery.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-5-partial-release-recovery.md`
 archived: 2026-12-02
 
 ## Deferred from: Story 30.5 independent workflow review R4 (2026-11-15)
@@ -5655,13 +5655,13 @@ archived: 2026-12-02
 
 origin: migrated from attended ledger ('Deferred from: Story 30.5 independent workflow review R4 (2026-11-15)'), 2026-11-29
 location: .github/workflows/recover-partial-release.yml; tools/container-publication-contract.py
-source_spec: `_bmad-output/implementation-artifacts/spec-30-5-partial-release-recovery.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-5-partial-release-recovery.md`
 severity: medium
 reason: R4 BH4. A single NuGet/login precedes recover, and each successful push may wait read-only for up to 600 seconds. Ten near-deadline successful validations could consume about 100 minutes, but no delayed multi-package key-expiry run was supplied. Owner: Jérôme Piquot / release maintainer. Consequence: no slow-validation credential-budget qualification. Reopen trigger: controlled elapsed-time/key-expiry evidence or an explicitly authorized delayed multi-package fixture demonstrates the boundary and selects the appropriate credential/order response. This is separate from the pre-existing release-path preparation lifetime entry; no login policy or credential surface is changed here.
 status: open
 note: 2026-11-29 — Skipped. An offline clock control reached six successful 600-second validation waits and refused the simulated seventh push at the documented one-hour expiry. The current hosted recovery workflow has no elapsed-time evidence. Closure requires an approved key or ordering policy, or an authorized current-run qualification.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-5-partial-release-recovery.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-5-partial-release-recovery.md`
   summary: Decide and qualify whether live-main validity must be rechecked after switching to the tagged recovery source (unverified medium).
   evidence: R4 BH7. Current source proofs run before/after production approval and immediately before source switching. No main-advancement-after-switch fixture or continuous-validity policy decision was supplied. Owner: Jérôme Piquot / release maintainer. Consequence: no continuous tip-validity guarantee across later initialization/publication; the exact green dispatched source is still proven at the existing boundaries. Reopen trigger: owner defines the required final boundary and an isolated advance-after-switch fixture demonstrates the expected refusal. No stronger continuous invariant or publication credit is inferred.
   status: open
@@ -5671,19 +5671,19 @@ note: 2026-11-29 — Skipped. An offline clock control reached six successful 60
 
 status: done 2026-11-29
 origin: migrated from attended ledger ('Deferred from: Story 30.5 independent workflow review R4 (2026-11-15)'), 2026-11-29
-source_spec: `_bmad-output/implementation-artifacts/spec-30-5-partial-release-recovery.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-5-partial-release-recovery.md`
 severity: medium
 archived: 2026-12-02
 
 ## Deferred from: code review of spec-30-6-release-cutover-parity-and-rollback.md (2026-11-16)
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-6-release-cutover-parity-and-rollback.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-6-release-cutover-parity-and-rollback.md`
   summary: Prove the final 30.4-fix/30.5 release code live, with the D2 next-release identity snapshots and the additive-only comparison.
   evidence: Frozen D2 records that live proof of the final code is a recorded obligation, not passed evidence. The v4.0.0 rehearsal run `43432588932` ran pre-30.5 code. The exact commands and the tracked exact-byte evidence location are in `docs/dev/release-runbook.md` "Release Cutover Parity". Owner: Jérôme Piquot. Consequence: there is no final-code live publication credit. Reopen trigger: the next owner-authorized release dispatch, followed by `compare --expect additive` against its retained before-snapshot.
   status: open
   note: 2026-11-29 — Skipped. The later successful Release run 46139617504 has no paired retained D2 before snapshot and additive comparison in available evidence.
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-6-release-cutover-parity-and-rollback.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-6-release-cutover-parity-and-rollback.md`
   summary: Prove current-set retained-byte recovery live. D2's additive check observes only a successful release and cannot exercise recovery.
   evidence: Code review 2026-11-16 (Historical Slice Guard F5). The parity-matrix Failure/Recovery rows rest on static source plus the offline qualifier artifacts `30-6-cutover/recovery.json` and `partial-publication.json`, which carry no live credit. Parity row: `live-recovery`. Owner: Jérôme Piquot. Consequence: there is no live recovery credit for the final 30.5 code. Reopen trigger: the first owner-authorized Recover Partial Release run.
   status: open
@@ -5695,11 +5695,11 @@ archived: 2026-12-02
 
 status: done 2026-11-29
 origin: migrated from attended ledger ('Deferred from: code review of spec-30-7-epic-30-retro-blockers.md (2026-11-16)'), 2026-11-29
-source_spec: `_bmad-output/implementation-artifacts/spec-30-7-epic-30-retro-blockers.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-7-epic-30-retro-blockers.md`
 severity: medium
 archived: 2026-12-02
 
-- source_spec: `_bmad-output/implementation-artifacts/spec-30-7-epic-30-retro-blockers.md`
+- source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-7-epic-30-retro-blockers.md`
   summary: Establish whether an unprivileged main-branch job can seed a `nuget-*` Actions cache entry that the pinned `prepare-domain-release` restores in the production release job (unverified medium).
   evidence: Review finding 17 (maybe-false). The pinned `Github/prepare-domain-release@ae77d5690a9411a2154fa4ed5231edc373942573` restores `~/.nuget/packages` through `actions/cache`, reportedly with a `nuget-` restore-key prefix. Unprivileged `ci.yml` jobs on `main` still run Builds `@main` and major-tag actions. If any of them saves a `nuget-*` key, a compromised moving action could plant package contents that the release job packs from. NuGet does not re-hash extracted packages in the global packages folder. Owner: Jérôme Piquot. Settle by reading the exact cache `key` and `restore-keys` in `prepare-domain-release` at the pinned SHA, and listing the cache keys that `main` push runs save (`gh cache list`). If it is real, isolate the release cache key, or disable restore-key fallback in the publishing job. Reopen trigger: the next Builds execution-pin change (A6), or any `ci.yml` cache change.
   status: open
@@ -5719,7 +5719,7 @@ archived: 2026-11-29
 
 - ID: AUDIT-20261120-SOURCE-DISPLAY
 - Status: resolved
-- Source story: Repository audit and [audit course correction](../planning-artifacts/sprint-change-proposal-2026-11-20.md), finding 2
+- Source story: Repository audit and [audit course correction](sprint-change-proposal-2026-11-20.md), finding 2
 - Target artifact: `src/Hexalith.Memories.Server/Workflows/IngestionWorkflow.cs` and `src/Hexalith.Memories.Server/Cases/CaseActivityService.cs`
 - Re-open trigger: Either URL marker appears in a log or case activity, the fetch target changes, or duplicate detection loses the original URL or its tenant and case scope.
 - Resolution (2026-11-20): FR2 and FR36 are satisfied across enqueue, fetch, successful indexing, duplicate delivery and failure. Logs identify work by its ID and retain the failure stage and error code. The named HTTP client omits raw request logging. Case activity uses the memory-unit ID. Previously emitted source-bearing descriptions are protected when read or redelivered.
@@ -5755,9 +5755,9 @@ dotnet tests/Hexalith.Memories.IntegrationTests/bin/Debug/net11.0/Hexalith.Memor
 
 - ID: AUDIT-20261120-LIVE-RESTORE
 - Status: resolved
-- Resolution: 2026-12-01. The disposable Aspire rehearsal observed partial durable writes and verified the original workflow restored hashes, graph, and both indexes with an unaffected control tenant. The runbook records the unsettled graph ownership and production stop conditions. See [the partial-restore rehearsal](spec-dw-733-partial-restore-rehearsal.md).
+- Resolution: 2026-12-01. The disposable Aspire rehearsal observed partial durable writes and verified the original workflow restored hashes, graph, and both indexes with an unaffected control tenant. The runbook records the unsettled graph ownership and production stop conditions. See [the partial-restore rehearsal](../implementation-artifacts/spec-dw-733-partial-restore-rehearsal.md).
 note: 2026-11-27 — Skipped. No claim of safe partial logical restore retry or production drill relying on it triggered the required live recovery rehearsal.
-- Source story: Repository audit and [audit course correction](../planning-artifacts/sprint-change-proposal-2026-11-20.md), finding 3
+- Source story: Repository audit and [audit course correction](sprint-change-proposal-2026-11-20.md), finding 3
 - Target artifact: `docs/operations/backup-restore.md` and `tests/Hexalith.Memories.IntegrationTests/Restore/`
 - Re-open trigger: Before advertising a partial logical restore retry or approving a production recovery drill that depends on it.
 - Evidence: Restore requires a matching tenant and clean target. Deletion records a write fence and provisioning refuses that identifier. Owner: recovery owner. Rehearse a partial write on a disposable live tenant, demonstrate recovered contents and an unaffected control tenant, and publish only the procedure the drill proves. Follow the documented stop conditions until then. Stories 34.24/34.25 separately own erased-origin refusal.
@@ -5766,7 +5766,7 @@ note: 2026-11-27 — Skipped. No claim of safe partial logical restore retry or 
 
 - ID: AUDIT-20261120-EVENTSTORE-FLOOR
 - Status: resolved
-- Source story: Repository audit and [audit course correction](../planning-artifacts/sprint-change-proposal-2026-11-20.md), finding 7
+- Source story: Repository audit and [audit course correction](sprint-change-proposal-2026-11-20.md), finding 7
 - Target artifact: `Directory.Packages.props` and `tests/Hexalith.Memories.Server.Tests/Deployment/AppHostSecurityConfigurationTests.cs`
 - Re-open trigger: A package consumer resolves below the supported minimum, a higher selection is downgraded, or source-backed builds start applying the package floor.
 - Resolution: [PR #73](https://github.com/Hexalith/Hexalith.Memories/pull/73) merged on 2026-11-20. Package consumers enforce a single 5.4.0 minimum and preserve higher selections. Source-backed consumers retain the selected version.
@@ -5776,9 +5776,9 @@ note: 2026-11-27 — Skipped. No claim of safe partial logical restore retry or 
 
 - ID: AUDIT-20261120-OWNERSHIP-CAPACITY
 - Status: resolved
-- Resolution: 2026-12-01. Live Redis tests measured admission refusal at 8,193 pending sources and 7,282 completed sources for the two recorded shapes. Purge removed owned keys and kept the fence without changing the control tenant. See [the ownership measurement](spec-dw-735-ownership-capacity-measurement.md).
+- Resolution: 2026-12-01. Live Redis tests measured admission refusal at 8,193 pending sources and 7,282 completed sources for the two recorded shapes. Purge removed owned keys and kept the fence without changing the control tenant. See [the ownership measurement](../implementation-artifacts/spec-dw-735-ownership-capacity-measurement.md).
 note: 2026-11-27 — Skipped. The 100K-unit workload certification, Story 34.39 sizing exercise, and observed ownership-capacity refusal triggers remain unmet.
-- Source story: Repository audit and [audit course correction](../planning-artifacts/sprint-change-proposal-2026-11-20.md), finding 8
+- Source story: Repository audit and [audit course correction](sprint-change-proposal-2026-11-20.md), finding 8
 - Target artifact: `src/Hexalith.Memories.Server/Ingestion/TenantIngestionOwnership.cs` and `docs/operations/capacity-planning.md`
 - Re-open trigger: Before claiming the 100K-unit reference workload, during the next Story 34.39 sizing exercise or on an observed ownership-capacity refusal, whichever comes first.
 - Evidence: The retained-key limit is 65,536, including per-unit aliases on the tracked path. Owner: ingestion and performance maintainers. Measure key cardinality by input shape, admission behavior and deletion completeness across the target workload. Size any subsequent partitioning change from the observed distribution.
@@ -5837,7 +5837,7 @@ archived: 2026-11-29
   note: 2026-11-28 — Skipped. Local NUL-delimited inputs are covered by DW-775. Lossless hosted input and routine execution of the literal-filename regressions require a Hexalith.CiCd change.
   note: 2026-11-28 — Skipped. DW-775 covers the local parser. Hexalith.CiCd owns the hosted input contract.
   status: resolved 2026-12-04
-  resolution: The existing Actions Git path list is decoded without manual-path normalization in all three validators. Local regressions compared actual Git output with NUL input and proved malformed hosted records are refused. Workflow and routine hosted regression enrollment are unchanged. See [the focused verification](spec-deferred-hosted-story-scope-paths.md).
+  resolution: The existing Actions Git path list is decoded without manual-path normalization in all three validators. Local regressions compared actual Git output with NUL input and proved malformed hosted records are refused. Workflow and routine hosted regression enrollment are unchanged. See [the focused verification](../implementation-artifacts/spec-deferred-hosted-story-scope-paths.md).
 
 ## Deferred from review of spec-ten-deferred-projection-registry.md (2026-11-24)
 
@@ -6073,18 +6073,18 @@ archived: 2026-11-29
 
 origin: Story 31.2 November 22 verification gap, November 28 rollout-spec review, and November 28 parent review (verification-gap and patch P9), 2026-11-28
 location: tests/tooling/runtime_secret_store/test_scope_probe.py; tools/probe-dapr-secret-scope.sh; .github/workflows/ci.yml
-source_spec: `_bmad-output/implementation-artifacts/spec-31-2-runtime-dapr-secret-store-migration-2.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-31-2-runtime-dapr-secret-store-migration-2.md`
 severity: medium
 reason: The loopback suite covers the cancel-on-half-close transport regression, built-in-store policy, per-check store selection and runtime identity. It runs manually with BusyBox and has no workflow, hook or tools/test.sh enrollment. The original probe-change and live-replay triggers fired on November 28. Hexalith.CiCd owns the CI change, including provisioning a BusyBox with nc -e. Memories Maintainer owns the handoff.
 status: open
-note: Consolidates the original `_bmad-output/implementation-artifacts/spec-31-2-runtime-dapr-secret-store-migration.md` entry and the subsequent rollout and parent review deferrals.
+note: Consolidates the original `_bmad-output/initiative-memories/archive-v6/build-records/spec-31-2-runtime-dapr-secret-store-migration.md` entry and the subsequent rollout and parent review deferrals.
 note: 2026-11-28 — Skipped. Hexalith.CiCd owns the hosted enrollment and BusyBox setup. The existing loopback suite can be run locally.
 
 ### DW-782: Update the McpCli proprietary-surface census for the probe
 
 status: done 2026-12-01
 origin: Story 31.2 November 28 rollout-spec review (Edge 6), 2026-11-28
-source_spec: `_bmad-output/implementation-artifacts/spec-31-2-runtime-dapr-secret-store-migration-2.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-31-2-runtime-dapr-secret-store-migration-2.md`
 severity: medium
 archived: 2026-12-02
 
@@ -6092,7 +6092,7 @@ archived: 2026-12-02
 
 origin: Story 31.2 November 28 control-plane rollout, 2026-11-28
 location: ext-secrets-1-isolated eventstore and tenants Deployments, registry-state Redis ACL
-source_spec: `_bmad-output/implementation-artifacts/spec-31-2-runtime-dapr-secret-store-migration-2.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-31-2-runtime-dapr-secret-store-migration-2.md`
 severity: medium
 reason: Dapr 1.19.2 state saves call TYPE, and eventstore failed with `ERR ACL failure in script: User eventstore has no permissions to run the 'type' command`. Both Deployments were rolled back to their 1.18.1 revisions at 12:10Z and were Ready alongside the 1.19.2 control plane. If the ACL permits TYPE, retest both Deployments on the pinned 1.19.2 digest. If Dapr fixes the save script, verify the fix and pin that release before testing startup. Revisit before the next control-plane upgrade. Owner: Platform Operations.
 status: open
@@ -6103,7 +6103,7 @@ note: 2026-11-29 — Skipped. The two isolated deployments remain a Platform Ope
 
 origin: Story 31.2 November 28 rollout evidence, 2026-11-28
 location: ext-secrets-1-isolated eventstore and tenants Dapr sidecars
-source_spec: `_bmad-output/implementation-artifacts/spec-31-2-runtime-dapr-secret-store-migration-2.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-31-2-runtime-dapr-secret-store-migration-2.md`
 severity: medium
 reason: Both 1.18.1 sidecars logged the abort every minute before the control-plane upgrade and after their rollback. Diagnose against the actor state-store configuration and runtime version before the next sidecar rollout. Owner: Platform Operations.
 status: open
@@ -6113,7 +6113,7 @@ note: 2026-11-29 — Skipped. The rollout evidence records one-minute actor-stor
 
 origin: Story 31.2 November 28 rollout and sole-owner retention decision D3, 2026-11-28
 location: hexalith-memories llm-secret, google-embedding-api-key, memories-embedding-client-secret, access-telemetry-marker-key
-source_spec: `_bmad-output/implementation-artifacts/spec-31-2-runtime-dapr-secret-store-migration-2.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-31-2-runtime-dapr-secret-store-migration-2.md`
 severity: medium
 reason: OpenBao returned HTTP 403 to metadata list and read under both bootstrap policies. All four Secrets remain without live grants. Unused namespace copies and their Velero copies remain readable by authorized readers and can go stale after rotation. Delete each copy only after a fresh check finds zero live consumers and an authorized metadata-only read confirms its namesake key without reading a value: `bao kv metadata get -mount=secret hexalith/memories/runtime/<name>` for the three runtime names and `bao kv metadata get -mount=secret hexalith/memories/access-telemetry/access-telemetry-marker-key` for the marker. Target the check before the backup expires on 2026-12-28. Jérôme Piquot owns the operator check under Platform Operations with the Memories Maintainer. Story 27.3 shares ownership of the telemetry marker.
 status: open
@@ -6124,7 +6124,7 @@ note: 2026-11-29 — Skipped. The most recent metadata-only replay was denied. T
 
 status: done 2026-11-29
 origin: Story 31.2 November 28 rollout-spec review (Blind 19), 2026-11-28
-source_spec: `_bmad-output/implementation-artifacts/spec-31-2-runtime-dapr-secret-store-migration-2.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-31-2-runtime-dapr-secret-store-migration-2.md`
 severity: medium
 archived: 2026-11-29
 
@@ -6132,22 +6132,22 @@ archived: 2026-11-29
 
 origin: Story 31.2 November 22 built-in-store deferral and November 28 rollout and sole-owner C2 decision D2, 2026-11-28
 location: deploy/kubernetes/base; deploy/kubernetes/overlays/production; deploy/kubernetes/overlays/qualification; deploy/kubernetes/overlays/production-dapr-1.19
-source_spec: `_bmad-output/implementation-artifacts/spec-31-2-runtime-dapr-secret-store-migration-2.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-31-2-runtime-dapr-secret-store-migration-2.md`
 severity: high
 reason: The approved live rollout used scoped candidate patches. Align the tracked overlays with the candidate’s pinned Dapr 1.19.2 sidecar image, built-in store deny scope and narrowed grants. The tracked base, production and qualification still keep the old grants and omit the deny scope. Applying them to their respective targets can reopen the built-in path and grant residue access. Without the deny scope the built-in store returns any Secret that the sidecar's ServiceAccount may get, including `openbao-runtime-bootstrap` for memories, so the application could obtain the runtime OpenBao token through its own sidecar. Preserve telemetry bootstrap while the live telemetry component scopes memories. Reopen before an overlay apply or on a PG-ONPREM-2 requalification decision. Owners: Platform Operations and Memories Maintainer.
 status: open
-note: Live bypass closed 2026-11-28. The November 22 Blind 1 review observed the unscoped Kubernetes store through sidecar metadata. Platform Operations and the Memories Maintainer added the deny scope to all four live Configurations on November 28. The five running 1.19.2 sidecars returned HTTP 403 to the synthetic built-in-store check, and permitted Vault reads passed. The sole owner accepted C2. See [the rollout evidence](tests/31-2-runtime-secret-store-evidence.md#built-in-kubernetes-store-and-vault-probe-matrix). 2026-11-28 (Epic 31 retro A1): `deploy/kubernetes/overlays/production/kustomization.yaml` is now aligned with live Dapr `1.19.2` digest pins, `{storeName: kubernetes, defaultAccess: deny}` across all four Configurations, and `op: test`-guarded removal of all four residue Secret grants; `deploy/kubernetes/overlays/production-dapr-1.19` is retired. `deploy/kubernetes/base` and `deploy/kubernetes/overlays/qualification` remain unchanged until a PG-ONPREM-2 requalification decision, and CI workflow Dapr `1.19.2` pin alignment stays with `Hexalith.CiCd`.
+note: Live bypass closed 2026-11-28. The November 22 Blind 1 review observed the unscoped Kubernetes store through sidecar metadata. Platform Operations and the Memories Maintainer added the deny scope to all four live Configurations on November 28. The five running 1.19.2 sidecars returned HTTP 403 to the synthetic built-in-store check, and permitted Vault reads passed. The sole owner accepted C2. See [the rollout evidence](evidence/tests/31-2-runtime-secret-store-evidence.md#built-in-kubernetes-store-and-vault-probe-matrix). 2026-11-28 (Epic 31 retro A1): `deploy/kubernetes/overlays/production/kustomization.yaml` is now aligned with live Dapr `1.19.2` digest pins, `{storeName: kubernetes, defaultAccess: deny}` across all four Configurations, and `op: test`-guarded removal of all four residue Secret grants; `deploy/kubernetes/overlays/production-dapr-1.19` is retired. `deploy/kubernetes/base` and `deploy/kubernetes/overlays/qualification` remain unchanged until a PG-ONPREM-2 requalification decision, and CI workflow Dapr `1.19.2` pin alignment stays with `Hexalith.CiCd`.
 note: 2026-11-28 — Skipped. The Production overlay and retired candidate were already addressed in b7d4ff98. The remaining base and qualification changes still require the recorded PG-ONPREM-2 requalification or an overlay-apply decision.
 note: 2026-11-30 — Skipped. The tracked Production overlay is repaired. Base and Qualification still require their recorded requalification or overlay-apply decision.
 note: 2026-11-30 — Skipped during the bounded retrieval batch. The Production overlay and retired candidate were already handled in b7d4ff98. Base and Qualification still depend on the recorded requalification or overlay-apply decision.
 note: 2026-12-03 — Keep Base and Qualification parked until their next planned apply. The [pre-apply decision and offline render baseline](../../docs/operations/openbao.md#base-and-qualification-pre-apply-decision-dw-787) record the deny-scope, digest-pin and telemetry bootstrap checks required for PG-ONPREM-2 requalification. Production and all manifests remain unchanged.
-note: 2026-12-03 — BMad Build produced a [qualification candidate patch](dw-787-overlay-candidate.patch) and [offline verification](spec-dw-787-overlay-requalification-candidate.md). It hardens Base and Qualification in scratch while keeping Production byte-identical. The current PG2 source guard already refuses the unchanged Production disabled patch. Platform Operations still needs a successor profile and a qualified 1.19.2 target. No active manifests changed.
+note: 2026-12-03 — BMad Build produced a [qualification candidate patch](../implementation-artifacts/dw-787-overlay-candidate.patch) and [offline verification](../implementation-artifacts/spec-dw-787-overlay-requalification-candidate.md). It hardens Base and Qualification in scratch while keeping Production byte-identical. The current PG2 source guard already refuses the unchanged Production disabled patch. Platform Operations still needs a successor profile and a qualified 1.19.2 target. No active manifests changed.
 
 ### DW-788: Decide Velero backup retention and record storage controls
 
 origin: Story 31.2 November 28 Option B restore and sole-owner decision D6, 2026-11-28
 location: Velero backup hexalith-memories-31-2-pre-dapr-1192, scaleway-kube-green
-source_spec: `_bmad-output/implementation-artifacts/spec-31-2-runtime-dapr-secret-store-migration-2.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-31-2-runtime-dapr-secret-store-migration-2.md`
 severity: medium
 reason: The backup includes all namespace Secrets, including both OpenBao bootstraps, through its 2026-12-28 expiration. The record has no at-rest encryption or reader inventory for the off-cluster copy. When the rollback window closes, decide whether to remove the backup or record the storage protections and readers. Owner: Platform Operations (Jérôme Piquot).
 status: open
@@ -6157,7 +6157,7 @@ note: 2026-11-29 — Skipped. The backup retention decision and off-cluster stor
 
 status: done 2026-11-29
 origin: Story 31.2 November 28 Option B restore and sole-owner decision D6, 2026-11-28
-source_spec: `_bmad-output/implementation-artifacts/spec-31-2-runtime-dapr-secret-store-migration-2.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-31-2-runtime-dapr-secret-store-migration-2.md`
 severity: medium
 archived: 2026-11-29
 
@@ -6165,15 +6165,15 @@ archived: 2026-11-29
 
 status: done 2026-12-01
 origin: Story 31.2 November 22 review (maybe-false), normalized by the November 28 second code review, 2026-11-28
-source_spec: `_bmad-output/implementation-artifacts/spec-31-2-runtime-dapr-secret-store-migration.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-31-2-runtime-dapr-secret-store-migration.md`
 severity: medium
 archived: 2026-12-02
 
 ### DW-791: Remediate EVAL-01 OpenBao peer-TLS SAN omission on hexalith-keys-1 and hexalith-keys-2
 
 origin: Epic 31 retrospective A2 (Story 31.1 2026-11-16 AI security evaluation & 2026-11-22 sole-owner closeout), 2026-11-28
-location: deploy/openbao/server-tls-identities.cnf; docs/operations/openbao-peer-tls-eval-01.md; _bmad-output/implementation-artifacts/spec-31-1-eval-01-peer-tls-remediation.md
-source_spec: `_bmad-output/implementation-artifacts/spec-31-1-eval-01-peer-tls-remediation.md`
+location: deploy/openbao/server-tls-identities.cnf; docs/operations/openbao-peer-tls-eval-01.md; _bmad-output/initiative-memories/archive-v6/build-records/spec-31-1-eval-01-peer-tls-remediation.md
+source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-31-1-eval-01-peer-tls-remediation.md`
 severity: high
 reason: The shared live OpenBao leaf certificate in Secret `openbao-server-tls` covers `hexalith-keys-0` and the Service DNS names but omits `hexalith-keys-1` and `hexalith-keys-2` DNS SANs, causing CA-verifying hostname failures on peers 1 and 2 (`EVAL-01`). `spec-31-1-eval-01-peer-tls-remediation.md` remains `status: draft` and unapproved. Approve and execute the peer-TLS leaf rotation under Platform Operations and verify CA-validating TLS across all three pods without exposing private keys. Owner: Jérôme Piquot (Platform Operations).
 status: open
@@ -6182,13 +6182,13 @@ note: 2026-11-28 — Skipped. The live OpenBao peer leaf rotation requires an ap
 note: 2026-11-30 — Skipped. The remaining peer certificate rotation needs an approved Platform Operations change and a live verification window.
 note: 2026-11-30 — Skipped during the bounded retrieval batch. The live OpenBao peer certificate rotation needs an approved Platform Operations change window and a current three-peer TLS check.
 note: 2026-12-03 — Checked [Hexalith.Platform main at 71e16435](https://github.com/Hexalith/Hexalith.Platform/tree/71e1643585254fda43d12ec06b77d91e09405595). Platform records use of the existing OpenBao listener for application custody but do not identify its server certificate issuer or protected install and restore procedure. Platform Operations still needs to supply the authoritative procedure and intended public CA fingerprint before approval and scheduling. No live action.
-note: 2026-12-03 — BMad Build hardened the [peer TLS recorder](spec-dw-791-verify-approved-peer-leaf.md) to require the expected public leaf and all three Ready non-terminating Pods. Staged results do not count as complete. Sixteen offline scope/recorder tests passed. The authoritative issuer and protected install/restore procedure still block the actual rotation.
+note: 2026-12-03 — BMad Build hardened the [peer TLS recorder](../implementation-artifacts/spec-dw-791-verify-approved-peer-leaf.md) to require the expected public leaf and all three Ready non-terminating Pods. Staged results do not count as complete. Sixteen offline scope/recorder tests passed. The authoritative issuer and protected install/restore procedure still block the actual rotation.
 
 ### DW-792: Consolidate Epic 31 deployment test structural debt and OpenBao constant duplication
 
 status: done 2026-11-29
 origin: Epic 31 retrospective A8 (F7, F8, F9), 2026-11-28
-source_spec: `_bmad-output/implementation-artifacts/epic-31-retro-2026-11-28.md`
+source_spec: `_bmad-output/initiative-memories/archive-v6/retrospectives/epic-31-retro-2026-11-28.md`
 severity: low
 archived: 2026-11-29
 
@@ -6219,8 +6219,8 @@ status: open
 note: 2026-11-29 — Skipped. Hexalith.CiCd owns the hosted runner separation and artifact provenance design. The Memories repository has no approved design to implement.
 note: 2026-11-30 — Skipped. The separate publisher runner and provenance contract belong to Hexalith.CiCd.
 note: 2026-11-30 — Skipped during the bounded retrieval batch. Hexalith.CiCd owns the runner and artifact provenance design. The Memories checkout has no approved design to implement.
-note: 2026-12-03 — Sent the [review brief](../planning-artifacts/architecture/dw-812-release-runner-isolation/ARCHITECTURE-SPINE.md) to [Hexalith.CiCd issue #16](https://github.com/Hexalith/Hexalith.CiCd/issues/16). The proposal reuses the shared Builds runner split and artifact authentication, subject to deployment/recovery parity and approval mapping. All 54 existing Builds draft and publisher fixture tests passed locally. This does not qualify hosted Memories publication. The release workflow remains unchanged pending CiCd review and a non-publishing hosted run.
-note: 2026-12-03 — BMad Build added a [replayable compatibility check](spec-dw-812-prove-shared-release-handoff-parity-gap.md). The candidate Builds contract preserves all 15 expected original synthetic payloads and refuses either the real rendered deployment or a simulated recovery receipt added to the same ZIP, even with a matching digest. CiCd must choose how to authenticate the companion files before a hosted non-publishing proving run. No workflow changed.
+note: 2026-12-03 — Sent the [review brief](dw-812-release-runner-isolation/dw-812-release-runner-isolation.md) to [Hexalith.CiCd issue #16](https://github.com/Hexalith/Hexalith.CiCd/issues/16). The proposal reuses the shared Builds runner split and artifact authentication, subject to deployment/recovery parity and approval mapping. All 54 existing Builds draft and publisher fixture tests passed locally. This does not qualify hosted Memories publication. The release workflow remains unchanged pending CiCd review and a non-publishing hosted run.
+note: 2026-12-03 — BMad Build added a [replayable compatibility check](../implementation-artifacts/spec-dw-812-prove-shared-release-handoff-parity-gap.md). The candidate Builds contract preserves all 15 expected original synthetic payloads and refuses either the real rendered deployment or a simulated recovery receipt added to the same ZIP, even with a matching digest. CiCd must choose how to authenticate the companion files before a hosted non-publishing proving run. No workflow changed.
 
 ### DW-813: Diagnose removal of live AppHost containers during the integration suite.
 
@@ -6409,7 +6409,7 @@ One subagent implemented each item. The commit order follows recorded severity, 
   summary: Resolve the ownership record left by a failed graph write after restore retry.
   evidence: The original workflow recovered the target contents and released the lease, but the original failed graph operation remained in the ownership registry. A future change needs to prove settlement against durable end state without weakening the tenant erasure fence.
   status: resolved 2026-12-01
-  resolution: The restore activity settles its exact operation when FalkorDB confirms rollback of the single edge command. Live Dapr, FalkorDB, and Redis verification covered original-workflow retry, exact target recovery, and independent ownership and tenant data. Ambiguous failures and pre-existing opaque records retain ownership for operator review. See [the DW-733 follow-up verification](spec-dw-733-restore-graph-ownership-settlement.md).
+  resolution: The restore activity settles its exact operation when FalkorDB confirms rollback of the single edge command. Live Dapr, FalkorDB, and Redis verification covered original-workflow retry, exact target recovery, and independent ownership and tenant data. Ambiguous failures and pre-existing opaque records retain ownership for operator review. See [the DW-733 follow-up verification](../implementation-artifacts/spec-dw-733-restore-graph-ownership-settlement.md).
 
 ## Deferred-work priority screening follow-up (2026-12-01)
 
@@ -6448,7 +6448,7 @@ Four items were completed in recorded severity order, using ledger order within 
   summary: Refuse corrupt Redis hash destinations before writing general embedding migration markers.
   evidence: The shared start and heartbeat writer checks whether Redis executed the transaction without observing both hash writes. Redis can execute the transaction while rejecting one write with WRONGTYPE. The reviewed resume and completion paths have destination and command-result checks. Extend the checks to the general writer and prove both hashes and the tenant lease are preserved on refusal.
   status: resolved 2026-12-01
-  resolution: Fresh start and heartbeat guard both marker hashes and the lease in the same Redis transaction. All 17 Redis Stack cases and all 53 focused Server cases passed. Tests proved preservation on corruption of either destination and refusal of mismatched lease generations or target dimensions. See [the DW-402 follow-up verification](spec-dw-402-general-marker-write-safety.md).
+  resolution: Fresh start and heartbeat guard both marker hashes and the lease in the same Redis transaction. All 17 Redis Stack cases and all 53 focused Server cases passed. Tests proved preservation on corruption of either destination and refusal of mismatched lease generations or target dimensions. See [the DW-402 follow-up verification](../implementation-artifacts/spec-dw-402-general-marker-write-safety.md).
 
 ## Deferred from the DW-402 follow-up review (2026-12-01)
 
@@ -6457,7 +6457,7 @@ Four items were completed in recorded severity order, using ledger order within 
   summary: Preserve migration abort and rollback state through late cleanup failures.
   evidence: Operator abort resumes the marker before testing its retained cutover phase. Alias and hash writes, actor configuration, staging cleanup, and lock release need a verified ordering under late failure. Prove restoration of the previous active aliases and configuration before staging is removed. Test refusal of a replacement lease and corruption of either marker destination during cleanup.
   status: resolved 2026-12-01
-  resolution: Recovery preserves the lease and marker state across refusal, restores the exact prior aliases and actor configuration before staging cleanup, and safely retries late failure. Twenty-four Redis cases, four live Dapr actor cases, and 146 Server cases passed. See [the DW-402 cleanup verification](spec-dw-402-migration-cleanup-recovery.md).
+  resolution: Recovery preserves the lease and marker state across refusal, restores the exact prior aliases and actor configuration before staging cleanup, and safely retries late failure. Twenty-four Redis cases, four live Dapr actor cases, and 146 Server cases passed. See [the DW-402 cleanup verification](../implementation-artifacts/spec-dw-402-migration-cleanup-recovery.md).
 
 ## Deferred-work priority pass (2026-12-01)
 
