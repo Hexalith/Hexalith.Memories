@@ -1,0 +1,51 @@
+[[entry]]
+id = 1
+type = "story"
+title = "URL & Directory Ingestion"
+description = "I want to ingest content from URLs and batch-ingest entire directories,\n\nAs a developer,\nI want to ingest content from URLs and batch-ingest entire directories,\nSo that I can populate case memory from web resources and local file collections efficiently.\n\n**Acceptance Criteria:**\n\n**Given** a valid URL pointing to a web page or document\n**When** I ingest from that URL into a case (FR2)\n**Then** the system fetches the URL content, passes it through `ExtractContentActivity` (Kreuzberg), and processes it through the full `IngestionWorkflow`\n**And** the memory unit's SourceUri is set to the URL and SourceType is `url`\n\n**Given** a URL that returns a 404 or is unreachable\n**When** ingestion is attempted\n**Then** the `ExtractContentActivity` fails with a clear error\n**And** the memory unit moves to `failed` status with FailureDetails including the HTTP status or network error\n\n**Given** a directory containing multiple files (mixed types: PDF, markdown, text)\n**When** I batch-ingest the directory into a case (FR3)\n**Then** each file is enqueued as a separate `IngestionWorkflow` instance\n**And** progress is visible: total files discovered, currently processing, completed, failed\n**And** the batch does not block other tenants' ingestion\n\n**Given** a directory containing unsupported file types\n**When** batch ingestion processes them\n**Then** unsupported files are reported as skipped with the reason\n**And** supported files continue processing normally"
+verify = "**Then** the system fetches the URL content, passes it through `ExtractContentActivity` (Kreuzberg), and processes it through the full `IngestionWorkflow`"
+covers = ["R1", "R2"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "6-1-url-and-directory-ingestion"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 6.1)"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Per-Tenant Load Management & Rate Limiting"
+description = "I want ingestion load managed independently per tenant with enforced rate limits,\n\nAs a developer,\nI want ingestion load managed independently per tenant with enforced rate limits,\nSo that one tenant's batch ingestion doesn't starve another's real-time ingestion.\n\n**Acceptance Criteria:**\n\n**Given** two tenants ingesting content simultaneously\n**When** tenant A starts a large batch ingestion\n**Then** tenant B's real-time ingestion is not blocked or degraded (FR8, NFR13)\n**And** each tenant's `EmbeddingRateLimiterActor` enforces its own rate ceiling independently\n\n**Given** a tenant's embedding API returns 429 (rate limited)\n**When** the `GenerateEmbeddingActivity` handles the response\n**Then** DAPR Workflow retry policy triggers exponential backoff with jitter (NFR22)\n**And** no data loss occurs — the workflow retries the activity, not the entire pipeline\n**And** the rate limiter actor adjusts its budget to prevent immediate re-exhaustion\n\n**Given** pipeline resource isolation\n**When** CPU-intensive extraction (PDF, large URL fetch) is running for tenant A\n**Then** extraction for tenant B is not blocked\n**And** workflow concurrency control bounds per-tenant extraction activity concurrency\n\n**Given** shared embedding API keys across tenants\n**When** rate limits are enforced\n**Then** per-tenant throttle ceilings are enforced by the `EmbeddingRateLimiterActor`\n**And** the actual provider API ceiling is documented as the shared bottleneck"
+verify = "**Then** tenant B's real-time ingestion is not blocked or degraded (FR8, NFR13)"
+covers = ["R3"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "6-2-per-tenant-load-management-and-rate-limiting"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 6.2)"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Retry, Failure Visibility & Re-Ingestion"
+description = "I want automatic retry with configurable limits, full visibility into failures, and the ability to re-ingest failed content,\n\nAs a developer,\nI want automatic retry with configurable limits, full visibility into failures, and the ability to re-ingest failed content,\nSo that transient errors are handled automatically and persistent failures are diagnosable and recoverable.\n\n**Acceptance Criteria:**\n\n**Given** a transient failure at any pipeline stage (extraction, embedding, indexing)\n**When** the activity fails\n**Then** DAPR Workflow retry policy retries with exponential backoff (FR9)\n**And** retry count and configuration (max retries, backoff interval) are configurable per activity type\n\n**Given** a case with ingestion activity\n**When** I view ingestion status per case (FR10)\n**Then** I see counts: indexed, embedding (retrying), queued, failed\n**And** the status reflects real-time pipeline state\n\n**Given** failed ingestion units exist\n**When** I view failed units (FR11)\n**Then** each failed unit shows: memory unit ID, source URI, failure stage (extracting/embedding/indexing), error code, error message, retry count, last retry timestamp\n\n**Given** a failed or previously ingested memory unit\n**When** I trigger re-ingestion individually or in bulk (FR12)\n**Then** the `IngestionWorkflow` is restarted for the specified units\n**And** re-ingestion is idempotent — duplicate detection by source identifier prevents duplicate memory units\n\n**Given** max retries are exhausted\n**When** the unit moves to `failed` status\n**Then** it is never silently dropped (NFR19)\n**And** it remains visible in the failed units list until manually re-ingested or deleted"
+verify = "**Then** DAPR Workflow retry policy retries with exponential backoff (FR9)"
+covers = ["R4", "R5", "R6", "R7"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "6-3-retry-failure-visibility-and-re-ingestion"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 6.3)"]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Pipeline State Persistence & Zero Data Loss"
+description = "I want the ingestion pipeline to survive process restarts without data loss,\n\nAs a developer,\nI want the ingestion pipeline to survive process restarts without data loss,\nSo that I can trust the system's reliability in production.\n\n**Acceptance Criteria:**\n\n**Given** an in-progress `IngestionWorkflow` with activities at various stages\n**When** the Memories Server process restarts\n**Then** all workflows resume from their last persisted state via DAPR Workflow (Durable Task Framework) (NFR17)\n**And** no queued or in-progress memory units are lost\n**And** activities that were mid-execution are retried (not duplicated)\n\n**Given** Redis is restarted\n**When** it comes back up\n**Then** all indexed memory units are intact via AOF persistence (NFR16)\n**And** zero memory units are lost\n\n**Given** the DAPR sidecar restarts\n**When** it recovers\n**Then** workflow state is automatically replayed from persisted history\n**And** actor state (rate limiter budgets, corpus statistics) is restored from Redis state store\n**And** pending workflows continue without manual intervention\n\n**Given** the full stack is started from cold\n**When** all containers and services boot\n**Then** the service is fully operational within 60 seconds (NFR7) — excludes image pull time\n**And** the Aspire Dashboard shows all services healthy\n\n**Given** sustained ingestion workload\n**When** throughput is measured\n**Then** the system achieves >100 memory units/min for payloads <=10KB per tenant (NFR5)\n**And** >10 memory units/min for payloads <=1MB per tenant\n\n---"
+verify = "**Then** all workflows resume from their last persisted state via DAPR Workflow (Durable Task Framework) (NFR17)"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "6-4-pipeline-state-persistence-and-zero-data-loss"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 6.4)"]

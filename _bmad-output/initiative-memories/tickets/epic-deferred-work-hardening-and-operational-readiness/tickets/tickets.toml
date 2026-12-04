@@ -1,0 +1,64 @@
+[[entry]]
+id = 1
+type = "story"
+title = "CI Story-Scope Enforcement Hardening"
+description = "I want story-scope validation and CI diff discovery to fail loudly and parse story keys consistently,\n\nAs a maintainer,\nI want story-scope validation and CI diff discovery to fail loudly and parse story keys consistently,\nSo that future feature work cannot bypass file-scope enforcement through shallow fetches, malformed story keys, or ambiguous branch metadata.\n\n**Acceptance Criteria:**\n\n**Given** the CI story-scope job fetches the comparison base,\n**When** the fetch fails because of auth, network, repository rename, or unavailable refs,\n**Then** the workflow fails loudly with a diagnostic that names the failed fetch operation\n**And** it does not continue into a degraded `git diff-tree -r HEAD` fallback caused by `|| true`.\n\n**Given** the workflow runs on a push to `main`,\n**When** the calculated diff is empty or `origin/main` resolves to the same commit as `HEAD`,\n**Then** the story-scope check fails with a direct-push/empty-diff diagnostic\n**And** it does not silently pass file-scope validation.\n\n**Given** branch metadata or explicit `--story-key` input contains more than one story key,\n**When** `tools/check-story-file-scope.py` parses it,\n**Then** validation rejects the input consistently with trailer multi-key rejection\n**And** reports all detected conflicting keys.\n\n**Given** `git interpret-trailers` is unavailable,\n**When** the story-scope validator needs trailer parsing,\n**Then** it raises a clean validation error with an actionable installation/path message\n**And** no raw `FileNotFoundError` stack trace is emitted.\n\n**Given** the story-scope validator parses story files,\n**When** boundary cases are exercised for `STORY_KEY_PATTERN`, code fences, backtick paths, allow-list termination, and diagnostics,\n**Then** focused tests cover those cases using Shouldly/xUnit or the existing Python test harness as appropriate\n**And** all existing story-scope tests remain green.\n\n**Given** Story 14.1 closes deferred work,\n**When** the story is marked done,\n**Then** deferred IDs 12.4-RV1 through 12.4-RV5, 12.4-RV7 through 12.4-RV18, and any implemented related 12.3 parser findings are removed from `deferred-work.md` or marked resolved with validation evidence."
+verify = "**Then** the workflow fails loudly with a diagnostic that names the failed fetch operation"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "14-1-ci-story-scope-enforcement-hardening"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 14.1)"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Release Pipeline Audit Hardening"
+description = "I want release workflow and package validation guardrails strengthened,\n\nAs a release maintainer,\nI want release workflow and package validation guardrails strengthened,\nSo that package publication, stale tags, release evidence, and package inventory drift are caught before they can create ambiguous release states.\n\n**Acceptance Criteria:**\n\n**Given** release workflow hardening is applied,\n**When** `.github/workflows/release.yml` is reviewed,\n**Then** action pinning, stale-tag handling, and partial-publish signal behavior are explicitly decided and either implemented or documented with a new defer-by date.\n\n**Given** package validation runs,\n**When** `tools/validate-release-packages.ps1` scans `src/**/*.csproj`,\n**Then** every packable and non-packable project is accounted for in release package inventory\n**And** direct operator version inputs with build metadata fail or normalize with a clear message.\n\n**Given** release evidence is collected,\n**When** `docs/dev/release-runbook.md` is updated,\n**Then** package evidence includes checksum or equivalent audit evidence for newly validated packages\n**And** the release bot identity is pinned enough for future forensic review.\n\n**Given** `tools/release-packages.json` is edited,\n**When** validation runs,\n**Then** schema validation or a schema reference catches misspelled package fields before publish-time scripts run.\n\n**Given** CI inventory tests guard release lanes,\n**When** workflow text is parsed,\n**Then** tests avoid broad substring matching where a structural or narrower assertion is feasible."
+verify = "**Then** action pinning, stale-tag handling, and partial-publish signal behavior are explicitly decided and either implemented or documented with a new defer-by date."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "14-2-release-pipeline-audit-hardening"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 14.2)"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "OIDC and Embedding Security Hardening"
+description = "I want OIDC token acquisition and embedding-client error handling hardened,\n\nAs a system operator,\nI want OIDC token acquisition and embedding-client error handling hardened,\nSo that cancellation, credential rotation, malformed URLs, token refresh storms, and transport errors do not leak secrets or produce avoidable outages.\n\n**Acceptance Criteria:**\n\n**Given** several callers wait on the same OIDC token acquisition,\n**When** the caller that started the fetch cancels,\n**Then** remaining waiters are not forced to refire the HTTP token request solely because the leader cancelled.\n\n**Given** OIDC and embedding clients are registered in DI,\n**When** their HttpClient lifetime is inspected,\n**Then** the implementation follows the chosen `IHttpClientFactory` or typed-client pattern without singleton-captured stale handlers.\n\n**Given** provider URLs and OIDC token endpoints are validated,\n**When** a URL contains userinfo such as `https://user:pw@host`,\n**Then** validation rejects it for both `OidcTokenProvider` and `EmbeddingProviderDefaults`.\n\n**Given** several callers force-refresh the same token concurrently,\n**When** invalidation occurs,\n**Then** refresh requests collapse where practical or are explicitly bounded and covered by tests.\n\n**Given** OIDC or embedding transport fails because of network, timeout, or IO errors,\n**When** the caller receives the failure,\n**Then** it is wrapped in the typed exception expected by the higher-level retry and classification code\n**And** secret values and bearer tokens are not present in exception text or logs.\n\n**Given** an Ollama tenant's DAPR secret has rotated,\n**When** the first request returns 401 or 403 and retry is attempted,\n**Then** stale `client_secret` cache state is evicted symmetrically with the Google API-key path.\n\n**Given** redaction handles sensitive values,\n**When** values overlap, are short, or appear in upstream error payloads,\n**Then** redaction is length-aware, longest-value-first, and tested with realistic OIDC and embedding failure text."
+verify = "**Then** remaining waiters are not forced to refire the HTTP token request solely because the leader cancelled."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "14-3-oidc-and-embedding-security-hardening"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 14.3)"]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Migration and Integration Test Hardening"
+description = "I want migration and Aspire integration tests hardened,\n\nAs a maintainer and operator,\nI want migration and Aspire integration tests hardened,\nSo that provider migration evidence remains stable under CI pressure and malformed fake-server input cannot weaken coverage silently.\n\n**Acceptance Criteria:**\n\n**Given** migration service expected-failure paths are refactored,\n**When** options or tenant migration results are invalid,\n**Then** business failures use `ValueOrError<T>` where appropriate or retain exceptions with a documented, focused reason.\n\n**Given** migration redaction is expanded,\n**When** AWS access keys, raw JWTs, HTTP Basic auth, and approved secret-value shapes appear in captured payloads,\n**Then** the redactor masks them without masking benign secret-name references unless the story explicitly chooses stricter behavior.\n\n**Given** the Ollama integration test waits for Redis state,\n**When** a bounded targeted alternative exists,\n**Then** it no longer uses Redis `KEYS` polling in the 3-minute loop.\n\n**Given** Aspire fixture DAPR config files are created in temp directories,\n**When** the fixture disposes or initialization fails,\n**Then** generated config files and parent temp directories are cleaned up.\n\n**Given** the Ollama OIDC fake server rejects malformed token requests,\n**When** tests run,\n**Then** dedicated theory cases cover missing content type, missing grant type, missing client ID, missing client secret, duplicate form values, and malformed body branches.\n\n**Given** provider integration assertions depend on expected embedding call counts,\n**When** the raw + natural-language embedding path is asserted,\n**Then** magic numeric thresholds are replaced with named constants or clearer assertions."
+verify = "**Then** business failures use `ValueOrError<T>` where appropriate or retain exceptions with a documented, focused reason."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "14-4-migration-and-integration-test-hardening"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 14.4)"]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Deferred Register Governance and Sprint-Status Hygiene"
+description = "I want deferred-work entries and sprint-status history to stay auditable,\n\nAs a maintainer,\nI want deferred-work entries and sprint-status history to stay auditable,\nSo that future planning can distinguish open risk, resolved risk, accepted risk, and stale historical noise without manual archaeology.\n\n**Acceptance Criteria:**\n\n**Given** `deferred-work.md` remains the canonical deferred register,\n**When** new or migrated entries are written,\n**Then** each entry has a minimal consistent structure for ID, status, source story, target artifact, and re-open trigger.\n\n**Given** Epic 14 stories resolve deferred items,\n**When** each story completes,\n**Then** its targeted deferred entries are updated as `resolved`, `accepted`, or `carried-forward` with validation evidence or rationale.\n\n**Given** `sprint-status.yaml` records history,\n**When** future status updates are appended,\n**Then** guidance avoids unbounded one-line history comments and prefers concise dated notes.\n\n**Given** tests or scripts parse deferred-work entries,\n**When** the register structure changes,\n**Then** those tests or scripts are updated to parse the new structure without broad author-controlled substring heuristics.\n\n**Given** this governance story touches planning and tracking files,\n**When** it is implemented,\n**Then** it avoids submodule pointer changes and follows root-declared `references/` submodule discipline."
+verify = "**Then** each entry has a minimal consistent structure for ID, status, source story, target artifact, and re-open trigger."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "14-5-deferred-register-governance-and-sprint-status-hygiene"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 14.5)"]

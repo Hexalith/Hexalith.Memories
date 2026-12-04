@@ -44,3 +44,7 @@ Directory.Packages.props whitespace=cr-at-eol
 
 # Story 30.6 evidence hashes bind original JSON, receipts, logs and archives.
 _bmad-output/implementation-artifacts/30-6-cutover/** -text
+
+# Preserve working-tree bytes for evidence relocated by the Method migration.
+_bmad-output/initiative-memories/tickets/epic-cli-and-developer-experience/evidence/review-7-2/bundle.txt whitespace=-trailing-space
+_bmad-output/initiative-memories/tickets/epic-ci-cd-pipeline-ownership-and-alignment/evidence/30-6-cutover/** -text

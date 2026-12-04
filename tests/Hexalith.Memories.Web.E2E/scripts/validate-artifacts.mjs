@@ -45,7 +45,7 @@ const requiredEvidenceFiles = [
   'test-results/evidence/media-layout-summary.json',
   'test-results/evidence/route-metadata.json',
   'test-results/evidence/trace-policy.json',
-  '../../_bmad-output/implementation-artifacts/tests/test-summary-17-7-browser-at-gap-closure.md',
+  '../../_bmad-output/initiative-memories/evidence/tests/test-summary-17-7-browser-at-gap-closure.md',
 ];
 const allowedNonTextArtifacts = new Set(['test-results/evidence/evidence-cockpit.png']);
 const evidenceRoot = path.resolve('test-results', 'evidence');
@@ -141,7 +141,7 @@ async function validateManualChecklistSchema() {
 
 function isBounded(relative) {
   return relative.startsWith('test-results/evidence/')
-    || relative.startsWith('../../_bmad-output/implementation-artifacts/tests/test-summary-17-7-');
+    || relative.startsWith('../../_bmad-output/initiative-memories/evidence/tests/test-summary-17-7-');
 }
 
 async function collectFiles(root) {

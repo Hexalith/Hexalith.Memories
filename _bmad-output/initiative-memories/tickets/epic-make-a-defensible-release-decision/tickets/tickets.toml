@@ -1,0 +1,207 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Measure syntactic search latency"
+description = "I want dated NFR1 p95 evidence,\n\n**Status:** backlog; **Owner:** Administrator; **Requirements:** NFR1; G6.\n\nAs a gate reviewer,\nI want dated NFR1 p95 evidence,\nSo that the Phase 1 decision has a real syntactic performance result.\n\n**Acceptance Criteria:**\n\n**Given 10 concurrent queries and 10K units in a tenant, when the final syntactic path is load-tested, then raw samples, environment, corpus/version, and p95 under 200 ms are recorded with a rerunnable command.**\n\n**Given the p95 misses or the lane cannot run, when evidence is reviewed, then NFR1 remains a blocker rather than inheriting a historical test status.**\n\n#### Dev Notes\n\n##### Historical Context Classification\n\n| Prior work | Classification | Permitted use |\n| :--- | :--- | :--- |\n| 2026-09-12 proposed Epic 35 evidence reservations | `anti-template` | Gate list only; current PRD/spine/source determine this one measurement or profile slice. |\n\n##### Slice Proof\n\nOne syntactic latency measurement is the outcome; the other axes are separate stories.\n\n##### Epic AC Verification\n\nVerified 2026-10-05 against parent `main` and its current worktree.\n\n| Epic claim | Class | Command / evidence | Observed | Verdict |\n| :--- | :--- | :--- | :--- | :--- |\n| \"The benchmark project exists\" | Existence/absence/location | `test -f tests/Hexalith.Memories.Benchmarks/Hexalith.Memories.Benchmarks.csproj` | The benchmark project is present; no current NFR1 p95 result is implied. | `confirmed` |"
+verify = "**Given 10 concurrent queries and 10K units in a tenant, when the final syntactic path is load-tested, then raw samples, environment, corpus/version, and p95 under 200 ms are recorded with a rerunnable command.**"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "35-1-measure-syntactic-search-latency"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 35.1)"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Measure semantic search latency"
+description = "I want dated NFR2 p95 evidence,\n\n**Status:** backlog; **Owner:** Administrator; **Requirements:** NFR2; G6.\n\nAs a gate reviewer,\nI want dated NFR2 p95 evidence,\nSo that the semantic axis has a real performance verdict.\n\n**Acceptance Criteria:**\n\n**Given 10 concurrent queries and 10K units in a tenant, when the final semantic path is load-tested, then raw samples, environment, model/configuration, and p95 under 500 ms are recorded with a rerunnable command.**\n\n**Given provider throttling or a miss, when evidence is reviewed, then the run’s limits and NFR2 blocker status remain visible.**\n\n#### Dev Notes\n\n##### Historical Context Classification\n\n| Prior work | Classification | Permitted use |\n| :--- | :--- | :--- |\n| 2026-09-12 proposed Epic 35 evidence reservations | `anti-template` | Gate list only; current PRD/spine/source determine this one measurement or profile slice. |\n\n##### Slice Proof\n\nOne semantic latency measurement is the outcome.\n\n##### Epic AC Verification\n\nVerified 2026-10-05 against parent `main` and its current worktree.\n\n| Epic claim | Class | Command / evidence | Observed | Verdict |\n| :--- | :--- | :--- | :--- | :--- |\n| \"SemanticSearchService exists\" | Existence/absence/location | `test -f src/Hexalith.Memories.Server/Search/SemanticSearchService.cs` | The service file exists; it is not an NFR2 load result. | `confirmed` |"
+verify = "**Given 10 concurrent queries and 10K units in a tenant, when the final semantic path is load-tested, then raw samples, environment, model/configuration, and p95 under 500 ms are recorded with a rerunnable command.**"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "35-2-measure-semantic-search-latency"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 35.2)"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Measure final hybrid search latency"
+description = "I want dated NFR3 p95 evidence,\n\n**Status:** backlog; **Owner:** Administrator; **Requirements:** NFR3; G6.\n\nAs a gate reviewer,\nI want dated NFR3 p95 evidence,\nSo that the real auto-seeded hybrid path meets its budget.\n\n**Acceptance Criteria:**\n\n**Given 10 concurrent queries and 10K units in a tenant after the final graph-seeded path is active, when hybrid load runs, then raw samples, active axes, case mix, and p95 under one second are recorded.**\n\n**Given graph omission, timeout or a miss, when evidence is reviewed, then the run is not counted as a passing three-axis NFR3 result.**\n\n#### Dev Notes\n\n##### Historical Context Classification\n\n| Prior work | Classification | Permitted use |\n| :--- | :--- | :--- |\n| 2026-09-12 proposed Epic 35 evidence reservations | `anti-template` | Gate list only; current PRD/spine/source determine this one measurement or profile slice. |\n\n##### Slice Proof\n\nOne final-hybrid latency measurement is the outcome; graph traversal latency is separate.\n\n##### Epic AC Verification\n\nVerified 2026-10-05 against parent `main` and its current worktree.\n\n| Epic claim | Class | Command / evidence | Observed | Verdict |\n| :--- | :--- | :--- | :--- | :--- |\n| \"HybridSearchService exists\" | Existence/absence/location | `test -f src/Hexalith.Memories.Server/Search/HybridSearchService.cs` | The service exists; its current graph-skip path cannot substitute for the final measurement. | `confirmed` |"
+verify = "**Given 10 concurrent queries and 10K units in a tenant after the final graph-seeded path is active, when hybrid load runs, then raw samples, active axes, case mix, and p95 under one second are recorded.**"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "35-3-measure-final-hybrid-search-latency"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 35.3)"]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Measure graph traversal latency"
+description = "I want dated NFR4 p95 evidence,\n\n**Status:** backlog; **Owner:** Administrator; **Requirements:** NFR4; G6.\n\nAs a gate reviewer,\nI want dated NFR4 p95 evidence,\nSo that a scoped graph path has a bounded cost.\n\n**Acceptance Criteria:**\n\n**Given 10 concurrent traversals, 10K units, and depth no greater than five, when the final graph path is measured, then raw samples, case scope, environment, and p95 under two seconds are recorded.**\n\n**Given truncation, timeout or cross-case traversal, when evidence is reviewed, then NFR4 and G4 remain open.**\n\n#### Dev Notes\n\n##### Historical Context Classification\n\n| Prior work | Classification | Permitted use |\n| :--- | :--- | :--- |\n| 2026-09-12 proposed Epic 35 evidence reservations | `anti-template` | Gate list only; current PRD/spine/source determine this one measurement or profile slice. |\n\n##### Slice Proof\n\nOne traversal latency measurement is the outcome.\n\n##### Epic AC Verification\n\nVerified 2026-10-05 against parent `main` and its current worktree.\n\n| Epic claim | Class | Command / evidence | Observed | Verdict |\n| :--- | :--- | :--- | :--- | :--- |\n| \"GraphScopedSearch exists\" | Existence/absence/location | `test -f src/Hexalith.Memories.Server/Search/GraphScopedSearch.cs` | The graph search component exists; no current p95 proof follows. | `confirmed` |"
+verify = "**Given 10 concurrent traversals, 10K units, and depth no greater than five, when the final graph path is measured, then raw samples, case scope, environment, and p95 under two seconds are recorded.**"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "35-4-measure-graph-traversal-latency"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 35.4)"]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Measure file and URL ingest freshness"
+description = "I want dated NFR36 current-revision timing,\n\n**Status:** backlog; **Owner:** Administrator; **Requirements:** NFR36; G6.\n\nAs a gate reviewer,\nI want dated NFR36 current-revision timing,\nSo that accepted content is not silently delayed.\n\n**Acceptance Criteria:**\n\n**Given 100 normally admitted file/URL units at each PRD size class, when the final all-axis completion path runs, then p95 pending-to-indexed is at most 60 seconds for ≤10 KB and five minutes for ≤1 MB, with raw timestamps and a rerunnable workload.**\n\n**Given queueing, provider rate limit or noisy-neighbor repair, when the run is reviewed, then delay reason, current state and fairness effects are shown rather than counted as normal-load success.**\n\n#### Dev Notes\n\n##### Historical Context Classification\n\n| Prior work | Classification | Permitted use |\n| :--- | :--- | :--- |\n| 2026-09-12 proposed Epic 35 evidence reservations | `anti-template` | Gate list only; current PRD/spine/source determine this one measurement or profile slice. |\n\n##### Slice Proof\n\nOne freshness experiment over the two specified size classes is the outcome; general throughput is a separate NFR.\n\n##### Epic AC Verification\n\nVerified 2026-10-05 against parent `main` and its current worktree.\n\n| Epic claim | Class | Command / evidence | Observed | Verdict |\n| :--- | :--- | :--- | :--- | :--- |\n| \"IngestionEndpoints maps file and URL ingestion\" | Existence/absence/location | `rg -n \"MapPost\\(MemoriesRoutes.(Ingest\\|IngestUrl)\" src/Hexalith.Memories.Server/Endpoints/IngestionEndpoints.cs` | Both ingress routes are present for the eventual timed lane. | `confirmed` |"
+verify = "**Given 100 normally admitted file/URL units at each PRD size class, when the final all-axis completion path runs, then p95 pending-to-indexed is at most 60 seconds for ≤10 KB and five minutes for ≤1 MB, with raw timestamps and a rerunnable workload.**"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "35-5-measure-file-and-url-ingest-freshness"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 35.5)"]
+
+[[entry]]
+id = 6
+type = "story"
+title = "Prove principal-driven tenant isolation"
+description = "I want a current NFR8 negative suite,\n\n**Status:** backlog; **Owner:** Administrator; **Requirements:** NFR8; G2.\n\nAs a security reviewer,\nI want a current NFR8 negative suite,\nSo that G2 can reject leakage at the principal boundary.\n\n**Acceptance Criteria:**\n\n**Given tenant-A, tenant-B and no-tenant operator principals with identical graph shapes and colliding node IDs, when each calls search, ingest and traverse using B IDs, index names, malformed IDs and unauthorized routes, then no B content is returned or written.**\n\n**Given a failing or unrun lane, when G2 is assessed, then the verdict remains no-go with the exact request and leaked field recorded.**\n\n#### Dev Notes\n\n##### Historical Context Classification\n\n| Prior work | Classification | Permitted use |\n| :--- | :--- | :--- |\n| 2026-09-12 proposed Epic 35 evidence reservations | `anti-template` | Gate list only; current PRD/spine/source determine this one measurement or profile slice. |\n\n##### Slice Proof\n\nOne principal-driven isolation evidence packet is the outcome; tenant credential implementation is Epic 34.\n\n##### Epic AC Verification\n\nVerified 2026-10-05 against parent `main` and its current worktree.\n\n| Epic claim | Class | Command / evidence | Observed | Verdict |\n| :--- | :--- | :--- | :--- | :--- |\n| \"TenantIsolationIntegrationTests exists\" | Existence/absence/location | `test -f tests/Hexalith.Memories.IntegrationTests/Tenants/TenantIsolationIntegrationTests.cs` | The suite exists; its current scope is not presumed to satisfy restated NFR8. | `confirmed` |"
+verify = "**Given tenant-A, tenant-B and no-tenant operator principals with identical graph shapes and colliding node IDs, when each calls search, ingest and traverse using B IDs, index names, malformed IDs and unauthorized routes, then no B content is returned or written.**"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "35-6-prove-principal-driven-tenant-isolation"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 35.6)"]
+
+[[entry]]
+id = 7
+type = "story"
+title = "Time the clean-machine onboarding path"
+description = "I want a dated manual target-CLI G3 run,\n\n**Status:** backlog; **Owner:** Administrator; **Requirements:** NFR31; G3.\n\nAs a onboarding reviewer,\nI want a dated manual target-CLI G3 run,\nSo that a developer can reach first real search within the promised clock.\n\n**Acceptance Criteria:**\n\n**Given the PRD clean-machine definition and approved Memories enrollment in Hexalith.McpCli, when the README/AppHost manual path is timed from boot through tenant creation, case creation, ingestion and first search, then the total is under 30 minutes and the log names OS, machine, tool versions and raw steps.**\n\n**Given any target operation is absent or the clock exceeds 30 minutes, when G3 is reviewed, then the run records a blocker; the old Memories CLI and quickstart wizard do not substitute.**\n\n#### Dev Notes\n\n##### Historical Context Classification\n\n| Prior work | Classification | Permitted use |\n| :--- | :--- | :--- |\n| 2026-09-12 proposed Epic 35 evidence reservations | `anti-template` | Gate list only; current PRD/spine/source determine this one measurement or profile slice. |\n\n##### Slice Proof\n\nOne timed manual onboarding run is the outcome; target enrollment is an Epic 32 prerequisite and currently held.\n\n##### Epic AC Verification\n\nVerified 2026-10-05 against parent `main` and its current worktree.\n\n| Epic claim | Class | Command / evidence | Observed | Verdict |\n| :--- | :--- | :--- | :--- | :--- |\n| \"The NFR31 walkthrough log currently has a pending row\" | Existence/absence/location | `rg -n \"_pending_\\|No walkthrough has been recorded yet\" docs/dev/quickstart-walkthrough-log.md` | The only data row is pending; no timed target run is recorded. | `confirmed` |"
+verify = "**Given the PRD clean-machine definition and approved Memories enrollment in Hexalith.McpCli, when the README/AppHost manual path is timed from boot through tenant creation, case creation, ingestion and first search, then the total is under 30 minutes and the log names OS, machine, tool versions and raw steps.**"
+covers = []
+after = []
+hitl = false
+risk = "medium"
+v6_key = "35-7-time-the-clean-machine-onboarding-path"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 35.7)", "Existing handoff requires the delivered and owner-approved tenant, case, ingest and search path. Do not treat Epic 32 planning or review as evidence."]
+
+[[entry]]
+id = 8
+type = "story"
+title = "Prove case ownership and graph containment"
+description = "I want a current G4 case-boundary packet,\n\n**Status:** backlog; **Owner:** Administrator; **Requirements:** FR32–FR34; NFR8; G4.\n\nAs a security reviewer,\nI want a current G4 case-boundary packet,\nSo that tenant-wide search cannot hide cross-case traversal.\n\n**Acceptance Criteria:**\n\n**Given two cases in one tenant with colliding graph IDs and cross-case bait edges, when case-scoped and tenant-wide hybrid queries run, then each result is attributed and every seed, node, edge and path remains in its authoritative case.**\n\n**Given a case reassignment or attempted cross-case path, when negative tests run, then the request is refused or the offending contribution is excluded with no restricted node disclosed.**\n\n#### Dev Notes\n\n##### Historical Context Classification\n\n| Prior work | Classification | Permitted use |\n| :--- | :--- | :--- |\n| 2026-09-12 proposed Epic 35 evidence reservations | `anti-template` | Gate list only; current PRD/spine/source determine this one measurement or profile slice. |\n\n##### Slice Proof\n\nOne case-containment packet is the outcome; fusion implementation belongs to Epic 33.\n\n##### Epic AC Verification\n\nVerified 2026-10-05 against parent `main` and its current worktree.\n\n| Epic claim | Class | Command / evidence | Observed | Verdict |\n| :--- | :--- | :--- | :--- | :--- |\n| \"GraphScopedSearch accepts a SearchQuery with CaseId\" | Existence/absence/location | `rg -n \"BuildTraverseFromNode\\(startNodeId, depth, normalizedQuery.CaseId\\)\" src/Hexalith.Memories.Server/Search/GraphScopedSearch.cs` | The current traversal builder receives a case ID; the complete G4 fixture remains to prove. | `confirmed` |"
+verify = "**Given two cases in one tenant with colliding graph IDs and cross-case bait edges, when case-scoped and tenant-wide hybrid queries run, then each result is attributed and every seed, node, edge and path remains in its authoritative case.**"
+covers = ["R32", "R33", "R34"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "35-8-prove-case-ownership-and-graph-containment"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 35.8)"]
+
+[[entry]]
+id = 9
+type = "story"
+title = "Prove deterministic explain across surfaces"
+description = "I want a current G5 golden-vector and repeat-run packet,\n\n**Status:** backlog; **Owner:** Administrator; **Requirements:** NFR24–NFR26; G5.\n\nAs a gate reviewer,\nI want a current G5 golden-vector and repeat-run packet,\nSo that score meanings and ordering are stable for users and agents.\n\n**Acceptance Criteria:**\n\n**Given frozen documents, active axes and weights, when REST and the target CLI contract adapter run the same queries 100 times, then fused scores, ranking, memory-unit-ID tie breaks and per-axis explain meanings match one golden vector.**\n\n**Given a semantic mismatch, nondeterministic order or a missing target adapter, when G5 is assessed, then the packet records the failure and does not inherit a prior synthetic benchmark pass.**\n\n#### Dev Notes\n\n##### Historical Context Classification\n\n| Prior work | Classification | Permitted use |\n| :--- | :--- | :--- |\n| 2026-09-12 proposed Epic 35 evidence reservations | `anti-template` | Gate list only; current PRD/spine/source determine this one measurement or profile slice. |\n\n##### Slice Proof\n\nOne cross-surface determinism packet is the outcome; the packet serializer is Epic 33.\n\n##### Epic AC Verification\n\nVerified 2026-10-05 against parent `main` and its current worktree.\n\n| Epic claim | Class | Command / evidence | Observed | Verdict |\n| :--- | :--- | :--- | :--- | :--- |\n| \"FusionEngineTests exists\" | Existence/absence/location | `test -f tests/Hexalith.Memories.Server.Tests/Search/FusionEngineTests.cs` | The unit test file exists; current cross-surface G5 evidence is separate. | `confirmed` |"
+verify = "**Given frozen documents, active axes and weights, when REST and the target CLI contract adapter run the same queries 100 times, then fused scores, ranking, memory-unit-ID tie breaks and per-axis explain meanings match one golden vector.**"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "35-9-prove-deterministic-explain-across-surfaces"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 35.9)"]
+
+[[entry]]
+id = 10
+type = "story"
+title = "Build the evidence-only G6 matrix"
+description = "I want one validated current-contract evidence matrix,\n\n**Status:** backlog; **Owner:** Administrator; **Requirements:** FR1–FR75; NFR1–NFR37; G6; AD-20.\n\nAs a release owner,\nI want one validated current-contract evidence matrix,\nSo that missing work cannot be mistaken for release credit.\n\n**Acceptance Criteria:**\n\n**Given the current PRD and final spine ledger, when the matrix is generated, then every MVP-active FR/NFR and architecture-critical active-foundation row has its current wording, phase, owner, tracker obligation or freeze record, exact rerunnable evidence path, reviewer, date and verdict; phase-inactive rows are explicit and earn no credit.**\n\n**Given a missing, stale, unverifiable or risk-accepted-only row, when validation runs, then G6 remains blocked and the row names its owner and next evidence action.**\n\n#### Dev Notes\n\n##### Historical Context Classification\n\n| Prior work | Classification | Permitted use |\n| :--- | :--- | :--- |\n| 2026-09-12 proposed Epic 35 evidence reservations | `anti-template` | Gate list only; current PRD/spine/source determine this one measurement or profile slice. |\n\n##### Slice Proof\n\nOne complete evidence matrix and validator is the outcome; it records blocker rows without implementing their fixes or deciding release.\n\n##### Epic AC Verification\n\nVerified 2026-10-05 against parent `main` and its current worktree.\n\n| Epic claim | Class | Command / evidence | Observed | Verdict |\n| :--- | :--- | :--- | :--- | :--- |\n| \"No G6 closure matrix file is currently listed under planning/test artifacts\" | Existence/absence/location | `rg --files _bmad-output \\| rg \"g6-contract-closure-matrix\"` | No match (exit 1); a new matrix and validator are needed. | `confirmed` |"
+verify = "**Given the current PRD and final spine ledger, when the matrix is generated, then every MVP-active FR/NFR and architecture-critical active-foundation row has its current wording, phase, owner, tracker obligation or freeze record, exact rerunnable evidence path, reviewer, date and verdict; phase-inactive rows are explicit and earn no credit.**"
+covers = ["R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15", "R16", "R17", "R18", "R19", "R20", "R21", "R22", "R23", "R24", "R25", "R26", "R27", "R28", "R29", "R30", "R31", "R32", "R33", "R34", "R35", "R36", "R37", "R38", "R39", "R40", "R41", "R42", "R43", "R44", "R45", "R46", "R47", "R48", "R49", "R50", "R51", "R52", "R53", "R54", "R55", "R56", "R57", "R58", "R59", "R60", "R61", "R62", "R63", "R64", "R65", "R66", "R67", "R68", "R69", "R70", "R71", "R72", "R73", "R74", "R75"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "35-10-build-the-evidence-only-g6-matrix"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 35.10)"]
+
+[[entry]]
+id = 11
+type = "story"
+title = "Verify EventStore source and package correspondence"
+description = "I want exact source/package contract evidence,\n\n**Status:** backlog; **Owner:** Administrator; **Requirements:** AD-19; G6.\n\nAs a release engineer,\nI want exact source/package contract evidence,\nSo that the active EventStore runtime is reproducible.\n\n**Acceptance Criteria:**\n\n**Given the active source gitlink, restored package and their release artifacts, when independent source-mode and package-mode contract/integration lanes run, then the matrix records exact SHAs, package versions, commands and matching semantic outcomes.**\n\n**Given mismatch or a skipped lane, when the profile is reviewed, then qualification remains blocked and no source build is treated as package proof.**\n\n#### Dev Notes\n\n##### Historical Context Classification\n\n| Prior work | Classification | Permitted use |\n| :--- | :--- | :--- |\n| 2026-09-12 proposed Epic 35 evidence reservations | `anti-template` | Gate list only; current PRD/spine/source determine this one measurement or profile slice. |\n\n##### Slice Proof\n\nOne source-versus-package correspondence packet is the outcome.\n\n##### Epic AC Verification\n\nVerified 2026-10-05 against parent `main` and its current worktree.\n\n| Epic claim | Class | Command / evidence | Observed | Verdict |\n| :--- | :--- | :--- | :--- | :--- |\n| \"The EventStore submodule is declared in root .gitmodules\" | Existence/absence/location | `rg -n \"references/Hexalith.EventStore\" .gitmodules` | The root submodule declaration exists; package correspondence is still an evidence obligation. | `confirmed` |"
+verify = "**Given the active source gitlink, restored package and their release artifacts, when independent source-mode and package-mode contract/integration lanes run, then the matrix records exact SHAs, package versions, commands and matching semantic outcomes.**"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "35-11-verify-eventstore-source-and-package-correspondence"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 35.11)"]
+
+[[entry]]
+id = 12
+type = "story"
+title = "Pin one qualified container digest set"
+description = "I want one digest profile shared by AppHost, Kubernetes and tests,\n\n**Status:** backlog; **Owner:** Administrator; **Requirements:** AD-19; G6.\n\nAs a release engineer,\nI want one digest profile shared by AppHost, Kubernetes and tests,\nSo that different environments execute the same backend versions.\n\n**Acceptance Criteria:**\n\n**Given Redis, FalkorDB, OpenBao, PostgreSQL and the .NET base image, when the profile is built, then every active consumer uses an approved digest or an explicit reviewed override and the exact source/manifests are recorded.**\n\n**Given a floating default, mismatched harness or unqualified digest, when verification runs, then the profile fails before Production qualification.**\n\n#### Dev Notes\n\n##### Historical Context Classification\n\n| Prior work | Classification | Permitted use |\n| :--- | :--- | :--- |\n| 2026-09-12 proposed Epic 35 evidence reservations | `anti-template` | Gate list only; current PRD/spine/source determine this one measurement or profile slice. |\n\n##### Slice Proof\n\nOne shared digest profile is the outcome; vendor-specific behavior qualification is separate.\n\n##### Epic AC Verification\n\nVerified 2026-10-05 against parent `main` and its current worktree.\n\n| Epic claim | Class | Command / evidence | Observed | Verdict |\n| :--- | :--- | :--- | :--- | :--- |\n| \"Directory.Build.targets contains a floating .NET base tag\" | Existence/absence/location | `rg -n \"mcr.microsoft.com/dotnet/aspnet:10.0-alpine\" Directory.Build.targets` | The floating base tag is present. | `confirmed` |"
+verify = "**Given Redis, FalkorDB, OpenBao, PostgreSQL and the .NET base image, when the profile is built, then every active consumer uses an approved digest or an explicit reviewed override and the exact source/manifests are recorded.**"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "35-12-pin-one-qualified-container-digest-set"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 35.12)"]
+
+[[entry]]
+id = 13
+type = "story"
+title = "Qualify the Redis production line"
+description = "I want a supported Redis line with current replay and index evidence,\n\n**Status:** backlog; **Owner:** Administrator; **Requirements:** AD-19; NFR16; G6.\n\nAs a release engineer,\nI want a supported Redis line with current replay and index evidence,\nSo that the search stores have an auditable support and recovery basis.\n\n**Acceptance Criteria:**\n\n**Given an approved supported Redis image, when protocol, syntactic/vector index, AOF-intact restart and full EventStore rebuild tests run, then raw results, digest, limits and disposition are recorded for the same profile used by Production.**\n\n**Given a failing or skipped lane, when the version is reviewed, then the current line remains a blocker rather than an assumed safe upgrade.**\n\n#### Dev Notes\n\n##### Historical Context Classification\n\n| Prior work | Classification | Permitted use |\n| :--- | :--- | :--- |\n| 2026-09-12 proposed Epic 35 evidence reservations | `anti-template` | Gate list only; current PRD/spine/source determine this one measurement or profile slice. |\n\n##### Slice Proof\n\nOne Redis version qualification packet is the outcome; changing unrelated images is not in this slice.\n\n##### Epic AC Verification\n\nVerified 2026-10-05 against parent `main` and its current worktree.\n\n| Epic claim | Class | Command / evidence | Observed | Verdict |\n| :--- | :--- | :--- | :--- | :--- |\n| \"The current deployment manifest names Redis Stack\" | Existence/absence/location | `rg -n \"redis-stack\" deploy/kubernetes/base/redis-statefulset.yaml` | The manifest names a Redis Stack image; its support/qualification must be assessed. | `confirmed` |"
+verify = "**Given an approved supported Redis image, when protocol, syntactic/vector index, AOF-intact restart and full EventStore rebuild tests run, then raw results, digest, limits and disposition are recorded for the same profile used by Production.**"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "35-13-qualify-the-redis-production-line"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 35.13)"]
+
+[[entry]]
+id = 14
+type = "story"
+title = "Qualify the exact OpenBao deployment"
+description = "I want current security and scoped-secret evidence for the deployed OpenBao bytes,\n\n**Status:** backlog; **Owner:** Administrator; **Requirements:** AD-15/AD-19; NFR9; G6.\n\nAs a release engineer,\nI want current security and scoped-secret evidence for the deployed OpenBao bytes,\nSo that the runtime secret boundary is qualified on its actual profile.\n\n**Acceptance Criteria:**\n\n**Given** the deployed OpenBao image, chart and configuration, **when** scoped-secret, restore and security probes run, **then** the packet records exact versions, commands, results and limitations for that same profile.\n\n**Given** the smoke-test asset still names a different version, **when** evidence is reviewed, **then** it is aligned or explicitly excluded with reason; it earns no same-profile credit.\n\n#### Dev Notes\n\n##### Historical Context Classification\n\n| Prior work | Classification | Permitted use |\n| :--- | :--- | :--- |\n| 2026-09-12 proposed Epic 35 evidence reservations | `anti-template` | Gate list only; current manifests and spine define this one profile proof. |\n\n##### Slice Proof\n\nOne OpenBao profile packet is the independently reviewable outcome; PostgreSQL has a separate evidence owner.\n\n##### Epic AC Verification\n\nVerified 2026-10-05 against parent `main` and its current worktree.\n\n| Epic claim | Class | Command / evidence | Observed | Verdict |\n| :--- | :--- | :--- | :--- | :--- |\n| \"The OpenBao smoke-test manifest still pins 2.6.0\" | Location | `rg -n \"2.6.0\" deploy/openbao/smoke-test.yaml` | The smoke-test asset names 2.6.0 rather than the current main deployment pin. | `confirmed` |"
+verify = "**Given** the deployed OpenBao image, chart and configuration, **when** scoped-secret, restore and security probes run, **then** the packet records exact versions, commands, results and limitations for that same profile."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "35-14-qualify-the-exact-openbao-deployment"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 35.14)"]
+
+[[entry]]
+id = 15
+type = "story"
+title = "Qualify the PostgreSQL telemetry store"
+description = "I want restore, security and telemetry evidence for the deployed PostgreSQL image,\n\n**Status:** backlog; **Owner:** Administrator; **Requirements:** AD-19; NFR34; G6.\n\nAs a release engineer,\nI want restore, security and telemetry evidence for the deployed PostgreSQL image,\nSo that access-telemetry qualification refers to the real store.\n\n**Acceptance Criteria:**\n\n**Given** the pinned PostgreSQL deployment, **when** restore, access control and telemetry lifecycle tests run, **then** the packet records exact digest, configuration, raw results and bounded failure behavior.\n\n**Given** a mismatch or skipped test, **when** Production admission is reviewed, **then** the store remains a blocking row in the G6 matrix.\n\n#### Dev Notes\n\n##### Historical Context Classification\n\n| Prior work | Classification | Permitted use |\n| :--- | :--- | :--- |\n| 2026-09-12 proposed Epic 35 evidence reservations | `anti-template` | Gate list only; current deployment and AD-19 define this one store proof. |\n\n##### Slice Proof\n\nOne PostgreSQL profile packet is the outcome; OpenBao is Story 35.14.\n\n##### Epic AC Verification\n\nVerified 2026-10-05 against parent `main` and its current worktree.\n\n| Epic claim | Class | Command / evidence | Observed | Verdict |\n| :--- | :--- | :--- | :--- | :--- |\n| \"The current PostgreSQL deployment pins 18.6-trixie\" | Location | `rg -n \"postgres:18.6-trixie\" deploy/kubernetes/base/access-telemetry-postgresql.yaml` | The deployment pins 18.6-trixie with a SHA-256 digest. | `confirmed` |"
+verify = "**Given** the pinned PostgreSQL deployment, **when** restore, access control and telemetry lifecycle tests run, **then** the packet records exact digest, configuration, raw results and bounded failure behavior."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "35-15-qualify-the-postgresql-telemetry-store"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 35.15)"]
+
+[[entry]]
+id = 16
+type = "story"
+title = "Verify Production EventStore command availability"
+description = "I want a qualified external Gateway boundary,\n\n**Status:** backlog; **Owner:** Administrator; **Requirements:** AD-2/AD-19; FR72; G6.\n\nAs an operator,\nI want a qualified external Gateway boundary,\nSo that Production readiness can reach its domain source of truth.\n\n**Acceptance Criteria:**\n\n**Given the Production deployment profile, when startup and a tenant-scoped command probe run, then the external EventStore Gateway dependency or an owned workload is named, authenticated and shown available with a rerunnable command.**\n\n**Given missing Gateway, stale package identity or an unauthenticated route, when readiness is assessed, then Production qualification fails closed.**\n\n#### Dev Notes\n\n##### Historical Context Classification\n\n| Prior work | Classification | Permitted use |\n| :--- | :--- | :--- |\n| 2026-09-12 proposed Epic 35 evidence reservations | `anti-template` | Gate list only; current PRD/spine/source determine this one measurement or profile slice. |\n\n##### Slice Proof\n\nOne Production Gateway dependency evidence packet is the outcome; deployment ownership is explicit in the profile.\n\n##### Epic AC Verification\n\nVerified 2026-10-05 against parent `main` and its current worktree.\n\n| Epic claim | Class | Command / evidence | Observed | Verdict |\n| :--- | :--- | :--- | :--- | :--- |\n| \"The current Kubernetes base lists Server deployment assets\" | Existence/absence/location | `test -f deploy/kubernetes/base/server-deployment.yaml` | The Server manifest exists; it does not prove an EventStore Gateway workload. | `confirmed` |\n\n\n### Held Phase 1 decision and active-CLI qualification (not registered)\n\nThe final G1–G6 release-verdict story and target CLI NFR37 qualification story remain unregistered. A release-verdict umbrella requires a per-gate checkpoint table with owner, exact evidence, review state, and completion state; G1 still lacks two named independent human reviewers. The CLI conformance story cannot define its target operation inventory or cross-form parity until the McpCli owner repository approves its Memories migration inventory and coverage gate. No held slot is a sprint row or gate credit."
+verify = "**Given the Production deployment profile, when startup and a tenant-scoped command probe run, then the external EventStore Gateway dependency or an owned workload is named, authenticated and shown available with a rerunnable command.**"
+covers = ["R72"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "35-16-verify-production-eventstore-command-availability"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 35.16)"]

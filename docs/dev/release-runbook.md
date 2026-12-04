@@ -404,9 +404,9 @@ Story 30.6 retroactively compares the guarded caller introduced by Story 30.3
 publisher. Adopting Builds `domain-release.yml` is outside this cutover.
 
 The evidence lives in
-[`30-6-cutover/parity-matrix.md`](../../_bmad-output/implementation-artifacts/30-6-cutover/parity-matrix.md),
-[`dry-run.md`](../../_bmad-output/implementation-artifacts/30-6-cutover/dry-run.md) and
-[`rollback-rehearsal.md`](../../_bmad-output/implementation-artifacts/30-6-cutover/rollback-rehearsal.md).
+[`30-6-cutover/parity-matrix.md`](../../_bmad-output/initiative-memories/tickets/epic-ci-cd-pipeline-ownership-and-alignment/evidence/30-6-cutover/parity-matrix.md),
+[`dry-run.md`](../../_bmad-output/initiative-memories/tickets/epic-ci-cd-pipeline-ownership-and-alignment/evidence/30-6-cutover/dry-run.md) and
+[`rollback-rehearsal.md`](../../_bmad-output/initiative-memories/tickets/epic-ci-cd-pipeline-ownership-and-alignment/evidence/30-6-cutover/rollback-rehearsal.md).
 The inventory remains ten packages and five images. The Release asset set grows from eleven
 to thirteen by adding the release-evidence archive and its receipt. Source/protection checks,
 pinned preparation, destination checks and current retained-byte recovery strengthen the old path.
@@ -435,7 +435,7 @@ in the rehearsal; full-discovery flakes remain retained rather than reported as 
 
 Use the exact-source CI results to establish the release test baseline. Run
 [`tools/test.ps1`](../../tools/test.ps1) to reproduce a failing lane locally. Record any
-approved baseline waiver in the [deferred-work ledger](../../_bmad-output/implementation-artifacts/deferred-work.md)
+approved baseline waiver in the [deferred-work ledger](../../_bmad-output/initiative-memories/deferred-work.md)
 with the affected test and CI lane, the evidence, the owner, and the condition that reopens it.
 A waiver record does not satisfy the exact-source CI gate.
 
@@ -536,7 +536,7 @@ the publication flag. Do not restore a push-triggered caller.
    already exist in the local root-declared Builds object store; stop with a named blocker if
    any is absent. Do not fetch or update a dependency, pin, allowlist or nested submodule to
    manufacture availability. The 2026-11-15 rehearsal restored the inventory in
-   [`30-6-cutover/rollback-surface.txt`](../../_bmad-output/implementation-artifacts/30-6-cutover/rollback-surface.txt)
+   [`30-6-cutover/rollback-surface.txt`](../../_bmad-output/initiative-memories/tickets/epic-ci-cd-pipeline-ownership-and-alignment/evidence/30-6-cutover/rollback-surface.txt)
    at a base that still carried the old runner. It covers caller, publisher, recovery tools and
    their tests, including files absent at the target. After the Story 30.6 retirement, restore that
    inventory with two exclusions. Never restore `tools/test-release.ps1`: D4 retired it and no

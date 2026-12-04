@@ -77,7 +77,7 @@ class StoryEvidenceTransferTests(unittest.TestCase):
 
     def test_story_27_3_requires_the_independent_c0_receipt(self):
         key = "27-3-production-adapter-and-deployment-profile"
-        actual = (ROOT / f"_bmad-output/implementation-artifacts/{key}.md").read_text(encoding="utf-8")
+        actual = (ROOT / f"_bmad-output/initiative-memories/archive-v6/build-records/{key}.md").read_text(encoding="utf-8")
         checkpoint = actual.split("### Current Binding Checkpoints", 1)[1].splitlines()[:7]
         receipt = actual.split("### C0 Independent Review Receipt", 1)[1].split("### Code Review Evidence", 1)[0]
         self.story = self.story.with_name(f"{key}.md")

@@ -14,7 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 TOOL = REPO_ROOT / "tools" / "check-approved-publication.py"
 SPEC_PATH = "_bmad-output/implementation-artifacts/spec-publish-approved-module-baselines-2026-08-01.md"
 PROPOSAL_PATH = (
-    "_bmad-output/planning-artifacts/"
+    "_bmad-output/initiative-memories/"
     "sprint-change-proposal-2026-08-01-eventstore-source-and-3-89-package-identities.md"
 )
 

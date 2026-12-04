@@ -86,6 +86,42 @@ class StoryArtifactResolutionTests(unittest.TestCase):
     def assert_selected(self, result, name):
         self.assertIn(f"Story artifact: _bmad-output/implementation-artifacts/{name}\n", result.stdout)
 
+    def write_v7_plan(self, *, ticket=9, status="in-progress"):
+        initiative = self.repo / "_bmad-output/initiative-memories"
+        epic = initiative / "tickets/epic-fixture/tickets"
+        epic.mkdir(parents=True, exist_ok=True)
+        (initiative / "tickets/tickets.toml").write_text("", encoding="utf-8")
+        (epic / "tickets.toml").write_text(
+            f'[[entry]]\nid = 9\ntype = "story"\nv6_key = "{KEY}"\n', encoding="utf-8"
+        )
+        plan = epic / "story-fixture-plan.md"
+        plan.write_text(
+            f"---\nticket: {ticket}\nstatus: {status}\n---\n"
+            "\n## File List\n\n- `docs/current.md`\n",
+            encoding="utf-8",
+        )
+        return plan.relative_to(self.repo)
+
+    def test_v7_plan_owns_status_and_keeps_cumulative_validation(self):
+        self.write_v7_plan()
+        (self.artifacts / "sprint-status.yaml").unlink()
+        passed = self.validate("--story-key", KEY, "--changed-file", "docs/current.md")
+        self.assertEqual(0, passed.returncode, passed.stdout + passed.stderr)
+        self.assertIn("C4: plan joins its live v7 ticket", passed.stdout)
+
+        rejected = self.validate("--story-key", KEY, "--changed-file", "docs/out-of-scope.md")
+        self.assertEqual(1, rejected.returncode, rejected.stdout + rejected.stderr)
+        self.assertIn("C1: 'docs/out-of-scope.md' changed but is not in the File List.", rejected.stdout)
+
+    def test_v7_index_rejects_bad_join_even_if_worktree_repairs_it(self):
+        self.command("git", "init", "--quiet", check=True)
+        self.write_v7_plan(ticket=10)
+        self.command("git", "add", "--", "_bmad-output/initiative-memories", check=True)
+        self.write_v7_plan()
+        rejected = self.validate("--story-key", KEY, "--staged-story")
+        self.assertEqual(1, rejected.returncode, rejected.stdout + rejected.stderr)
+        self.assertIn("does not join exactly one matching live entry", rejected.stdout)
+
     def test_latest_active_numbered_spec_is_checked_instead_of_obsolete_original(self):
         self.write_artifact(f"{KEY}.md", "# Obsolete story\n")
         self.write_follow_up(2, "docs/earlier.md")

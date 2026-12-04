@@ -1,0 +1,103 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Production Deployment Artifacts"
+description = "I want container images and deployment manifests with real config,\n\nAs an operator,\nI want container images and deployment manifests with real config,\nSo that the system can be deployed to production from this repo.\n\n**Acceptance Criteria:**\n\n**Given** no Dockerfile/K8s/Helm/compose exists and release publishes NuGet only,\n**When** this story completes,\n**Then** SDK container publishing is enabled per Hexalith convention and a K8s overlay/Helm with resource limits and real Dapr component values (no echo LLM, no empty passwords) is committed and validated. Closes A24."
+verify = "**Then** SDK container publishing is enabled per Hexalith convention and a K8s overlay/Helm with resource limits and real Dapr component values (no echo LLM, no empty passwords) is committed and validated. Closes A24."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "26-1-production-deployment-artifacts"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 26.1)"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Backup & Restore"
+description = "I want a restore counterpart to export plus a fidelity test,\n\nAs an operator,\nI want a restore counterpart to export plus a fidelity test,\nSo that data loss is recoverable by procedure (NFR16).\n\n**Acceptance Criteria:**\n\n**Given** export exists but there is no import/restore route,\n**When** this story completes,\n**Then** an import/restore endpoint consumes the export format, an integration test proves export→import fidelity (every Redis hash and FalkorDB edge), and backup/restore + DR runbooks exist. Closes A25 (feature portion)."
+verify = "**Then** an import/restore endpoint consumes the export format, an integration test proves export→import fidelity (every Redis hash and FalkorDB edge), and backup/restore + DR runbooks exist. Closes A25 (feature portion)."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "26-2-backup-and-restore"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 26.2)"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Integration Stub Closure"
+description = "I want the empty integration stubs implemented or explicitly skipped,\n\nAs a test architect,\nI want the empty integration stubs implemented or explicitly skipped,\nSo that failure-mode coverage is real, not apparent.\n\n**Acceptance Criteria:**\n\n**Given** 28 of 29 `[RunnableSkippedFact]` methods have empty `_ = _fixture;` bodies,\n**When** this story completes,\n**Then** retry, rate-limit, and degradation scenarios assert state-store end-state (or are marked with an explicit `Skip=` reason), and none silently pass without asserting. Closes A23."
+verify = "**Then** retry, rate-limit, and degradation scenarios assert state-store end-state (or are marked with an explicit `Skip=` reason), and none silently pass without asserting. Closes A23."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "26-3-integration-stub-closure"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 26.3)"]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Coverage Gating & Benchmark Lane"
+description = "I want a coverage gate and a benchmark CI lane,\n\nAs a test architect,\nI want a coverage gate and a benchmark CI lane,\nSo that regressions in the remediation epics are caught.\n\n**Acceptance Criteria:**\n\n**Given** CI never collects coverage and excludes `Program.cs`, and the NDCG benchmarks run in no lane,\n**When** this story completes,\n**Then** coverage collection + a threshold gate exist in CI and the benchmarks run in a nightly lane. Closes A42."
+verify = "**Then** coverage collection + a threshold gate exist in CI and the benchmarks run in a nightly lane. Closes A42."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "26-4-coverage-gating-and-benchmark-lane"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 26.4)"]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Operational Runbook Set"
+description = "I want the missing operational runbooks,\n\nAs an operator,\nI want the missing operational runbooks,\nSo that production incidents and lifecycle operations have documented procedures.\n\n**Acceptance Criteria:**\n\n**Given** `docs/operations/` lacks capacity planning, incident response, index-rebuild, tenant onboarding/offboarding, upgrade/migration, and monitoring/alerting-threshold runbooks,\n**When** this story completes,\n**Then** each runbook exists under `docs/operations/` and is cross-linked from the deployment/failure-recovery docs. Closes A25 (docs portion)."
+verify = "**Then** each runbook exists under `docs/operations/` and is cross-linked from the deployment/failure-recovery docs. Closes A25 (docs portion)."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "26-5-operational-runbook-set"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 26.5)"]
+
+[[entry]]
+id = 6
+type = "story"
+title = "Zot Release Contract Alignment"
+description = "I want container publication to use the shared Hexalith Zot credential and repository conventions only when an actual release is published,\n\nAs a release maintainer,\nI want container publication to use the shared Hexalith Zot credential and repository conventions only when an actual release is published,\nSo that ordinary `main` pushes do not fail on unused credentials and real releases publish discoverable images.\n\n**Acceptance Criteria:**\n\n**Given** semantic-release evaluates a commit that does not produce a release,\n**When** the Release workflow runs,\n**Then** it completes without attempting registry authentication or container pushes.\n\n**Given** semantic-release reaches the container publish command,\n**When** the publisher authenticates,\n**Then** it consumes `HEXALITH_ZOT_REGISTRY`, `HEXALITH_ZOT_USERNAME`, and `HEXALITH_ZOT_API_KEY`,\n**And** missing publish credentials fail at the publish boundary with an actionable, secret-safe message.\n\n**Given** the default Hexalith Zot registry convention,\n**When** Server and MCP images are built, rendered, verified, or published,\n**Then** their targets are `registry.hexalith.com/memories:<version>` and `registry.hexalith.com/memories-mcp:<version>`,\n**And** build-only validation remains credential-free,\n**And** immutable-tag digest reconciliation and aggregate publication evidence remain intact.\n\n**Given** release workflow and publisher fixtures run,\n**Then** they reject early unconditional login, legacy secret names, and legacy nested repository names."
+verify = "**Then** it completes without attempting registry authentication or container pushes."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "26-6-zot-release-contract-alignment"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 26.6)"]
+
+[[entry]]
+id = 7
+type = "story"
+title = "Restart-Recovery Reliability Gate"
+description = "I want restart tests to expose the first terminal failure and prove replay-safe counter/workflow recovery,\n\n**Status:** done\n\nAs a reliability maintainer,\nI want restart tests to expose the first terminal failure and prove replay-safe counter/workflow recovery,\nSo that NFR17 regressions are actionable and cannot be hidden by timeouts or flaky green runs.\n\n**Acceptance Criteria:**\n\n**Given** a persistence test expects workflow completion,\n**When** the workflow reaches an unexpected terminal state,\n**Then** the waiter fails immediately with safe status, topology-log, scripted-request, and counter-state diagnostics.\n\n**Given** a deterministic counter transition is delayed or redelivered after later transitions,\n**When** the case counter actor applies it,\n**Then** the transition is idempotent across restart and persisted-state evolution remains backward compatible.\n\n**Given** URL ingestion is in flight,\n**When** the Aspire topology restarts,\n**Then** the workflow reaches `Completed`,\n**And** the pending counter survives restart,\n**And** every counter bucket drains to zero at completion.\n\n**Given** the correction is verified,\n**Then** focused repetition and the full slow integration lane pass,\n**And** evidence is not obtained by raising the timeout, suppressing terminal `Failed`, removing the restart, or weakening zero-loss assertions.\n\n### Review Findings\n\n- [x] [Review][Patch] Replace the Dictionary-order pseudo-LRU so refreshing a workflow actually prevents eviction and delayed replay double-counting [src/Hexalith.Memories.Server/Actors/CaseIngestionCounterLogic.cs:46]\n- [x] [Review][Patch] Add persisted-state serialization compatibility coverage for legacy counter state and the new replay watermark [tests/Hexalith.Memories.Server.Tests/Actors/CaseIngestionCounterLogicTests.cs:92]\n- [x] [Review][Patch] Make the restart gate deterministically fail if nested HTTP resilience retries are reintroduced [tests/Hexalith.Memories.IntegrationTests/Ingestion/PipelinePersistenceIntegrationTests.cs:175]"
+verify = "**Then** the waiter fails immediately with safe status, topology-log, scripted-request, and counter-state diagnostics."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "26-7-restart-recovery-reliability-gate"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 26.7)"]
+
+[[entry]]
+id = 8
+type = "story"
+title = "Benchmark Quality Calibration"
+description = "I want production hybrid-fusion defaults calibrated against the governed benchmark,\n\n**Status:** done\n\nAs a product-quality owner,\nI want production hybrid-fusion defaults calibrated against the governed benchmark,\nSo that Epic 26 closes by meeting the product thesis without weakening its evidence gates.\n\n**Acceptance Criteria:**\n\n**Given** the fixed eight-query corpus, ground truth, top-10 NDCG scorer, strict `hybrid > best active single axis` rule, 80% threshold, and Redis/Falkor execution,\n**When** production weighted-RRF calibration is applied and the complete Release benchmark runs,\n**Then** all 17 tests pass with none skipped,\n**And** at least 7 of 8 queries are strict hybrid wins,\n**And** the approved calibration target is 8 of 8 wins with no per-query regression.\n\n**Given** two independent complete benchmark runs,\n**When** their per-query results are compared,\n**Then** NDCG@10 metrics and win outcomes are identical.\n\n**Given** explicit weights, persisted legacy weights, missing or empty axes, ties, attribution, score bounds, and NL default-off behavior,\n**When** focused regression tests run,\n**Then** all established compatibility and determinism contracts remain green.\n\n**Given** verified green evidence,\n**When** Epic 26 records are reconciled,\n**Then** historical 6/8 evidence remains intact,\n**And** Story 26.8, the benchmark action, the alignment action, and Epic 26 are marked done."
+verify = "**Then** all 17 tests pass with none skipped,"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "26-8-benchmark-quality-calibration"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 26.8)"]

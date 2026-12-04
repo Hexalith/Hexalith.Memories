@@ -19,7 +19,7 @@ public sealed class OpenBaoPublishedRecordTests
     /// guards below cover this one too; scanning only the platform evidence left a sibling record written
     /// in the same phase unguarded.</summary>
     private const string CreateStoryEvidenceRelativePath =
-        "_bmad-output/implementation-artifacts/tests/31-1-create-story-scope-evidence.md";
+        "_bmad-output/initiative-memories/evidence/tests/31-1-create-story-scope-evidence.md";
 
     [Fact]
     public void SecretShapeGuard_ExcusesALabelledDigestAndReportsAnUnlabelledPaste()

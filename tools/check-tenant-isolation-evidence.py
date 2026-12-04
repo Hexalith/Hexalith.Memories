@@ -20,6 +20,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from bmad_story_artifacts import TicketArtifactError, find_ticket
 from story_git_paths import GitPathError, display_git_path, git_diff_paths, read_git_paths, read_hosted_git_paths
 
 
@@ -535,7 +536,9 @@ def validate(args: argparse.Namespace) -> int:
         return 0
 
     assert source is not None
-    story_path = Path(args.artifacts_root) / f"{source.key}.md"
+    artifacts_root = Path(args.artifacts_root)
+    ticket = find_ticket(source.key, artifacts_root)
+    story_path = ticket.path if ticket else artifacts_root / f"{source.key}.md"
     if not story_path.exists():
         raise ValidationError(
             f"Tenant-isolation surface changed but story/spec artifact not found: {to_posix(story_path)}\n"
@@ -559,7 +562,7 @@ def validate(args: argparse.Namespace) -> int:
 def main(argv: list[str]) -> int:
     try:
         return validate(parse_args(argv))
-    except (ValidationError, GitPathError) as error:
+    except (ValidationError, GitPathError, TicketArtifactError) as error:
         print(error)
         return 1
 

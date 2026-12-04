@@ -1,0 +1,64 @@
+[[entry]]
+id = 1
+type = "story"
+title = "CLI Foundation & Command Structure"
+description = "I want to install a CLI tool and interact with all retrieval, ingestion, and management capabilities through a consistent command structure,\n\nAs a developer,\nI want to install a CLI tool and interact with all retrieval, ingestion, and management capabilities through a consistent command structure,\nSo that I have a single tool for all Memories operations across any environment.\n\n**Acceptance Criteria:**\n\n**Given** the CLI is published as a .NET global tool\n**When** I run `dotnet tool install -g Hexalith.Memories.Cli`\n**Then** the `memories` command is available globally\n\n**Given** the CLI is installed\n**When** I run `memories`\n**Then** I see the MVP command groups required for thesis validation: `ingest`, `search`, `case`, `tenant`, and benchmark commands (FR53)\n**And** each group shows a brief description\n**And** Phase 1.5 command groups (`explore`, `status`, `handlers`, `quickstart`, batch directory ingestion) are tracked separately and do not block MVP thesis validation unless explicitly pulled forward\n\n**Given** the CLI needs to connect to the Memories Server\n**When** I configure the endpoint\n**Then** non-secret CLI configuration layering is respected (precedence high to low): command-line flags → environment variables (`HEXALITH_MEMORIES_*`) → config file (`~/.hexalith/memories.json` or project-local) → DAPR configuration (NFR23)\n**And** application and provider secrets are not CLI configuration\n**And** those secrets remain behind the Server's DAPR secret-store boundary\n**And** credentials required directly by the CLI use the protected mechanism defined by the selected execution environment and are never persisted in the CLI config file\n\n**Given** the CLI is configured for different environments\n**When** I target localhost (local dev), docker service name (container), or remote URL (ingress)\n**Then** the CLI connects successfully to each environment type\n\n**Given** any MVP CLI command\n**When** it communicates with the Memories Server\n**Then** it uses the minimal direct HTTP/ingress adapter owned by the CLI for the thesis-validation command set\n**And** it does not depend on the Phase 1.5 `Client.Rest` package to satisfy MVP Gate 3\n**And** authentication uses the configured DAPR API token or ingress auth where that environment requires it\n\n**Given** Phase 1.5 client package work begins\n**When** `Hexalith.Memories.Client.Rest` is introduced or extracted\n**Then** the MVP CLI adapter can be replaced by the reusable client without changing CLI command semantics or output contracts"
+verify = "**Then** the `memories` command is available globally"
+covers = ["R1"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "7-1-cli-foundation-and-command-structure"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 7.1)"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Output Formats & Explain Display"
+description = "I want search results and command output in multiple formats with detailed explain information,\n\nAs a developer,\nI want search results and command output in multiple formats with detailed explain information,\nSo that I can use the CLI interactively, in scripts, and for debugging relevance issues.\n\n**Acceptance Criteria:**\n\n**Given** any CLI command that produces output\n**When** I run it with no format flag\n**Then** output is human-readable with clear formatting (FR55 — default)\n\n**Given** any CLI command that produces output\n**When** I run it with `--format json`\n**Then** output is valid JSON suitable for scripting, pipeline integration, and LLM consumption (FR55)\n\n**Given** any CLI command that produces output\n**When** I run it with `--format table`\n**Then** output is structured as a human-readable table with aligned columns (FR55)\n\n**Given** a search result with metadata\n**When** I inspect the output\n**Then** metadata fields display their origin (human-declared vs AI-inferred) and confidence score (FR64)\n**And** the distinction is visually clear in human-readable format\n\n**Given** a search with `--explain` flag\n**When** results are displayed\n**Then** each result shows: composite confidence score, per-axis scores (syntactic, semantic, graph), normalization method per axis, and the caveat \"Confidence scores measure query-result relevance, NOT factual accuracy or data completeness\""
+verify = "**Then** output is human-readable with clear formatting (FR55 — default)"
+covers = ["R2", "R5"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "7-2-output-formats-and-explain-display"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 7.2)"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Actionable Error Messages & Discoverable Actions"
+description = "I want error messages that tell me what went wrong and how to fix it, and helpful guidance at every state,\n\nAs a developer,\nI want error messages that tell me what went wrong and how to fix it, and helpful guidance at every state,\nSo that I never feel stuck or confused when using the system.\n\n**Acceptance Criteria:**\n\n**Given** the Memories Server is not running\n**When** I run any CLI command\n**Then** the error message says: \"Cannot connect to Memories Server at {endpoint}. Is the service running? Try: `dotnet run --project Hexalith.Memories.AppHost`\" (FR56)\n\n**Given** a search returns zero results in an empty tenant\n**When** the response is displayed\n**Then** the message says: \"No results. This tenant has no memory units yet. Get started: `memories ingest <file>` to add your first document, or configure a DAPR subscription to auto-index events. Follow the README quickstart for a guided setup. If the Phase 1.5 quickstart command is installed, run `memories quickstart`.\" (FR57)\n\n**Given** a tenant-related error (not found, mismatch)\n**When** the error is displayed\n**Then** it includes error code, human-readable message, and recovery suggestion (e.g., \"Run `memories tenant list` to see available tenants\")\n\n**Given** any error condition\n**When** displayed in `--format json` mode\n**Then** the JSON structure is: `{\"code\": \"ERROR_CODE\", \"message\": \"...\", \"suggestion\": \"...\"}`\n\n**Given** any system state (healthy, degraded, empty, error)\n**When** the developer interacts with the CLI\n**Then** discoverable next actions are suggested contextually (FR57)\n**And** the developer is never presented with a dead-end response"
+verify = "**Then** the error message says: \"Cannot connect to Memories Server at {endpoint}. Is the service running? Try: `dotnet run --project Hexalith.Memories.AppHost`\" (FR56)"
+covers = ["R3", "R4"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "7-3-actionable-error-messages-and-discoverable-actions"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 7.3)"]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Quickstart & Documentation"
+description = "I want a guided quickstart and comprehensive help,\n\nAs a developer,\nI want a guided quickstart and comprehensive help,\nSo that I can go from zero to first search result in under 30 minutes.\n\n**Acceptance Criteria:**\n\n**Given** a developer with Docker installed on a clean machine\n**When** they follow the README quickstart\n**Then** they can boot the stack, create or select a tenant and case, ingest a sample document, and complete a first successful search in <30 minutes (NFR31)\n**And** the steps use only MVP CLI essentials\n\n**Given** the `memories quickstart` command\n**When** CLI Phase 1.5 polish is in scope\n**Then** it provides an interactive guided setup: verify prerequisites (Docker, DAPR), boot the stack, create a tenant, create a case, ingest a sample document, run a search (FR57)\n**And** each step provides clear instructions and validates success before proceeding\n**And** it is not required to satisfy MVP Gate 3 unless explicitly pulled forward by a later sprint change\n\n**Given** any CLI command\n**When** I run it with `--help`\n**Then** it displays: command description, available flags/options, and at least one usage example (NFR30)\n\n**Given** the complete CLI command set\n**When** help completeness is verified\n**Then** every command has `--help` with at least one example (NFR30 — testable in CI)"
+verify = "**Then** they can boot the stack, create or select a tenant and case, ingest a sample document, and complete a first successful search in <30 minutes (NFR31)"
+covers = ["R4"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "7-4-quickstart-and-documentation"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 7.4)"]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Search & Access Telemetry"
+description = "I want structured logging, distributed traces, and custom metrics for the entire system,\n\nAs a system operator,\nI want structured logging, distributed traces, and custom metrics for the entire system,\nSo that I can monitor, debug, and audit Memories in production.\n\n**Acceptance Criteria:**\n\n**Given** any operation in the Memories Server\n**When** it produces a log entry\n**Then** the log is structured JSON with OpenTelemetry correlation IDs from DAPR trace context (NFR27)\n**And** log entries include tenant ID, operation type, and relevant identifiers\n\n**Given** a CLI request through ingress to the Memories Server to a backend\n**When** the full chain executes\n**Then** trace context propagates across all DAPR service invocation hops (NFR28)\n**And** the Aspire Dashboard shows the complete distributed trace end-to-end\n\n**Given** the system is running under load\n**When** I inspect the Aspire Dashboard\n**Then** custom metrics are visible: ingestion throughput per tenant, search latency per axis per tenant, index size per tenant, pipeline queue depth (NFR29)\n\n**Given** a search or access operation occurs\n**When** it completes\n**Then** a telemetry event is logged per tenant for audit purposes (FR67)\n**And** the event includes only sanitized, bounded, low-cardinality fields: timestamp, tenant ID, operation type (search/ingest/traverse), case ID, user identity or stable internal subject identifier, operation state/error code, duration bucket, result count bucket, axis selection, and query length bucket\n**And** search query text, raw query parameters, metadata filter values, source payloads, secrets, and access tokens are never written to normal logs, traces, metrics, or audit telemetry\n**And** if protected raw query capture is ever introduced for diagnostics, it must be opt-in, access-controlled, time-limited, separately documented, and excluded from the default audit telemetry path\n\n---"
+verify = "**Then** the log is structured JSON with OpenTelemetry correlation IDs from DAPR trace context (NFR27)"
+covers = ["R6"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "7-5-search-and-access-telemetry"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 7.5)"]

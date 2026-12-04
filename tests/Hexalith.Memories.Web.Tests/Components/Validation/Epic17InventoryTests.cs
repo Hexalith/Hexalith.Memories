@@ -57,7 +57,7 @@ public sealed class Epic17InventoryTests
             row.SelectorAnchor.ShouldNotBeNullOrWhiteSpace();
             row.ValidationLevel.ShouldBe(Epic17ValidationInventory.ComponentSpecimen);
             row.SpecimenRoute.ShouldStartWith("/__memories/specimens/");
-            row.EvidenceArtifactPath.ShouldBe("_bmad-output/implementation-artifacts/tests/test-summary-17-7-browser-at-gap-closure.md");
+            row.EvidenceArtifactPath.ShouldBe("_bmad-output/initiative-memories/evidence/tests/test-summary-17-7-browser-at-gap-closure.md");
 
             // Fail closed: a component-specimen claim must always name how the browser dimensions are dispositioned.
             row.BrowserDisposition.ShouldNotBeNullOrWhiteSpace();
@@ -82,7 +82,7 @@ public sealed class Epic17InventoryTests
             row.Dimension.ShouldNotBeNullOrWhiteSpace();
             row.EvidenceKind.ShouldBe(Epic17ValidationInventory.BrowserSpecimen);
             row.Scope.ShouldNotBeNullOrWhiteSpace();
-            row.ArtifactPath.ShouldBe("_bmad-output/implementation-artifacts/tests/test-summary-17-7-browser-at-gap-closure.md");
+            row.ArtifactPath.ShouldBe("_bmad-output/initiative-memories/evidence/tests/test-summary-17-7-browser-at-gap-closure.md");
             row.Severity.ShouldBeOneOf("High", "Medium", "Low");
             row.Owner.ShouldNotBeNullOrWhiteSpace();
             row.WaiverState.ShouldNotBeNullOrWhiteSpace();

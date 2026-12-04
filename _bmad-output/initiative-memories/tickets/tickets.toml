@@ -1,0 +1,216 @@
+[[epic]]
+id = 0
+slug = "epic-tenant-and-case-safety-foundation"
+title = "Tenant and Case Safety Foundation"
+covers = ["R26", "R38", "R44"]
+
+[[epic]]
+id = 1
+slug = "epic-first-tenant-scoped-memory-ingestion-and-search"
+title = "First Tenant-Scoped Memory Ingestion and Search"
+covers = ["R1", "R4", "R5", "R6", "R7", "R13", "R46", "R65", "R68"]
+after = [{ epic = 0, needs = "Story 0.4 preflight is required before first ingestion work." }]
+
+[[epic]]
+id = 2
+slug = "epic-three-axis-search-fusion-and-benchmark-validation"
+title = "Three-Axis Search, Fusion & Benchmark Validation"
+covers = ["R14", "R15", "R16", "R17", "R18", "R19", "R22", "R24", "R25", "R63"]
+
+[[epic]]
+id = 3
+slug = "epic-case-management-and-memory-organization"
+title = "Case Management & Memory Organization"
+covers = ["R20", "R21", "R26", "R27", "R28", "R29", "R30", "R31", "R32", "R33", "R34", "R35", "R36", "R37"]
+
+[[epic]]
+id = 4
+slug = "epic-causal-intelligence-and-graph-traversal"
+title = "Causal Intelligence & Graph Traversal"
+covers = ["R47", "R48", "R49", "R50", "R51", "R52"]
+
+[[epic]]
+id = 5
+slug = "epic-tenant-isolation-and-multi-tenancy"
+title = "Tenant Isolation & Multi-Tenancy"
+covers = ["R38", "R39", "R40", "R41", "R42", "R43", "R44", "R45", "R66", "R69", "R70"]
+
+[[epic]]
+id = 6
+slug = "epic-ingestion-pipeline-resilience-and-operations"
+title = "Ingestion Pipeline Resilience & Operations"
+covers = ["R2", "R3", "R8", "R9", "R10", "R11", "R12"]
+
+[[epic]]
+id = 7
+slug = "epic-cli-and-developer-experience"
+title = "CLI & Developer Experience"
+covers = ["R53", "R55", "R56", "R57", "R64", "R67"]
+
+[[epic]]
+id = 8
+slug = "epic-observability-and-system-health"
+title = "Observability & System Health"
+covers = ["R71", "R72", "R73", "R74"]
+
+[[epic]]
+id = 9
+slug = "epic-eventstore-integration-and-zero-code-memory"
+title = "EventStore Integration & Zero-Code Memory"
+covers = ["R59", "R60", "R61", "R62"]
+
+[[epic]]
+id = 10
+slug = "epic-mcp-server-and-llm-agent-interface"
+title = "MCP Server & LLM Agent Interface"
+covers = ["R23", "R54", "R58"]
+
+[[epic]]
+id = 11
+slug = "epic-ci-cd-and-automated-quality-pipeline"
+title = "CI/CD & Automated Quality Pipeline"
+covers = []
+
+[[epic]]
+id = 12
+slug = "epic-first-release-and-operations-foundation"
+title = "First Release & Operations Foundation"
+covers = []
+
+[[epic]]
+id = 13
+slug = "epic-embedding-provider-pluggability-vector-migration"
+title = "Embedding Provider Pluggability + Vector Migration"
+covers = []
+
+[[epic]]
+id = 14
+slug = "epic-deferred-work-hardening-and-operational-readiness"
+title = "Deferred Work Hardening and Operational Readiness"
+covers = []
+
+[[epic]]
+id = 15
+slug = "epic-carry-forward-operational-risk-closure"
+title = "Carry-Forward Operational Risk Closure"
+covers = []
+
+[[epic]]
+id = 16
+slug = "epic-projection-registry-cross-check-hardening"
+title = "Projection Registry Cross-Check Hardening"
+covers = []
+
+[[epic]]
+id = 17
+slug = "epic-future-web-ux-composition-and-accessibility"
+title = "Future Web UX Composition & Accessibility"
+covers = []
+
+[[epic]]
+id = 18
+slug = "epic-downstream-consumer-integration-contract-hardening"
+title = "Downstream Consumer Integration Contract Hardening"
+covers = []
+
+[[epic]]
+id = 19
+slug = "epic-deferred-register-backlog-home-and-residual-hardening"
+title = "Deferred Register Backlog Home and Residual Hardening"
+covers = []
+
+[[epic]]
+id = 20
+slug = "epic-api-security-and-tenant-authorization"
+title = "API Security & Tenant Authorization"
+covers = ["R44", "R67"]
+
+[[epic]]
+id = 21
+slug = "epic-data-integrity-consistency-and-migration-safety"
+title = "Data Integrity, Consistency & Migration Safety"
+covers = ["R13", "R39"]
+
+[[epic]]
+id = 22
+slug = "epic-rag-retrieval-quality-and-correctness"
+title = "RAG Retrieval Quality & Correctness"
+covers = ["R22", "R34"]
+
+[[epic]]
+id = 23
+slug = "epic-ingestion-pipeline-scalability-and-resilience"
+title = "Ingestion Pipeline Scalability & Resilience"
+covers = ["R6", "R12"]
+
+[[epic]]
+id = 24
+slug = "epic-observability-and-performance-hardening"
+title = "Observability & Performance Hardening"
+covers = ["R38", "R40", "R44"]
+
+[[epic]]
+id = 25
+slug = "epic-architecture-factorization-and-code-health"
+title = "Architecture Factorization & Code Health"
+covers = []
+
+[[epic]]
+id = 26
+slug = "epic-test-deployment-and-operational-readiness"
+title = "Test, Deployment & Operational Readiness"
+covers = ["R71"]
+
+[[epic]]
+id = 27
+slug = "epic-access-telemetry-lifecycle-hardening"
+title = "Access Telemetry Lifecycle Hardening"
+covers = ["R67"]
+
+[[epic]]
+id = 28
+slug = "epic-owner-approved-eventstore-runtime-adoption"
+title = "Owner-Approved EventStore Runtime Adoption"
+covers = []
+
+[[epic]]
+id = 29
+slug = "epic-openbao-first-dapr-secret-management"
+title = "OpenBao-First Dapr Secret Management"
+covers = []
+
+[[epic]]
+id = 30
+slug = "epic-ci-cd-pipeline-ownership-and-alignment"
+title = "CI/CD Pipeline Ownership and Alignment"
+covers = []
+
+[[epic]]
+id = 31
+slug = "epic-openbao-secrets-platform-and-runtime-secret-store-migration"
+title = "OpenBao Secrets Platform and Runtime Secret-Store Migration"
+covers = []
+
+[[epic]]
+id = 34
+slug = "epic-keep-tenant-memory-durable-and-isolated"
+title = "Keep Tenant Memory Durable and Isolated"
+covers = ["R6", "R8", "R13", "R38", "R39", "R40", "R42", "R43", "R44", "R65", "R67", "R68", "R69", "R70", "R71", "R72", "R73", "R74", "R75"]
+
+[[epic]]
+id = 33
+slug = "epic-trust-scoped-hybrid-answers"
+title = "Trust Scoped Hybrid Answers"
+covers = ["R14", "R15", "R16", "R17", "R18", "R19", "R20", "R21", "R22", "R24", "R25", "R32", "R33", "R34", "R46", "R47", "R48", "R49", "R50", "R51", "R52", "R63", "R66"]
+
+[[epic]]
+id = 32
+slug = "epic-use-memories-through-the-shared-hexalith-cli"
+title = "Use Memories through the shared Hexalith CLI"
+covers = ["R1", "R2", "R3", "R10", "R11", "R12", "R23", "R26", "R27", "R28", "R29", "R30", "R31", "R36", "R38", "R39", "R40", "R41", "R45", "R53", "R54", "R55", "R56", "R57", "R58", "R64"]
+
+[[epic]]
+id = 35
+slug = "epic-make-a-defensible-release-decision"
+title = "Make a Defensible Release Decision"
+covers = ["R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15", "R16", "R17", "R18", "R19", "R20", "R21", "R22", "R23", "R24", "R25", "R26", "R27", "R28", "R29", "R30", "R31", "R32", "R33", "R34", "R35", "R36", "R37", "R38", "R39", "R40", "R41", "R42", "R43", "R44", "R45", "R46", "R47", "R48", "R49", "R50", "R51", "R52", "R53", "R54", "R55", "R56", "R57", "R58", "R59", "R60", "R61", "R62", "R63", "R64", "R65", "R66", "R67", "R68", "R69", "R70", "R71", "R72", "R73", "R74", "R75"]

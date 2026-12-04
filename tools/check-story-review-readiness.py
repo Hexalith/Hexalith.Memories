@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+from bmad_story_artifacts import TicketArtifactError, find_ticket
 from story_git_paths import GitPathError, git_diff_paths, read_git_paths, read_hosted_git_paths
 
 
@@ -97,6 +98,7 @@ ISO_DATE_PATTERN = re.compile(r"(?<![\w-])(\d{4}-\d{2}-\d{2})(?=$|[^\w-]|T\d{2}:
 SPRINT_STATUSES = ("backlog", "ready-for-dev", "in-progress", "review", "done")
 SPEC_REVIEW_STATUS = "in-review"
 VALID_STATUSES = (*SPRINT_STATUSES, SPEC_REVIEW_STATUS)
+TICKET_STATUSES = ("draft", "ready-for-dev", "in-progress", "in-review", "built", "done", "blocked", "dropped")
 REVIEW_STATUSES = ("review", SPEC_REVIEW_STATUS)
 ACTIVE_SPEC_STATUSES = ("ready-for-dev", "in-progress", *REVIEW_STATUSES)
 # C1 needs the story's cumulative diff, which is only meaningful while the
@@ -1170,7 +1172,16 @@ def validate(args: argparse.Namespace) -> int:
     plain_path = artifacts_root / f"{source.key}.md"
     spec_path = artifacts_root / f"spec-{source.key}.md"
     paths: tuple[Path, ...] = (plain_path, spec_path)
-    if args.staged_story:
+    ticket = find_ticket(source.key, artifacts_root, staged=args.staged_story)
+    if ticket is not None:
+        story_path, text = ticket.path, ticket.text
+        paths = (story_path, *paths)
+        if ticket.legacy_key and ticket.legacy_key != source.key:
+            paths += (
+                artifacts_root / f"{ticket.legacy_key}.md",
+                artifacts_root / f"spec-{ticket.legacy_key}.md",
+            )
+    elif args.staged_story:
         current = story_snapshot(paths, "")
         if current is None:
             raise ValidationError(f"Story artifact not found in the index: {to_posix(plain_path)} (also checked {to_posix(spec_path)})")
@@ -1196,14 +1207,18 @@ def validate(args: argparse.Namespace) -> int:
 
     ledger = find_ledger(text)
     file_list = parse_section_paths(text, "File List")
-    status = parse_status(text)
+    declared_status = frontmatter.get("status") if ticket else parse_status(text)
+    status = "in-review" if ticket and declared_status == "built" else declared_status
+    valid_statuses = TICKET_STATUSES if ticket else VALID_STATUSES
     evidence_failures, table_count = check_evidence_rows(text, status or "", previous_story_snapshots(paths, args))
-    if source.key == C0_STORY and status in REVIEW_OR_DONE_STATUSES:
+    canonical_key = ticket.legacy_key or source.key if ticket else source.key
+    if canonical_key == C0_STORY and status in REVIEW_OR_DONE_STATUSES:
         evidence_failures.extend(check_c0_receipt(text))
 
     # BMad explicitly enters the review gate by declaring `in-review`.
     if (
-        status != SPEC_REVIEW_STATUS
+        ticket is None
+        and status != SPEC_REVIEW_STATUS
         and ledger is None
         and file_list is None
         and not table_count
@@ -1218,15 +1233,17 @@ def validate(args: argparse.Namespace) -> int:
     # C3 - a recognised status.
     if status is None:
         failures.append("C3: artifact declares no Status: line and no frontmatter status: key.")
-    elif status not in VALID_STATUSES:
+    elif declared_status not in valid_statuses:
         failures.append(
-            f"C3: status '{status}' is not one of {', '.join(VALID_STATUSES)}."
+            f"C3: status '{declared_status}' is not one of {', '.join(valid_statuses)}."
         )
     else:
-        print(f"Declared status: {status}")
+        print(f"Declared status: {declared_status}")
 
-    # C4 - sprint-status agreement. spec-* artifacts are not expected to carry a row.
-    if status in VALID_STATUSES:
+    # C4 - the v7 plan-to-ticket join or the legacy sprint-status agreement.
+    if ticket:
+        notes.append("C4: plan joins its live v7 ticket. The plan owns status.")
+    elif status in VALID_STATUSES:
         sprint_path = Path(args.sprint_status_file)
         if args.staged_story:
             sprint_snapshot = story_snapshot((sprint_path,), "")
@@ -1259,7 +1276,7 @@ def validate(args: argparse.Namespace) -> int:
             failures.append(f"C2: a phase ledger is required for this governed '{status}' artifact.")
         else:
             notes.append("C2: artifact carries no phase ledger; ledger checks skipped.")
-    elif status in VALID_STATUSES:
+    elif status in valid_statuses:
         failures.extend(check_ledger(ledger, status))
 
     # C1 - File List completeness against the story's diff.
@@ -1278,10 +1295,11 @@ def validate(args: argparse.Namespace) -> int:
         supplied = collect_supplied_changed(args, hosted_paths)
         skip_reason: str | None = None
         if args.derive_cumulative:
-            baseline = frontmatter.get("baseline_commit")
+            baseline = frontmatter.get("baseline_revision") if ticket else frontmatter.get("baseline_commit")
             if not baseline:
                 failures.append(
-                    "C1: --derive-cumulative requested but frontmatter carries no baseline_commit."
+                    "C1: --derive-cumulative requested but frontmatter carries no "
+                    + ("baseline_revision." if ticket else "baseline_commit.")
                 )
                 changed = supplied
             else:
@@ -1342,7 +1360,7 @@ def validate(args: argparse.Namespace) -> int:
 def main(argv: list[str]) -> int:
     try:
         return validate(parse_args(argv))
-    except (ValidationError, GitPathError) as error:
+    except (ValidationError, GitPathError, TicketArtifactError) as error:
         print(error)
         return 1
 

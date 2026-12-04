@@ -13,7 +13,7 @@ from approved_profile_fixture import stage_approved_inputs
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-PACKAGE = REPO_ROOT / '_bmad-output/planning-artifacts/c1-security-prerequisites-2026-10-04/profile-candidate'
+PACKAGE = REPO_ROOT / '_bmad-output/initiative-memories/c1-security-prerequisites-2026-10-04/profile-candidate'
 
 
 def replace_archived_bytes(archive, name, raw):

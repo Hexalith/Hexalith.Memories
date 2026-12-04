@@ -113,7 +113,7 @@ a clean validation error that names the missing tool and points at the install/`
 not emit a Python `FileNotFoundError` traceback.
 
 Enable the repository-managed hooks with `git config core.hooksPath .githooks`. Use Node.js 22.12
-or newer, run `npm ci` for local commitlint, and make Python 3.9 or newer available as `python3`
+or newer, run `npm ci` for local commitlint, and make Python 3.11 or newer available as `python3`
 or `python`.
 The `pre-commit` hook checks the current index using the branch name. The `commit-msg` hook reads
 the index again so files staged during pre-commit are checked with the proposed message. It shares
@@ -245,13 +245,14 @@ Five checks run against the resolved artifact:
 | :---- | :--------- |
 | C1 | a governed active artifact has no non-empty `### File List`, or that list differs from the in-scope changed set (exact paths in both directions; no wildcard matching) |
 | C2 | a governed review/done artifact lacks its ledger or status-required creation/development/review rows; canonical phases violate lifecycle dependencies; a Date, Change, Test count or File List reconciliation cell is a placeholder; or the newest row lacks `matched N/N` or a complete labelled blocked-evidence record |
-| C3 | the artifact declares no status, or declares a value outside `backlog`, `ready-for-dev`, `in-progress`, `review`, `in-review`, and `done` |
-| C4 | the story's status disagrees with its `development_status` row in `sprint-status.yaml` (a `spec-*` artifact is not expected to carry a row) |
+| C3 | the artifact declares no status or uses a value outside the applicable v7 plan or legacy sprint status vocabulary |
+| C4 | a v7 plan does not join exactly one live ticket, or a legacy story disagrees with its `development_status` row (legacy standalone specs do not require a row) |
 | C6 | a row in any table with a `Review status`/`Review state` column has an unknown or pending state, lacks a required completion date, or records a blocked disposition without accountability metadata at `review` or `done` |
 
-C1 evaluates only while the story is `in-progress` or under review. A BMad spec
-with `in-review` uses the same gates as `review` and agrees with the canonical
-`review` status in sprint tracking.
+The v7 plan owns status. For migrated stories use the recorded v6 key; for a
+new story without one use `spec-<slug>`. C1 applies to `in-progress` and the
+review lane, including v7 `built`. A legacy `in-review` spec still agrees with
+`review` in the legacy sprint tracker.
 The line-oriented changed-file and File List interfaces represent a rename by
 listing both its old and new paths separately. Hook, CI and checker Git collectors
 use `--no-renames` so rename detection cannot hide the source path, with

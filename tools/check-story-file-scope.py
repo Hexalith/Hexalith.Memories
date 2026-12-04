@@ -11,6 +11,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from bmad_story_artifacts import TicketArtifactError, find_ticket
 from story_git_paths import GitPathError, display_git_path, display_path, git_diff_paths, read_git_paths, read_hosted_git_paths
 
 
@@ -537,7 +538,8 @@ def validate(args: argparse.Namespace) -> int:
         return 0
 
     artifacts_root = Path(args.artifacts_root)
-    story_path = artifacts_root / f"{source.key}.md"
+    ticket = find_ticket(source.key, artifacts_root)
+    story_path = ticket.path if ticket else artifacts_root / f"{source.key}.md"
     if not story_path.exists():
         raise ValidationError(f"Story artifact not found: {display_path(story_path)}")
 
@@ -611,7 +613,7 @@ def validate(args: argparse.Namespace) -> int:
 def main(argv: list[str]) -> int:
     try:
         return validate(parse_args(argv))
-    except (ValidationError, GitPathError) as error:
+    except (ValidationError, GitPathError, TicketArtifactError) as error:
         print(error)
         return 1
 

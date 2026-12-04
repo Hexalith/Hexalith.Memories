@@ -1,0 +1,25 @@
+[[entry]]
+id = 1
+type = "story"
+title = "GitHub Actions Build & Test Pipeline"
+description = "I want every PR to be automatically built and tested,\n\nAs a contributor,\nI want every PR to be automatically built and tested,\nSo that I can trust the codebase quality and get fast feedback on my changes.\n\n**Sequencing note:** The minimum Epic 1 preflight is owned by Story 0.4. Story 11.1 extends that foundation into the full GitHub Actions quality pipeline, including stable check names, integration-fast behavior, diagnostic artifacts, branch-protection documentation, and contributor/maintainer CI parity.\n\n**Acceptance Criteria:**\n\n**Given** a pull request is opened against `main`\n**When** the CI pipeline triggers\n**Then** all projects in the solution are built successfully\n**And** unit tests are executed and must pass (mock DaprClient — no sidecar required)\n**And** contract tests are executed (serialization round-trips for all Contracts.V1 types)\n**And** the pipeline reports per-project build status and test results\n\n**Given** the CI pipeline\n**When** integration tests are configured\n**Then** they run on CI runners with Docker support\n**And** integration tests use Aspire `DistributedApplicationTestingBuilder` or DAPR testcontainers\n**And** integration tests verify: end-to-end ingestion, search across all axes, tenant isolation\n\n**Given** branch protection on `main`\n**When** a PR is submitted\n**Then** it requires: CI pipeline pass, at least one approval review\n**And** direct pushes to `main` are blocked\n\n**Given** a contributor clones the repository\n**When** they run `dotnet build` and `dotnet test` (unit tests only)\n**Then** both succeed without Docker installed\n**And** integration tests are skipped with a clear message: \"Requires Docker — see CONTRIBUTING.md\"\n\n**Validation Evidence Required:** Story completion must name the CI check evidence path for build, unit/contract tests, and integration-fast behavior."
+verify = "**Then** all projects in the solution are built successfully"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "11-1-github-actions-build-and-test-pipeline"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 11.1)"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Semantic Release & NuGet Publishing"
+description = "I want automated semantic versioning from conventional commits and NuGet publishing on release,\n\nAs a maintainer,\nI want automated semantic versioning from conventional commits and NuGet publishing on release,\nSo that releases are predictable, traceable, and publishing is zero-friction.\n\n**Acceptance Criteria:**\n\n**Given** commits follow conventional commit conventions (feat:, fix:, breaking change:)\n**When** a release is triggered\n**Then** semantic-release determines the next version based on commit history\n**And** the version follows semver: major (breaking), minor (feat), patch (fix)\n\n**Given** a version tag is pushed (e.g., `v1.2.0`)\n**When** the release pipeline triggers\n**Then** all packages listed in `tools/release-packages.json` are built and published\n**And** the current published package set is Contracts, Client.Rest, Redis, Cli, Mcp, Aspire, ServiceDefaults, EventStore, and Telemetry\n**And** Server, AppHost, and Web are explicitly non-packable\n**And** all packages share the same version number\n\n**Given** the release completes\n**When** I check NuGet\n**Then** all published packages are available with correct version, descriptions, and dependencies\n\n**Validation Evidence Required:** Story completion must include release dry-run or publish evidence tied to the authoritative package inventory in `tools/release-packages.json`.\n\n**Given** CONTRIBUTING.md\n**When** a new contributor reads it\n**Then** it covers: conventional commit format, PR process, how to run tests (unit without Docker, integration with Docker), branch naming conventions, code review expectations\n**And** it is clear enough for a first-time contributor to submit a valid PR\n\n---"
+verify = "**Then** semantic-release determines the next version based on commit history"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "11-2-semantic-release-and-nuget-publishing"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 11.2)"]

@@ -16,7 +16,7 @@ using Shouldly;
 /// <summary>Story 27.4 anti-corruption guards for the canonical matrix and A41 close-out chain.</summary>
 public sealed class AccessTelemetryA41CloseOutTests
 {
-    private const string EvidenceMatrix = "_bmad-output/implementation-artifacts/tests/27-4-retention-verification-evidence.md";
+    private const string EvidenceMatrix = "_bmad-output/initiative-memories/evidence/tests/27-4-retention-verification-evidence.md";
 
     [Fact]
     public void CanonicalMatrix_ContainsExactlyC0ThroughC6AndKeepsExternalProofPending()
@@ -99,17 +99,17 @@ public sealed class AccessTelemetryA41CloseOutTests
         string cli = ReadRepoFile("tools/verify-access-telemetry-lifecycle.py");
         string[] mutablePaths =
         [
-            "_bmad-output/implementation-artifacts/deferred-work.md",
-            "_bmad-output/implementation-artifacts/tests/27-4-retention-verification-evidence.md",
+            "_bmad-output/initiative-memories/deferred-work.md",
+            "_bmad-output/initiative-memories/evidence/tests/27-4-retention-verification-evidence.md",
             "_bmad-output/project-context.md",
             "docs/dev/telemetry.md",
         ];
         string[] protectedPaths =
         [
-            "_bmad-output/implementation-artifacts/20-5-inbound-rate-limiting-quotas-and-audit-completeness.md",
-            "_bmad-output/implementation-artifacts/epic-20-retro-2026-07-04.md",
-            "_bmad-output/implementation-artifacts/sprint-status.yaml",
-            "_bmad-output/planning-artifacts/epics.md",
+            "_bmad-output/initiative-memories/archive-v6/build-records/20-5-inbound-rate-limiting-quotas-and-audit-completeness.md",
+            "_bmad-output/initiative-memories/archive-v6/retrospectives/epic-20-retro-2026-07-04.md",
+            "_bmad-output/initiative-memories/archive-v6/sprint-status.yaml",
+            "_bmad-output/initiative-memories/archive-v6/epics.md",
         ];
 
         foreach (string path in mutablePaths.Concat(protectedPaths))

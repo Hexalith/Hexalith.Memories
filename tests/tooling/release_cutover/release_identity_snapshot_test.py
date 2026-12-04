@@ -715,7 +715,7 @@ class ReleaseIdentitySnapshotTests(unittest.TestCase):
 
 class EvidenceCheckoutTests(unittest.TestCase):
     def test_git_index_checkout_preserves_every_story_evidence_byte(self):
-        evidence = Path("_bmad-output/implementation-artifacts/30-6-cutover")
+        evidence = Path("_bmad-output/initiative-memories/tickets/epic-ci-cd-pipeline-ownership-and-alignment/evidence/30-6-cutover")
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             repository, checkout = directory / "repository", directory / "checkout"

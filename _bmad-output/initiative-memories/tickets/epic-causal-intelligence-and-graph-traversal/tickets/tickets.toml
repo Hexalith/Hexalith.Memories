@@ -1,0 +1,38 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Causal Chain Traversal"
+description = "I want to traverse causal chains from a starting memory unit with configurable depth,\n\nAs a developer,\nI want to traverse causal chains from a starting memory unit with configurable depth,\nSo that I can understand how events, documents, and decisions are causally connected.\n\n**Acceptance Criteria:**\n\n**Given** a memory unit with known causal relationships (caused_by, correlated_with, references edges)\n**When** I execute a traversal from that node with depth=3\n**Then** the system returns all reachable memory units within 3 hops\n**And** results are ordered chronologically by timestamp on each node (FR52)\n**And** each result includes: memory unit summary, edge metadata (type, confidence, origin, direction), and timestamps establishing chronological order\n\n**Given** a traversal response\n**When** I inspect the structure\n**Then** it provides full node context (memory unit summary + edge metadata), not just IDs\n**And** the response enables single-call causal chain composition without a second search round-trip\n\n**Given** a traversal with depth=0\n**When** executed\n**Then** only the starting node is returned with its direct edge metadata\n\n**Given** a traversal is executed\n**When** results are returned\n**Then** p95 latency is <2s at 10 concurrent queries/tenant with 10K memory units and depth <=5 (NFR4)\n\n**Given** all traversal queries\n**When** executed against FalkorDB\n**Then** only parameterized Cypher via `IGraphQueryBuilder` is used\n**And** queries are scoped to the tenant's dedicated FalkorDB database"
+verify = "**Then** the system returns all reachable memory units within 3 hops"
+covers = ["R6"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "4-1-causal-chain-traversal"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 4.1)"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Edge Type Filtering & Taxonomy"
+description = "I want to filter graph traversals by edge type,\n\nAs a developer,\nI want to filter graph traversals by edge type,\nSo that I can focus on specific relationship categories (e.g., only causal links, or only references).\n\n**Acceptance Criteria:**\n\n**Given** a memory unit with multiple edge types connecting to other units\n**When** I execute a traversal with edge type filter `caused_by` (FR48)\n**Then** only edges of type `caused_by` are followed during traversal\n**And** other edge types are ignored even if they exist\n\n**Given** the full edge type taxonomy (FR50)\n**When** I inspect available edge types\n**Then** the system supports: `caused_by` (default confidence 1.0), `correlated_with` (0.8), `references` (0.5-1.0), `contains` (1.0), `annotates` (1.0)\n**And** each edge type is classified as structural (contains, annotates) or semantic (caused_by, correlated_with, references)\n\n**Given** a traversal with multiple edge type filters (e.g., `caused_by,correlated_with`)\n**When** executed\n**Then** edges matching any of the specified types are followed (OR logic)\n\n**Given** a traversal with no edge type filter specified\n**When** executed\n**Then** all semantic edge types are followed by default (caused_by, correlated_with, references)\n**And** structural edges (contains, annotates) are excluded from default traversal to avoid noise\n\n**Given** the distinction between `caused_by` and `correlated_with`\n**When** edges are created and queried\n**Then** CausationId produces `caused_by` edges (direct causal link)\n**And** CorrelationId produces `correlated_with` edges (same correlation context, not necessarily causal)\n**And** these are never collapsed — every event in a correlation group does NOT appear to cause every other event"
+verify = "**Then** only edges of type `caused_by` are followed during traversal"
+covers = ["R2", "R4"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "4-2-edge-type-filtering-and-taxonomy"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 4.2)"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Gap Detection & Confidence Promotion"
+description = "I want to see gap markers when intermediate nodes in a causal chain are missing, and promote AI-inferred edge confidence when I verify a relationship,\n\nAs a developer,\nI want to see gap markers when intermediate nodes in a causal chain are missing, and promote AI-inferred edge confidence when I verify a relationship,\nSo that I can trust the completeness of causal chains and contribute human verification to improve data quality.\n\n**Acceptance Criteria:**\n\n**Given** a causal chain where A's CausationId points to B, and B's points to C, but B is not indexed\n**When** traversal is executed from A\n**Then** the chain includes a gap marker: `A → [MISSING: event-id-B] → C` (FR49)\n**And** the missing node identifier is included so the gap is traceable\n**And** the system never silently skips missing nodes\n\n**Given** a causal chain with multiple gaps\n**When** traversal is executed\n**Then** all gaps are flagged individually with their specific missing node identifiers\n**And** the chain structure remains intact around the gaps\n\n**Given** an edge with AI-inferred confidence (e.g., references edge at 0.5)\n**When** a developer promotes the confidence to 1.0 (FR51)\n**Then** the edge confidence is updated to the promoted value\n**And** the edge origin remains unchanged (still `inferred`) but a new field `verified_by` records the promoting identity\n**And** the system never auto-promotes — only explicit human action changes confidence\n\n**Given** an edge with explicit origin (e.g., caused_by from CausationId)\n**When** a developer attempts to change the confidence\n**Then** the operation succeeds (human override is allowed)\n**And** the original confidence is preserved in an audit field for traceability\n\n**Given** late-arriving events that fill a previously detected gap\n**When** the missing node is ingested\n**Then** the gap marker is retroactively resolved\n**And** the causal chain becomes complete without manual intervention\n\n---"
+verify = "**Then** the chain includes a gap marker: `A → [MISSING: event-id-B] → C` (FR49)"
+covers = ["R3", "R5"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "4-3-gap-detection-and-confidence-promotion"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 4.3)"]

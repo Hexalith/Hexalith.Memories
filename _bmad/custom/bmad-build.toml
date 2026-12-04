@@ -37,7 +37,7 @@ activation_steps_append = [
     including when resuming directly at implementation.""",
 
     """For ledger-governed work, establish the create-story baseline and initial
-    File List before ready-for-dev or sprint-status advancement. Record the
+    File List before advancing the v7 plan or a legacy sprint-status row. Record the
     original cumulative comparison revision in the phase ledger and preserve it
     on resumes, review passes, and rework. Use the documented adoption path only
     where applicable. Build Auto may update baseline_revision for its attempt;
@@ -52,14 +52,17 @@ activation_steps_append = [
     where the checker supports them. After review patches and the final code-review
     row, check the final artifact at in-review again for C1 and at done for the
     final phase and evidence rows. Publish only after the applicable checks pass.
-    Run `python3 tools/check-story-review-readiness.py --story-key <artifact-key> --artifacts-root <artifact-directory> --sprint-status-file <sprint-file> --changed-files0-file <cumulative-nul-paths>`.
+    Run `python3 tools/check-story-review-readiness.py --story-key <artifact-key> --changed-files0-file <cumulative-nul-paths>`.
+    For a v7 plan use its recorded v6 key, or spec-<slug> for a ticket without one.
+    Keep the plan joined to its ticket and use its status as authoritative.
+    Supply explicit artifact root and sprint file only for a legacy layout.
     Supply the actual cumulative in-scope set from the ledger baseline, including
     both rename endpoints. Verify the selected artifact and declared status in
     the output. Record the exact command and result and pause or block on failure,
     no-op, or a different artifact. Independently verify count arithmetic and
     execution evidence.""",
 
-    """For a canonical sprint-bound story, resolve its exact sprint key and verify
+    """For a legacy canonical sprint-bound story, resolve its exact sprint key and verify
     the actual row and required transition separately when pinning a spec key.
     Pause or block on a missing or ambiguous canonical row. Check any projected
     sprint state in scratch only and record it as prospective.

@@ -26,9 +26,9 @@ using AccessTelemetryEvent = Hexalith.Memories.Contracts.V1.AccessTelemetryEvent
 public sealed partial class AccessTelemetryRetentionDecisionTests
 {
     private const string AdrRelativePath = "docs/dev/adr-27.1-001-access-telemetry-lifecycle.md";
-    private const string EvidenceMatrixRelativePath = "_bmad-output/implementation-artifacts/tests/27-4-retention-verification-evidence.md";
+    private const string EvidenceMatrixRelativePath = "_bmad-output/initiative-memories/evidence/tests/27-4-retention-verification-evidence.md";
     private const string AccessEventSourceRelativePath = "src/Hexalith.Memories.Contracts/V1/AccessTelemetryEvent.cs";
-    private const string ArchitectureRelativePath = "_bmad-output/planning-artifacts/architecture.md";
+    private const string ArchitectureRelativePath = "_bmad-output/initiative-memories/architecture-memories/architecture-memories.md";
     private const string LifecycleMetricContractRelativePath = "src/Hexalith.Memories.AccessTelemetry.Contracts/AccessTelemetryMetricContract.cs";
     private const string LifecycleRunbookRelativePath = "docs/operations/access-telemetry-lifecycle.md";
     private const string OperationSourceRelativePath = "src/Hexalith.Memories.Server/Telemetry/AccessTelemetryLog.cs";
@@ -444,7 +444,7 @@ public sealed partial class AccessTelemetryRetentionDecisionTests
 
         string security = NormalizeWhitespace(architecture.GetSection("Security Architecture"));
         security.ShouldContain(
-            "[ADR 27.1-001](../../docs/dev/adr-27.1-001-access-telemetry-lifecycle.md)",
+            "[ADR 27.1-001](../../../docs/dev/adr-27.1-001-access-telemetry-lifecycle.md)",
             Case.Sensitive);
         security.ShouldContain("Dapr-only access-telemetry lifecycle service", Case.Sensitive);
         security.ShouldContain("fixed-ID Dapr actor", Case.Sensitive);

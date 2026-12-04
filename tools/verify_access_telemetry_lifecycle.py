@@ -2165,16 +2165,16 @@ FORBIDDEN_LABELS = frozenset(
 # mutate. The inventory also records every other A41 reference, but those paths are
 # read-only inputs to the chain.
 A41_ALLOWED_MUTATION_PATHS: tuple[str, ...] = (
-    "_bmad-output/implementation-artifacts/deferred-work.md",
-    "_bmad-output/implementation-artifacts/tests/27-4-retention-verification-evidence.md",
+    "_bmad-output/initiative-memories/deferred-work.md",
+    "_bmad-output/initiative-memories/evidence/tests/27-4-retention-verification-evidence.md",
     "_bmad-output/project-context.md",
     "docs/dev/telemetry.md",
 )
 A41_PROTECTED_PATHS: tuple[str, ...] = (
-    "_bmad-output/implementation-artifacts/20-5-inbound-rate-limiting-quotas-and-audit-completeness.md",
-    "_bmad-output/implementation-artifacts/epic-20-retro-2026-07-04.md",
-    "_bmad-output/implementation-artifacts/sprint-status.yaml",
-    "_bmad-output/planning-artifacts/epics.md",
+    "_bmad-output/initiative-memories/archive-v6/build-records/20-5-inbound-rate-limiting-quotas-and-audit-completeness.md",
+    "_bmad-output/initiative-memories/archive-v6/retrospectives/epic-20-retro-2026-07-04.md",
+    "_bmad-output/initiative-memories/archive-v6/sprint-status.yaml",
+    "_bmad-output/initiative-memories/archive-v6/epics.md",
 )
 
 _STORY_PACKET_SCHEMA_VERSION = 1
@@ -2218,11 +2218,11 @@ _COMMON_CHECKPOINT_FIELDS = frozenset(
 )
 
 A41_SEMANTIC_TRANSITIONS: Mapping[str, Mapping[str, tuple[str, ...]]] = {
-    "_bmad-output/implementation-artifacts/deferred-work.md": {
+    "_bmad-output/initiative-memories/deferred-work.md": {
         "required": ("20.5-A41-ACCESS-TELEMETRY-RETENTION", "status: resolved", "published-close-out-verified"),
         "forbidden": ("status: carried-forward",),
     },
-    "_bmad-output/implementation-artifacts/tests/27-4-retention-verification-evidence.md": {
+    "_bmad-output/initiative-memories/evidence/tests/27-4-retention-verification-evidence.md": {
         "required": ("published-close-out-verified", "C6"),
         "forbidden": ("operator-pending",),
     },

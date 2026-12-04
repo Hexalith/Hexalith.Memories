@@ -1,0 +1,103 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Canonical fusion candidate ranking"
+description = "I want ranked hybrid results whose candidate cleanup and ties are deterministic,\n\n**Status:** backlog; **Owner:** Administrator; **Requirements:** FR17, FR19, FR63; NFR24–NFR25; AD-9.\n\nAs a developer,\nI want ranked hybrid results whose candidate cleanup and ties are deterministic,\nSo that an invalid or repeated axis hit cannot distort the answer.\n\n**Acceptance Criteria:**\n\n**Given selected axis results containing blank IDs, non-finite scores, duplicate IDs, and exact score ties, when fusion runs, then AD-9 canonical preprocessing drops invalid candidates, collapses each duplicate before competition-rank allocation, and orders the remaining fused results deterministically by score then canonical memory-unit ID.**\n\n**Given the same vector through REST and the target surface adapter, when explain is requested, then rank contributions and axis-health meanings agree and a golden-vector test fails on drift.**\n\n#### Dev Notes\n\n##### Historical Context Classification\n\n| Prior story | Classification | Permitted use |\n| :--- | :--- | :--- |\n| Stories 2.8 and 26.8 | `anti-template` | Prior benchmark/fusion story shapes are context only; no AC bundle is copied. |\n\n##### Slice Proof\n\nOne fused result list and explain vector is the independently visible outcome; benchmark protocol and graph seeding are separate slices.\n\n##### Epic AC Verification\n\nVerified 2026-10-05 against parent `main` and its current worktree.\n\n| Epic claim | Class | Command / evidence | Observed | Verdict |\n| :--- | :--- | :--- | :--- | :--- |\n| \"FusionEngine currently accumulates axis results by MemoryUnitId after receiving the lists\" | Behavioral/location | `rg -n \"AccumulateAxis\\(accumulators\\|Dictionary<string, FusionAccumulator>\" src/Hexalith.Memories.Server/Search/FusionEngine.cs` | The function creates the accumulator and calls AccumulateAxis for each input list. | `confirmed` |"
+verify = "**Given selected axis results containing blank IDs, non-finite scores, duplicate IDs, and exact score ties, when fusion runs, then AD-9 canonical preprocessing drops invalid candidates, collapses each duplicate before competition-rank allocation, and orders the remaining fused results deterministically by score then canonical memory-unit ID.**"
+covers = ["R4", "R6", "R22"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "33-1-canonical-fusion-candidate-ranking"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 33.1)"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Case-local automatic graph seeding"
+description = "I want hybrid search to include graph evidence without an explicit start node,\n\n**Status:** backlog; **Owner:** Administrator; **Requirements:** FR16–FR17, FR33; AD-9.\n\nAs a developer,\nI want hybrid search to include graph evidence without an explicit start node,\nSo that a populated case graph contributes to a normal query.\n\n**Acceptance Criteria:**\n\n**Given a case-scoped hybrid query without a graph start, when syntactic and semantic candidates return, then the graph axis seeds from the union of the top five of each axis, traverses within that same case to depth no greater than two, and contributes its ranked results.**\n\n**Given no safe seed or an unavailable graph, when the result is returned, then the axis state says why graph did not contribute and does not present a complete three-axis answer.**\n\n#### Dev Notes\n\n##### Historical Context Classification\n\n| Prior story | Classification | Permitted use |\n| :--- | :--- | :--- |\n| Story 2.8 | `anti-template` | The former benchmark outcome is historical context only. |\n\n##### Slice Proof\n\nOne case-scoped query exposes its graph contribution or an explicit absence reason; tenant-wide merging is another story.\n\n##### Epic AC Verification\n\nVerified 2026-10-05 against parent `main` and its current worktree.\n\n| Epic claim | Class | Command / evidence | Observed | Verdict |\n| :--- | :--- | :--- | :--- | :--- |\n| \"HybridSearchService currently skips graph when graphStartNodeId is null\" | Behavioral/location | `rg -n \"graphStartNodeId is null\\|IsNullOrWhiteSpace\\(graphStartNodeId\\)\" src/Hexalith.Memories.Server/Search/HybridSearchService.cs` | The branch logs a graph skip instead of launching graph work. | `confirmed` |"
+verify = "**Given a case-scoped hybrid query without a graph start, when syntactic and semantic candidates return, then the graph axis seeds from the union of the top five of each axis, traverses within that same case to depth no greater than two, and contributes its ranked results.**"
+covers = ["R3", "R4", "R13"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "33-2-case-local-automatic-graph-seeding"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 33.2)"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Tenant-wide case-partitioned fusion"
+description = "I want one tenant-wide search with independently ranked, attributed case results,\n\n**Status:** backlog; **Owner:** Administrator; **Requirements:** FR17, FR32–FR34; G4; AD-7/AD-9.\n\nAs a developer,\nI want one tenant-wide search with independently ranked, attributed case results,\nSo that results from multiple cases remain useful without cross-case graph travel.\n\n**Acceptance Criteria:**\n\n**Given a tenant-wide hybrid query over two cases with colliding node IDs, when seeds and graph paths are collected, then each contribution is evaluated under its authoritative case and every returned result carries case attribution.**\n\n**Given a path or edge that would leave its case, when fusion is assembled, then the cross-case contribution is rejected and principal-driven negative tests find no node, edge, or path from the other case.**\n\n#### Dev Notes\n\n##### Historical Context Classification\n\n| Prior story | Classification | Permitted use |\n| :--- | :--- | :--- |\n| Story 22.2 | `historical-reference-only` | Historical case-attribution evidence supplies a regression fixture, not the story shape. |\n\n##### Slice Proof\n\nOne multi-case response proves attributed ranking and case-local graph containment; it follows the case-scoped seed slice.\n\n##### Epic AC Verification\n\nVerified 2026-10-05 against parent `main` and its current worktree.\n\n| Epic claim | Class | Command / evidence | Observed | Verdict |\n| :--- | :--- | :--- | :--- | :--- |\n| \"HybridSearchService currently dispatches one graph task from one graphStartNodeId\" | Behavioral/location | `sed -n \"155,188p\" src/Hexalith.Memories.Server/Search/HybridSearchService.cs` | The branch starts one graph task only when a start node exists; no per-case loop is present there. | `confirmed` |"
+verify = "**Given a tenant-wide hybrid query over two cases with colliding node IDs, when seeds and graph paths are collected, then each contribution is evaluated under its authoritative case and every returned result carries case attribution.**"
+covers = ["R4", "R12", "R13", "R14"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "33-3-tenant-wide-case-partitioned-fusion"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 33.3)"]
+
+[[entry]]
+id = 4
+type = "story"
+title = "BM25 plus semantic thesis control"
+description = "I want a reproducible two-axis control beside the hybrid score,\n\n**Status:** backlog; **Owner:** Administrator; **Requirements:** FR25; NFR26; G1.\n\nAs a gate reviewer,\nI want a reproducible two-axis control beside the hybrid score,\nSo that G1 compares the stated thesis against the right baseline.\n\n**Acceptance Criteria:**\n\n**Given a frozen labelled topic set and unchanged retrieval configuration, when the benchmark runs, then it calculates weighted-RRF BM25+semantic control and hybrid NDCG@10 per topic, their delta, aggregate pass share, and worst regression; single-axis scores remain diagnostics.**\n\n**Given the same frozen inputs twice, when the benchmark reruns, then topic ordering, control and hybrid scores, corpus/embedding hashes, and decision inputs match exactly; this run is diagnostic until the human-review protocol is complete.**\n\n#### Dev Notes\n\n##### Historical Context Classification\n\n| Prior story | Classification | Permitted use |\n| :--- | :--- | :--- |\n| Stories 2.8 and 26.8 | `anti-template` | Their synthetic/single-axis benchmark shapes cannot qualify G1. |\n\n##### Slice Proof\n\nOne reproducible control report is the outcome; human label freeze and gate verdict remain separate.\n\n##### Epic AC Verification\n\nVerified 2026-10-05 against parent `main` and its current worktree.\n\n| Epic claim | Class | Command / evidence | Observed | Verdict |\n| :--- | :--- | :--- | :--- | :--- |\n| \"BenchmarkSuiteTests currently compares hybrid against single-axis maxima\" | Behavioral/location | `rg -n \"bestSingleNdcg\\|hybridOutperforms\" tests/Hexalith.Memories.Benchmarks/BenchmarkSuiteTests.cs` | The benchmark computes bestSingleNdcg and compares hybrid to it; a two-axis control is absent from this path. | `confirmed` |"
+verify = "**Given a frozen labelled topic set and unchanged retrieval configuration, when the benchmark runs, then it calculates weighted-RRF BM25+semantic control and hybrid NDCG@10 per topic, their delta, aggregate pass share, and worst regression; single-axis scores remain diagnostics.**"
+covers = ["R11"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "33-4-bm25-plus-semantic-thesis-control"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 33.4)"]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Default-hybrid graph fallback switch"
+description = "I want a tested way to change default hybrid to BM25 plus semantic after a failed G1 verdict,\n\n**Status:** backlog; **Owner:** Administrator; **Requirements:** FR17, FR25; G1; AD-9/AD-20.\n\nAs an operator,\nI want a tested way to change default hybrid to BM25 plus semantic after a failed G1 verdict,\nSo that the PRD kill switch can be executed without disabling explicit traversal.\n\n**Acceptance Criteria:**\n\n**Given a recorded G1 failure decision, when the operator activates the versioned fallback configuration, then default hybrid uses the approved BM25+semantic fusion while explicit graph search and traversal stay available.**\n\n**Given no failure decision, when the configuration is inspected, then the three-axis default remains selected and the fallback has no effect; a test records the exact before/after result and rollback boundary.**\n\n#### Dev Notes\n\n##### Historical Context Classification\n\n| Prior story | Classification | Permitted use |\n| :--- | :--- | :--- |\n| Story 2.8 | `historical-reference-only` | Earlier fusion behavior is regression context only. |\n\n##### Slice Proof\n\nOne configuration change controls the default fusion only; executing a fail verdict or repositioning product claims is separate.\n\n##### Epic AC Verification\n\nVerified 2026-10-05 against parent `main` and its current worktree.\n\n| Epic claim | Class | Command / evidence | Observed | Verdict |\n| :--- | :--- | :--- | :--- | :--- |\n| \"HybridSearchService currently passes graph results to FusionEngine.Fuse\" | Behavioral/location | `rg -n \"FusionEngine.Fuse\\|graphResult\\?\\.Results\" src/Hexalith.Memories.Server/Search/HybridSearchService.cs` | The current path passes graph results to the fusion call. | `confirmed` |"
+verify = "**Given a recorded G1 failure decision, when the operator activates the versioned fallback configuration, then default hybrid uses the approved BM25+semantic fusion while explicit graph search and traversal stay available.**"
+covers = ["R4", "R11"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "33-5-default-hybrid-graph-fallback-switch"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 33.5)"]
+
+[[entry]]
+id = 6
+type = "story"
+title = "Freeze the real Phase 1 corpus and topics"
+description = "I want a lawful, immutable real-content corpus and topic manifest,\n\n**Status:** backlog; **Owner:** Administrator; **Requirements:** G1; FR25.\n\nAs a corpus steward,\nI want a lawful, immutable real-content corpus and topic manifest,\nSo that independent reviewers can grade the same representative evidence.\n\n**Acceptance Criteria:**\n\n**Given an approved acquisition and use boundary, when Administrator freezes the Phase 1 corpus, then a manifest records source rights, at least 50 representative topics, preregistered thesis-stress share, source/edge census, fixture hashes, embedding-cache hashes, and a versioned change log.**\n\n**Given a proposed post-freeze change, when it is requested, then the original input remains immutable and the change creates a new labelled version before any new score is compared.**\n\n#### Dev Notes\n\n##### Historical Context Classification\n\n| Prior story | Classification | Permitted use |\n| :--- | :--- | :--- |\n| Story 26.8 | `anti-template` | The synthetic benchmark is diagnostic history, not a G1 corpus template. |\n\n##### Slice Proof\n\nOne hash-identified corpus/topic version is the outcome; human relevance labels are a later slice.\n\n##### Epic AC Verification\n\nVerified 2026-10-05 against parent `main` and its current worktree.\n\n| Epic claim | Class | Command / evidence | Observed | Verdict |\n| :--- | :--- | :--- | :--- | :--- |\n| \"The current benchmark fixture is a synthetic corpus with a ground-truth JSON file\" | Behavioral/location | `rg --files tests/Hexalith.Memories.Benchmarks/Data \\| rg \"synthetic-corpus.json\\|ground-truth.json\"` | Both named fixture files exist; they do not constitute a real-content G1 corpus. | `confirmed` |"
+verify = "**Given an approved acquisition and use boundary, when Administrator freezes the Phase 1 corpus, then a manifest records source rights, at least 50 representative topics, preregistered thesis-stress share, source/edge census, fixture hashes, embedding-cache hashes, and a versioned change log.**"
+covers = ["R11"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "33-6-freeze-the-real-phase-1-corpus-and-topics"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 33.6)"]
+
+[[entry]]
+id = 7
+type = "story"
+title = "Report selected-axis safety and omissions"
+description = "I want an Evidence Packet that distinguishes every selected axis outcome,\n\n**Status:** backlog; **Owner:** Administrator; **Requirements:** FR66; NFR18, NFR33; AD-10/AD-22.\n\nAs a developer,\nI want an Evidence Packet that distinguishes every selected axis outcome,\nSo that degraded answers do not look complete or falsely empty.\n\n**Acceptance Criteria:**\n\n**Given selected axes with available hits, available no-hits, unavailable service, or deliberately excluded axes, when search returns, then the packet carries one versioned state per axis, the applied scope/generation facts, freshness impact, and safe recovery.**\n\n**Given no selected axis can respond or an incomplete projection revision, when the packet is assembled, then it fails or stays incomplete without promoting a result to complete and without leaking unauthorized evidence.**\n\n#### Dev Notes\n\n##### Historical Context Classification\n\n| Prior story | Classification | Permitted use |\n| :--- | :--- | :--- |\n| Story 2.7 | `historical-reference-only` | Existing packet mapping is a compatibility fixture only. |\n\n##### Slice Proof\n\nOne packet truthfully classifies a query response; canonical byte serialization is a separate slice.\n\n##### Epic AC Verification\n\nVerified 2026-10-05 against parent `main` and its current worktree.\n\n| Epic claim | Class | Command / evidence | Observed | Verdict |\n| :--- | :--- | :--- | :--- | :--- |\n| \"EvidencePacket currently exposes AxesUsed and UnavailableAxes lists\" | Behavioral/location | `rg -n \"AxesUsed\\|UnavailableAxes\" src/Hexalith.Memories.Contracts/V1/EvidencePacket.cs` | Both list properties exist; they do not encode the four AD-22 axis states. | `confirmed` |"
+verify = "**Given selected axes with available hits, available no-hits, unavailable service, or deliberately excluded axes, when search returns, then the packet carries one versioned state per axis, the applied scope/generation facts, freshness impact, and safe recovery.**"
+covers = ["R23"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "33-7-report-selected-axis-safety-and-omissions"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 33.7)"]
+
+[[entry]]
+id = 8
+type = "story"
+title = "Canonical Evidence Packet bytes"
+description = "I want one stable Evidence Packet serialization across active surfaces,\n\n**Status:** backlog; **Owner:** Administrator; **Requirements:** FR19, FR23, FR63, FR66; NFR24–NFR25; AD-12.\n\nAs a agent integrator,\nI want one stable Evidence Packet serialization across active surfaces,\nSo that golden vectors can detect score, null, and omission drift.\n\n**Acceptance Criteria:**\n\n**Given equivalent authorised search results, when REST and a contract-test surface adapter serialize the packet, then property order, invariant number format, null/empty meanings, omission handles, and per-axis contribution bytes match the versioned golden vector; the vector is available to a later enrolled target surface.**\n\n**Given a schema change or unauthorized result, when serialization runs, then the contract version/negative fixture detects the change and restricted evidence is never included.**\n\n#### Dev Notes\n\n##### Historical Context Classification\n\n| Prior story | Classification | Permitted use |\n| :--- | :--- | :--- |\n| Story 2.7 | `historical-reference-only` | The earlier contract mapping supplies comparison evidence, not acceptance scope. |\n\n##### Slice Proof\n\nOne canonical packet byte contract is the outcome; adapter axis facts are supplied by the preceding slice.\n\n##### Epic AC Verification\n\nVerified 2026-10-05 against parent `main` and its current worktree.\n\n| Epic claim | Class | Command / evidence | Observed | Verdict |\n| :--- | :--- | :--- | :--- | :--- |\n| \"The current EvidencePacket type is defined in Contracts.V1\" | Behavioral/location | `rg -n \"(class\\|record) EvidencePacket\" src/Hexalith.Memories.Contracts/V1/EvidencePacket.cs` | The type declaration is present in Contracts.V1. | `confirmed` |\n\n\n### Held G1 story reservations (not registered)\n\nThe label-freeze and qualifying G1-run stories are not authored or registered here. Administrator is the corpus steward but the two independent human reviewers remain unnamed. The owner and independence checkpoint in the approved 2026-10-05 proposal must be completed before those slices can have story-local owner/evidence tables. The September proposal's numbering for those tasks is superseded by the current Story 33.7 and 33.8 packet slices; it is not a sprint entry."
+verify = "**Given equivalent authorised search results, when REST and a contract-test surface adapter serialize the packet, then property order, invariant number format, null/empty meanings, omission handles, and per-axis contribution bytes match the versioned golden vector; the vector is available to a later enrolled target surface.**"
+covers = ["R6", "R22", "R23"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "33-8-canonical-evidence-packet-bytes"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 33.8)"]

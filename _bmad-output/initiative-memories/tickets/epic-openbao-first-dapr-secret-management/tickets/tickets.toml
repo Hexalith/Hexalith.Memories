@@ -1,0 +1,25 @@
+[[entry]]
+id = 1
+type = "story"
+title = "OpenBao-Backed AppHost Secret Topology"
+description = "I want the Aspire AppHost to provision and initialize OpenBao-backed Dapr secret stores,\n\nAs a developer and operator,\nI want the Aspire AppHost to provision and initialize OpenBao-backed Dapr secret stores,\nSo that local and deployed application code use the same provider-neutral secret-access boundary.\n\n**Acceptance Criteria:**\n\n**Given** the Aspire AppHost starts the Memories topology,\n**When** secret infrastructure is composed,\n**Then** AppHost adds a pinned, health-checked OpenBao resource with a safe development profile that cannot silently become a production deployment\n**And** `secretstore` and `access-telemetry-secrets` use `secretstores.hashicorp.vault`\n**And** the stores use separate least-privilege policies and secret prefixes.\n\n**Given** a service consumes an application secret,\n**When** its Dapr sidecar starts,\n**Then** it waits for OpenBao initialization and receives only its required Dapr component\n**And** application secret payloads are not stored in local-file or Kubernetes secret-store components.\n\n**Given** OpenBao requires bootstrap or one-time seeding material,\n**When** AppHost supplies it,\n**Then** local bootstrap uses Aspire secret parameters or protected temporary files\n**And** Kubernetes Secrets are allowed only for required deployed bootstrap tokens and CA certificates or direct pod inputs Dapr cannot provide\n**And** secrets never appear in source control, configuration, logs, diagnostics, or Aspire model output.\n\n**Given** the OpenBao-backed topology is running,\n**When** integration verification executes,\n**Then** successful Dapr secret reads, cross-prefix denial, health, and restart recovery are proven without disclosing secret values."
+verify = "**Then** AppHost adds a pinned, health-checked OpenBao resource with a safe development profile that cannot silently become a production deployment"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "29-1-openbao-backed-apphost-secret-topology"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 29.1)"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Provider-Neutral Aspire Composition and Secret Verification"
+description = "I want the reusable Memories Aspire APIs to accept externally provisioned Dapr secret-store resources,\n\nAs an Aspire integration consumer,\nI want the reusable Memories Aspire APIs to accept externally provisioned Dapr secret-store resources,\nSo that consumers can use OpenBao without product code depending on OpenBao.\n\n**Acceptance Criteria:**\n\n**Given** a consumer composes Memories through `Hexalith.Memories.Aspire`,\n**When** it supplies a Dapr secret-store resource,\n**Then** reusable Aspire extensions do not hard-code `secretstores.local.file`\n**And** Server, access-telemetry lifecycle, and clock sidecars reference their required secret-store components.\n\n**Given** embedding, lifecycle bootstrap, or clock code requires a secret,\n**When** it resolves the value,\n**Then** it uses `DaprClient.GetSecretAsync`\n**And** product projects contain no OpenBao SDK, HTTP client, endpoint, or provider credentials.\n\n**Given** standalone Dapr templates, tests, and operations documentation are reviewed,\n**When** Story 29.2 completes,\n**Then** they follow the OpenBao-first rule and document every remaining Kubernetes Secret exception\n**And** automated topology and integration tests prove both Dapr secret components resolve values from OpenBao without exposing secret values.\n\n---"
+verify = "**Then** reusable Aspire extensions do not hard-code `secretstores.local.file`"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "29-2-provider-neutral-aspire-composition-and-secret-verification"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 29.2)"]

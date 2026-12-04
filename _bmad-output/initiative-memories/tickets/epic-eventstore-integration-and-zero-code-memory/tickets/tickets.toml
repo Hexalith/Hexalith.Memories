@@ -1,0 +1,38 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Event Auto-Discovery & DAPR Pub/Sub Subscription"
+description = "I want events published to DAPR pub/sub topics to be automatically discovered and ingested into memory,\n\nAs a developer,\nI want events published to DAPR pub/sub topics to be automatically discovered and ingested into memory,\nSo that I can get memory integration for my event-sourced system without writing mapping code.\n\n**Acceptance Criteria:**\n\n**Given** a DAPR pub/sub topic with CloudEvents-compliant messages\n**When** events are published to the topic\n**Then** the Memories Server auto-discovers event types from the `type` field of the CloudEvents envelope (FR59)\n**And** CloudEvents metadata (source, type, subject, time, id) is extracted and preserved as memory unit metadata (NFR21)\n\n**Given** the system receives a CloudEvents message\n**When** the envelope is parsed\n**Then** the CloudEvents `id` field is used as the source identifier for deduplication\n**And** the CloudEvents `subject` field (aggregate ID) is used for grouping\n\n**Given** the same event is delivered twice (at-least-once DAPR guarantee)\n**When** the second delivery is processed\n**Then** duplicate detection by event ID prevents duplicate memory units\n**And** the duplicate is silently discarded (idempotent)\n\n**Given** events from multiple event-sourced aggregates\n**When** they arrive on the same pub/sub topic\n**Then** each is processed as an independent memory unit\n**And** the aggregate ID (CloudEvents subject) is indexed as metadata for filtering\n\n**Given** indexing freshness requirements\n**When** an event is published to DAPR pub/sub\n**Then** it is searchable within <5 seconds of publication (NFR6)\n\n**Scope Clarification (2026-06-24):** For Hexalith module integration, modules publish CloudEvents to the configured DAPR pub/sub topic and set stable `source` prefixes so `SourceToTenantMap` can route them. A consumer needing multiple independent topics runs separate Memories deployments today; multi-topic routing remains a future refinement.\n\nThe Memories Server DAPR sidecar is the event-subscription owner. Other Hexalith modules should not call Memories REST ingestion directly for domain event streams; they publish to DAPR pub/sub and let the Memories sidecar deliver to `/events/ingest`."
+verify = "**Then** the Memories Server auto-discovers event types from the `type` field of the CloudEvents envelope (FR59)"
+covers = ["R1"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "9-1-event-auto-discovery-and-dapr-pub-sub-subscription"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 9.1)"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Dual Embedding & Causal Chain Indexing"
+description = "I want events to receive dual embeddings and automatic causal chain graph edges,\n\nAs a developer,\nI want events to receive dual embeddings and automatic causal chain graph edges,\nSo that events are searchable both by technical payload and business meaning, with causal relationships preserved automatically.\n\n**Acceptance Criteria:**\n\n**Given** an event with a structured JSON payload\n**When** dual embeddings are generated (FR60)\n**Then** embedding 1 is generated from the raw JSON payload (technical search)\n**And** embedding 2 is generated from a natural language description produced via DAPR Conversation API (LLM) (business meaning search)\n**And** both vectors are stored in Redis Vector with distinct keys\n\n**Given** an event with `CausationId` in its metadata\n**When** auto-indexing processes the event (FR61)\n**Then** a `caused_by` edge (confidence 1.0, origin: explicit) is created from this event's node to the node identified by CausationId\n**And** no developer mapping code is required\n\n**Given** an event with `CorrelationId` in its metadata\n**When** auto-indexing processes the event (FR61)\n**Then** a `correlated_with` edge (confidence 0.8, origin: explicit) is created connecting this event to other events sharing the same CorrelationId\n**And** every event in a correlation group does NOT create edges to every other event — only to the correlation root (the event whose ID equals the CorrelationId)\n\n**Given** events arriving out of order (event B arrives before event A, but B's CausationId points to A)\n**When** event B is processed\n**Then** a gap marker is created for the missing node A\n**And** when event A arrives later, the gap is retroactively resolved and the `caused_by` edge is completed\n\n**Given** dual embedding generation fails for one embedding (e.g., LLM unavailable)\n**When** the failure is handled\n**Then** the raw payload embedding is still indexed (degraded but functional)\n**And** the failed natural language embedding is queued for retry"
+verify = "**Then** embedding 1 is generated from the raw JSON payload (technical search)"
+covers = ["R2", "R3"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "9-2-dual-embedding-and-causal-chain-indexing"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 9.2)"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Handler Registration & Mismatch Detection"
+description = "I want to list registered event handlers and detect mismatches,\n\nAs a developer,\nI want to list registered event handlers and detect mismatches,\nSo that I can verify my event-sourced system is fully integrated and catch configuration drift.\n\n**Acceptance Criteria:**\n\n**Given** the Memories Server has active DAPR pub/sub subscriptions\n**When** I list registered event handlers (FR62)\n**Then** I see: topic name, event type pattern, subscription status (active/paused), events processed count, last event timestamp\n\n**Given** an event type is published to a topic but no handler is registered\n**When** mismatch detection runs (FR62)\n**Then** it reports: \"Event type 'ClaimSubmittedV2' seen on topic 'claims' but not in registered handlers\"\n**And** the suggestion includes how to register a handler or update the subscription\n\n**Given** a handler is registered for an event type that hasn't been seen\n**When** mismatch detection runs\n**Then** it reports: \"Handler registered for 'ClaimApprovedV3' but no events received — verify the event source is publishing to the expected topic\"\n\n**Given** handler registration mismatches\n**When** displayed via CLI\n**Then** mismatches are categorized: unhandled events (new types seen), stale handlers (registered but no events), version mismatches (e.g., V2 registered but V3 arriving)\n**And** each mismatch includes a severity level and actionable suggestion\n\n---"
+verify = "**Then** I see: topic name, event type pattern, subscription status (active/paused), events processed count, last event timestamp"
+covers = ["R4"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "9-3-handler-registration-and-mismatch-detection"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 9.3)"]

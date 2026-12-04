@@ -1,0 +1,129 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Consistency Model Decision (Decision-First)"
+description = "I want a ratified consistency model for `Case`, `MemoryUnit`, and `Tenant`,\n\nAs a solution architect,\nI want a ratified consistency model for `Case`, `MemoryUnit`, and `Tenant`,\nSo that multi-backend writes stop diverging without a rebuild path.\n\n**Acceptance Criteria:**\n\n**Given** the current direct triple-writes (`CaseService.cs:64-112,646-694`) contradict architecture decision D3 (workflow saga/compensation),\n**When** this story completes,\n**Then** the team ratifies either event-sourced aggregates with the three backends as rebuildable projections, or workflow-wrapped compensated multi-writes, and updates `architecture.md` D3.\n\n**Given** this is decision-first,\n**When** the decision is pending,\n**Then** no production code in Epic 21 dependent on the model begins. Frames A3."
+verify = "**Then** the team ratifies either event-sourced aggregates with the three backends as rebuildable projections, or workflow-wrapped compensated multi-writes, and updates `architecture.md` D3."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "21-1-consistency-model-decision"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 21.1)"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Transactional Multi-Backend Mutation"
+description = "I want case/memory-unit mutations to be atomic or compensated,\n\nAs a maintainer,\nI want case/memory-unit mutations to be atomic or compensated,\nSo that a partial backend failure cannot leave permanent cross-store divergence (FR13).\n\n**Acceptance Criteria:**\n\n**Given** the ratified model from 21.1,\n**When** a case, annotation, or memory-unit mutation writes to Redis, FalkorDB, and the activity stream,\n**Then** either all writes commit or compensation restores consistency, mirroring `TenantDeletionWorkflow`, with workflow/compensation tests. Closes A3."
+verify = "**Then** either all writes commit or compensation restores consistency, mirroring `TenantDeletionWorkflow`, with workflow/compensation tests. Closes A3."
+covers = ["R1"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "21-2-transactional-multi-backend-mutation"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 21.2)"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Natural-Language Vector Namespace Separation"
+description = "I want NL vectors on a disjoint key namespace,\n\nAs a maintainer,\nI want NL vectors on a disjoint key namespace,\nSo that consistency verification, repair, and raw KNN search stop being corrupted by nested prefixes.\n\n**Acceptance Criteria:**\n\n**Given** `SemanticKeyPrefixSuffix = \":vec:\"` and `NaturalLanguageSemanticKeyPrefixSuffix = \":vec:nl:\"` (`IndexSchemaDefinitions.cs:46,52`),\n**When** NL hashes are stored and a tenant is verified/repaired,\n**Then** NL keys live under a disjoint prefix, the raw index is rebuilt with a non-overlapping prefix, existing data is migrated, and a regression test enumerating a tenant with NL hashes shows zero phantom discrepancies and no repair-workflow crash. Closes A4."
+verify = "**Then** NL keys live under a disjoint prefix, the raw index is rebuilt with a non-overlapping prefix, existing data is migrated, and a regression test enumerating a tenant with NL hashes shows zero phantom discrepancies and no repair-workflow crash. Closes A4."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "21-3-natural-language-vector-namespace-separation"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 21.3)"]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Key-Schema Single Source of Truth"
+description = "I want all Redis key/index names built through `IndexSchemaDefinitions`,\n\nAs a maintainer,\nI want all Redis key/index names built through `IndexSchemaDefinitions`,\nSo that a schema rename cannot silently orphan search, consistency, or migration.\n\n**Acceptance Criteria:**\n\n**Given** ≥12 hand-interpolated `:mu:`/`:vec:` sites bypass the declared single source of truth,\n**When** this story completes,\n**Then** `Build{Syntactic,Semantic,NlSemantic}Key` helpers exist, all sites use them, and a CI grep guard fails on raw `:mu:`/`:vec:` literals. Closes A44."
+verify = "**Then** `Build{Syntactic,Semantic,NlSemantic}Key` helpers exist, all sites use them, and a CI grep guard fails on raw `:mu:`/`:vec:` literals. Closes A44."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "21-4-key-schema-single-source-of-truth"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 21.4)"]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Deletion Completeness"
+description = "I want case and tenant deletion to remove every associated key,\n\nAs an operator,\nI want case and tenant deletion to remove every associated key,\nSo that a re-created case/tenant cannot inherit stale routing or a write-blocking marker.\n\n**Acceptance Criteria:**\n\n**Given** `DeleteCaseAsync` never touches the aggregate-case-map/router cache and `DeleteTenantDataKeysActivity.cs:42-43` deletes only `case:*`/`dedup:*`,\n**When** a case or tenant is deleted,\n**Then** the aggregate-case-map entry is `HDEL`ed with cache invalidation, and tenant deletion also sweeps `eventstore:*`, `embedding-migration:*`, and a defensive `mu:*`/`vec:*`, verified by end-state tests. Closes A16, A17."
+verify = "**Then** the aggregate-case-map entry is `HDEL`ed with cache invalidation, and tenant deletion also sweeps `eventstore:*`, `embedding-migration:*`, and a defensive `mu:*`/`vec:*`, verified by end-state tests. Closes A16, A17."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "21-5-deletion-completeness"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 21.5)"]
+
+[[entry]]
+id = 6
+type = "story"
+title = "Event Routing for Unknown/Unavailable Tenants"
+description = "I want events for unknown or unavailable tenants to be retried or dead-lettered,\n\nAs a maintainer,\nI want events for unknown or unavailable tenants to be retried or dead-lettered,\nSo that rollout ordering or transient tenant states cannot silently blackhole traffic.\n\n**Acceptance Criteria:**\n\n**Given** `EventIngestionController.cs:96-99` returns HTTP 200 for `TenantNotFound`/`TenantDeleting`(incl. `Unavailable`),\n**When** such an event arrives,\n**Then** the handler returns 500 (retry) or routes to a dead-letter topic, with duplicate/late-event safety preserved. Closes A27."
+verify = "**Then** the handler returns 500 (retry) or routes to a dead-letter topic, with duplicate/late-event safety preserved. Closes A27."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "21-6-event-routing-for-unknown-unavailable-tenants"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 21.6)"]
+
+[[entry]]
+id = 7
+type = "story"
+title = "Dedup Race & Duplicate-Instance Handling"
+description = "I want the dedup save to be race-safe and duplicate workflow instances handled,\n\nAs a maintainer,\nI want the dedup save to be race-safe and duplicate workflow instances handled,\nSo that concurrent ingests cannot create permanent duplicate memory units or poison-redelivery loops.\n\n**Acceptance Criteria:**\n\n**Given** the check-then-save TOCTOU window and unhandled duplicate-instance scheduling (`DaprEventIngestionWorkflowScheduler.cs:33-35`),\n**When** two ingests of the same `(tenant,case,sourceUri)` race, or a duplicate instance is scheduled,\n**Then** `SaveDedupKeyActivity` uses `When.NotExists` and compensates the loser, and duplicate-instance scheduling returns `Duplicate()`. Closes A28."
+verify = "**Given** the check-then-save TOCTOU window and unhandled duplicate-instance scheduling (`DaprEventIngestionWorkflowScheduler.cs:33-35`),"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "21-7-dedup-race-and-duplicate-instance-handling"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 21.7)"]
+
+[[entry]]
+id = 8
+type = "story"
+title = "Tenant Registry CAS & Rollback Integrity"
+description = "I want tenant status updates and registry rollback to be race-safe,\n\nAs a maintainer,\nI want tenant status updates and registry rollback to be race-safe,\nSo that a deletion claim cannot be clobbered and a failed add cannot leave an invisible tenant.\n\n**Acceptance Criteria:**\n\n**Given** `UpdateTenantStatusAsync` is get-then-save without ETag while siblings use CAS (`TenantRegistryService.cs:150-170`),\n**When** concurrent status updates occur,\n**Then** ETag CAS with retry is used and entry+index are saved transactionally so rollback cannot orphan a tenant. Closes A47."
+verify = "**Given** `UpdateTenantStatusAsync` is get-then-save without ETag while siblings use CAS (`TenantRegistryService.cs:150-170`),"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "21-8-tenant-registry-cas-and-rollback-integrity"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 21.8)"]
+
+[[entry]]
+id = 9
+type = "story"
+title = "Blue/Green Embedding Migration"
+description = "I want embedding-vector migration to be non-destructive with a real rollback and a locked marker,\n\nAs an operator,\nI want embedding-vector migration to be non-destructive with a real rollback and a locked marker,\nSo that a mid-run failure cannot strand a tenant with broken search and blocked writes.\n\n**Acceptance Criteria:**\n\n**Given** live migration currently drops indexes before generating vectors with a stub rollback (`EmbeddingVectorMigrationService.cs:224-321`),\n**When** a migration runs and fails partway,\n**Then** new vectors are written under a staging prefix/index, cutover is atomic, the previous index is retained for real rollback, and the marker uses `SET NX` ownership + TTL/heartbeat with an `--abort` path. Closes A5."
+verify = "**Then** new vectors are written under a staging prefix/index, cutover is atomic, the previous index is retained for real rollback, and the marker uses `SET NX` ownership + TTL/heartbeat with an `--abort` path. Closes A5."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "21-9-blue-green-embedding-migration"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 21.9)"]
+
+[[entry]]
+id = 10
+type = "story"
+title = "Migration Subsystem Test Coverage"
+description = "I want the migration subsystem covered by unit and real-vector integration tests,\n\nAs a test architect,\nI want the migration subsystem covered by unit and real-vector integration tests,\nSo that the riskiest operation is validated before it touches live tenant data.\n\n**Acceptance Criteria:**\n\n**Given** `Migration/` (26 files) has one test file and the console tool has zero references,\n**When** this story completes,\n**Then** store/marker/generator unit tests and a 768→1024-dim real-vector integration migration exist, asserting `FT.INFO` dimension, rewritten keys, marker end-state, and the rollback-unavailable/`--abort` paths. Closes A22."
+verify = "**Then** store/marker/generator unit tests and a 768→1024-dim real-vector integration migration exist, asserting `FT.INFO` dimension, rewritten keys, marker end-state, and the rollback-unavailable/`--abort` paths. Closes A22."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "21-10-migration-subsystem-test-coverage"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 21.10)"]

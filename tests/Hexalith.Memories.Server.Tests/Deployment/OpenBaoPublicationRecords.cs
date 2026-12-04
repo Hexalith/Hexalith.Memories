@@ -21,7 +21,7 @@ internal static class OpenBaoPublicationRecords
 
     /// <summary>The recorded platform evidence for Story 31.1.</summary>
     internal const string EvidenceRelativePath =
-        "_bmad-output/implementation-artifacts/tests/31-1-openbao-platform-evidence.md";
+        "_bmad-output/initiative-memories/evidence/tests/31-1-openbao-platform-evidence.md";
 
     /// <summary>The authoritative review evidence table.</summary>
     internal const string ReviewerEvaluationHeading =
@@ -29,7 +29,7 @@ internal static class OpenBaoPublicationRecords
 
     /// <summary>The parent Story 31.1 specification.</summary>
     internal const string StoryRelativePath =
-        "_bmad-output/implementation-artifacts/31-1-openbao-platform-hardening-and-documentation.md";
+        "_bmad-output/initiative-memories/archive-v6/build-records/31-1-openbao-platform-hardening-and-documentation.md";
 
     /// <summary>The authoritative implementation checkpoint table.</summary>
     internal const string CheckpointsHeading = "Implementation Checkpoints";

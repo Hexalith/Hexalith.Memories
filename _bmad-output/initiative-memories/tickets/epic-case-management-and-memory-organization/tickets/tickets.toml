@@ -1,0 +1,77 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Create and List Cases"
+description = "I want to create cases within a tenant and list existing cases,\n\nAs a developer,\nI want to create cases within a tenant and list existing cases,\nSo that I can organize memory units into meaningful groups with strict ownership boundaries.\n\n**Acceptance Criteria:**\n\n**Given** an active tenant provisioned by Epic 0\n**When** I create a case with a name and optional description\n**Then** a case is created with a unique ID (ULID), tenant association, creation timestamp, and status \"active\"\n**And** a case node is created in FalkorDB within the tenant's database\n**And** the case is immediately visible in the case list\n\n**Given** a tenant with multiple cases\n**When** I list cases\n**Then** all cases for the tenant are returned with ID, name, description, status, creation date, and memory unit count (FR30)\n\n**Given** a memory unit is ingested into a case\n**When** the ingestion completes\n**Then** the memory unit belongs to exactly one case — no multi-case membership (FR32)\n**And** a `contains` edge is created from the case node to the memory unit node in FalkorDB (FR33)\n\n**Given** a memory unit already belongs to a case\n**When** an attempt is made to assign it to a different case\n**Then** the operation is rejected with error code `SINGLE_CASE_OWNERSHIP` and suggestion \"Delete the unit and re-ingest into the target case\""
+verify = "**Then** a case is created with a unique ID (ULID), tenant association, creation timestamp, and status \"active\""
+covers = ["R7", "R9", "R10"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "3-1-create-and-list-cases"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 3.1)"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Case Status & Activity"
+description = "I want to view case status and recent activity,\n\nAs a developer,\nI want to view case status and recent activity,\nSo that I can monitor the health and usage of each case.\n\n**Acceptance Criteria:**\n\n**Given** a case with indexed memory units\n**When** I view case status (FR31)\n**Then** I see: memory unit count, last activity timestamp, and health indicators (all-backends-indexed count vs total, any failed units)\n\n**Given** a case with recent operations\n**When** I view recent activity (FR36)\n**Then** I see a chronological list of events: ingestion events (unit added/failed), search queries against this case, membership changes (member added/removed)\n**And** each event includes timestamp, event type, actor (user/system), and brief description\n\n**Given** a case with no activity\n**When** I view recent activity\n**Then** an empty activity list is returned with the case creation event as the only entry"
+verify = "**Then** I see: memory unit count, last activity timestamp, and health indicators (all-backends-indexed count vs total, any failed units)"
+covers = ["R8", "R13"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "3-2-case-status-and-activity"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 3.2)"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Case Member Management"
+description = "I want to add and remove members to a case,\n\nAs a developer,\nI want to add and remove members to a case,\nSo that I can control who has access to the knowledge within each case.\n\n**Acceptance Criteria:**\n\n**Given** an existing case\n**When** I add a member by identity (user ID or role)\n**Then** the member is associated with the case\n**And** a membership-changed activity event is recorded (FR36)\n\n**Given** a case with members\n**When** I remove a member by identity\n**Then** the member is disassociated from the case\n**And** a membership-changed activity event is recorded\n\n**Given** a case with members\n**When** I list case details\n**Then** the member list is included in the response\n\n**Given** an attempt to add a member that already exists in the case\n**When** the operation is processed\n**Then** it is idempotent — no error, no duplicate entry"
+verify = "**Then** the member is associated with the case"
+covers = ["R13"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "3-3-case-member-management"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 3.3)"]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Case-Scoped & Cross-Case Search"
+description = "I want to filter search results by case and metadata, and search across all cases within a tenant,\n\nAs a developer,\nI want to filter search results by case and metadata, and search across all cases within a tenant,\nSo that I can find knowledge both within a specific context and across the entire tenant.\n\n**Acceptance Criteria:**\n\n**Given** a tenant with multiple cases containing memory units\n**When** I execute a search with a case filter (FR20)\n**Then** results are returned only from the specified case\n**And** all search axes (syntactic, semantic, graph, hybrid) respect the case filter\n\n**Given** memory units with metadata fields (e.g., source_type, priority, category)\n**When** I execute a search with metadata filters (FR21)\n**Then** results are filtered to only memory units where the specified metadata field values match\n**And** metadata filters combine with case filters (AND logic)\n\n**Given** a tenant with multiple cases\n**When** I execute a cross-case search (FR34)\n**Then** results are returned from all cases within the tenant\n**And** each result includes case attribution (case ID and case name)\n**And** results are ranked by relevance regardless of case boundaries\n\n**Given** a case filter specifying a case that does not exist\n**When** the search is executed\n**Then** an error is returned with code `CASE_NOT_FOUND` and suggestion to list available cases"
+verify = "**Then** results are returned only from the specified case"
+covers = ["R1", "R2", "R11"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "3-4-case-scoped-and-cross-case-search"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 3.4)"]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Memory Unit Deletion & Case Deletion"
+description = "I want to delete individual memory units and entire cases,\n\nAs a developer,\nI want to delete individual memory units and entire cases,\nSo that I can manage knowledge lifecycle and clean up outdated content.\n\n**Acceptance Criteria:**\n\n**Given** a memory unit in a case\n**When** I delete the memory unit (FR35)\n**Then** it is removed from RediSearch (syntactic index entry)\n**And** it is removed from Redis Vector (semantic vector)\n**And** it is removed from FalkorDB (node and all connected edges)\n**And** a deletion activity event is recorded in the case activity log\n\n**Given** a case with memory units\n**When** I delete the case (FR27)\n**Then** all memory units in the case are deleted from all three backends\n**And** the case node and all case-scoped edges are removed from FalkorDB\n**And** the case is removed from the case list\n**And** the operation is orchestrated by DAPR Workflow as a durable saga with retry and compensation steps for each backend\n**And** if a backend deletion step fails after retries, the workflow records the failed stage, keeps the case in `deleting` or `delete_failed` state, and exposes a retry or repair path instead of silently leaving partial state\n\n**Given** a case deletion is in progress\n**When** a new ingestion request targets the case\n**Then** the ingestion is rejected with error code `CASE_DELETING` and a suggestion to wait\n\n**Given** a memory unit has graph edges connecting it to other memory units\n**When** the memory unit is deleted\n**Then** all edges to and from that memory unit are also deleted\n**And** the connected memory units are not affected"
+verify = "**Then** it is removed from RediSearch (syntactic index entry)"
+covers = ["R4", "R12"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "3-5-memory-unit-deletion-and-case-deletion"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 3.5)"]
+
+[[entry]]
+id = 6
+type = "story"
+title = "Annotations & Corrections"
+description = "I want to annotate or correct a memory unit, with annotations tracked as linked memory units,\n\nAs a developer,\nI want to annotate or correct a memory unit, with annotations tracked as linked memory units,\nSo that human knowledge and corrections are preserved alongside the original content.\n\n**Acceptance Criteria:**\n\n**Given** an existing memory unit\n**When** I create an annotation with text content and metadata\n**Then** a new memory unit is created with the annotation content\n**And** an `annotates` edge (confidence 1.0, origin: explicit) is created from the annotation to the original memory unit in FalkorDB (FR37)\n**And** the annotation memory unit has its own embeddings and is independently searchable\n\n**Given** a correction annotation\n**When** I create it with type \"correction\"\n**Then** the metadata field `annotation_type` is set to \"correction\" with origin \"human\" and confidence 1.0\n**And** the original memory unit is not modified — corrections are additive, not destructive\n\n**Given** a memory unit with annotations\n**When** I search and find the original memory unit\n**Then** the result includes an `annotations_count` field\n**And** annotations can be retrieved by traversing the `annotates` edges from the result\n\n**Given** the original memory unit is deleted\n**When** the deletion is processed\n**Then** the annotation memory units are also deleted (cascade via `annotates` edges)\n\n---"
+verify = "**Then** a new memory unit is created with the annotation content"
+covers = ["R14"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "3-6-annotations-and-corrections"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 3.6)"]

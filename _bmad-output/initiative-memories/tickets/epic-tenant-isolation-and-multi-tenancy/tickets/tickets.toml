@@ -1,0 +1,77 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Tenant Provisioning Workflow"
+description = "I want to create a tenant with physically separate indexes across all three backends in a single command,\n\nAs a system operator,\nI want to create a tenant with physically separate indexes across all three backends in a single command,\nSo that each tenant has isolated infrastructure with rollback protection if provisioning fails.\n\n**Acceptance Criteria:**\n\n**Given** a new tenant ID and display name\n**When** `TenantProvisioningWorkflow` is started\n**Then** it orchestrates: `ProvisionRediSearchActivity` → `ProvisionRedisVectorActivity` → `ProvisionFalkorDbActivity` → `VerifyTenantActivity`\n**And** RediSearch creates tenant-namespaced indexes (`{tenantId}:syntactic`)\n**And** Redis Vector creates tenant-namespaced indexes (`{tenantId}:semantic`)\n**And** FalkorDB creates a dedicated database for the tenant (physical isolation at database level, not label level)\n**And** `TenantProvisioningWorkflow` is the sole owner of RediSearch, Redis Vector, and FalkorDB tenant infrastructure creation\n**And** ingestion, search, graph, CLI, and MCP paths treat missing or inactive tenant infrastructure as a validation failure rather than creating indexes on demand\n\n**Given** `ProvisionFalkorDbActivity` fails after RediSearch and Redis Vector indexes are created\n**When** the workflow handles the failure\n**Then** compensation activities delete the successfully created RediSearch and Redis Vector indexes (saga rollback)\n**And** the tenant is not left in a partially provisioned state\n**And** the error is reported with details of what failed and what was rolled back\n\n**Given** `VerifyTenantActivity` runs after all backends are provisioned\n**When** verification completes\n**Then** it confirms: all three backend indexes exist, are empty, and are accessible\n**And** the tenant is marked as active in the tenant registry\n\n**Given** a tenant is successfully provisioned\n**When** I inspect the provisioning time\n**Then** it completes in <5 minutes (single CLI command, per Kenji's journey)\n\n**Ownership Boundary:** Story 5.1 is the canonical full tenant lifecycle story for provisioning semantics, rollback behavior, verification, and lifecycle ownership. If Story 0.1 has already implemented the complete workflow, Story 5.1 should verify, extend, or mark the full lifecycle criteria as satisfied rather than duplicating divergent provisioning logic.\n\n**Rework Ownership Gate:** Any Epic 5 tenant lifecycle rework may change tenant infrastructure creation only inside `TenantProvisioningWorkflow` and its tenant provisioning, verification, rollback, or deletion activities. It must update schema definitions, provisioning/deletion activities, verification behavior, and lifecycle tests together. Feature paths such as ingestion, indexing, search, graph, CLI, and MCP remain consumers of active tenant infrastructure and must fail clearly when required infrastructure is missing or inactive."
+verify = "**Then** it orchestrates: `ProvisionRediSearchActivity` → `ProvisionRedisVectorActivity` → `ProvisionFalkorDbActivity` → `VerifyTenantActivity`"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "5-1-tenant-provisioning-workflow"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 5.1)"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Tenant Deletion Workflow"
+description = "I want to delete a tenant and all its data across all backends,\n\nAs a system operator,\nI want to delete a tenant and all its data across all backends,\nSo that I can fulfill erasure requirements and reclaim resources.\n\n**Acceptance Criteria:**\n\n**Given** a tenant with memory units, cases, and graph data\n**When** `TenantDeletionWorkflow` is started\n**Then** it orchestrates: `DeleteRediSearchActivity` → `DeleteRedisVectorActivity` → `DeleteFalkorDbActivity`\n**And** all RediSearch indexes for the tenant are dropped\n**And** all Redis Vector indexes for the tenant are dropped\n**And** the FalkorDB database for the tenant is deleted\n\n**Given** a large tenant with many graph nodes\n**When** `DeleteFalkorDbActivity` executes\n**Then** deletion is batched (N nodes per activity invocation, yield between batches)\n**And** batched deletion does not block other tenants' graph queries\n\n**Given** a deletion is in progress\n**When** a search or ingestion request targets the deleting tenant\n**Then** the request is rejected with error code `TENANT_DELETING`\n\n**Given** the tenant deletion completes\n**When** I list tenants\n**Then** the deleted tenant no longer appears\n**And** any search across all axes returns zero results for the deleted tenant ID"
+verify = "**Then** it orchestrates: `DeleteRediSearchActivity` → `DeleteRedisVectorActivity` → `DeleteFalkorDbActivity`"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "5-2-tenant-deletion-workflow"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 5.2)"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Tenant Isolation Verification"
+description = "I want to run automated tenant isolation checks,\n\nAs a system operator,\nI want to run automated tenant isolation checks,\nSo that I can verify zero cross-tenant data leakage with confidence.\n\n**Acceptance Criteria:**\n\n**Given** two tenants (A and B) each with indexed memory units\n**When** I run `tenant verify` on tenant A (FR40)\n**Then** the verification report includes passing checks for search, ingestion visibility, and graph traversal isolation\n**And** search from tenant A context returns zero results from tenant B across all axes (syntactic, semantic, graph)\n**And** ingestion into tenant A is not visible from tenant B's context\n**And** graph traversal from tenant A returns zero nodes from tenant B\n\n**Given** identical graph structures created in tenant A and tenant B\n**When** traversal is executed from tenant A\n**Then** zero nodes from tenant B appear even if edge IDs collide (NFR8)\n\n**Given** malformed, empty, or swapped tenant IDs\n**When** used in search, ingestion, or graph traversal requests\n**Then** the system rejects them with clear error messages — never falls through to a default tenant or cross-tenant access\n\n**Given** a verification run completes\n**When** results are returned\n**Then** they include per-check pass/fail status with details for any failures"
+verify = "**Then** the verification report includes passing checks for search, ingestion visibility, and graph traversal isolation"
+covers = ["R3"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "5-3-tenant-isolation-verification"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 5.3)"]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Tenant Context Enforcement"
+description = "I want tenant context enforced at all access layers,\n\nAs a system operator,\nI want tenant context enforced at all access layers,\nSo that cross-tenant requests are structurally impossible, not just policy-prohibited.\n\n**Acceptance Criteria:**\n\n**Given** a request with a tenant ID in the payload\n**When** the Memories Server processes it\n**Then** the tenant ID is validated against the tenant registry before any operation\n**And** unknown tenant IDs are rejected with error code `TENANT_NOT_FOUND` and suggestion to list tenants (FR44)\n\n**Given** a request authenticated as tenant A attempting to access tenant B\n**When** the server processes it\n**Then** it is rejected with error code `TENANT_MISMATCH` and clear error message (FR44)\n\n**Given** inter-service communication between Memories Server components\n**When** any call is made\n**Then** DAPR API token authentication is required (NFR10)\n**And** unauthenticated requests are rejected\n\n**Given** all FalkorDB graph queries\n**When** executed\n**Then** they are scoped to the tenant's dedicated database\n**And** parameterized Cypher via `IGraphQueryBuilder` prevents query injection that could access other databases"
+verify = "**Then** the tenant ID is validated against the tenant registry before any operation"
+covers = ["R7"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "5-4-tenant-context-enforcement"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 5.4)"]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Tenant Configuration & Listing"
+description = "I want to list tenants, view and update their configuration,\n\nAs a system operator,\nI want to list tenants, view and update their configuration,\nSo that I can manage the multi-tenant environment effectively.\n\n**Acceptance Criteria:**\n\n**Given** a multi-tenant deployment\n**When** I list tenants (FR41)\n**Then** all tenants are returned with: ID, display name, status (active/provisioning/deleting), creation date, memory unit count, index sizes\n\n**Given** an existing tenant\n**When** I view its configuration (FR45)\n**Then** I see: embedding provider, model, dimensions, rate limit ceiling, index status per backend, last activity timestamp\n\n**Given** an existing tenant\n**When** I update configuration — rate limits, display name (FR42)\n**Then** the changes are applied immediately for non-breaking changes\n**And** the update is recorded in the tenant's audit trail\n\n**Given** a configuration change that would create data inconsistency (e.g., changing embedding dimensions without reindex)\n**When** the change is attempted (FR43)\n**Then** the system rejects it with a clear explanation of the inconsistency\n**And** the operator must explicitly acknowledge the risk to proceed\n\n**Given** per-tenant rate limit ceilings (FR69)\n**When** the `EmbeddingRateLimiterActor` enforces limits\n**Then** it uses the tenant's configured `rateLimitPerMinute` value\n\n**Given** a memory unit is ingested\n**When** it is indexed\n**Then** the embedding provider and model used are recorded on the memory unit (FR70)\n**And** this enables future auditing of which vectors used which model"
+verify = "**Then** all tenants are returned with: ID, display name, status (active/provisioning/deleting), creation date, memory unit count, index sizes"
+covers = ["R4", "R5", "R6", "R8", "R10", "R11"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "5-5-tenant-configuration-and-listing"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 5.5)"]
+
+[[entry]]
+id = 6
+type = "story"
+title = "Graceful Degradation on Backend Failure"
+description = "I want the system to return partial results when a backend is unavailable,\n\nAs a developer,\nI want the system to return partial results when a backend is unavailable,\nSo that I get the best possible answer even during infrastructure issues.\n\n**Ownership note:** Story 5.6 is the canonical owner of FR66 and NFR18 degraded-service behavior. Search stories consume the availability/degradation result; they do not define backend health policy independently.\n\n**Acceptance Criteria:**\n\n**Given** Redis Vector is unavailable but RediSearch and FalkorDB are healthy\n**When** a hybrid search is executed\n**Then** results are returned from syntactic and graph axes only\n**And** the response includes a `degraded: true` flag and indicates semantic axis was excluded (FR66)\n\n**Given** FalkorDB is unavailable but Redis Stack is healthy\n**When** a hybrid search is executed\n**Then** results are returned from syntactic and semantic axes only\n**And** graph traversal requests return an error indicating the graph backend is unavailable\n\n**Given** all backends are unavailable\n**When** any operation is attempted\n**Then** a clear error is returned indicating total service unavailability with recovery suggestion\n\n**Given** a backend recovers after being unavailable\n**When** subsequent requests are made\n**Then** the system automatically resumes using all available axes\n**And** no manual intervention is required to restore full functionality\n\n**Given** partial backend failure during ingestion\n**When** the `IngestionWorkflow` encounters a backend outage\n**Then** DAPR Workflow retry policies handle the retry with exponential backoff\n**And** the workflow does not fail permanently until max retries are exhausted\n\n---"
+verify = "**Then** results are returned from syntactic and graph axes only"
+covers = ["R9"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "5-6-graceful-degradation-on-backend-failure"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 5.6)"]

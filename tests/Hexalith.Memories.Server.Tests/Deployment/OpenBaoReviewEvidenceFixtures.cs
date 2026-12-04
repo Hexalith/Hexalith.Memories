@@ -25,12 +25,12 @@ internal static class OpenBaoReviewEvidenceFixtures
         ["story"] = ReadOpenBaoRecord(StoryRelativePath),
         ["runbook"] = ReadDoc(),
         // Preserve the signed section, including repeated newlines, when canonicalizing for its CRLF digest.
-        ["decision"] = File.ReadAllText(ResolveRepoPath("_bmad-output/implementation-artifacts/" + CloseoutSpec)).ReplaceLineEndings("\n"),
-        ["remediation"] = ReadOpenBaoRecord("_bmad-output/implementation-artifacts/" + PeerTlsSpec),
-        ["context"] = ReadOpenBaoRecord("_bmad-output/implementation-artifacts/epic-31-context.md"),
+        ["decision"] = File.ReadAllText(ResolveRepoPath("_bmad-output/initiative-memories/archive-v6/build-records/" + CloseoutSpec)).ReplaceLineEndings("\n"),
+        ["remediation"] = ReadOpenBaoRecord("_bmad-output/initiative-memories/archive-v6/build-records/" + PeerTlsSpec),
+        ["context"] = ReadOpenBaoRecord("_bmad-output/initiative-memories/archive-v6/epic-context/epic-31-context.md"),
         ["handoff"] = ReadOpenBaoRecord("docs/governance/openbao-independent-security-review.md"),
-        ["epic"] = ReadOpenBaoRecord("_bmad-output/planning-artifacts/epics.md"),
-        ["sprint"] = ReadOpenBaoRecord("_bmad-output/implementation-artifacts/sprint-status.yaml"),
+        ["epic"] = ReadOpenBaoRecord("_bmad-output/initiative-memories/archive-v6/epics.md"),
+        ["sprint"] = ReadOpenBaoRecord("_bmad-output/initiative-memories/archive-v6/sprint-status.yaml"),
     };
 
     /// <summary>Fixed, minimal pending records for synthetic controls. Fixture construction never
@@ -321,7 +321,7 @@ internal static class OpenBaoReviewEvidenceFixtures
         control["handoff"] = "## " + HandoffHeading + "\n\n" + OwnerSummary;
         control["decision"] = $"## Intent\n\nOn {DecisionDate} the sole contributor, Platform Operations owner {DecisionOwner}, approved the following Story 31.1 decision in the project conversation:\n\n> {OwnerDeclaration}";
         // Only immutable, digest-pinned verification history comes from disk. The decision and all current states are fixture data.
-        var signedHistory = new MarkdownContractDocument(ReadOpenBaoRecord("_bmad-output/implementation-artifacts/" + CloseoutSpec));
+        var signedHistory = new MarkdownContractDocument(ReadOpenBaoRecord("_bmad-output/initiative-memories/archive-v6/build-records/" + CloseoutSpec));
         control["decision"] += $"\n\n### {VerificationHeading}\n{signedHistory.GetSection(VerificationHeading)}\n### {SignatureHeading}\n{signedHistory.GetSection(SignatureHeading)}";
         control["remediation"] = "## Story 31.1 decision on 2026-11-22\n\n" + PeerFindingStatus;
         return control;

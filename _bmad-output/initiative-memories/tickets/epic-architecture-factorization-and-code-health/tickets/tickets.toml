@@ -1,0 +1,103 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Program.cs Decomposition"
+description = "I want endpoints extracted into per-resource classes,\n\nAs a maintainer,\nI want endpoints extracted into per-resource classes,\nSo that the 3,836-line composition root becomes testable and merge-safe.\n\n**Acceptance Criteria:**\n\n**Given** 43 of 46 endpoints are inline lambdas (`Program.cs`),\n**When** this story completes,\n**Then** endpoints live in `{Ingestion,TenantLifecycle,Cases,Search,Graph,Consistency,Export}Endpoints` classes on route groups, the composition root is ≤ ~150 lines, and no product behavior changes (existing integration suite green). Closes A7."
+verify = "**Then** endpoints live in `{Ingestion,TenantLifecycle,Cases,Search,Graph,Consistency,Export}Endpoints` classes on route groups, the composition root is ≤ ~150 lines, and no product behavior changes (existing integration suite green). Closes A7."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "25-1-program-cs-decomposition"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 25.1)"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Error & Telemetry Centralization"
+description = "I want error envelopes, tenant validation, and telemetry scopes centralized,\n\nAs a maintainer,\nI want error envelopes, tenant validation, and telemetry scopes centralized,\nSo that duplicated idioms stop drifting and unhandled exceptions still return the envelope.\n\n**Acceptance Criteria:**\n\n**Given** 118 inline `ErrorResponse` constructions, a 10× `DAPR_UNAVAILABLE` clone, two tenant-validation idioms, and no `IExceptionHandler`,\n**When** this story completes,\n**Then** an `ErrorResults` factory, tenant-id/tenant-active endpoint filters, an `EndpointTelemetryFilter`, and one `IExceptionHandler` exist and are used. Closes A32."
+verify = "**Then** an `ErrorResults` factory, tenant-id/tenant-active endpoint filters, an `EndpointTelemetryFilter`, and one `IExceptionHandler` exist and are used. Closes A32."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "25-2-error-and-telemetry-centralization"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 25.2)"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Shared Route Table & Client Consolidation"
+description = "I want routes defined once and the REST client de-duplicated,\n\nAs a maintainer,\nI want routes defined once and the REST client de-duplicated,\nSo that a route rename cannot silently break consumers.\n\n**Acceptance Criteria:**\n\n**Given** routes are duplicated as 60 server + 23 client literals and `MemoriesClient` (1,307 lines) repeats a decode block 22×,\n**When** this story completes,\n**Then** a `MemoriesRoutes` table in Contracts is consumed by server and client, a single generic `SendAsync<T>` backs client methods, and `TraverseAsync` parameter order is corrected while `Experimental`. Closes A21."
+verify = "**Then** a `MemoriesRoutes` table in Contracts is consumed by server and client, a single generic `SendAsync<T>` backs client methods, and `TraverseAsync` parameter order is corrected while `Experimental`. Closes A21."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "25-3-shared-route-table-and-client-consolidation"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 25.3)"]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Contract/Persistence Separation & Route Versioning"
+description = "I want contracts free of backend names, versioned routes, and persistence DTOs split out,\n\nAs a maintainer,\nI want contracts free of backend names, versioned routes, and persistence DTOs split out,\nSo that a vector-store swap (NFR15) or a V2 does not break URLs or stored state.\n\n**Acceptance Criteria:**\n\n**Given** contracts leak Redis/FalkorDB names (`TenantIndexSizes.cs:17-20`), routes are unversioned, and `MemoriesJsonContext` is reused for persistence,\n**When** this story completes,\n**Then** contracts are axis-named, routes carry `/api/v1/`, and persistence DTOs are split out of the public Contracts package, preserving wire-shape compatibility for existing consumers. Closes A37."
+verify = "**Then** contracts are axis-named, routes carry `/api/v1/`, and persistence DTOs are split out of the public Contracts package, preserving wire-shape compatibility for existing consumers. Closes A37."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "25-4-contract-persistence-separation-and-route-versioning"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 25.4)"]
+
+[[entry]]
+id = 5
+type = "story"
+title = "CLI Consolidation"
+description = "I want the CLI on `Client.Rest` with a generic formatter,\n\nAs a maintainer,\nI want the CLI on `Client.Rest` with a generic formatter,\nSo that the CLI stops re-implementing HTTP and formatter ceremony.\n\n**Acceptance Criteria:**\n\n**Given** the CLI hand-rolls HTTP (no `Client.Rest` reference) and ships 14 clone JSON formatters,\n**When** this story completes,\n**Then** CLI commands consume `MemoriesClient` and a generic `JsonEnvelopeFormatter<T>` replaces the clones, with output-format and exit-code tests preserved. Closes A38."
+verify = "**Then** CLI commands consume `MemoriesClient` and a generic `JsonEnvelopeFormatter<T>` replaces the clones, with output-format and exit-code tests preserved. Closes A38."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "25-5-cli-consolidation"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 25.5)"]
+
+[[entry]]
+id = 6
+type = "story"
+title = "MCP Tool Executor"
+description = "I want MCP tools to share a validate/authorize/catch executor,\n\nAs a maintainer,\nI want MCP tools to share a validate/authorize/catch executor,\nSo that a new tool cannot silently lose tenant scoping.\n\n**Acceptance Criteria:**\n\n**Given** four tools repeat a 60-line skeleton with a redundant double authorization,\n**When** this story completes,\n**Then** an `McpToolExecutor.RunAsync(...)` owns validation, single-source tenant authorization, and error mapping, with tool-contract tests preserved. Closes A39."
+verify = "**Then** an `McpToolExecutor.RunAsync(...)` owns validation, single-source tenant authorization, and error mapping, with tool-contract tests preserved. Closes A39."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "25-6-mcp-tool-executor"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 25.6)"]
+
+[[entry]]
+id = 7
+type = "story"
+title = "Evidence Cockpit UX Conformance"
+description = "I want the evidence cockpit to follow FrontComposer/Fluent V5 rules and be localized,\n\nAs a future web user,\nI want the evidence cockpit to follow FrontComposer/Fluent V5 rules and be localized,\nSo that the flagship trust surface conforms to the mandated UX rules.\n\n**Acceptance Criteria:**\n\n**Given** `MemoriesEvidenceCockpit.razor` uses raw `<h2>/<h3>` sibling sections, hardcoded English, and a hand-built evidence packet,\n**When** this story completes,\n**Then** sibling sections use `FluentAccordion`/`FluentLabel`, strings route through `EvidenceResourceKeys`, and a shared `EvidencePacketMapper.Unavailable(...)` is consumed, with bUnit conformance tests. Closes A40."
+verify = "**Then** sibling sections use `FluentAccordion`/`FluentLabel`, strings route through `EvidenceResourceKeys`, and a shared `EvidencePacketMapper.Unavailable(...)` is consumed, with bUnit conformance tests. Closes A40."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "25-7-evidence-cockpit-ux-conformance"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 25.7)"]
+
+[[entry]]
+id = 8
+type = "story"
+title = "Dead-Code & Topology Cleanup"
+description = "I want dead code removed and project boundaries resolved,\n\nAs a maintainer,\nI want dead code removed and project boundaries resolved,\nSo that the topology matches its stated intent.\n\n**Acceptance Criteria:**\n\n**Given** an unregistered `RedisPreflightDedupStore` twin, dead `SupportedExtensions`/`:previous`/verifier self-test, and unclear `ServiceDefaults→Contracts`/`Web`/`Aspire`/`Redis` boundaries,\n**When** this story completes,\n**Then** dead code is deleted and each project boundary is either fixed, hosted, or documented as intentional. Closes A43, A45."
+verify = "**Then** dead code is deleted and each project boundary is either fixed, hosted, or documented as intentional. Closes A43, A45."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "25-8-dead-code-and-topology-cleanup"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 25.8)"]

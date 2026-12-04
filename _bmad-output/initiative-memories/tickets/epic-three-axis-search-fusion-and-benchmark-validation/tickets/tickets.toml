@@ -1,0 +1,103 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Syntactic Search (BM25 via RediSearch)"
+description = "I want to search memory units by text terms using BM25 ranking within a tenant,\n\nAs a developer,\nI want to search memory units by text terms using BM25 ranking within a tenant,\nSo that I can find memory units that contain specific keywords or phrases.\n\n**Acceptance Criteria:**\n\n**Given** a tenant with indexed memory units containing varied content\n**When** I execute a syntactic search with query terms (e.g., \"claim denied\")\n**Then** results are returned ranked by BM25 relevance score\n**And** each result includes the memory unit summary, raw BM25 score, SourceUri, and SourceType (FR24)\n**And** results are scoped to the specified tenant only\n\n**Given** a syntactic search is executed\n**When** results are returned\n**Then** p95 latency is <200ms at 10 concurrent queries/tenant with 10K memory units (NFR1)\n\n**Given** a search query that matches no memory units\n**When** results are returned\n**Then** an empty result set is returned with zero results count\n**And** no error is thrown\n\n**Given** a tenant with no indexed memory units\n**When** a syntactic search is executed\n**Then** an empty result set is returned with a clear indication that no memory units exist\n\n**Validation Evidence Required:** Completion evidence must include CLI or API search output showing tenant-scoped BM25 results and empty-state behavior. Pure internal implementation completion is not sufficient."
+verify = "**Then** results are returned ranked by BM25 relevance score"
+covers = ["R8"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "2-1-syntactic-search-bm25-via-redisearch"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 2.1)"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Semantic Search (Vector via Redis Vector)"
+description = "I want to search memory units by semantic similarity using vector embeddings within a tenant,\n\nAs a developer,\nI want to search memory units by semantic similarity using vector embeddings within a tenant,\nSo that I can find memory units that are conceptually related to my query even without exact keyword matches.\n\n**Acceptance Criteria:**\n\n**Given** a tenant with indexed memory units and their embedding vectors\n**When** I execute a semantic search with a natural language query\n**Then** the query is embedded using the tenant's configured embedding provider\n**And** KNN similarity search is performed against Redis Vector\n**And** results are returned ranked by cosine similarity score (native 0.0-1.0 range)\n**And** each result includes the memory unit summary, cosine score, SourceUri, and SourceType (FR24)\n\n**Given** a semantic search is executed\n**When** results are returned\n**Then** p95 latency is <500ms at 10 concurrent queries/tenant with 10K memory units (NFR2)\n\n**Given** a query like \"payment rejection\" against memory units containing \"claim denied\"\n**When** semantic search is executed\n**Then** semantically similar results appear even without keyword overlap\n\n**Validation Evidence Required:** Completion evidence must include semantic search output showing vector result ordering, source attribution, and provider/model metadata. Pure internal implementation completion is not sufficient."
+verify = "**Then** the query is embedded using the tenant's configured embedding provider"
+covers = ["R8"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "2-2-semantic-search-vector-via-redis-vector"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 2.2)"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Graph-Scoped Search"
+description = "I want to search memory units by first traversing the graph to find related nodes, then searching within that set,\n\nAs a developer,\nI want to search memory units by first traversing the graph to find related nodes, then searching within that set,\nSo that I can discover content that is structurally connected to a starting point.\n\n**Acceptance Criteria:**\n\n**Given** a memory unit with known graph relationships (caused_by, correlated_with, references edges)\n**When** I execute a graph-scoped search with a starting node ID and depth\n**Then** the system performs a two-stage query: traverse first (find related node IDs via FalkorDB), then search within that set\n**And** results include only memory units reachable within the specified depth\n\n**Given** a graph-scoped search with optional `graph_scope` parameter\n**When** the parameter specifies a starting node and depth\n**Then** the search is constrained to the subgraph reachable from that node\n**And** results still carry syntactic and/or semantic scores from the inner search\n\n**Given** the starting node has no graph edges\n**When** graph-scoped search is executed\n**Then** only the starting node itself is returned (depth 0)\n**And** no error is thrown\n\n**Given** all graph queries\n**When** executed against FalkorDB\n**Then** only parameterized Cypher via `IGraphQueryBuilder` is used\n**And** queries are scoped to the tenant's dedicated FalkorDB database"
+verify = "**Then** the system performs a two-stage query: traverse first (find related node IDs via FalkorDB), then search within that set"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "2-3-graph-scoped-search"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 2.3)"]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Score Normalization"
+description = "I want each search axis to expose a documented, deterministic 0.0-1.0 score for single-axis results and explain output,\n\nAs a developer,\nI want each search axis to expose a documented, deterministic 0.0-1.0 score for single-axis results and explain output,\nSo that per-axis relevance is interpretable on its own terms, independent of how the hybrid composite is produced.\n\n**Acceptance Criteria:**\n\n**Given** a raw BM25 score from RediSearch (unbounded range)\n**When** normalization is applied\n**Then** the score is normalized to 0.0-1.0 using saturation normalization against corpus statistics\n**And** the `CorpusStatisticsActor` per tenant provides: document count, average document length, term frequencies\n**And** the normalization function is a pure function: `NormalizeBm25(rawScore, corpusStats) → float` with known inputs producing known outputs\n\n**Given** a cosine similarity score from Redis Vector\n**When** normalization is applied\n**Then** the score is passed through unchanged (native 0.0-1.0 range)\n\n**Given** a graph proximity score\n**When** normalization is applied\n**Then** the score is computed via inverse hop distance with decay function, producing 0.0-1.0\n**And** the decay function is documented and deterministic\n\n**Given** the `CorpusStatisticsActor` for a tenant\n**When** corpus statistics are queried\n**Then** methods `GetDocumentCount()`, `GetAverageDocumentLength()`, `GetTermFrequency(term)` return cached values\n**And** statistics are refreshed via timer\n**And** actor state is persisted before every response (not batch-persisted on deactivation)\n\n**Given** normalization unit tests with known inputs\n**When** each normalization function is executed\n**Then** outputs match expected values exactly (NFR24 single-axis explain semantics, NFR25 determinism)\n\n**Validation Evidence Required:** Deterministic normalization tests must cover BM25 saturation, cosine pass-through, graph proximity decay, and repeated-query stability."
+verify = "**Then** the score is normalized to 0.0-1.0 using saturation normalization against corpus statistics"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "2-4-score-normalization"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 2.4)"]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Fusion Algorithm & Hybrid Search"
+description = "I want to search memory units across all available axes in a single hybrid query with configurable axis selection,\n\nAs a developer,\nI want to search memory units across all available axes in a single hybrid query with configurable axis selection,\nSo that I get the best possible results by combining syntactic, semantic, and graph relevance signals.\n\n**Acceptance Criteria:**\n\n**Given** a hybrid search query with all three axes enabled\n**When** the fusion algorithm executes\n**Then** it calls all three search backends in parallel\n**And** results are merged using the pure function `Fuse(List<ScoredResult>[], FusionWeights) → RankedResults`\n**And** the composite score is a deterministic weighted reciprocal-rank fusion of per-axis result ranks — raw BM25, cosine, and graph-proximity magnitudes are not averaged into the composite (NFR24)\n**And** explain output exposes each axis's rank contribution and the fusion weights applied, rather than its raw magnitude\n**And** the function has no backend calls or hidden state — all dependencies (corpus statistics, normalization parameters) are injected\n\n**Given** the same query executed twice against the same data\n**When** fusion scores are computed\n**Then** identical composite scores are produced (NFR25: deterministic)\n**And** result ordering within the same score tier may vary\n\n**Given** a search query with axis selection control (FR18)\n**When** I specify `axes=syntactic,semantic` (excluding graph)\n**Then** only BM25 and vector search are executed\n**And** the fusion algorithm operates on the available axes only\n**And** the graph axis is architecturally optional — disabling it is a config change, not a rearchitecture\n\n**Given** a hybrid search is executed\n**When** results are returned\n**Then** p95 latency is <1s at 10 concurrent queries/tenant with 10K memory units (NFR3)\n\n**Given** hybrid search receives axis-availability information from the system degradation policy\n**When** one axis is unavailable and the remaining axes return results\n**Then** the fusion layer combines only the available axes\n**And** the response carries degraded search metadata naming the excluded axis.\n\n**Ownership note:** Story 2.5 owns search-layer fusion behavior over available axes. Story 5.6 owns the system-wide backend availability policy, health detection, chaos/degradation verification, and FR66/NFR18 degraded-service contract.\n\n**Fusion supersession note (2026-07-26):** Stories 2.4 and 2.5 were originally specified against a normalize-then-weighted-average model. Story 22.4 selected corpus-invariant weighted reciprocal-rank fusion, and Epic 26 calibrated it (RRF `k=10`; live syntactic/semantic/graph weights `0.30/0.35/0.35`; optional NL weight `0.20`, default-off). The text above was reconciled to that as-built model by the approved Sprint Change Proposal 2026-07-26; the implementation in `FusionEngine` and `ExplainMetadataBuilder` was already weighted RRF and is unchanged by that reconciliation. Per-axis normalization is retained for single-axis score semantics and explain output only. Authority for fusion behavior is `architecture.md` section 8; `prd.md` NFR24-NFR26 owns the requirement."
+verify = "**Then** it calls all three search backends in parallel"
+covers = ["R5"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "2-5-fusion-algorithm-and-hybrid-search"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 2.5)"]
+
+[[entry]]
+id = 6
+type = "story"
+title = "Explain Mode & Confidence Scores"
+description = "I want to see per-axis score breakdowns and composite confidence scores for each search result, with pagination support,\n\nAs a developer,\nI want to see per-axis score breakdowns and composite confidence scores for each search result, with pagination support,\nSo that I understand why each result appeared and can debug relevance issues.\n\n**Acceptance Criteria:**\n\n**Given** a search query with explain mode enabled\n**When** results are returned\n**Then** each result includes: composite confidence score (0.0-1.0), per-axis breakdown (syntactic score, semantic score, graph score), and the normalization method applied per axis (FR19, FR63)\n\n**Given** explain mode output\n**When** I inspect the response\n**Then** the caveat is included: \"Confidence scores measure query-result relevance, NOT factual accuracy or data completeness\"\n\n**Given** a search query returns more results than the page size\n**When** I request paginated results (FR22)\n**Then** results are returned in pages with total count, page number, and next page token\n**And** pagination preserves score ordering across pages\n\n**Given** a search result\n**When** I inspect the origin information\n**Then** it includes SourceUri (file path, URL, or event ID) and SourceType (FR24)"
+verify = "**Then** each result includes: composite confidence score (0.0-1.0), per-axis breakdown (syntactic score, semantic score, graph score), and the normalization method applied per axis (FR19, FR63)"
+covers = ["R6", "R7", "R8", "R10"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "2-6-explain-mode-and-confidence-scores"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 2.6)"]
+
+[[entry]]
+id = 7
+type = "story"
+title = "Evidence Packet Contract Mapping"
+description = "I want search and diagnostic responses to share an Evidence Packet contract,\n\n**Historical alias:** This story was previously tracked as `2.6A`. Existing implementation artifacts and sprint-status history may keep the old key as an alias, but new story tooling and future references should use `2.7`.\n\nAs a developer and LLM-agent integrator,\nI want search and diagnostic responses to share an Evidence Packet contract,\nSo that CLI, MCP, and future web UI expose the same trust semantics.\n\n**Acceptance Criteria:**\n\n**Given** `Contracts.V1` defines or maps the Evidence Packet response shape\n**When** search, explain, empty-result, degraded-result, or diagnostic responses are produced\n**Then** the response can expose tenant/case scope, result summary, sources, evidence strength, confidence caveat, retrieval axes used, graph summary, state, omitted details, and recovery actions\n\n**Given** CLI JSON search output is requested\n**When** an Evidence Packet is emitted\n**Then** it uses the same field semantics as MCP responses and future UI composition descriptors\n**And** no surface invents a conflicting definition of confidence, degraded state, omitted details, or recovery action\n\n**Given** a response is compressed by token budget or output density\n**When** details are omitted\n**Then** omitted fields are named explicitly\n**And** deterministic expansion handles identify how to retrieve the omitted detail groups\n\n**Given** Evidence Packet contract tests run\n**When** complete, degraded, empty, unauthorized, and token-budget-compressed packets are serialized\n**Then** JSON round-trips preserve the contract shape and required fields"
+verify = "**Then** the response can expose tenant/case scope, result summary, sources, evidence strength, confidence caveat, retrieval axes used, graph summary, state, omitted details, and recovery actions"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "2-7-evidence-packet-contract-mapping"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 2.7)"]
+
+[[entry]]
+id = 8
+type = "story"
+title = "Benchmark Suite & Thesis Validation"
+description = "I want to run automated benchmark comparisons of hybrid vs single-axis search results,\n\nAs a developer,\nI want to run automated benchmark comparisons of hybrid vs single-axis search results,\nSo that I can validate the three-axis thesis with reproducible, scored evidence.\n\n**Acceptance Criteria:**\n\n**Given** a synthetic benchmark dataset with known relationships and controlled vocabulary (D11)\n**When** the dataset is loaded\n**Then** it contains sufficient memory units with defined ground truth results for each benchmark query\n**And** relationships (causal edges, correlations, references) are pre-defined for graph axis testing\n\n**Given** 5-10 benchmark queries that require all three axes\n**When** each query is executed in hybrid mode and in each single-axis mode\n**Then** results are scored by NDCG@10 (Normalized Discounted Cumulative Gain at rank 10) against ground truth\n\n**Given** the benchmark suite is run twice against the same dataset\n**When** NDCG@10 scores are computed\n**Then** identical scores are produced (NFR26: reproducible)\n\n**Given** benchmark results for hybrid vs single-axis\n**When** the comparison is evaluated\n**Then** the output clearly shows: hybrid NDCG@10 score, each single-axis NDCG@10 score, and whether hybrid outperforms on each query (FR25)\n**And** the 80% threshold (hybrid outperforms single-axis on 80%+ of benchmarks) is evaluated and reported\n\n**Given** the benchmark suite\n**When** it runs in CI\n**Then** it completes within a reasonable time and produces a machine-readable results file\n**And** results include per-query breakdown suitable for analysis\n\n---"
+verify = "**Then** it contains sufficient memory units with defined ground truth results for each benchmark query"
+covers = ["R9"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "2-8-benchmark-suite-and-thesis-validation"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 2.8)"]

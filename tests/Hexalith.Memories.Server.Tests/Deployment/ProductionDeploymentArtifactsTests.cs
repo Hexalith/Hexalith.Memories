@@ -939,7 +939,7 @@ public sealed class ProductionDeploymentArtifactsTests
     public void QualificationOverlay_AdoptsExactApprovedBytesAndKeepsDerivedEvidenceDisabled()
     {
         string root = ResolveRepoRoot();
-        const string candidateRoot = "_bmad-output/planning-artifacts/c1-security-prerequisites-2026-10-04/profile-candidate/";
+        const string candidateRoot = "_bmad-output/initiative-memories/c1-security-prerequisites-2026-10-04/profile-candidate/";
         const string currentHash = "95aa36e8aba8d9914566f6df894c33098739251040dd0cc4b2917f76a994ccdb";
         (string Candidate, string Active)[] copies =
         [

@@ -1,0 +1,77 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Server Authentication Foundation"
+description = "I want every server endpoint to require an authenticated principal,\n\nAs an operator,\nI want every server endpoint to require an authenticated principal,\nSo that no network caller can read, mutate, or destroy tenant data anonymously.\n\n**Acceptance Criteria:**\n\n**Given** JWT/OIDC bearer authentication is registered in ServiceDefaults with a fallback `RequireAuthenticatedUser` authorization policy,\n**When** any `/api/**` endpoint is called without a valid bearer token,\n**Then** the request is rejected with 401 and only health and Dapr subscription routes remain `AllowAnonymous`.\n\n**Given** the deferral comment at `Server/Program.cs:3122` (Story-9.3-MemoriesServerAuthN),\n**When** this story is complete,\n**Then** the deferred-work entry is resolved with evidence and the comment is removed or updated. Closes A1."
+verify = "**Then** the request is rejected with 401 and only health and Dapr subscription routes remain `AllowAnonymous`."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "20-1-server-authentication-foundation"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 20.1)"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Tenant Authorization Filter & Principal-Derived Audit Identity"
+description = "I want tenant access enforced from authenticated principal claims and the audit user derived from the principal,\n\nAs an operator,\nI want tenant access enforced from authenticated principal claims and the audit user derived from the principal,\nSo that cross-tenant access is impossible and the FR67 audit trail is non-forgeable.\n\n**Acceptance Criteria:**\n\n**Given** a claims-based tenant-membership endpoint filter applied to the `/api/tenants/{tenantId}/**` route group,\n**When** an authenticated principal requests a tenant it is not a member of,\n**Then** the request is denied with a clear cross-tenant error, verified by negative cross-tenant tests across all axes.\n\n**Given** audit events currently read `x-user-id` (`Program.cs:3245-3261`),\n**When** audit events are emitted after this story,\n**Then** the user identity comes from the authenticated principal and the spoofable header is ignored. Closes A2."
+verify = "**Then** the request is denied with a clear cross-tenant error, verified by negative cross-tenant tests across all axes."
+covers = ["R2"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "20-2-tenant-authorization-filter-and-principal-derived-audit-identity"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 20.2)"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Tenant-Scope Workflow & Batch Status Endpoints"
+description = "I want workflow and batch status endpoints scoped to the caller's tenant,\n\nAs an operator,\nI want workflow and batch status endpoints scoped to the caller's tenant,\nSo that a leaked or guessed instance id cannot expose another tenant's document content.\n\n**Acceptance Criteria:**\n\n**Given** `GET /api/ingest/{instanceId}` and `GET /api/ingest/batches/{batchId}` (`Program.cs:488-492,740-807`),\n**When** a status is requested,\n**Then** the endpoint verifies the stored state's tenant against the authorized tenant and returns a projected status DTO, never the raw `WorkflowState`. Closes A6."
+verify = "**Then** the endpoint verifies the stored state's tenant against the authorized tenant and returns a projected status DTO, never the raw `WorkflowState`. Closes A6."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "20-3-tenant-scope-workflow-and-batch-status-endpoints"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 20.3)"]
+
+[[entry]]
+id = 4
+type = "story"
+title = "MCP Production Signing-Key Hardening"
+description = "I want the MCP server to refuse a development symmetric signing key in production,\n\nAs an operator,\nI want the MCP server to refuse a development symmetric signing key in production,\nSo that the corpus cannot be reached with a static shared secret.\n\n**Acceptance Criteria:**\n\n**Given** `Mcp/Authentication/ValidateMcpAuthenticationOptions.cs`,\n**When** an HS256 `SigningKey` is configured under `IHostEnvironment.IsProduction()`,\n**Then** startup fails with a clear message and `RequireHttpsMetadata` is enforced on the Authority branch. Closes A20."
+verify = "**Then** startup fails with a clear message and `RequireHttpsMetadata` is enforced on the Authority branch. Closes A20."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "20-4-mcp-production-signing-key-hardening"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 20.4)"]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Inbound Rate Limiting, Quotas & Audit Completeness"
+description = "I want per-tenant inbound rate limiting and complete audit emission,\n\nAs an operator,\nI want per-tenant inbound rate limiting and complete audit emission,\nSo that one tenant cannot saturate the service and every mutating operation is audited.\n\n**Acceptance Criteria:**\n\n**Given** ASP.NET `AddRateLimiter` partitioned by authenticated tenant,\n**When** a tenant exceeds its ceiling,\n**Then** requests are throttled with a structured error and telemetry.\n\n**Given** `AccessTelemetryLog` currently omits lifecycle events,\n**When** tenant create/delete/status/embedding-config, case-member add/remove, annotation, and deletion operations run,\n**Then** each emits an audit event. This closes A41's request-limiting and audit-emission slices; `20.5-A41-ACCESS-TELEMETRY-RETENTION` remains carried forward."
+verify = "**Then** requests are throttled with a structured error and telemetry."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "20-5-inbound-rate-limiting-quotas-and-audit-completeness"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 20.5)"]
+
+[[entry]]
+id = 6
+type = "story"
+title = "RediSearch Query-Injection Hardening"
+description = "I want one shared, complete RediSearch escaper on all axes,\n\nAs a developer,\nI want one shared, complete RediSearch escaper on all axes,\nSo that user input cannot break query syntax or cause query-shaped denial of service.\n\n**Acceptance Criteria:**\n\n**Given** the two divergent escapers (`SyntacticSearchService.cs:302`, `SemanticSearchService.cs:293`),\n**When** user-controlled text (including `subject`) flows into a query,\n**Then** a single shared escaper covering the full dialect-2 special set is applied and adversarial inputs return safe empty/typed results rather than 503. Closes A31."
+verify = "**Then** a single shared escaper covering the full dialect-2 special set is applied and adversarial inputs return safe empty/typed results rather than 503. Closes A31."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "20-6-redisearch-query-injection-hardening"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 20.6)"]

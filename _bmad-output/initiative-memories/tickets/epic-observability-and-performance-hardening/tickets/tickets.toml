@@ -1,0 +1,116 @@
+[[entry]]
+id = 6
+type = "story"
+title = "Graph Content-Level Tenant Isolation Evidence"
+description = "I want executable proof that graph content remains tenant-local when identifiers collide,\n\n**Status:** review · **Owner:** Murat / Test Architect and Developer  \n**Dedicated artifact:** [24-6-graph-content-level-tenant-isolation-evidence.md](../../../archive-v6/build-records/24-6-graph-content-level-tenant-isolation-evidence.md)\n\n**Approved 2026-08-13 umbrella exception:** Second-pass Decision D2 (2026-08-12), propagated to the planning record under fifth-pass Decision F5-D1, supersedes the proposal's one-independent-outcome success criterion for Story 24.6 only. Story 24.6 may close two ratified checkpoints: C1 graph content-level tenant-isolation evidence and C2 the post-OpenBao-restart Dapr actor-proxy reconnection CI repair. Stories 24.7-24.9 retain the original one-independent-outcome criterion unchanged.\n\nAs an operator,\nI want executable proof that graph content remains tenant-local when identifiers collide,\nSo that structural database existence is not mistaken for NFR8 leakage evidence.\n\n**Acceptance Criteria:**\n\n1. A real tenant A/B fixture uses identical node identifiers, identical graph shapes, colliding edge identifiers, and tenant-distinct payload markers; authenticated traversal of each tenant returns zero foreign node or edge markers.\n2. `VerifyTenant_IdenticalGraphStructures_ZeroCrossTenantNodes` implements and asserts its name. The redundant `VerifyTenant_SearchFromOtherContext_ZeroResultsAcrossAllAxes` is removed only after the current axis-specific tenant search negatives are cited and pass.\n3. Runtime `GraphIsolation` verifier Details carry the structural-only `GRAPH.LIST` label plus the manifest-bound method citation; the paired runbooks carry the exact focused real-backend integration command; content-leakage claims do not add a runtime graph-content scan.\n4. If the real integration lane cannot run, the story remains blocked or records an accepted blocker with owner, consequence, proof boundary, and reopen trigger; unit mocks, test names, and comments are not NFR8 graph evidence.\n5. An in-place OpenBao restart changes the primary Dapr sidecar HTTP endpoint, and a replacement actor-proxy factory completes a real post-rotation actor call in the required integration-fast surface."
+verify = "1. A real tenant A/B fixture uses identical node identifiers, identical graph shapes, colliding edge identifiers, and tenant-distinct payload markers; authenticated traversal of each tenant returns zero foreign node or edge markers."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "24-6-graph-content-level-tenant-isolation-evidence"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 24.6)"]
+
+[[entry]]
+id = 7
+type = "story"
+title = "Tenant-Configured Vector Dimension Verification"
+description = "I want semantic index dimensions checked against the requested tenant's embedding configuration,\n\n**Status:** backlog · **Owner:** Winston / Architect and Developer  \n**Dedicated artifact:** [24-7-tenant-configured-vector-dimension-verification.md](../../../archive-v6/build-records/24-7-tenant-configured-vector-dimension-verification.md)\n\nAs an operator,\nI want semantic index dimensions checked against the requested tenant's embedding configuration,\nSo that two equally wrong indexes cannot pass isolation verification.\n\n**Acceptance Criteria:**\n\n1. Raw and natural-language `FT.INFO` dimensions are compared independently with the requested tenant's configured dimension; the check passes only when all three values agree.\n2. An equally wrong raw/NL pair fails with expected and actual dimensions plus tenant-scoped reindex guidance.\n3. Verification of tenant A requests only tenant A's `ITenantEmbeddingConfigProvider` value; another tenant's dimension cannot satisfy or fail the check.\n4. An unavailable or invalid configuration source fails closed with actionable configuration/backend guidance and never falls back to raw-versus-NL equality; this story does not recreate indexes or run migration."
+verify = "1. Raw and natural-language `FT.INFO` dimensions are compared independently with the requested tenant's configured dimension; the check passes only when all three values agree."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "24-7-tenant-configured-vector-dimension-verification"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 24.7)"]
+
+[[entry]]
+id = 8
+type = "story"
+title = "Semantic Isolation Key-Family Classification"
+description = "I want tenant-marker scans limited to proven active semantic key families,\n\n**Status:** backlog · **Owner:** Developer and Murat / Test Architect  \n**Dedicated artifact:** [24-8-semantic-isolation-key-family-classification.md](../../../archive-v6/build-records/24-8-semantic-isolation-key-family-classification.md)\n\nAs an operator,\nI want tenant-marker scans limited to proven active semantic key families,\nSo that migration staging and legacy hashes do not create false isolation failures.\n\n**Acceptance Criteria:**\n\n1. Active raw base/chunk, active current-NL, raw/NL staging, and legacy nested-NL shapes receive explicit classifications; only proven active raw and current-NL records enter active marker evidence.\n2. Markerless staging and legacy records do not become marker-mismatch evidence, while markerless or foreign-marked proven-active records still fail closed.\n3. Canonical namespace provenance and record shape—not broad prefix/suffix shortcuts—classify opaque, colon-bearing memory-unit identifiers; collision-shaped tests prevent legitimate active keys from being excluded, and ambiguity is reported as an evidence-classification gap rather than an invented marker mismatch.\n4. Unknown future namespaces fail a schema/architecture guard, and verification neither deletes nor mutates Story 21.9 staging state."
+verify = "1. Active raw base/chunk, active current-NL, raw/NL staging, and legacy nested-NL shapes receive explicit classifications; only proven active raw and current-NL records enter active marker evidence."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "24-8-semantic-isolation-key-family-classification"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 24.8)"]
+
+[[entry]]
+id = 9
+type = "story"
+title = "Non-Destructive Tenant-Marker Diagnostics"
+description = "I want missing and foreign tenant markers reported with distinct, safe recovery guidance,\n\n**Status:** backlog · **Owner:** Winston / Architect, Murat / Test Architect, and Developer  \n**Dedicated artifact:** [24-9-non-destructive-tenant-marker-diagnostics.md](../../../archive-v6/build-records/24-9-non-destructive-tenant-marker-diagnostics.md)\n\nAs an operator,\nI want missing and foreign tenant markers reported with distinct, safe recovery guidance,\nSo that incomplete evidence is not mislabeled as confirmed leakage or remediated by broad deletion.\n\n**Acceptance Criteria:**\n\n1. A foreign non-empty marker on a proven-active record fails closed as confirmed marker mismatch/possible contamination and reports the exact key, expected tenant, and observed tenant without payload data.\n2. A missing marker on a proven-active record fails closed as incomplete evidence, not confirmed cross-tenant leakage.\n3. Both outcomes direct named-key inspection/quarantine followed by tenant-scoped marker repair or reindex after provenance verification; remediation never recommends blanket prefix deletion and differs by outcome.\n4. Distinct semantics remain compatible with V1 `Details` and `Remediation`; a machine-readable issue taxonomy requires a separate versioned-contract story. Story 24.9 follows Story 24.8.\n\n**Held physical-isolation identity correction (approved 2026-08-04):** The held and unregistered candidates approved on 2026-08-03 are re-keyed from 24.6-24.9 to 24.10-24.13 respectively: qualification becomes 24.10, enforcement 24.11, migration 24.12, and runtime evidence 24.13. They remain unregistered until their existing registration gates pass; the old identities are historical aliases only."
+verify = "1. A foreign non-empty marker on a proven-active record fails closed as confirmed marker mismatch/possible contamination and reports the exact key, expected tenant, and observed tenant without payload data."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "24-9-non-destructive-tenant-marker-diagnostics"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 24.9)"]
+
+[[entry]]
+id = 1
+type = "story"
+title = "Trace Propagation Across the Workflow Boundary"
+description = "I want traces to follow an ingest request through workflow activities,\n\nAs an operator,\nI want traces to follow an ingest request through workflow activities,\nSo that the async pipeline is observable (NFR28).\n\n**Acceptance Criteria:**\n\n**Given** no activity/workflow creates or links spans and no durabletask source is registered (`ServiceDefaults/Extensions.cs:88-101`),\n**When** an ingest request runs,\n**Then** `traceparent` is serialized into the workflow input, activities emit linked spans via a base class, and `Microsoft.DurableTask` is added as a trace source, verified by an end-to-end trace test. Closes A19."
+verify = "**Then** `traceparent` is serialized into the workflow input, activities emit linked spans via a base class, and `Microsoft.DurableTask` is added as a trace source, verified by an end-to-end trace test. Closes A19."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "24-1-trace-propagation-across-the-workflow-boundary"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 24.1)"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Read-Path Caching & Tenant-List Bounding"
+description = "I want tenant status/config/stats cached and the tenant list bounded,\n\nAs a developer,\nI want tenant status/config/stats cached and the tenant list bounded,\nSo that search does not pay 4-6 auxiliary round trips and the dashboard does not stampede actors.\n\n**Acceptance Criteria:**\n\n**Given** no caching of tenant status/embedding config/corpus stats and an unbounded `GET /api/tenants` fan-out (`Program.cs:996-1008`),\n**When** searches and tenant-list refreshes run,\n**Then** a short-TTL cache invalidated on writes fronts those reads and the tenant list is paged with bounded concurrency. Closes A26."
+verify = "**Then** a short-TTL cache invalidated on writes fronts those reads and the tenant list is paged with bounded concurrency. Closes A26."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "24-2-read-path-caching-and-tenant-list-bounding"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 24.2)"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Physical Tenant Isolation & Verifier Scaling (Decision-First)"
+description = "I want a ratified physical tenant-isolation strategy and a scalable verifier,\n\nAs a solution architect,\nI want a ratified physical tenant-isolation strategy and a scalable verifier,\nSo that isolation is enforced structurally (NFR8), not just detected pairwise.\n\n**Acceptance Criteria:**\n\n**Given** isolation is prefix-only on a shared Redis and the verifier is O(tenants²) deep-pagination (`TenantIsolationVerifier.cs:195-556`),\n**When** this story completes,\n**Then** the team ratifies a physical strategy (per-tenant Redis ACL user, or hash-tag/DB separation), the verifier uses cursor/aggregate checks, the runtime self-test is deleted, and `architecture.md` is updated. Frames A36; decision-first before enforcement implementation."
+verify = "**Then** the team ratifies a physical strategy (per-tenant Redis ACL user, or hash-tag/DB separation), the verifier uses cursor/aggregate checks, the runtime self-test is deleted, and `architecture.md` is updated. Frames A36; decision-first before enforcement implementation."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "24-3-physical-tenant-isolation-and-verifier-scaling"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 24.3)"]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Metric Naming & Committed Dashboards"
+description = "I want one metric-naming family and a committed dashboard,\n\nAs an operator,\nI want one metric-naming family and a committed dashboard,\nSo that emitted metrics are actually consumable.\n\n**Acceptance Criteria:**\n\n**Given** dot- and snake_case instruments coexist in `MemoriesMeter` and no dashboard exists in the repo,\n**When** this story completes,\n**Then** instruments use one naming family and at least one Grafana/Aspire dashboard is committed alongside `MetricTagKeyPolicy`. Closes A19 (metrics portion)."
+verify = "**Then** instruments use one naming family and at least one Grafana/Aspire dashboard is committed alongside `MetricTagKeyPolicy`. Closes A19 (metrics portion)."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "24-4-metric-naming-and-committed-dashboards"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 24.4)"]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Hot-Path Write-Amplification Cleanup"
+description = "I want read paths and background loops to stop over-writing state,\n\nAs a maintainer,\nI want read paths and background loops to stop over-writing state,\nSo that latency and memory stay bounded under load.\n\n**Acceptance Criteria:**\n\n**Given** `CorpusStatisticsActor` writes state on every read, activity streams are unbounded, the replay gate scans all instances per 5s, and the NL retry queue removes by JSON identity,\n**When** these paths run,\n**Then** reads return cached values, streams use `XADD MAXLEN` + a counter, the replay gate uses an app-owned in-flight set, and the NL queue is id-keyed. Closes A46."
+verify = "**Then** reads return cached values, streams use `XADD MAXLEN` + a counter, the replay gate uses an app-owned in-flight set, and the NL queue is id-keyed. Closes A46."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "24-5-hot-path-write-amplification-cleanup"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 24.5)"]

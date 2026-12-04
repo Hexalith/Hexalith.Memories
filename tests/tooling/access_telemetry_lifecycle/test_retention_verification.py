@@ -1641,11 +1641,11 @@ class RetentionVerificationTests(unittest.TestCase):
         by_path = {item["path"]: item for item in inventory["references"]}
         self.assertEqual(
             "historical-or-orchestrator-read-only",
-            by_path["_bmad-output/implementation-artifacts/sprint-status.yaml"]["classification"],
+            by_path["_bmad-output/initiative-memories/archive-v6/sprint-status.yaml"]["classification"],
         )
         self.assertEqual(
             "close-out-mutable",
-            by_path["_bmad-output/implementation-artifacts/deferred-work.md"]["classification"],
+            by_path["_bmad-output/initiative-memories/deferred-work.md"]["classification"],
         )
 
     def test_snapshot_reuses_authenticated_blobs_and_chain_budget_is_aggregate(self) -> None:

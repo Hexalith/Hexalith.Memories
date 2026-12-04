@@ -1,0 +1,116 @@
+[[entry]]
+id = 9
+type = "story"
+title = "EmbeddingClient Provider Strategy"
+description = "I want provider specifics behind an `IEmbeddingProvider` strategy with a batch API,\n\nAs a maintainer,\nI want provider specifics behind an `IEmbeddingProvider` strategy with a batch API,\nSo that adding a provider or chunking does not touch transport/auth/format at once.\n\n**Acceptance Criteria:**\n\n**Given** `EmbeddingClient.cs` (733 lines) mixes six responsibilities with hard-coded provider dispatch and a single-text API,\n**When** this story completes,\n**Then** an `IEmbeddingProvider` strategy (BuildRequest/ParseResponse/Authenticate) with a shared transport/auth-retry decorator and `GenerateBatchAsync` exists, provider knowledge is out of the workflow, and provider tests cover both providers. Closes A51."
+verify = "**Then** an `IEmbeddingProvider` strategy (BuildRequest/ParseResponse/Authenticate) with a shared transport/auth-retry decorator and `GenerateBatchAsync` exists, provider knowledge is out of the workflow, and provider tests cover both providers. Closes A51."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "23-9-embeddingclient-provider-strategy"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 23.9)"]
+
+[[entry]]
+id = 1
+type = "story"
+title = "Content Chunking & Batch Embedding"
+description = "I want documents chunked and embedded in batches,\n\nAs a developer,\nI want documents chunked and embedded in batches,\nSo that long documents embed reliably and retrieval granularity supports RAG relevance.\n\n**Acceptance Criteria:**\n\n**Given** one embedding is generated per whole (≤1MB) document with no token handling (`IngestionWorkflow.cs:156-159`),\n**When** a document is ingested,\n**Then** a token-aware splitter produces N vectors per unit under `{t}:vec:{id}:{seq}` and the provider batch API from Story 23.9 is used, with chunk-boundary and truncation tests. Closes A12."
+verify = "**Then** a token-aware splitter produces N vectors per unit under `{t}:vec:{id}:{seq}` and the provider batch API from Story 23.9 is used, with chunk-boundary and truncation tests. Closes A12."
+covers = []
+after = [9]
+hitl = false
+risk = "low"
+v6_key = "23-1-content-chunking-and-batch-embedding"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 23.1)"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Claim-Check Workflow Payloads"
+description = "I want large content/vectors kept out of workflow history,\n\nAs a maintainer,\nI want large content/vectors kept out of workflow history,\nSo that history size and replay cost stay bounded (NFR5).\n\n**Acceptance Criteria:**\n\n**Given** content and vectors are serialized into workflow history 6-8× per document (`IngestionWorkflow.cs:29-292`),\n**When** an ingestion runs,\n**Then** the producing activity persists the blob and passes `{id, hash}` between activities, with slimmed per-activity input records. Closes A11."
+verify = "**Then** the producing activity persists the blob and passes `{id, hash}` between activities, with slimmed per-activity input records. Closes A11."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "23-2-claim-check-workflow-payloads"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 23.2)"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Retry-After-Aware 429 Orchestration"
+description = "I want provider 429s handled by a durable Retry-After timer,\n\nAs a developer,\nI want provider 429s handled by a durable Retry-After timer,\nSo that a transient rate limit does not become a permanent failed unit (NFR22).\n\n**Acceptance Criteria:**\n\n**Given** the generic retry budget (~16s) is shorter than the closed rate-limit window (≥90s) (`ActivityRetryPolicy.cs:12-21`, `RateLimiterLogic.cs:88-93`),\n**When** the embedding provider returns 429,\n**Then** the workflow performs a durable `CreateTimer(retryAfter)` before retrying and the window-open math is corrected, with a rate-limit-recovery integration test. Closes A13."
+verify = "**Then** the workflow performs a durable `CreateTimer(retryAfter)` before retrying and the window-open math is corrected, with a rate-limit-recovery integration test. Closes A13."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "23-3-retry-after-aware-429-orchestration"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 23.3)"]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Non-URL Re-Ingestion"
+description = "I want re-ingestion of failed non-URL units to work or fail clearly,\n\nAs an operator,\nI want re-ingestion of failed non-URL units to work or fail clearly,\nSo that FR12 retries do not silently loop back to failed.\n\n**Acceptance Criteria:**\n\n**Given** `ReIngestionCoordinator.cs:139-155` rebuilds input with `ContentBytes = null`, rejected for non-URL sources,\n**When** an operator re-ingests a failed File/Event unit,\n**Then** a persisted content pointer is used, or the operation is rejected with an actionable error rather than scheduled to fail. Closes A14."
+verify = "**Then** a persisted content pointer is used, or the operation is rejected with an actionable error rather than scheduled to fail. Closes A14."
+covers = ["R2"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "23-4-non-url-re-ingestion"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 23.4)"]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Rate-Limiter Admission Simplification"
+description = "I want embedding admission control to cost one round trip,\n\nAs a maintainer,\nI want embedding admission control to cost one round trip,\nSo that the limiter is not the throughput ceiling (NFR5).\n\n**Acceptance Criteria:**\n\n**Given** three serialized actor round trips per embedding call (`GenerateEmbeddingActivity.cs:72-104`),\n**When** an embedding is admitted,\n**Then** a single `TryConsume(ceiling)` method or a Redis Lua token bucket is used and tenant config is cached, with a concurrency test. Closes A15."
+verify = "**Then** a single `TryConsume(ceiling)` method or a Redis Lua token bucket is used and tenant config is cached, with a concurrency test. Closes A15."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "23-5-rate-limiter-admission-simplification"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 23.5)"]
+
+[[entry]]
+id = 6
+type = "story"
+title = "Directory-Batch Scalability"
+description = "I want directory batches scheduled efficiently with an extension allowlist,\n\nAs a developer,\nI want directory batches scheduled efficiently with an extension allowlist,\nSo that large batches do not stall on O(n²) state writes or waste budget on unsupported files.\n\n**Acceptance Criteria:**\n\n**Given** per-file full-batch state rewrites and denylist-only filtering (`DirectoryIngestionService.cs:186-260`),\n**When** a directory of N files is ingested,\n**Then** batch state is checkpointed (not rewritten per file), scheduling is bounded-parallel, and `SupportedExtensions` is applied as an allowlist. Closes A33."
+verify = "**Then** batch state is checkpointed (not rewritten per file), scheduling is bounded-parallel, and `SupportedExtensions` is applied as an allowlist. Closes A33."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "23-6-directory-batch-scalability"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 23.6)"]
+
+[[entry]]
+id = 7
+type = "story"
+title = "Index-Provisioning Ownership"
+description = "I want index existence verified once per tenant, not per document,\n\nAs a maintainer,\nI want index existence verified once per tenant, not per document,\nSo that ingestion does not block threads or spam warnings.\n\n**Acceptance Criteria:**\n\n**Given** each indexed document attempts `FT.CREATE` with exception-as-control-flow and `Thread.Sleep` (`IndexSyntacticActivity.cs:55-66,205`),\n**When** documents are indexed,\n**Then** index verification is memoized per tenant, index family, and expected schema per process, `Thread.Sleep` is replaced with `Task.Delay`, and the per-ingest warning is removed\n**And** the readiness verifier inspects existing infrastructure only and never issues `FT.CREATE` or initializes a tenant graph/database.\n\n**Given** an active tenant is missing a required index/database or has incompatible schema,\n**When** an ingestion, indexing, search, graph, CLI, or MCP path checks readiness,\n**Then** it fails before data access with `TENANT_NOT_PROVISIONED`, schema-mismatch, or equivalent structured evidence\n**And** it does not create or repair tenant lifecycle resources on demand.\n\n**Given** Epic 1 or Epic 5 rework is reviewed,\n**When** ownership evidence is collected,\n**Then** `TenantProvisioningWorkflow` remains the sole owner of tenant infrastructure creation\n**And** focused source/architecture guards prove feature paths do not contain create-if-missing behavior. Closes A34 and preserves the Epic 0 ownership invariant."
+verify = "**Then** index verification is memoized per tenant, index family, and expected schema per process, `Thread.Sleep` is replaced with `Task.Delay`, and the per-ingest warning is removed"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "23-7-index-provisioning-ownership"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 23.7)"]
+
+[[entry]]
+id = 8
+type = "story"
+title = "Workflow Config Determinism"
+description = "I want workflow orchestration to read config from its input, not mutable statics,\n\nAs a maintainer,\nI want workflow orchestration to read config from its input, not mutable statics,\nSo that a config change mid-flight cannot break replay determinism.\n\n**Acceptance Criteria:**\n\n**Given** the orchestrator reads process-global statics (`IngestionWorkflow.cs:41,261`),\n**When** an in-flight instance replays after a config change,\n**Then** retry-policy/NL options are captured into the workflow input at scheduling time and no mutable static is read in orchestrator code, with a replay-determinism test. Closes A35."
+verify = "**Then** retry-policy/NL options are captured into the workflow input at scheduling time and no mutable static is read in orchestrator code, with a replay-determinism test. Closes A35."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "23-8-workflow-config-determinism"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 23.8)"]

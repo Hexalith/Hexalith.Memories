@@ -1,0 +1,90 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Semantic-Axis Pagination"
+description = "I want `axis=semantic` to honor `Offset`,\n\nAs a developer,\nI want `axis=semantic` to honor `Offset`,\nSo that paginating semantic search returns subsequent pages (FR22) instead of the same page forever.\n\n**Acceptance Criteria:**\n\n**Given** `SemanticSearchService.cs:64-81` ignores `query.Offset`,\n**When** a semantic search is requested with a non-zero offset,\n**Then** it fetches `offset+maxResults` neighbors and skips after enrichment, or rejects non-zero offsets with a documented error, with a pagination test. Closes A8."
+verify = "**Then** it fetches `offset+maxResults` neighbors and skips after enrichment, or rejects non-zero offsets with a documented error, with a pagination test. Closes A8."
+covers = ["R1"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "22-1-semantic-axis-pagination"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 22.1)"]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Bounded, Cancellable Graph Traversal"
+description = "I want graph traversals bounded and server-side cancellable,\n\nAs a developer,\nI want graph traversals bounded and server-side cancellable,\nSo that a dense graph cannot exhaust FalkorDB CPU after the client gives up (NFR4).\n\n**Acceptance Criteria:**\n\n**Given** undirected `[*0..depth]` traversals with no `LIMIT` and a client-only `Task.WaitAsync` guard (`GraphQueryBuilder.cs:330,382`),\n**When** a traversal runs,\n**Then** it passes the server-side `timeout`, applies a `LIMIT`, and restricts `BuildTraverseFromNode` to semantic edge types. Closes A9."
+verify = "**Then** it passes the server-side `timeout`, applies a `LIMIT`, and restricts `BuildTraverseFromNode` to semantic edge types. Closes A9."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "22-2-bounded-cancellable-graph-traversal"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 22.2)"]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Graph-Scoped & Hybrid Pagination Correctness"
+description = "I want scoped and hybrid searches to paginate honestly,\n\nAs a developer,\nI want scoped and hybrid searches to paginate honestly,\nSo that clients can page results and deep results are reachable or explicitly capped.\n\n**Acceptance Criteria:**\n\n**Given** Mode-2 scans the whole inner set with growing OFFSET and hybrid caps at rank 100 with a fabricated `TotalCount` (`GraphScopedSearch.cs:206-242`, `HybridSearchService.cs:263-344`),\n**When** scoped/hybrid searches paginate,\n**Then** scope is pushed into the query (`INKEYS`/TAG pre-filter), `TotalCount` reflects real totals, and deep-pagination beyond the cap returns an explicit error. Closes A29."
+verify = "**Then** scope is pushed into the query (`INKEYS`/TAG pre-filter), `TotalCount` reflects real totals, and deep-pagination beyond the cap returns an explicit error. Closes A29."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "22-3-graph-scoped-and-hybrid-pagination-correctness"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 22.3)"]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Fusion Case Attribution, Score Calibration & Pinned Scorer"
+description = "I want hybrid fusion to carry case attribution and fuse calibrated scores on a pinned scorer,\n\nAs a developer,\nI want hybrid fusion to carry case attribution and fuse calibrated scores on a pinned scorer,\nSo that hybrid results are not silently degraded versus single-axis (FR34, NFR24, NFR25).\n\n**Acceptance Criteria:**\n\n**Given** `FusionEngine` drops `CaseId`, the scorer is unpinned (`SyntacticSearchService.cs:85-89`), and axes have differently-shaped score distributions,\n**When** a hybrid search runs,\n**Then** `CaseId` is carried through fusion, `SCORER BM25` is pinned, and fusion uses a scale-free method (RRF or per-axis min-max), with deterministic-score tests. Closes A30."
+verify = "**Then** `CaseId` is carried through fusion, `SCORER BM25` is pinned, and fusion uses a scale-free method (RRF or per-axis min-max), with deterministic-score tests. Closes A30."
+covers = ["R2"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "22-4-fusion-case-attribution-score-calibration-and-pinned-scorer"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 22.4)"]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Case-Scoped Traversal Path Integrity"
+description = "I want case-scoped traversal to constrain every path node to the case,\n\nAs a developer,\nI want case-scoped traversal to constrain every path node to the case,\nSo that in-case results are not reachable only via other cases and hop scores do not leak cross-case structure.\n\n**Acceptance Criteria:**\n\n**Given** `BuildTraverseFromNode` constrains only the terminal node (`GraphQueryBuilder.cs:329-330`) while `BuildTraverseWithEdges` constrains all path nodes,\n**When** a case-scoped graph search runs,\n**Then** the all-path-nodes case predicate is applied, verified by a cross-case negative test. Closes A48."
+verify = "**Then** the all-path-nodes case predicate is applied, verified by a cross-case negative test. Closes A48."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "22-5-case-scoped-traversal-path-integrity"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 22.5)"]
+
+[[entry]]
+id = 6
+type = "story"
+title = "Post-Filter Recall"
+description = "I want metadata/source-type filters not to shrink results below available matches,\n\nAs a developer,\nI want metadata/source-type filters not to shrink results below available matches,\nSo that a filtered semantic search does not return zero while matches exist beyond top-K.\n\n**Acceptance Criteria:**\n\n**Given** filters are applied post-KNN over exactly `maxResults` neighbors (`SemanticSearchService.cs:136-138,263-266`),\n**When** a filtered semantic/graph-scoped search runs,\n**Then** the query over-fetches when a post-filter is present or applies the filter as a KNN pre-filter, with a recall test. Closes A49."
+verify = "**Then** the query over-fetches when a post-filter is present or applies the filter as a KNN pre-filter, with a recall test. Closes A49."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "22-6-post-filter-recall"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 22.6)"]
+
+[[entry]]
+id = 7
+type = "story"
+title = "Retrieval Feature Completion"
+description = "I want the built-but-stranded NL axis, weight tuning, highlighting, and a reranker seam,\n\nAs a developer,\nI want the built-but-stranded NL axis, weight tuning, highlighting, and a reranker seam,\nSo that half-built retrieval features are usable.\n\n**Acceptance Criteria:**\n\n**Given** `axis=nl` is unwired (`NaturalLanguageSemanticSearchService.cs:28-30`), fusion weights are hardcoded (`Program.cs:2541`), snippets are naive 200-char prefixes, and there is no reranker seam,\n**When** this story completes,\n**Then** `axis=nl` is wired into hybrid, fusion weights are tunable per query/tenant, RediSearch highlighting is used, and an `IResultFuser` reranker seam exists. Closes A50."
+verify = "**Then** `axis=nl` is wired into hybrid, fusion weights are tunable per query/tenant, RediSearch highlighting is used, and an `IResultFuser` reranker seam exists. Closes A50."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "22-7-retrieval-feature-completion"
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 22.7)"]

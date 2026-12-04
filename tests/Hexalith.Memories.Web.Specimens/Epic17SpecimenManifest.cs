@@ -14,7 +14,7 @@ public static class Epic17SpecimenManifest
     public const string RoutePrefix = "/__memories/specimens";
 
     /// <summary>The durable committed evidence summary for the transient browser artifact set.</summary>
-    public const string EvidenceSummaryPath = "_bmad-output/implementation-artifacts/tests/test-summary-17-7-browser-at-gap-closure.md";
+    public const string EvidenceSummaryPath = "_bmad-output/initiative-memories/evidence/tests/test-summary-17-7-browser-at-gap-closure.md";
 
     /// <summary>Gets every Story 17 browser specimen route.</summary>
     public static IReadOnlyList<Epic17SpecimenRoute> Routes { get; } =

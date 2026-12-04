@@ -39,6 +39,21 @@ PRESERVED = [
     "_bmad-output/implementation-artifacts/spec-31-1-openbao-security-guard-remediation.md",
 ]
 
+# Historical evidence packets keep their original path keys.
+RELOCATED_INPUTS = {
+    "_bmad-output/implementation-artifacts/tests/31-1-assistant-security-evaluation-2026-11-16.md": "_bmad-output/initiative-memories/evidence/tests/31-1-assistant-security-evaluation-2026-11-16.md",
+    "_bmad-output/implementation-artifacts/tests/31-1-assistant-security-evaluation-2026-11-16.json": "_bmad-output/initiative-memories/evidence/tests/31-1-assistant-security-evaluation-2026-11-16.json",
+    "_bmad-output/implementation-artifacts/tests/31-1-ai-security-review-2026-11-16.md": "_bmad-output/initiative-memories/evidence/tests/31-1-ai-security-review-2026-11-16.md",
+    "_bmad-output/implementation-artifacts/tests/31-1-ai-security-review-2026-11-16.json": "_bmad-output/initiative-memories/evidence/tests/31-1-ai-security-review-2026-11-16.json",
+    "_bmad-output/implementation-artifacts/tests/31-1-security-evidence-refresh-2026-11-16.md": "_bmad-output/initiative-memories/evidence/tests/31-1-security-evidence-refresh-2026-11-16.md",
+    "_bmad-output/implementation-artifacts/tests/31-1-security-evidence-refresh-2026-11-16.json": "_bmad-output/initiative-memories/evidence/tests/31-1-security-evidence-refresh-2026-11-16.json",
+    "_bmad-output/implementation-artifacts/tests/31-1-openbao-platform-evidence.md": "_bmad-output/initiative-memories/evidence/tests/31-1-openbao-platform-evidence.md",
+    "_bmad-output/implementation-artifacts/31-1-openbao-platform-hardening-and-documentation.md": "_bmad-output/initiative-memories/archive-v6/build-records/31-1-openbao-platform-hardening-and-documentation.md",
+    "_bmad-output/implementation-artifacts/sprint-status.yaml": "_bmad-output/initiative-memories/archive-v6/sprint-status.yaml",
+    "_bmad-output/planning-artifacts/epics.md": "_bmad-output/initiative-memories/archive-v6/epics.md",
+    "_bmad-output/implementation-artifacts/spec-31-1-openbao-security-guard-remediation.md": "_bmad-output/initiative-memories/archive-v6/build-records/spec-31-1-openbao-security-guard-remediation.md",
+}
+
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
@@ -216,7 +231,7 @@ def main():
                   "invocation": ["python3", "tools/openbao/verify_peer_tls.py"] + sys.argv[1:],
                   "source_revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                   "recorder_sha256": sha(Path(__file__).read_bytes()),
-                  "preserved_input_sha256": {p: sha((ROOT / p).read_bytes()) for p in PRESERVED},
+                  "preserved_input_sha256": {p: sha((ROOT / RELOCATED_INPUTS.get(p, p)).read_bytes()) for p in PRESERVED},
                   "checkpoint_states": {k: "pending / not complete" for k in ["C4b", "C5b", "C7"]},
                   "story_31_1": "in-progress", "rollout_approval": "not asserted by this recorder"}
         record["before"] = metadata()

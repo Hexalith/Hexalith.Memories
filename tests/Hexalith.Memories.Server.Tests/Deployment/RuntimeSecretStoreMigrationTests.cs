@@ -22,9 +22,9 @@ using static ProductionDeploymentArtifactsTests;
 [Collection(TelemetryTestCollection.Name)]
 public sealed partial class RuntimeSecretStoreMigrationTests
 {
-    private const string Artifacts = "_bmad-output/implementation-artifacts/";
+    private const string Artifacts = "_bmad-output/initiative-memories/archive-v6/build-records/";
     private const string Story = Artifacts + "31-2-runtime-dapr-secret-store-migration.md";
-    private const string Evidence = Artifacts + "tests/31-2-runtime-secret-store-evidence.md";
+    private const string Evidence = "_bmad-output/initiative-memories/evidence/tests/31-2-runtime-secret-store-evidence.md";
     private const string Inventory = "Runtime Kubernetes Secret inventory";
     private const string Component = "deploy/kubernetes/base/dapr/secretstore.yaml";
 
@@ -38,7 +38,7 @@ public sealed partial class RuntimeSecretStoreMigrationTests
     {
         string root = ResolveRepoRoot();
         ValidateActivationGate(
-            ReadNormalizedRepoFile(root, "_bmad-output/planning-artifacts/epics.md"),
+            ReadNormalizedRepoFile(root, "_bmad-output/initiative-memories/archive-v6/epics.md"),
             ReadNormalizedRepoFile(root, Story),
             ReadNormalizedRepoFile(root, Artifacts + "31-1-openbao-platform-hardening-and-documentation.md"));
     }
@@ -88,7 +88,7 @@ public sealed partial class RuntimeSecretStoreMigrationTests
     public void ActivationGate_RejectsMissingDuplicateIncompleteAndStatusMutations()
     {
         string root = ResolveRepoRoot();
-        string epic = ReadNormalizedRepoFile(root, "_bmad-output/planning-artifacts/epics.md");
+        string epic = ReadNormalizedRepoFile(root, "_bmad-output/initiative-memories/archive-v6/epics.md");
         string story = ReadNormalizedRepoFile(root, Story);
         string platform = ReadNormalizedRepoFile(root, Artifacts + "31-1-openbao-platform-hardening-and-documentation.md");
         const string tableStart = "## Implementation Checkpoints";

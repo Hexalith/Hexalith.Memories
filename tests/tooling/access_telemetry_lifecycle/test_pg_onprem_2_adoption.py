@@ -20,7 +20,7 @@ import verify_access_telemetry_lifecycle as lifecycle
 from test_retention_verification import common, predecessor, install_fake_kubectl, install_tools, qualification_test_env
 
 
-CANDIDATE = REPO_ROOT / "_bmad-output/planning-artifacts/c1-security-prerequisites-2026-10-04/profile-candidate"
+CANDIDATE = REPO_ROOT / "_bmad-output/initiative-memories/c1-security-prerequisites-2026-10-04/profile-candidate"
 HISTORICAL_HASH = "dc19485835a050395cf73238524d98d735dd84540cdb7cb938512e73c2a63d14"
 FORMER_PG2_HASH = "7f9f69322353cb22ec1254f1d486ee12337c9a9d579dbc80d6d842d32b339efe"
 CURRENT_HASH = "95aa36e8aba8d9914566f6df894c33098739251040dd0cc4b2917f76a994ccdb"
