@@ -314,7 +314,7 @@ point, target namespace, storage location, retention, and rehearsal. Story 31.2 
 without CSI snapshot APIs. Reuse the intake pause and zero-active workflow checks above. Pair the
 namespace backup with verified logical exports. The Story 31.2 owner accepted an explicit empty-tenant
 check in place of exports because the source stores held no tenant data.
-[Story 31.2 rollout evidence](../../_bmad-output/implementation-artifacts/tests/31-2-runtime-secret-store-evidence.md#recovery-point-and-isolated-restore)
+[Story 31.2 rollout evidence](../../_bmad-output/initiative-memories/evidence/tests/31-2-runtime-secret-store-evidence.md#recovery-point-and-isolated-restore)
 
 1. Confirm the Velero node-agent and approved backup location are available. Have Platform Operations
    and each data owner approve a consistent physical capture method for the included stores. Verify the
