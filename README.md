@@ -4,7 +4,7 @@ Hexalith Memory Module with syntactic and semantic search.
 
 ## Quick start
 
-This walkthrough uses the Memories compatibility CLI against the local AppHost. The Phase 1 target is a clean machine to the first successful search in under 30 minutes with enrolled Memories operations in Hexalith.McpCli. The first cold measurement is outstanding. [Walkthrough log](docs/dev/quickstart-walkthrough-log.md)
+This walkthrough uses the [retained compatibility CLI](#legacy-compatibility-surfaces) against the local AppHost. The Phase 1 target is a clean machine to the first successful search in under 30 minutes with enrolled Memories operations in Hexalith.McpCli. The first cold measurement is outstanding. [Walkthrough log](docs/dev/quickstart-walkthrough-log.md)
 
 ### 1. Prerequisites (~30s to verify)
 
@@ -42,6 +42,8 @@ On first AppHost run, a session-scoped OpenBao container starts and the AppHost 
 `src/Hexalith.Memories.AppHost` serves only this repository's own tests, including this walkthrough. A run of it is never evidence that Memories runs in the Platform composition. To run or debug Memories as a module, use the Platform workspace (see [Run and debug from the Platform workspace](#run-and-debug-from-the-platform-workspace)).
 
 ### 5. Install the retained compatibility CLI (~1 min first time, ~10s subsequent)
+
+These commands install the [legacy `Hexalith.Memories.Cli` tool](#legacy-compatibility-surfaces) for the local walkthrough.
 
 ```bash
 dotnet pack src/Hexalith.Memories.Cli -c Release -o ./artifacts
@@ -110,6 +112,8 @@ Attach to the child running the server's `bin/Debug/net11.0/<Assembly>` executab
 
 ## Retained compatibility CLI (preview)
 
+The `memories` tool and its installation commands below describe a [retained legacy surface](#legacy-compatibility-surfaces).
+
 Story 7.2 expands the `memories` .NET global tool with `--format human|json|table`, multi-axis search (`memories search query`, including syntactic, semantic, natural-language, graph, and hybrid modes), memory-unit inspection (`memories search inspect`), and the `--explain` score breakdown. Story 7.3 adds actionable error messages: every failure renders `Error: <CODE>` + message + recovery suggestion in human/table modes, or a `{ schemaVersion, command, error: { code, message, suggestion } }` envelope on stdout in JSON mode; domain errors exit `1` and plumbing exits `2`. Story 7.4 wires the `memories quickstart` guided wizard that verifies prerequisites, probes server health, provisions a sample tenant, ingests a sample document, and runs a validation search. See the walkthrough log for timing evidence. Story 7.5 wires search + access telemetry: distributed traces (NFR28), custom Aspire Dashboard metrics (NFR29), and per-tenant audit events (FR67). See [docs/dev/telemetry.md](docs/dev/telemetry.md).
 
 ```bash
@@ -119,7 +123,7 @@ memories --version
 memories --format json tenant list
 ```
 
-Use `--format json` for scripts and LLM agents — the envelope is versioned and stable. See:
+For existing scripts that use this compatibility tool, `--format json` provides a versioned, stable envelope. See the following guides.
 
 - [CLI configuration](docs/dev/cli-config.md) — endpoint resolution, environment variables, PATH troubleshooting.
 - [CLI output formats](docs/dev/cli-output-formats.md) — envelope schema, per-command examples, versioning policy.
