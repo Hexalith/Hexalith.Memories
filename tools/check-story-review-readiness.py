@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from story_git_paths import GitPathError, git_diff_paths, read_git_paths
+from story_git_paths import GitPathError, git_diff_paths, read_git_paths, read_hosted_git_paths
 
 
 STORY_KEY_PATTERN = re.compile(
@@ -687,14 +687,16 @@ def to_posix(path: Path) -> str:
     return str(path).replace("\\", "/")
 
 
-def collect_supplied_changed(args: argparse.Namespace) -> list[str]:
+def collect_supplied_changed(args: argparse.Namespace, hosted_paths: list[str] | None) -> list[str]:
     values: list[str] = list(args.changed_file)
-    if args.changed_files_file:
+    if args.changed_files_file and hosted_paths is None:
         changed_file = Path(args.changed_files_file)
         if not changed_file.exists():
             raise ValidationError(f"Changed-files input does not exist: {changed_file}")
         values.extend(changed_file.read_text(encoding="utf-8").splitlines())
     paths = [normalized for value in values if (normalized := normalize_path(value))]
+    if hosted_paths is not None:
+        paths.extend(hosted_paths)
     if args.changed_files0_file:
         paths.extend(read_git_paths(Path(args.changed_files0_file)))
     if args.staged:
@@ -1148,6 +1150,9 @@ def find_active_numbered_spec(root: Path, key: str) -> tuple[Path, str] | None:
 
 
 def validate(args: argparse.Namespace) -> int:
+    # Validate the Actions transport even when there is no governed story.
+    # Legacy path lists are still read only when C1 needs them.
+    hosted_paths = read_hosted_git_paths(Path(args.changed_files_file)) if args.changed_files_file else None
     message = read_commit_message(args)
     trailer_keys, bypass = parse_trailers(message)
 
@@ -1270,7 +1275,7 @@ def validate(args: argparse.Namespace) -> int:
             "cumulative-diff comparison skipped."
         )
     else:
-        supplied = collect_supplied_changed(args)
+        supplied = collect_supplied_changed(args, hosted_paths)
         skip_reason: str | None = None
         if args.derive_cumulative:
             baseline = frontmatter.get("baseline_commit")

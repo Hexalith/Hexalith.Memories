@@ -5815,6 +5815,8 @@ archived: 2026-11-29
   evidence: The hosted job still sends Git's C-quoted, newline-delimited path list. A disposable reproduction showed the legacy parser reports a different path for a filename containing a newline. Hexalith.CiCd owns the workflow.
   note: 2026-11-28 — Skipped. Local NUL-delimited inputs are covered by DW-775. Lossless hosted input and routine execution of the literal-filename regressions require a Hexalith.CiCd change.
   note: 2026-11-28 — Skipped. DW-775 covers the local parser. Hexalith.CiCd owns the hosted input contract.
+  status: resolved 2026-12-04
+  resolution: The existing Actions Git path list is decoded without manual-path normalization in all three validators. Local regressions compared actual Git output with NUL input and proved malformed hosted records are refused. Workflow and routine hosted regression enrollment are unchanged. See [the focused verification](spec-deferred-hosted-story-scope-paths.md).
 
 ## Deferred from review of spec-ten-deferred-projection-registry.md (2026-11-24)
 

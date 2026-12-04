@@ -20,7 +20,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from story_git_paths import GitPathError, display_git_path, git_diff_paths, read_git_paths
+from story_git_paths import GitPathError, display_git_path, git_diff_paths, read_git_paths, read_hosted_git_paths
 
 
 STORY_KEY_PATTERN = re.compile(
@@ -361,12 +361,17 @@ def load_surface_globs(surfaces_file: Path) -> list[str]:
 def collect_changed_files(args: argparse.Namespace) -> list[str]:
     values: list[str] = []
     values.extend(args.changed_file)
+    hosted_paths = None
     if args.changed_files_file:
         changed_file = Path(args.changed_files_file)
-        if not changed_file.exists():
-            raise ValidationError(f"Changed-files input does not exist: {changed_file}")
-        values.extend(read_text(changed_file, "changed-files input").splitlines())
+        hosted_paths = read_hosted_git_paths(changed_file)
+        if hosted_paths is None:
+            if not changed_file.exists():
+                raise ValidationError(f"Changed-files input does not exist: {changed_file}")
+            values.extend(read_text(changed_file, "changed-files input").splitlines())
     paths = [normalized for value in values if (normalized := normalize_path(value))]
+    if hosted_paths is not None:
+        paths.extend(hosted_paths)
     if args.changed_files0_file:
         paths.extend(read_git_paths(Path(args.changed_files0_file)))
     if args.staged:

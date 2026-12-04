@@ -11,7 +11,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from story_git_paths import GitPathError, display_git_path, display_path, git_diff_paths, read_git_paths
+from story_git_paths import GitPathError, display_git_path, display_path, git_diff_paths, read_git_paths, read_hosted_git_paths
 
 
 STORY_KEY_PATTERN = re.compile(
@@ -416,11 +416,14 @@ def parse_allowed_scope(story_path: Path) -> list[str]:
 
 def collect_changed_files(args: argparse.Namespace) -> list[str]:
     values = list(args.changed_file)
+    hosted_paths = None
     if args.changed_files_file:
         changed_file = Path(args.changed_files_file)
-        if not changed_file.exists():
-            raise ValidationError(f"Changed-files input does not exist: {display_path(changed_file)}")
-        values.extend(read_utf8(changed_file, "Changed-files input").splitlines())
+        hosted_paths = read_hosted_git_paths(changed_file)
+        if hosted_paths is None:
+            if not changed_file.exists():
+                raise ValidationError(f"Changed-files input does not exist: {display_path(changed_file)}")
+            values.extend(read_utf8(changed_file, "Changed-files input").splitlines())
 
     paths = []
     for value in values:
@@ -431,6 +434,8 @@ def collect_changed_files(args: argparse.Namespace) -> list[str]:
             raise ValidationError(f"Changed path {value!r} does not identify a repository file.")
         paths.append(normalized)
 
+    if hosted_paths is not None:
+        paths.extend(hosted_paths)
     if args.changed_files0_file:
         paths.extend(read_git_paths(Path(args.changed_files0_file)))
     if args.staged:

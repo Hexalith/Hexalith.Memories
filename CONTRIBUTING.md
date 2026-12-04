@@ -119,9 +119,9 @@ The `pre-commit` hook checks the current index using the branch name. The `commi
 the index again so files staged during pre-commit are checked with the proposed message. It shares
 that snapshot with the scope, tenant-isolation evidence, and review-readiness checks.
 
-The pull-request `story-file-scope` job supplies a line-oriented path list. Git filenames that
-require quoting can be reported differently there than in the local hooks, which use NUL-delimited
-Git paths.
+The hosted `story-file-scope` job supplies Git's C-quoted path list. The validators decode it
+without normalizing the filenames, preserving the same exact paths as the NUL-delimited lists
+used by the local hooks.
 
 Run the focused story-scope fixtures with `python3 -m unittest discover -s tests/tooling/story_scope -p '*_test.py'`.
 
@@ -322,9 +322,9 @@ Every bullet needs a backticked path, a named owner, and a reason. Whitespace
 alone is not an owner. Excluded paths are removed from the changed set before
 comparison and must not also be credited in the File List.
 
-When the changed set comes from Git's NUL-delimited paths, use a top-level `* Git path:`
-bullet to represent exact filenames containing literal backslashes or newlines.
-Both sections accept this form alongside conventional bullets.
+When the changed set comes from Git's hosted C-quoted or local NUL-delimited paths, use a
+top-level `* Git path:` bullet to represent exact filenames containing literal backslashes or
+newlines. Both sections accept this form alongside conventional bullets.
 
 ```markdown
 ### File List

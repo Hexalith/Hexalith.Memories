@@ -1,6 +1,7 @@
 """Exercise story-scope path handling through the validator and Git hook."""
 
 import importlib.util
+import json
 import ntpath
 import os
 import shutil
@@ -14,7 +15,13 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 VALIDATOR = ROOT / "tools/check-story-file-scope.py"
+ALL_VALIDATORS = (
+    VALIDATOR,
+    ROOT / "tools/check-tenant-isolation-evidence.py",
+    ROOT / "tools/check-story-review-readiness.py",
+)
 STORY = "spec-fixture"
+HOSTED_PATH_LIST = ".story-scope/changed-files.txt"
 
 
 class StoryScopePathsTests(unittest.TestCase):
@@ -22,7 +29,10 @@ class StoryScopePathsTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory(prefix="story scope ")
         self.addCleanup(directory.cleanup)
         self.repo = Path(directory.name)
-        self.environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        self.environment = {
+            key: value for key, value in os.environ.items()
+            if not key.startswith(("GIT_", "GITHUB_"))
+        }
         self.environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
         self.artifacts = self.repo / "_bmad-output/implementation-artifacts"
         self.artifacts.mkdir(parents=True)
@@ -112,14 +122,162 @@ class StoryScopePathsTests(unittest.TestCase):
         artifact.write_text("Status: in-progress\n\n### File List\n\n- `docs/file.md`\n", encoding="utf-8")
         changed = self.repo / "changes.nul"
         changed.write_bytes(b"docs/file.md\x00docs/other.md")
-        scripts = (VALIDATOR, ROOT / "tools/check-tenant-isolation-evidence.py",
-                   ROOT / "tools/check-story-review-readiness.py")
-        for script in scripts:
+        for script in ALL_VALIDATORS:
             with self.subTest(script=script.name):
                 result = self.run_command(sys.executable, str(script), "--story-key", STORY,
                                           "--changed-files0-file", str(changed))
                 self.assertEqual(1, result.returncode, result.stdout + result.stderr)
                 self.assertIn("nonempty NUL-terminated Git records", result.stdout)
+
+    @unittest.skipIf(os.name == "nt", "Git filenames with backslashes and control characters require POSIX")
+    def test_existing_hosted_git_input_preserves_exact_paths_across_all_validators(self):
+        self.run_command("git", "init", f"--initial-branch={STORY}", check=True)
+        git_commit = ("git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit")
+        self.run_command(*git_commit, "--allow-empty", "-m", "test: Establish hosted baseline", check=True)
+        baseline = self.run_command("git", "rev-parse", "HEAD", check=True).stdout.strip()
+        paths = (
+            "docs/ leading and trailing spaces.md ",
+            'docs/café tab\tnewline\nquote"backslash\\.md',
+            "docs/Unicode\u2028line-separator.md",
+            "docs/control\x01.md",
+            "src/Hexalith.Memories.Server/Endpoints/tenant\tfilename\n.cs",
+        )
+        for relative in paths:
+            target = self.repo / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"fixture\n")
+        self.run_command("git", "add", "--", *paths, check=True)
+        self.run_command(*git_commit, "-m", "test: Add literal Git filenames", check=True)
+        head = self.run_command("git", "rev-parse", "HEAD", check=True).stdout.strip()
+
+        hosted = self.repo / HOSTED_PATH_LIST
+        hosted.parent.mkdir()
+        git_diff = ("git", "-c", "core.quotepath=false", "diff", "--no-renames", "--name-only")
+        for path, opts in ((hosted, ()), (self.repo / "changed-files.nul", ("-z",))):
+            output = subprocess.run(
+                (*git_diff, *opts, baseline, head, "--"),
+                cwd=self.repo, env=self.environment, check=True, capture_output=True, timeout=20,
+            ).stdout
+            path.write_bytes(output)
+        self.assertIn(rb"\001", hosted.read_bytes())
+        self.assertIn("café".encode(), hosted.read_bytes())
+        self.assertEqual(set(paths), set((self.repo / "changed-files.nul").read_bytes().decode().split("\0")[:-1]))
+
+        surfaces = self.repo / "tools/tenant-isolation-surfaces.txt"
+        surfaces.parent.mkdir()
+        shutil.copy2(ROOT / "tools/tenant-isolation-surfaces.txt", surfaces)
+
+        story = self.write_scope(
+            "Allowed files for this story:\n- `docs/**`\n- `src/Hexalith.Memories.Server/Endpoints/**`\n",
+        )
+        file_list = "".join(f"* Git path: `{json.dumps(path, ensure_ascii=True)}`\n" for path in paths)
+        story.write_text(
+            "Status: in-progress\n\n" + story.read_text() + "\n### File List\n\n" + file_list
+            + "\n## Cross-Tenant Negative Evidence\n\n"
+            + "- **Surfaces:** the changed endpoint\n- **Tests:** `ExampleTest`\n"
+            + "- **Command:** `dotnet test`\n- **Result:** passed\n",
+            encoding="utf-8",
+        )
+        message = hosted.parent / "commit-message.txt"
+        message.write_text("test: Add literal Git filenames\n", encoding="utf-8")
+        event = self.repo / "event.json"
+        event.write_text(json.dumps({"pull_request": {"base": {"sha": baseline}}}), encoding="utf-8")
+        env = dict(self.environment, GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request", GITHUB_EVENT_PATH=str(event))
+        expectations = (
+            f"  - {paths[1]!r}",
+            f"  - {paths[-1]!r}",
+            f"C1: File List exactly matches all {len(paths)} in-scope changed paths.",
+        )
+        for script, expected in zip(ALL_VALIDATORS, expectations):
+            with self.subTest(script=script.name):
+                args = (sys.executable, str(script), "--branch-name", STORY, "--commit-message-file", str(message))
+                result = self.run_command(*args, "--changed-files-file", HOSTED_PATH_LIST, env=env)
+                nul = self.run_command(*args, "--changed-files0-file", "changed-files.nul", env=env)
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertEqual(0, nul.returncode, nul.stdout + nul.stderr)
+                self.assertIn(expected, result.stdout)
+                self.assertEqual(nul.stdout, result.stdout)
+
+    def test_malformed_hosted_git_paths_fail_without_printing_record_content(self):
+        artifact = self.artifacts / f"{STORY}.md"
+        artifact.write_text("Status: in-progress\n\n### File List\n\n- `docs/file.md`\n", encoding="utf-8")
+        changed = self.repo / HOSTED_PATH_LIST
+        changed.parent.mkdir()
+        env = dict(self.environment, GITHUB_ACTIONS="true")
+        invalid = (
+            (b'', "Hosted Git changed path list must not be empty."),
+            (b'"docs/hidden-record\\q"\n', "Malformed Git changed path on line 1."),
+            (b'"docs/hidden-record\\400"\n', "Malformed Git changed path on line 1."),
+            (b'docs/hidden-record\x1b\n', "Malformed Git changed path on line 1."),
+            (b'/docs/hidden-record\n', "Invalid repository-relative Git changed path on line 1."),
+            (b'"docs/hidden-record\\000"\n', "Invalid repository-relative Git changed path on line 1."),
+            (b'docs/hidden-record\xff\n', "Git changed paths must be UTF-8 encoded."),
+            (b'docs/hidden-record', "Changed paths must be LF-terminated Git records."),
+        )
+        for record, expected in invalid:
+            changed.write_bytes(record)
+            for script in ALL_VALIDATORS:
+                with self.subTest(script=script.name, record=record):
+                    result = self.run_command(
+                        sys.executable, str(script), "--story-key", STORY,
+                        "--changed-files-file", HOSTED_PATH_LIST, env=env,
+                    )
+                    self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+                    self.assertIn(expected, result.stdout)
+                    self.assertNotIn("hidden-record", result.stdout + result.stderr)
+                    self.assertNotIn("\x1b", result.stdout + result.stderr)
+
+    def test_manual_lists_keep_legacy_normalization_even_with_windows_separators(self):
+        self.write_scope("Allowed files for this story:\n- `docs/manual.md`\n")
+        for filename, env in (
+            (HOSTED_PATH_LIST, self.environment),
+            ("manual.txt", dict(self.environment, GITHUB_ACTIONS="true")),
+        ):
+            with self.subTest(filename=filename):
+                path = self.repo / filename
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b' "docs\\manual.md" \r\n')
+                result = self.run_command(
+                    sys.executable, str(VALIDATOR), "--story-key", STORY,
+                    "--changed-files-file", filename, env=env,
+                )
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertIn("  - docs/manual.md", result.stdout)
+
+    def test_readiness_checks_hosted_transport_before_no_story_and_bypass_exits(self):
+        readiness = ALL_VALIDATORS[-1]
+        changed = self.repo / HOSTED_PATH_LIST
+        changed.parent.mkdir()
+        env = dict(self.environment, GITHUB_ACTIONS="true")
+        command = (sys.executable, str(readiness), "--branch-name", "ownerless")
+
+        message = self.repo / "bypass.txt"
+        message.write_text(
+            "test: Exercise the bypass\n\nStory-Review-Readiness-Bypass: Not a governed change\n",
+            encoding="utf-8",
+        )
+        for extra, expected in (
+            ((), "No story key resolved"),
+            (("--commit-message-file", str(message)), "bypassed by trailer"),
+        ):
+            with self.subTest(extra=extra):
+                args = (*command, *extra, "--changed-files-file", HOSTED_PATH_LIST)
+                changed.write_bytes(b"docs/file.md\n")
+                valid = self.run_command(*args, env=env)
+                self.assertEqual(0, valid.returncode, valid.stdout + valid.stderr)
+                self.assertIn(expected, valid.stdout)
+
+                changed.write_bytes(b"docs/unterminated.md")
+                invalid = self.run_command(*args, env=env)
+                self.assertEqual(1, invalid.returncode, invalid.stdout + invalid.stderr)
+                self.assertIn("Changed paths must be LF-terminated Git records.", invalid.stdout)
+                self.assertNotIn(expected, invalid.stdout)
+
+        for flag, path in (("--changed-files-file", "manual.txt"), ("--changed-files0-file", "manual.nul")):
+            with self.subTest(flag=flag):
+                unused = self.run_command(*command, flag, path, env=env)
+                self.assertEqual(0, unused.returncode, unused.stdout + unused.stderr)
+                self.assertIn("No story key resolved", unused.stdout)
 
     def test_missing_nul_path_list_uses_relative_diagnostics(self):
         missing = self.repo / "missing paths.nul"
