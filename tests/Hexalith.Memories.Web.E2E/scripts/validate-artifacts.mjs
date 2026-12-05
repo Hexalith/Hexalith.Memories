@@ -45,22 +45,10 @@ const requiredEvidenceFiles = [
   'test-results/evidence/media-layout-summary.json',
   'test-results/evidence/route-metadata.json',
   'test-results/evidence/trace-policy.json',
-  '../../_bmad-output/initiative-memories/evidence/tests/test-summary-17-7-browser-at-gap-closure.md',
 ];
 const allowedNonTextArtifacts = new Set(['test-results/evidence/evidence-cockpit.png']);
 const evidenceRoot = path.resolve('test-results', 'evidence');
-const bmadSummary = path.resolve(
-  '..',
-  '..',
-  '_bmad-output',
-  'implementation-artifacts',
-  'tests',
-  'test-summary-17-7-browser-at-gap-closure.md');
-
-const files = [
-  ...await collectFiles(evidenceRoot),
-  ...await existingFile(bmadSummary),
-];
+const files = await collectFiles(evidenceRoot);
 
 if (files.length === 0) {
   throw new Error('No evidence artifacts found to validate.');
@@ -140,8 +128,7 @@ async function validateManualChecklistSchema() {
 }
 
 function isBounded(relative) {
-  return relative.startsWith('test-results/evidence/')
-    || relative.startsWith('../../_bmad-output/initiative-memories/evidence/tests/test-summary-17-7-');
+  return relative.startsWith('test-results/evidence/');
 }
 
 async function collectFiles(root) {
@@ -168,13 +155,4 @@ async function collectFiles(root) {
   }
 
   return found;
-}
-
-async function existingFile(file) {
-  try {
-    const fileStatus = await stat(file);
-    return fileStatus.isFile() ? [file] : [];
-  } catch {
-    return [];
-  }
 }

@@ -223,7 +223,7 @@ an effective publisher-side pause or application write gate. Verify that a repre
 attempt is refused and no new workflow or write appears while the health check still passes.
 Recheck the pause and zero-active workflow evidence after a policy change.
 [Kubernetes NetworkPolicy semantics](https://kubernetes.io/docs/concepts/services-networking/network-policies/#the-two-sorts-of-pod-isolation)
-[Story 31.2 intake pause and drain](../../_bmad-output/implementation-artifacts/tests/31-2-runtime-secret-store-evidence.md#intake-pause-and-drain)
+[Story 31.2 intake pause and drain](../../_bmad-output/initiative-memories/evidence/tests/31-2-runtime-secret-store-evidence.md#intake-pause-and-drain)
 
 ### 4. Staging, production rollout, and tenant canary validation
 
@@ -304,7 +304,7 @@ ownership throughout this procedure.
    upstream check while intake stays paused. If a workload fails, stop expansion and use its approved
    rollback target. Repeat startup, backend and supported mixed-version compatibility checks after rollback.
    [Dapr Kubernetes upgrade guidance](https://v1-19.docs.dapr.io/operations/hosting/kubernetes/kubernetes-upgrade/#upgrade-using-helm)
-   [Story 31.2 control-plane upgrade evidence](../../_bmad-output/implementation-artifacts/tests/31-2-runtime-secret-store-evidence.md#control-plane-upgrade)
+   [Story 31.2 control-plane upgrade evidence](../../_bmad-output/initiative-memories/evidence/tests/31-2-runtime-secret-store-evidence.md#control-plane-upgrade)
 
 ### 5. Post-upgrade migration checks
 

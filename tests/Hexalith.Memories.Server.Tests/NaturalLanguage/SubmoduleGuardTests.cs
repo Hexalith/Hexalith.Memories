@@ -16,8 +16,8 @@ using Shouldly;
 /// <summary>Exercises the source checkout guard in disposable MSBuild projects.</summary>
 public sealed partial class SubmoduleGuardTests
 {
-    private const string _aiToolsName = "Hexalith.AI.Tools";
-    private const string _aiToolsFile = "hexalith-llm-instructions.md";
+    private const string _commonsName = "Hexalith.Commons";
+    private const string _commonsFile = "src/libraries/Hexalith.Commons/Hexalith.Commons.csproj";
     private const string _eventStoreName = "Hexalith.EventStore";
     private const string _eventStoreFile = "src/Hexalith.EventStore.Aspire/Hexalith.EventStore.Aspire.csproj";
     private const string _frontComposerName = "Hexalith.FrontComposer";
@@ -28,9 +28,8 @@ public sealed partial class SubmoduleGuardTests
 
     private static readonly (string Name, string RequiredFile)[] _dependencies =
     [
-        ("Hexalith.Commons", "src/libraries/Hexalith.Commons/Hexalith.Commons.csproj"),
+        (_commonsName, _commonsFile),
         (_eventStoreName, _eventStoreFile),
-        (_aiToolsName, _aiToolsFile),
         ("Hexalith.Tenants", "src/Hexalith.Tenants.Contracts/Hexalith.Tenants.Contracts.csproj"),
         (_frontComposerName, _frontComposerFile),
         ("Hexalith.Builds", "Props/Directory.Packages.props"),
@@ -47,7 +46,7 @@ public sealed partial class SubmoduleGuardTests
         string[] modulePaths = [.. GitmodulePathRegex()
             .Matches(gitmodules)
             .Select(match => match.Groups["path"].Value.Trim())
-            .Where(path => path is not ("references/Hexalith.PolymorphicSerializations" or "references/Hexalith.CiCd"))];
+            .Where(path => path is not ("references/Hexalith.AI.Tools" or "references/Hexalith.PolymorphicSerializations" or "references/Hexalith.CiCd"))];
         string[] guardedModules = [.. props
             .Descendants("RequiredRootSubmodule")
             .Select(element => element.Attribute("Include")?.Value)
@@ -56,7 +55,7 @@ public sealed partial class SubmoduleGuardTests
         guardedModules.ShouldBe(
             modulePaths,
             ignoreOrder: true,
-            customMessage: "CheckSubmodules must guard every required path; PolymorphicSerializations and CiCd have no source build dependency.");
+            customMessage: "CheckSubmodules must guard every required path; AI.Tools, PolymorphicSerializations, and CiCd have no source build dependency.");
     }
 
     [Theory]
@@ -93,13 +92,13 @@ public sealed partial class SubmoduleGuardTests
             string project = CreateProject(workspace.FullName);
             string directCheckouts = Path.Combine(workspace.FullName, "Memories", "references");
             PopulateCheckouts(directCheckouts);
-            string aiTools = Path.Combine(directCheckouts, _aiToolsName);
-            string requiredFile = Path.Combine(aiTools, _aiToolsFile);
+            string commons = Path.Combine(directCheckouts, _commonsName);
+            string requiredFile = Path.Combine(commons, _commonsFile);
 
             switch (missingContent)
             {
                 case "missing marker":
-                    File.Delete(Path.Combine(aiTools, _gitMarker));
+                    File.Delete(Path.Combine(commons, _gitMarker));
                     break;
                 case "missing file":
                     File.Delete(requiredFile);
@@ -109,9 +108,10 @@ public sealed partial class SubmoduleGuardTests
                     _ = Directory.CreateDirectory(requiredFile);
                     break;
                 case "file in different checkout":
-                    string sibling = Path.Combine(workspace.FullName, _aiToolsName);
-                    _ = Directory.CreateDirectory(sibling);
-                    File.Move(requiredFile, Path.Combine(sibling, _aiToolsFile));
+                    string sibling = Path.Combine(workspace.FullName, _commonsName);
+                    string siblingFile = Path.Combine(sibling, _commonsFile);
+                    _ = Directory.CreateDirectory(Path.GetDirectoryName(siblingFile)!);
+                    File.Move(requiredFile, siblingFile);
                     break;
             }
 
@@ -119,12 +119,12 @@ public sealed partial class SubmoduleGuardTests
             exitCode.ShouldNotBe(0, output);
             if (missingContent == "missing marker")
             {
-                output.ShouldContain($"Git submodule 'references/{_aiToolsName}' is missing.");
-                output.ShouldContain($"git submodule update --init references/{_aiToolsName}");
+                output.ShouldContain($"Git submodule 'references/{_commonsName}' is missing.");
+                output.ShouldContain($"git submodule update --init references/{_commonsName}");
             }
             else
             {
-                output.ShouldContain($"Git submodule 'references/{_aiToolsName}' is incomplete (expected file '{_aiToolsFile}')");
+                output.ShouldContain($"Git submodule 'references/{_commonsName}' is incomplete (expected file '{_commonsFile}')");
                 output.ShouldContain("Check git status in the checkout");
                 output.ShouldNotContain("git submodule update --init");
             }
