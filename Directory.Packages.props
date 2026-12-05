@@ -28,26 +28,26 @@
   <PropertyGroup>
     <MemoriesEventStoreMinimumVersion>5.6.0</MemoriesEventStoreMinimumVersion>
     <HexalithEventStoreVersion Condition="('$(HexalithEventStoreFromSource)' != 'true' or '$(MemoriesPublishedHostedTestProfile)' == 'true') and ('$(HexalithEventStoreVersion)' == '' or $([MSBuild]::VersionLessThan('$(HexalithEventStoreVersion)', '$(MemoriesEventStoreMinimumVersion)')))">$(MemoriesEventStoreMinimumVersion)</HexalithEventStoreVersion>
-    <HexalithAspireAppHostSdkVersion>17.0.0</HexalithAspireAppHostSdkVersion>
+    <HexalithAspireAppHostSdkVersion>17.0.1</HexalithAspireAppHostSdkVersion>
   </PropertyGroup>
   <ItemGroup>
     <PackageVersion Update="Hexalith.EventStore.*" Version="$(HexalithEventStoreVersion)" />
   </ItemGroup>
   <!-- Keep the module's Aspire 17 hosting selection. The Builds catalog supplies the Dapr integration version. -->
   <ItemGroup>
-    <PackageVersion Update="Aspire.Azure.Messaging.ServiceBus" Version="17.0.0" />
-    <PackageVersion Update="Aspire.Azure.Security.KeyVault" Version="17.0.0" />
-    <PackageVersion Update="Aspire.Azure.Storage.Blobs" Version="17.0.0" />
-    <PackageVersion Update="Aspire.Azure.Storage.Queues" Version="17.0.0" />
-    <PackageVersion Update="Aspire.Hosting" Version="17.0.0" />
-    <PackageVersion Update="Aspire.Hosting.Azure.AppContainers" Version="17.0.0" />
-    <PackageVersion Update="Aspire.Hosting.Azure.CosmosDB" Version="17.0.0" />
-    <PackageVersion Update="Aspire.Hosting.Docker" Version="17.0.0" />
-    <PackageVersion Update="Aspire.Hosting.Keycloak" Version="17.0.0-preview.1.26567.5" />
-    <PackageVersion Update="Aspire.Hosting.Kubernetes" Version="17.0.0" />
-    <PackageVersion Update="Aspire.Hosting.Redis" Version="17.0.0" />
-    <PackageVersion Update="Aspire.Hosting.Testing" Version="17.0.0" />
-    <PackageVersion Update="Aspire.Microsoft.Azure.Cosmos" Version="17.0.0" />
+    <PackageVersion Update="Aspire.Azure.Messaging.ServiceBus" Version="17.0.1" />
+    <PackageVersion Update="Aspire.Azure.Security.KeyVault" Version="17.0.1" />
+    <PackageVersion Update="Aspire.Azure.Storage.Blobs" Version="17.0.1" />
+    <PackageVersion Update="Aspire.Azure.Storage.Queues" Version="17.0.1" />
+    <PackageVersion Update="Aspire.Hosting" Version="17.0.1" />
+    <PackageVersion Update="Aspire.Hosting.Azure.AppContainers" Version="17.0.1" />
+    <PackageVersion Update="Aspire.Hosting.Azure.CosmosDB" Version="17.0.1" />
+    <PackageVersion Update="Aspire.Hosting.Docker" Version="17.0.1" />
+    <PackageVersion Update="Aspire.Hosting.Keycloak" Version="17.0.1-preview.1.26602.2" />
+    <PackageVersion Update="Aspire.Hosting.Kubernetes" Version="17.0.1" />
+    <PackageVersion Update="Aspire.Hosting.Redis" Version="17.0.1" />
+    <PackageVersion Update="Aspire.Hosting.Testing" Version="17.0.1" />
+    <PackageVersion Update="Aspire.Microsoft.Azure.Cosmos" Version="17.0.1" />
   </ItemGroup>
   <!-- Existing public compatibility packages are consumed only by the explicit hosted-test profile. -->
   <ItemGroup Condition="'$(HexalithUsePublishedSdkForHostedTests)' == 'true' and '$(IsPublishing)' != 'true'">
