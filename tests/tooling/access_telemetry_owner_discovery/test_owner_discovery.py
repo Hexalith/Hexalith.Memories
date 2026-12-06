@@ -6,6 +6,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -218,7 +219,8 @@ class OwnerDiscoveryTests(unittest.TestCase):
             with self.subTest(projection=projection):
                 for field in fields:
                     projection = projection.replace("." + field, ".extensions[0].extension." + field)
-                process = REAL_POPEN([discovery.KUBECTL, "--kubeconfig", str(fixture),
+                kubectl_bin = discovery.KUBECTL if Path(discovery.KUBECTL).is_file() else (shutil.which("kubectl") or discovery.KUBECTL)
+                process = REAL_POPEN([kubectl_bin, "--kubeconfig", str(fixture),
                                       "config", "view", projection],
                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      env={"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(self.root),
