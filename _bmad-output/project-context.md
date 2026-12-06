@@ -1,7 +1,7 @@
 ---
 project_name: 'Hexalith.Memories'
 user_name: 'Jerome'
-date: '2026-06-23'
+date: '2026-12-04'
 sections_completed: ['discovery', 'technology_stack', 'language_rules', 'framework_rules', 'testing_rules', 'code_quality', 'workflow_rules', 'critical_rules']
 existing_patterns_found: 18
 status: 'complete'
@@ -11,33 +11,31 @@ optimized_for_llm: true
 
 # Project Context for AI Agents
 
-_This file contains critical rules and patterns that AI agents must follow when implementing code in this project. Focus on unobvious details that agents might otherwise miss._
+_This file contains critical rules and patterns that AI agents must follow when implementing code in this project. Focus on unobvious details that agents might otherwise miss. See the always-loaded `<!-- bmad:context -->` block in `AGENTS.md` for the concise verified summary._
 
 ---
 
 ## Technology Stack & Versions
 
-- **.NET 11 / C# 14** - the root build defaults to `net11.0`. `global.json` selects SDK `11.0.100` with `rollForward=latestFeature`.
-- **Central package management is mandatory** - package versions live in `Directory.Packages.props`; project files use versionless `PackageReference` entries.
-- **Warnings are build failures** - `Nullable=enable`, `ImplicitUsings=enable`, and `TreatWarningsAsErrors=true` are set at repo root.
-- **Dapr 1.18.4 is load-bearing** - workflows, actors, pub/sub, state, service invocation, client APIs, and Dapr AI all use the aligned `1.18.4` package set.
-- **Aspire owns local orchestration** - AppHost uses `Aspire.AppHost.Sdk/17.0.0`. `Directory.Packages.props` selects `Aspire.Hosting.Testing` `17.0.0`. The Builds catalog supplies the `CommunityToolkit.Aspire.Hosting.Dapr` version through `HexalithAspireHostingDaprVersion`.
-- **MCP SDK 1.4.1 backs the agent surface** - `ModelContextProtocol` and `ModelContextProtocol.AspNetCore` must remain aligned.
-- **OpenTelemetry is split by package maturity** - core/exporter/hosting/in-memory packages are `1.16.0`; ASP.NET Core instrumentation is `1.15.2`; HTTP/runtime instrumentation is `1.15.1`; StackExchange.Redis instrumentation is `1.15.1-beta.2`.
+- **.NET 11 / C# 14** - the root build defaults to `net11.0`. `global.json` selects SDK `11.0.100` (`rollForward=latestFeature`) and enables `Microsoft.Testing.Platform`.
+- **Central package management is mandatory** - current package versions live in `Directory.Packages.props` and `references/Hexalith.Builds/Props/Directory.Packages.props`; project files use versionless `PackageReference` entries.
+- **Warnings are build failures** - `Nullable=enable`, `ImplicitUsings=enable`, and `TreatWarningsAsErrors=true` are set at repo root (`Directory.Build.props` allows `CS0618;ASPIRE012`).
+- **Dapr is load-bearing** - workflows, actors, pub/sub, state, service invocation, secrets (OpenBao via `DaprClient.GetSecretAsync`), and Dapr AI use the aligned `Dapr.*` package set pinned in `references/Hexalith.Builds/Props/Directory.Packages.props`.
+- **Aspire 17 + `Hexalith.Platform` orchestration** - `src/Hexalith.Memories.AppHost` (`Aspire.AppHost.Sdk/17.0.0`, `Aspire.Hosting.Testing` `17.0.0`, `CommunityToolkit.Aspire.Hosting.Dapr` via `HexalithAspireHostingDaprVersion`) is this repository's local test fixture; full module orchestration runs from `Hexalith.Platform` via `hexalith-module`.
+- **MCP & CLI compatibility surfaces** - `src/Hexalith.Memories.Mcp` (`ModelContextProtocol` / `ModelContextProtocol.AspNetCore`) and `src/Hexalith.Memories.Cli` (`System.CommandLine`) are frozen legacy compatibility surfaces under `Hexalith.McpCli` ownership (limit to safety/continuity fixes); `tools/MigrateEmbeddingVectors` is a named local-operator exemption only.
+- **OpenTelemetry** - versions are centrally pinned in `references/Hexalith.Builds/Props/Directory.Packages.props`.
 - **Redis Stack + FalkorDB are the storage backends** - RediSearch, Redis Vector, Redis state/pubsub, and FalkorDB graph storage are wired through AppHost/Dapr.
-- **Kreuzberg 4.9.9 handles content extraction** - ingestion activities should use the existing extraction path rather than adding parallel document parsers.
-- **System.CommandLine 2.0.9 backs the CLI** - command composition follows the existing recursive/global option and async handler patterns.
-- **Web UI uses FrontComposer + Fluent UI Blazor V5** - Fluent UI is pinned to `5.0.0-rc.3-26138.1`; bUnit is `2.8.4-preview`.
-- **Tests use xUnit v3 + Shouldly + NSubstitute** - package pins are `xunit.v3` `3.2.2`, `Shouldly` `4.3.0`, `NSubstitute` `5.3.0`, and `Microsoft.NET.Test.Sdk` `18.6.0`.
-- **Release packages are explicit** - `tools/release-packages.json` is the source of truth for the nine packable projects.
-- **Root-declared submodules are required under `references/`** - follow the submodule policy from `AGENTS.md`; never initialize nested submodules recursively.
+- **Kreuzberg handles content extraction** - ingestion activities should use the existing extraction path rather than adding parallel document parsers.
+- **Web UI uses FrontComposer + Fluent UI Blazor V5** - versions for `Microsoft.FluentUI.AspNetCore.Components` and `bunit` are centrally pinned in `references/Hexalith.Builds/Props/Directory.Packages.props` (and guarded by `Epic17ConformanceHardeningTests`).
+- **Tests use xUnit v3 + Shouldly + NSubstitute** - versions are centrally pinned in `references/Hexalith.Builds/Props/Directory.Packages.props` (plus `coverlet.MTP` in `tests/Directory.Packages.props`).
+- **Release packages and container images are explicit** - `tools/release-packages.json` is the source of truth for the ten packable projects (including `Hexalith.Memories.EventStoreExtensions`), and `tools/release-containers.json` tracks the five container images. Non-packable runtime hosts include `Server`, `AppHost`, `DomainService` (owns `/process`), `Web`, and `AccessTelemetry*`.
+- **Root-declared submodules are required under `references/`** - follow the submodule policy from `AGENTS.md` (10 submodules in `.gitmodules`, NuGet refs by default with `-p:UseHexalithProjectReferences=true` for Debug source builds); never initialize nested submodules recursively.
 
 ## Critical Implementation Rules
 
 ### C# Language-Specific Rules
 
 - **Use file-scoped namespaces matching folders** - namespace shape follows `Hexalith.Memories.{Area}` and should not introduce nested namespace blocks without a clear reason.
-- **Preserve the ITANEO MIT copyright header** - every hand-written `.cs` file starts with the existing project copyright block.
 - **Prefer sealed records/classes** - use `sealed record` for immutable contracts and `sealed class` for services/helpers unless inheritance is intentional.
 - **Validate public boundaries explicitly** - use `ArgumentNullException.ThrowIfNull()` and `ArgumentException.ThrowIfNullOrWhiteSpace()` for constructor, command, client, and endpoint inputs.
 - **Async APIs carry `CancellationToken`** - public async service/client methods should accept and pass through cancellation unless framework signatures prevent it.
@@ -59,10 +57,9 @@ _This file contains critical rules and patterns that AI agents must follow when 
 - **Tenant isolation is physical, not just filtered** - use tenant-scoped RediSearch indexes, Redis Vector indexes, FalkorDB databases/graphs, actor IDs, authorization filters, and telemetry tags.
 - **Graph queries must use builders/parameters** - use `IGraphQueryBuilder` and parameterized values; never concatenate tenant/user input into Cypher/Falkor queries.
 - **Search fusion must stay deterministic** - keep normalization/fusion logic pure and testable; graph search remains optional/degradable.
-- **Aspire AppHost owns local infrastructure wiring** - keep Dapr component generation, Redis endpoint discovery, sidecar ports/options, secrets, and token propagation in AppHost patterns.
-- **No infrastructure dependency in product code** - infrastructure is reached only through Dapr or Aspire; product projects (`Server`, `Cli`, `Mcp`, `Web`, `Client.Rest`) must not hardcode infrastructure endpoints/hosts/ports or construct infra clients — direct infra clients and connection lifecycle live only in boundary projects (`AppHost`, `Aspire`, `ServiceDefaults`, `Redis`, `EventStore`). Sanctioned exceptions: (1) direct search/vector/graph clients isolated in the Redis/EventStore boundary and Aspire-injected; (2) Dapr-platform env contracts (`DAPR_API_TOKEN`, `APP_API_TOKEN`, `DAPR_HTTP_PORT`, subscription-discovery topic env); (3) the CLI minimal direct-HTTP adapter with config-sourced endpoint defaults; (4) `EmbeddingProviderDefaultsOptions` property initializers as the single sanctioned home for embedding default endpoint/OIDC literals (guard covers `EmbeddingProviderDefaults` const/`static readonly` surfaces); (5) documented CLI tier-4 / local OTLP fallbacks in `docs/dev/cli-config.md`. See architecture Decision **D30** and **ADR-IDA-001** (the EventStore Dapr-state vs direct-Redis store split).
-- **MCP tools are agent-facing contracts** - preserve token-budget-aware responses, tenant authorization filtering, structured errors, and evidence packet mapping.
-- **CLI commands must use existing output routing** - human/table/json formatting goes through registered formatters and command payloads, not direct ad hoc console writes.
+- **AppHost is a local test fixture; `Hexalith.Platform` owns module orchestration** - keep Dapr component generation, Redis endpoint discovery, sidecar ports/options, OpenBao secrets, and token propagation in existing AppHost/Aspire patterns; full module debugging runs from `Hexalith.Platform`.
+- **Stay infrastructure-agnostic with Dapr (AD-8 / ADR-IDA-001)** - route portable state, pub/sub, workflows, actors, and secrets through Dapr (`DaprClient.GetSecretAsync`, never vendor/OpenBao SDKs) and reuse existing Hexalith modules instead of re-implementing shared capabilities. Direct `NRedisStack`/`NFalkorDB`/`StackExchange.Redis` access is restricted strictly to existing RediSearch/Vector/Graph adapters in `Server`/`EventStore` and `RedisPreflightDedupStore` (`Hexalith.Memories.Redis` is a compatibility facade only). Other sanctioned boundaries: Dapr-platform env contracts (`DAPR_API_TOKEN`, `APP_API_TOKEN`, `DAPR_HTTP_PORT`, subscription-discovery topic env), the CLI minimal direct-HTTP adapter, `EmbeddingProviderDefaultsOptions` property initializers (guarded on `EmbeddingProviderDefaults`), and documented CLI tier-4 / local OTLP fallbacks in `docs/dev/cli-config.md`. See `_bmad-output/planning-artifacts/architecture/architecture-memories-2026-09-09/ARCHITECTURE-SPINE.md` (**AD-8**) and **ADR-IDA-001**.
+- **MCP tools and CLI are frozen compatibility surfaces under `Hexalith.McpCli` ownership** - limit `Hexalith.Memories.Mcp` and `Hexalith.Memories.Cli` to safety and continuity fixes (never add new proprietary module MCP tools or CLI commands); preserve token-budget-aware responses, tenant authorization filtering, structured errors, evidence packet mapping, and registered CLI formatter/router paths. `tools/MigrateEmbeddingVectors` is a named local-operator exemption only.
 - **Web UI must use FrontComposer + Fluent UI V5** - prefer FrontComposer/Fluent components and Fluent 2 tokens; do not redefine theme or hand-roll raw CSS/HTML when a component exists.
 - **Telemetry uses named constants and low-cardinality tags** - use `MemoriesActivitySource`, `MemoriesMeter`, and existing semantic attributes; avoid unbounded metric label values.
 
@@ -72,7 +69,7 @@ _This file contains critical rules and patterns that AI agents must follow when 
 - **Use xUnit v3 + Shouldly** - write assertions with `ShouldBe`, `ShouldNotBeNull`, `Should.Throw`, and `Should.ThrowAsync`; avoid raw `Assert.*`.
 - **Use NSubstitute for mocks** - follow existing substitute setup/verification style for services, workflow contexts, actors, HTTP abstractions, and Dapr-facing collaborators.
 - **Test names are descriptive PascalCase** - keep method names behavior-focused, e.g. `RunAsync_InvalidTenantId_ThrowsArgumentException`.
-- **Test folders mirror product areas** - place tests under matching feature folders such as `Activities/Ingestion`, `Workflows`, `Cli`, `ClientRest`, `Tenants`, `Mcp`, `Web`, or `Telemetry`.
+- **Test projects and folders mirror product areas** - place server/CLI tests under matching feature folders (`Activities/Ingestion`, `Workflows`, `Tenants`, `Telemetry`, `Cli`, `ClientRest`) and area-specific tests in their dedicated test projects (`Mcp.Tests`, `Web.Tests`, `DomainService.Tests`, `AccessTelemetry.Tests`, `DerivedStores.Tests`, `EventStore.Tests`, `Contracts.Tests`, `IntegrationTests`, `Integration.NightlyTests`).
 - **Global Xunit using already exists** - avoid adding `using Xunit;` in test files unless a project intentionally does not import `tests/Directory.Build.props`.
 - **Cover success, validation, and failure paths** - workflow/activity changes should include invalid inputs, backend exceptions, duplicate/idempotent cases, cancellation, and compensation where relevant.
 - **Workflow tests verify orchestration behavior** - assert activity order, fan-out behavior, custom status, compensation behavior, retry-sensitive behavior, and replay-safe assumptions.
@@ -109,7 +106,7 @@ _This file contains critical rules and patterns that AI agents must follow when 
 - **Verify before handoff/commit** - run focused tests for small changes; run `dotnet build` and broader tests for shared contracts, workflows, storage, MCP, Web, release, or tenant-isolation changes.
 - **Keep one-shot traces out of story accounting** - a bounded one-shot artifact self-identifies with `route: one-shot` and `status: done` and receives no `development_status` row. Use a normal spec for multi-stage non-epic work; register epic-owned work in both `epics.md` and `development_status` before implementation. Generated automation artifacts are supporting evidence only. This convention applies prospectively from 2026-07-16; older one-shot traces retain historical metadata but do not establish precedent.
 - **Respect root-declared `references/` submodule policy** - initialize/update only root-declared submodules under `references/` by default; never use recursive submodule updates unless the user explicitly asks for nested submodules.
-- **Do not modify submodule contents casually** - shared dependencies such as `references/Hexalith.Commons`, `references/Hexalith.EventStore`, `references/Hexalith.AI.Tools`, `references/Hexalith.Tenants`, and `references/Hexalith.FrontComposer` require explicit intent and separate submodule commits.
+- **Do not modify submodule contents casually** - all ten root-declared submodules in `.gitmodules` (including `references/Hexalith.Commons`, `references/Hexalith.EventStore`, `references/Hexalith.AI.Tools`, `references/Hexalith.Tenants`, `references/Hexalith.FrontComposer`, `references/Hexalith.Builds`, `references/Hexalith.PolymorphicSerializations`, `references/Hexalith.McpCli`, `references/Hexalith.Platform`, and `references/Hexalith.CiCd`) require explicit intent and separate submodule commits. Local builds default to NuGet references (`UseHexalithProjectReferences=false`).
 - **Keep dependency bumps deliberate** - update `Directory.Packages.props` with comments when versions are pinned for advisories, prerelease dependencies, or cross-package compatibility.
 - **CI/release files are product code** - changes to `.github`, `.releaserc.json`, commitlint, NuGet packaging, release scripts, or package maps need tests or dry-run validation where practical.
 - **Use feature branches and PRs for publishable work** - avoid direct commits to main/release branches.
@@ -151,4 +148,4 @@ _This file contains critical rules and patterns that AI agents must follow when 
 - Review periodically for outdated rules.
 - Remove rules that become obvious over time.
 
-Last Updated: 2026-07-16
+Last Updated: 2026-12-04

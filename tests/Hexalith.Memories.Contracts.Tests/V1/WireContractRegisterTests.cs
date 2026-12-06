@@ -5,6 +5,7 @@
 
 namespace Hexalith.Memories.Contracts.Tests.V1;
 
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
@@ -16,8 +17,6 @@ using Shouldly;
 /// <summary>Executes the live V1 guard and independent compatibility controls in the required Contracts lane.</summary>
 public sealed class WireContractRegisterTests
 {
-    private static readonly Lazy<WireContractRegister> _live = new(() => WireContractSnapshot.Capture(TestRepository.Root));
-
     /// <summary>Audits every live field and value against the reviewed register and its predecessors.</summary>
     [Fact]
     public void LiveV1WireContractMatchesRegisterAndPredecessor()
@@ -25,9 +24,10 @@ public sealed class WireContractRegisterTests
         string root = TestRepository.Root;
         WireContractRegister register = WireContractRegisterGuard.Parse(File.ReadAllText(Path.Combine(root, WireContractRegisterGuard.RegisterPath)));
         WireContractRegister[] predecessors = WireContractPredecessor.Read(root).ToArray();
+        WireContractRegister live = WireContractSnapshot.Capture(root, predecessors);
         IReadOnlyList<string> errors = predecessors.Length == 0
-            ? WireContractRegisterGuard.Compare(register, _live.Value)
-            : predecessors.SelectMany(predecessor => WireContractRegisterGuard.Compare(register, _live.Value, predecessor)).Distinct(StringComparer.Ordinal).ToArray();
+            ? WireContractRegisterGuard.Compare(register, live)
+            : predecessors.SelectMany(predecessor => WireContractRegisterGuard.Compare(register, live, predecessor)).Distinct(StringComparer.Ordinal).ToArray();
         errors.ShouldBeEmpty(string.Join(Environment.NewLine, errors));
     }
 
@@ -155,7 +155,8 @@ public sealed class WireContractRegisterTests
     [Fact]
     public void RequiresReservedAxisStateEvenWithoutASerializedProducer()
     {
-        WireContractRegister observed = _live.Value;
+        WireContractRegister observed = Fixture();
+        observed.ClosedSets.Add("AD-22 axis states (reserved only)", WireContractSnapshot.ReservedAxisStates());
         Dictionary<string, Dictionary<string, WireContractValue>> sets = new(observed.ClosedSets, StringComparer.Ordinal);
         sets["AD-22 axis states (reserved only)"] = new(sets["AD-22 axis states (reserved only)"], StringComparer.Ordinal);
         _ = sets["AD-22 axis states (reserved only)"].Remove("truncated");
@@ -230,7 +231,9 @@ public sealed class WireContractRegisterTests
         JsonSerializerOptions oldOptions = FixtureOptions(includeNote: false);
         JsonSerializerOptions newOptions = FixtureOptions(includeNote: true);
         WireContractRegister prior = new WireContractSnapshot(oldOptions).Observe(typeof(WireContractFixture));
-        WireContractRegister live = new WireContractSnapshot(newOptions).Observe(typeof(WireContractFixture));
+        WireContractSnapshot snapshot = new(newOptions);
+        WireContractRegister live = snapshot.Observe(typeof(WireContractFixture));
+        snapshot.VerifyAdditiveReadCompatibility(prior);
 
         WireContractRegisterGuard.Compare(prior, live, prior).ShouldHaveSingleItem()
             .ShouldStartWith("WireContractFixture.note: expected a registered name, observed an unregistered entry");
@@ -313,7 +316,133 @@ public sealed class WireContractRegisterTests
             }
         });
         Should.Throw<InvalidOperationException>(() => new WireContractSnapshot(ambiguousOptions).Observe(typeof(WireContractFixture)))
-            .Message.ShouldBe("Wire contract WireContractFixture.summary has a getter-only field with an ambiguous serialization predicate.");
+            .Message.ShouldStartWith("Wire contract WireContractFixture.summary has an unsupported serialization predicate");
+    }
+
+    /// <summary>Exposes an integer-enabled converter that leaves every declared string token unchanged.</summary>
+    [Fact]
+    public void RejectsIntegerAcceptanceAndEmissionForClosedStringEnum()
+    {
+        JsonSerializerOptions original = FixtureOptions(includeNote: false);
+        JsonSerializerOptions changed = FixtureOptions(includeNote: false);
+        changed.Converters.Insert(0, new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: true));
+
+        foreach (WireContractFixtureState state in Enum.GetValues<WireContractFixtureState>())
+        {
+            JsonSerializer.Serialize(state, changed).ShouldBe(JsonSerializer.Serialize(state, original));
+        }
+
+        JsonSerializer.Serialize((WireContractFixtureState)0, changed).ShouldBe("0");
+        JsonSerializer.Deserialize<WireContractFixtureState>("0", changed).ShouldBe((WireContractFixtureState)0);
+        InvalidOperationException error = Should.Throw<InvalidOperationException>(
+            () => new WireContractSnapshot(changed).Observe(typeof(WireContractFixtureState)));
+        error.Message.ShouldStartWith("Wire contract WireContractFixtureState expected only declared string tokens");
+        error.Message.ShouldContain("emitted 0 for undefined value 0");
+        error.Message.ShouldContain("accepted integer token 0");
+    }
+
+    /// <summary>Rejects changed reader behavior despite unchanged enum strings on write.</summary>
+    [Theory]
+    [InlineData(true, "observed rejection")]
+    [InlineData(false, "observed 'Future'")]
+    public void RejectsDeclaredEnumTokenReadDrift(bool reject, string diagnostic)
+    {
+        JsonSerializerOptions original = FixtureOptions(includeNote: false);
+        JsonSerializerOptions changed = FixtureOptions(includeNote: false);
+        changed.Converters.Insert(0, new WireContractReadDriftEnumConverter(reject));
+        foreach (WireContractFixtureState state in Enum.GetValues<WireContractFixtureState>())
+        {
+            JsonSerializer.Serialize(state, changed).ShouldBe(JsonSerializer.Serialize(state, original));
+        }
+
+        Should.Throw<InvalidOperationException>(() => new WireContractSnapshot(changed).Observe(typeof(WireContractFixtureState)))
+            .Message.ShouldStartWith($"Wire contract WireContractFixtureState.ready expected the reader to preserve 'Ready=1', {diagnostic}");
+    }
+
+    /// <summary>A writable predicate can omit values or inspect the owner outside the ordinary probes.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RejectsAWritablePredicateWithUnprobedOmission(bool inspectOwner)
+    {
+        JsonSerializerOptions options = FixtureOptions(includeNote: true);
+        options.TypeInfoResolver = options.TypeInfoResolver!.WithAddedModifier(info =>
+        {
+            if (info.Type == typeof(WireContractSerializationFixture<float?>))
+            {
+                info.Properties.Single(property => property.Name == "score").ShouldSerialize = (owner, value) => inspectOwner
+                    ? ((WireContractSerializationFixture<float?>)owner).Note != "hidden"
+                    : value is not 42F;
+            }
+        });
+
+        JsonSerializer.Serialize(new WireContractSerializationFixture<float?> { Score = 1.25F }, options)
+            .ShouldBe("""{"score":1.25,"note":null}""");
+        JsonSerializer.Serialize(new WireContractSerializationFixture<float?> { Score = null }, options)
+            .ShouldBe("""{"score":null,"note":null}""");
+        JsonSerializer.Serialize(new WireContractSerializationFixture<float?> { Score = 42F, Note = "hidden" }, options)
+            .ShouldBe("""{"note":"hidden"}""");
+        Should.Throw<InvalidOperationException>(() => new WireContractSnapshot(options).Observe(typeof(WireContractSerializationFixture<float?>)))
+            .Message.ShouldStartWith("Wire contract WireContractSerializationFixture`1.score has an unsupported serialization predicate");
+    }
+
+    /// <summary>A metadata-optional field can still be required by a custom reader callback.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RejectsNominallyOptionalFieldThatCustomValidationRequires(bool validatedByEnclosingReader)
+    {
+        Type reader = validatedByEnclosingReader ? typeof(WireContractSerializationFixture<WireContractFixture>) : typeof(WireContractFixture);
+        string olderPayload = validatedByEnclosingReader ? """{"score":{"label":"existing"},"note":null}""" : """{"label":"existing"}""";
+        string newerPayload = validatedByEnclosingReader ? """{"score":{"label":"existing","note":"new"},"note":null}""" : """{"label":"existing","note":"new"}""";
+        WireContractFixture Inner(object obj) => obj is WireContractSerializationFixture<WireContractFixture> wrapper ? wrapper.Score : (WireContractFixture)obj;
+        JsonSerializerOptions options = FixtureOptions(includeNote: true);
+        options.TypeInfoResolver = options.TypeInfoResolver!.WithAddedModifier(info =>
+        {
+            if (info.Type == reader)
+            {
+                info.OnDeserialized = value =>
+                {
+                    if (Inner(value).Note is null)
+                    {
+                        throw new JsonException("A note is required by the reader.");
+                    }
+                };
+            }
+        });
+
+        WireContractRegister prior = new WireContractSnapshot(FixtureOptions(includeNote: false)).Observe(reader);
+        WireContractSnapshot snapshot = new(options);
+        WireContractRegister live = snapshot.Observe(reader);
+        live.Fields[nameof(WireContractFixture)]["note"].RequiredOnRead.ShouldBeFalse();
+        Inner(JsonSerializer.Deserialize(newerPayload, reader, options)!).Note.ShouldBe("new");
+        Should.Throw<JsonException>(() => JsonSerializer.Deserialize(olderPayload, reader, options))
+            .Message.ShouldBe("A note is required by the reader.");
+        Should.Throw<InvalidOperationException>(() => snapshot.VerifyAdditiveReadCompatibility(prior))
+            .Message.ShouldBe($"Wire contract WireContractFixture.note cannot establish backward reads: {reader.Name} has unsupported custom deserialization validation for additive fields.");
+    }
+
+    /// <summary>Rejects an additive reader that accepts the populated old payload but loses compatibility with an older omission.</summary>
+    [Fact]
+    public void RejectsConstructorRequiringAnAdditiveFieldWhenAPriorFieldWasOmitted()
+    {
+        const string owner = nameof(WireContractReadValidationFixture);
+        JsonSerializerOptions options = FixtureOptions(includeNote: false);
+        WireContractSnapshot snapshot = new(options);
+        WireContractRegister live = snapshot.Observe(typeof(WireContractReadValidationFixture));
+        Dictionary<string, WireContractField> priorFields = new(live.Fields[owner], StringComparer.Ordinal);
+        _ = priorFields.Remove("note");
+        WireContractRegister prior = live with { Fields = new(StringComparer.Ordinal) { [owner] = priorFields } };
+        live.Fields[owner]["note"].RequiredOnRead.ShouldBeFalse();
+        priorFields["score"].Presence.ShouldBe("omitNull");
+        priorFields["score"].RequiredOnRead.ShouldBeFalse();
+        JsonSerializer.Deserialize<WireContractReadValidationFixture>("""{"score":1.25}""", options)!.Score.ShouldBe(1.25);
+        JsonSerializer.Deserialize<WireContractReadValidationFixture>("""{"note":"new"}""", options)!.Note.ShouldBe("new");
+        Should.Throw<ArgumentException>(() => JsonSerializer.Deserialize<WireContractReadValidationFixture>("{}", options))
+            .Message.ShouldStartWith("A note is required without a score.");
+
+        Should.Throw<InvalidOperationException>(() => snapshot.VerifyAdditiveReadCompatibility(prior)).Message
+            .ShouldStartWith($"Wire contract {owner}.note expected {owner} to accept the prior payload with {owner}.score omitted, observed rejection: A note is required without a score.");
     }
 
     /// <summary>Allows a field and closed value in a shared additive revision without permitting stale or invalid versions.</summary>
@@ -349,14 +478,44 @@ public sealed class WireContractRegisterTests
         }
     }
 
-    /// <summary>Checks an actual first parent when a local merge base provides no separation from the candidate.</summary>
-    [Theory]
-    [InlineData("head", "parent", "parent")]
-    [InlineData(null, "parent", "parent")]
-    [InlineData("branch-base", "parent", "branch-base")]
-    [InlineData("head", null, "head")]
-    public void LocalPredecessorUsesTheFirstParentWhenMergeBaseIsHead(string? mergeBase, string? firstParent, string expected)
-        => WireContractPredecessor.SelectLocalPredecessor("head", mergeBase, () => firstParent).ShouldBe(expected);
+    /// <summary>Prevents a pre-register branch base from hiding committed drift against an actual first parent.</summary>
+    [Fact]
+    public void LocalPredecessorsIncludeFirstParentWhenBranchBasePredatesRegister()
+    {
+        DirectoryInfo temp = Directory.CreateTempSubdirectory("wire-contract-history-");
+        try
+        {
+            string root = temp.FullName;
+            _ = Git(root, "init", "--quiet");
+            string branchBase = CommitFixtureTree(root, "test: Create the pre-register branch base");
+            _ = Git(root, "update-ref", "refs/remotes/origin/main", branchBase);
+            string path = Path.Combine(root, WireContractRegisterGuard.RegisterPath);
+            _ = Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            WireContractRegister prior = Fixture();
+            JsonSerializerOptions json = new(JsonSerializerDefaults.Web);
+            File.WriteAllText(path, JsonSerializer.Serialize(prior, json));
+            _ = Git(root, "add", WireContractRegisterGuard.RegisterPath);
+            string registered = CommitFixtureTree(root, "test: Reserve the live fixture wire names", branchBase);
+
+            WireContractRegister redefined = Fixture();
+            redefined.Fields[nameof(WireContractFixture)]["label"] = prior.Fields[nameof(WireContractFixture)]["label"] with { Shape = "number" };
+            File.WriteAllText(path, JsonSerializer.Serialize(redefined, json));
+            _ = Git(root, "add", WireContractRegisterGuard.RegisterPath);
+            string candidate = CommitFixtureTree(root, "test: Simulate coordinated register and serializer drift", registered);
+            _ = Git(root, "update-ref", "HEAD", candidate);
+
+            Git(root, "merge-base", "HEAD", "refs/remotes/origin/main").ShouldBe(branchBase);
+            WireContractRegister[] reservations = WireContractPredecessor.ReadLocal(root).ToArray();
+            reservations.Length.ShouldBe(2);
+            WireContractRegisterGuard.Compare(redefined, redefined, reservations[0]).ShouldBeEmpty();
+            WireContractRegisterGuard.Compare(redefined, redefined, reservations[1]).ShouldBe(
+                ["Historical WireContractFixture.label: expected shape 'string', observed 'number'."]);
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
 
     /// <summary>Uses the trusted base SHA from each supported hosted event.</summary>
     [Theory]
@@ -403,8 +562,36 @@ public sealed class WireContractRegisterTests
                 }
             }),
         };
-        options.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase));
+        options.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false));
         return options;
+    }
+
+    private static string CommitFixtureTree(string root, string message, string? parent = null)
+    {
+        string tree = Git(root, "write-tree");
+        return Git(root, ["commit-tree", tree, "-m", message, .. parent is null ? [] : new[] { "-p", parent }]);
+    }
+
+    private static string Git(string root, params string[] arguments)
+    {
+        ProcessStartInfo start = new("git")
+        {
+            WorkingDirectory = root,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        foreach (string argument in new[] { "-c", "user.name=Wire Contract Fixture", "-c", "user.email=wire-fixture@example.invalid" }.Concat(arguments))
+        {
+            start.ArgumentList.Add(argument);
+        }
+
+        using Process process = Process.Start(start)!;
+        Task<string> output = process.StandardOutput.ReadToEndAsync();
+        Task<string> error = process.StandardError.ReadToEndAsync();
+        process.WaitForExit();
+        process.ExitCode.ShouldBe(0, error.GetAwaiter().GetResult());
+        return output.GetAwaiter().GetResult().Trim();
     }
 
     private static object ReadFieldPart(WireContractField field, string part) => part switch

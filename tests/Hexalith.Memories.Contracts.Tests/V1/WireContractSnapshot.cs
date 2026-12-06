@@ -5,9 +5,12 @@
 
 namespace Hexalith.Memories.Contracts.Tests.V1;
 
+using System.Globalization;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 
 using Hexalith.Memories.Contracts.V1;
@@ -27,24 +30,35 @@ internal sealed class WireContractSnapshot(JsonSerializerOptions options)
     private readonly NullabilityInfoContext _nullability = new();
 
     /// <summary>Captures the live DTO closure and the named vocabularies not represented by enum DTOs.</summary>
-    internal static WireContractRegister Capture(string root)
+    internal static WireContractRegister Capture(string root, IReadOnlyList<WireContractRegister> predecessors)
     {
         WireContractSnapshot snapshot = new(MemoriesJsonContext.Options);
         WireContractRegister contract = snapshot.Observe(
             typeof(EvidencePacket), typeof(SearchResult), typeof(HybridSearchResult), typeof(TraversalResult), typeof(ErrorResponse), typeof(MemoryUnitStatus));
 
-        // AD-22 reserves this vocabulary now. There is deliberately no assertion that a packet emits it.
-        contract.ClosedSets.Add("AD-22 axis states (reserved only)", TextValues(new Dictionary<string, string>(StringComparer.Ordinal)
+        foreach (WireContractRegister predecessor in predecessors)
         {
-            ["available"] = "available",
-            ["unavailable"] = "unavailable",
-            ["truncated"] = "truncated",
-            ["excluded"] = "excluded",
-        }));
+            snapshot.VerifyAdditiveReadCompatibility(predecessor);
+        }
+
+        contract.ClosedSets.Add("AD-22 axis states (reserved only)", ReservedAxisStates());
         contract.ClosedSets.Add(nameof(EvidencePacketPermissionsContext), snapshot.ObserveTextConstants(typeof(EvidencePacketPermissionsContext)));
-        contract.ClosedSets.Add("Public V1 error codes", TextValues(PublicV1ErrorCodes.Discover(root)));
+        foreach ((string group, IReadOnlyDictionary<string, string> values) in PublicV1ErrorCodes.Discover(root))
+        {
+            contract.ClosedSets.Add(group, TextValues(values));
+        }
+
         return contract;
     }
+
+    /// <summary>Reserves the AD-22 vocabulary without claiming a packet emits it yet.</summary>
+    internal static Dictionary<string, WireContractValue> ReservedAxisStates() => TextValues(new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["available"] = "available",
+        ["unavailable"] = "unavailable",
+        ["truncated"] = "truncated",
+        ["excluded"] = "excluded",
+    });
 
     /// <summary>Observes one set of roots, reachable objects, collection elements and enums.</summary>
     internal WireContractRegister Observe(params Type[] roots)
@@ -56,6 +70,156 @@ internal sealed class WireContractSnapshot(JsonSerializerOptions options)
         }
 
         return new(1, ExplicitNullPolicy, _fields, _closedSets);
+    }
+
+    /// <summary>Checks that a changed reader accepts a representative payload containing only historical members.</summary>
+    internal void VerifyAdditiveReadCompatibility(WireContractRegister predecessor)
+    {
+        Dictionary<Type, string[]> additionsByType = [];
+        foreach (Type type in _examples.Keys)
+        {
+            if (!_fields.TryGetValue(type.Name, out Dictionary<string, WireContractField>? fields)
+                || !predecessor.Fields.TryGetValue(type.Name, out Dictionary<string, WireContractField>? prior))
+            {
+                continue;
+            }
+
+            string[] additions = fields.Keys.Except(prior.Keys, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            if (additions.Length == 0 || !prior.Keys.All(fields.ContainsKey))
+            {
+                // A missing historical name is already incompatible. Do not mask the precise rename/removal diagnostics.
+                continue;
+            }
+
+            additionsByType.Add(type, additions);
+        }
+
+        if (additionsByType.Count == 0)
+        {
+            return;
+        }
+
+        foreach ((Type type, object example) in _examples.Where(entry => predecessor.Fields.ContainsKey(entry.Key.Name)))
+        {
+            JsonTypeInfo info = options.GetTypeInfo(type);
+            JsonNode? payload = JsonSerializer.SerializeToNode(example, info);
+            SortedSet<string> removed = new(StringComparer.Ordinal);
+            List<(JsonObject Owner, string Type, string Name, bool Omit)> priorAbsences = [];
+            ProjectToPriorNames(type, payload, removed, priorAbsences);
+            if (removed.Count == 0)
+            {
+                continue;
+            }
+
+            string affected = string.Join(", ", removed);
+            if (info.OnDeserializing is not null || info.OnDeserialized is not null)
+            {
+                throw new InvalidOperationException($"Wire contract {affected} cannot establish backward reads: {type.Name} has unsupported custom deserialization validation for additive fields.");
+            }
+
+            VerifyPayload("the populated prior payload");
+            // Probe each historical absence independently, not every combination. Only reproduce
+            // nulls and omissions allowed by that field's prior wire shape and presence rule.
+            foreach ((JsonObject owner, string ownerType, string name, bool omit) in priorAbsences)
+            {
+                JsonNode? original = owner[name];
+                int position = -1;
+                if (omit)
+                {
+                    position = owner.TakeWhile(property => property.Key != name).Count();
+                    _ = owner.Remove(name);
+                }
+                else
+                {
+                    owner[name] = null;
+                }
+
+                VerifyPayload($"the prior payload with {ownerType}.{name} {(omit ? "omitted" : "set to null")}");
+                if (omit)
+                {
+                    owner.Insert(position, name, original);
+                }
+                else
+                {
+                    owner[name] = original;
+                }
+            }
+
+            void VerifyPayload(string variation)
+            {
+                try
+                {
+                    _ = payload.Deserialize(info);
+                }
+                catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException or NotSupportedException)
+                {
+                    throw new InvalidOperationException($"Wire contract {affected} expected {type.Name} to accept {variation}, observed rejection: {ex.Message}", ex);
+                }
+            }
+        }
+
+        void ProjectToPriorNames(Type type, JsonNode? node, SortedSet<string> removed, List<(JsonObject Owner, string Type, string Name, bool Omit)> priorAbsences)
+        {
+            if (node is null)
+            {
+                return;
+            }
+
+            type = Nullable.GetUnderlyingType(type) ?? type;
+            JsonTypeInfo metadata = options.GetTypeInfo(type);
+            switch (metadata.Kind)
+            {
+                case JsonTypeInfoKind.Object when node is JsonObject payload:
+                    // Project nested objects too: an unchanged enclosing reader can inspect a new child field.
+                    if (additionsByType.TryGetValue(type, out string[]? additions))
+                    {
+                        foreach (string name in additions)
+                        {
+                            if (payload.Remove(name))
+                            {
+                                _ = removed.Add($"{type.Name}.{name}");
+                            }
+                        }
+                    }
+
+                    foreach (JsonPropertyInfo property in metadata.Properties)
+                    {
+                        if (payload.TryGetPropertyValue(property.Name, out JsonNode? child))
+                        {
+                            if (child is not null && predecessor.Fields.TryGetValue(type.Name, out Dictionary<string, WireContractField>? fields)
+                                && fields.TryGetValue(property.Name, out WireContractField? priorField))
+                            {
+                                if (!priorField.RequiredOnRead && priorField.Presence is "omitNull" or "omitDefault")
+                                {
+                                    priorAbsences.Add((payload, type.Name, property.Name, true));
+                                }
+                                else if (priorField.Nullable && priorField.Presence == "always")
+                                {
+                                    priorAbsences.Add((payload, type.Name, property.Name, false));
+                                }
+                            }
+
+                            ProjectToPriorNames(property.PropertyType, child, removed, priorAbsences);
+                        }
+                    }
+
+                    break;
+                case JsonTypeInfoKind.Dictionary when node is JsonObject dictionary:
+                    foreach ((_, JsonNode? value) in dictionary)
+                    {
+                        ProjectToPriorNames(DictionaryArguments(type)[1], value, removed, priorAbsences);
+                    }
+
+                    break;
+                case JsonTypeInfoKind.Enumerable when node is JsonArray array:
+                    foreach (JsonNode? item in array)
+                    {
+                        ProjectToPriorNames(SequenceElement(type), item, removed, priorAbsences);
+                    }
+
+                    break;
+            }
+        }
     }
 
     private static Dictionary<string, WireContractValue> TextValues(IReadOnlyDictionary<string, string> values)
@@ -137,17 +301,15 @@ internal sealed class WireContractSnapshot(JsonSerializerOptions options)
         Dictionary<string, object?> readOnlyDefaults = new(StringComparer.Ordinal);
         foreach (JsonPropertyInfo property in properties)
         {
-            if (property.Set is not null)
+            if (property.ShouldSerialize is { } predicate && (property.Set is null || !IsFrameworkOmission(property, predicate)))
             {
-                continue;
+                throw new InvalidOperationException($"Wire contract {type.Name}.{property.Name} has an unsupported serialization predicate; only framework null/default omission is accounted for.");
             }
 
-            if (property.ShouldSerialize is not null)
+            if (property.Set is null)
             {
-                throw new InvalidOperationException($"Wire contract {type.Name}.{property.Name} has a getter-only field with an ambiguous serialization predicate.");
+                readOnlyDefaults.Add(property.Name, property.Get!(example));
             }
-
-            readOnlyDefaults.Add(property.Name, property.Get!(example));
         }
 
         foreach (JsonPropertyInfo property in properties)
@@ -203,6 +365,11 @@ internal sealed class WireContractSnapshot(JsonSerializerOptions options)
         _fields.Add(type.Name, fields);
         return example;
     }
+
+    private static bool IsFrameworkOmission(JsonPropertyInfo property, Delegate predicate)
+        => predicate.Method.DeclaringType?.Assembly == typeof(JsonSerializer).Assembly
+            && property.AttributeProvider is MemberInfo member
+            && member.GetCustomAttribute<JsonIgnoreAttribute>()?.Condition is JsonIgnoreCondition.WhenWritingDefault or JsonIgnoreCondition.WhenWritingNull;
 
     private static string ObserveReadOnlyPresence(object example, string label, JsonPropertyInfo property, object? before)
     {
@@ -327,6 +494,11 @@ internal sealed class WireContractSnapshot(JsonSerializerOptions options)
             JsonElement serialized = JsonSerializer.SerializeToElement(value, type, options);
             string token = ReadToken(serialized);
             string identity = $"{member.Name}={((Enum)value).ToString("D")}";
+            if (serialized.ValueKind == JsonValueKind.String)
+            {
+                VerifyEnumRoundTrip(type, value, serialized, token, identity);
+            }
+
             if (!values.TryAdd(token, new(identity, JsonKind(serialized), InitialVersion)))
             {
                 throw new InvalidOperationException($"Wire contract {type.Name}.{token} expected an unambiguous closed value; observed {values[token].Identity} and {identity}.");
@@ -338,8 +510,84 @@ internal sealed class WireContractSnapshot(JsonSerializerOptions options)
             }
         }
 
+        if (example is null)
+        {
+            throw new InvalidOperationException($"Wire contract {type.Name} has no declared values.");
+        }
+
+        if (values.Values.All(static value => value.Shape == "string"))
+        {
+            VerifyClosedStringEnum(type, values.Count, (Enum)example);
+        }
+
         _closedSets.Add(type.Name, values);
-        return example ?? throw new InvalidOperationException($"Wire contract {type.Name} has no declared values.");
+        return example;
+    }
+
+    private void VerifyEnumRoundTrip(Type type, object value, JsonElement serialized, string token, string identity)
+    {
+        object? deserialized;
+        try
+        {
+            deserialized = serialized.Deserialize(type, options);
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException or NotSupportedException)
+        {
+            throw new InvalidOperationException($"Wire contract {type.Name}.{token} expected the reader to preserve '{identity}', observed rejection: {ex.Message}", ex);
+        }
+
+        if (!Equals(value, deserialized))
+        {
+            throw new InvalidOperationException($"Wire contract {type.Name}.{token} expected the reader to preserve '{identity}', observed '{deserialized}'.");
+        }
+    }
+
+    private void VerifyClosedStringEnum(Type type, int memberCount, Enum example)
+    {
+        string? probe = null;
+        object? undefined = null;
+        for (int i = 0; i <= memberCount; i++)
+        {
+            string number = i.ToString(CultureInfo.InvariantCulture);
+            if (Enum.TryParse(type, number, out object? candidate) && !Enum.IsDefined(type, candidate))
+            {
+                probe = number;
+                undefined = candidate;
+                break;
+            }
+        }
+
+        List<string> observed = [];
+        if (undefined is not null)
+        {
+            try
+            {
+                JsonElement token = JsonSerializer.SerializeToElement(undefined, type, options);
+                observed.Add($"emitted {token.GetRawText()} for undefined value {probe}");
+            }
+            catch (JsonException)
+            {
+                // Only declared string tokens are supported.
+            }
+        }
+
+        foreach (string number in new[] { probe, example.ToString("D") }.OfType<string>().Distinct(StringComparer.Ordinal))
+        {
+            try
+            {
+                _ = JsonSerializer.Deserialize(number, type, options);
+                observed.Add($"accepted integer token {number}");
+            }
+            catch (JsonException)
+            {
+                // A closed string set does not read integer tokens, even for defined values.
+            }
+        }
+
+        if (observed.Count != 0)
+        {
+            throw new InvalidOperationException($"Wire contract {type.Name} expected only declared string tokens, observed {string.Join("; ", observed)}.");
+        }
     }
 
     private object ArrayExample(Type type, object? item = null)

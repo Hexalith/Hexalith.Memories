@@ -349,6 +349,10 @@
       "none": {"identity": "None=0", "shape": "string", "introducedIn": "1.0"},
       "tokenBudget": {"identity": "TokenBudget=1", "shape": "string", "introducedIn": "1.0"}
     },
+    "Public V1 case export error bindings": {
+      "CASE_NOT_FOUND": {"identity": "case-not-found", "shape": "string", "introducedIn": "1.1"},
+      "TENANT_NOT_FOUND": {"identity": "tenant-not-found", "shape": "string", "introducedIn": "1.1"}
+    },
     "Public V1 error codes": {
       "ALL_BACKENDS_UNAVAILABLE": {"identity": "ALL_BACKENDS_UNAVAILABLE", "shape": "string", "introducedIn": "1.0"},
       "BACKEND_UNAVAILABLE": {"identity": "BACKEND_UNAVAILABLE", "shape": "string", "introducedIn": "1.0"},
@@ -459,6 +463,14 @@
       "TENANT_UNAVAILABLE": {"identity": "TENANT_UNAVAILABLE", "shape": "string", "introducedIn": "1.0"},
       "TENANT_UPDATE_CONFLICT": {"identity": "TENANT_UPDATE_CONFLICT", "shape": "string", "introducedIn": "1.0"},
       "UNHANDLED_EXCEPTION": {"identity": "UNHANDLED_EXCEPTION", "shape": "string", "introducedIn": "1.0"}
+    },
+    "Public V1 graph-scoped search backend error bindings": {
+      "BACKEND_UNAVAILABLE": {"identity": "inner-search-backend", "shape": "string", "introducedIn": "1.1"},
+      "GRAPH_UNAVAILABLE": {"identity": "graph-scope-backend", "shape": "string", "introducedIn": "1.1"}
+    },
+    "Public V1 tenant workflow status error bindings": {
+      "DELETION_STATUS_NOT_FOUND": {"identity": "deletion-workflow-not-found", "shape": "string", "introducedIn": "1.1"},
+      "PROVISIONING_STATUS_NOT_FOUND": {"identity": "provisioning-workflow-not-found", "shape": "string", "introducedIn": "1.1"}
     },
     "SourceType": {
       "annotation": {"identity": "Annotation=6", "shape": "string", "introducedIn": "1.0"},

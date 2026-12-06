@@ -29,24 +29,30 @@ internal static partial class WireContractPredecessor
             yield break;
         }
 
+        foreach (WireContractRegister register in ReadLocal(root))
+        {
+            yield return register;
+        }
+    }
+
+    /// <summary>Reads all independently available local reservations, even if the branch base predates the register.</summary>
+    internal static IEnumerable<WireContractRegister> ReadLocal(string root)
+    {
         string head = Git(root, "rev-parse", "--verify", "HEAD^{commit}");
         string refs = Git(root, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/main");
         string? mergeBase = refs.Split('\n').Any(reference => reference == "refs/remotes/origin/main")
             ? Git(root, "merge-base", "HEAD", "refs/remotes/origin/main")
             : null;
-        string predecessor = SelectLocalPredecessor(head, mergeBase, () =>
-        {
-            // Read the commit object, so a shallow checkout cannot disguise an unreadable parent as a root commit.
-            const string parentPrefix = "parent ";
-            string? parent = Git(root, "cat-file", "-p", head).Split('\n')
-                .TakeWhile(line => !string.IsNullOrWhiteSpace(line))
-                .FirstOrDefault(line => line.StartsWith(parentPrefix, StringComparison.Ordinal));
-            return parent?[parentPrefix.Length..].Trim();
-        });
+        // Read the commit object, so a shallow checkout cannot disguise an unreadable parent as a root commit.
+        const string parentPrefix = "parent ";
+        string? parent = Git(root, "cat-file", "-p", head).Split('\n')
+            .TakeWhile(line => !string.IsNullOrWhiteSpace(line))
+            .FirstOrDefault(line => line.StartsWith(parentPrefix, StringComparison.Ordinal));
+        string? firstParent = parent?[parentPrefix.Length..].Trim();
 
-        // HEAD covers local edits even after the initial register is committed on a feature branch.
-        // The branch base (or local first parent) also catches coordinated changes already in a commit.
-        foreach (string revision in new[] { head, predecessor }.Distinct(StringComparer.Ordinal))
+        // HEAD covers worktree edits. Both the branch base and the first parent can hold reservations
+        // that are absent from the other, so neither substitutes for the other.
+        foreach (string revision in new[] { head, mergeBase, firstParent }.OfType<string>().Distinct(StringComparer.Ordinal))
         {
             if (ReadRegister(root, revision) is { } register)
             {
@@ -54,10 +60,6 @@ internal static partial class WireContractPredecessor
             }
         }
     }
-
-    /// <summary>Prefers the branch base unless it is HEAD itself, then uses the real first parent.</summary>
-    internal static string SelectLocalPredecessor(string head, string? mergeBase, Func<string?> firstParent)
-        => mergeBase is not null && mergeBase != head ? mergeBase : firstParent() ?? head;
 
     /// <summary>Reads the exact base SHA from the hosted event payload, rejecting unsupported or empty predecessors.</summary>
     internal static string ReadHostedRevision(string eventName, string eventJson)
