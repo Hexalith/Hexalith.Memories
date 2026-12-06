@@ -157,6 +157,7 @@ class FixtureServer:
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
         tls.load_cert_chain(cert, key)
         tls.set_servername_callback(lambda connection, name, context: self.sni_names.append(name))
         self.server.socket = tls.wrap_socket(self.server.socket, server_side=True)
