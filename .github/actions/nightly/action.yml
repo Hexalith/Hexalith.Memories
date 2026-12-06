@@ -1,0 +1,49 @@
+name: Memories nightly integration and benchmark checks
+description: Run the complete nightly integration project and complete NDCG benchmark project using shared prepared Release outputs and Dapr runtime.
+runs:
+  using: composite
+  steps:
+    - name: Run complete nightly integration project
+      shell: bash
+      env:
+        MEMORIES_DAPR_PLACEMENT_HOST_ADDRESS: 127.0.0.1:50005
+        MEMORIES_DAPR_SCHEDULER_HOST_ADDRESS: 127.0.0.1:50006
+      run: >-
+        dotnet test
+        --project tests/Hexalith.Memories.Integration.NightlyTests/Hexalith.Memories.Integration.NightlyTests.csproj
+        --configuration Release
+        --no-build
+        --no-restore
+        --stop-on-fail off
+        --results-directory TestResults/nightly-integration
+        --report-xunit-trx
+        --report-xunit-trx-filename=Hexalith.Memories.Integration.NightlyTests.trx
+
+    - name: Run complete NDCG benchmark project (first pass)
+      shell: bash
+      env:
+        MEMORIES_BENCHMARK_RESULTS_PATH: ${{ github.workspace }}/TestResults/nightly-benchmark/benchmark-results-1.json
+      run: |
+        mkdir -p TestResults/nightly-benchmark
+        dotnet test --project tests/Hexalith.Memories.Benchmarks/Hexalith.Memories.Benchmarks.csproj --configuration Release --no-build --no-restore --stop-on-fail off --results-directory TestResults/nightly-benchmark --report-xunit-trx --report-xunit-trx-filename=Hexalith.Memories.Benchmarks.trx
+
+    - name: Run complete NDCG benchmark project (second pass for reproducibility)
+      shell: bash
+      env:
+        MEMORIES_BENCHMARK_RESULTS_PATH: ${{ github.workspace }}/TestResults/nightly-benchmark/benchmark-results-2.json
+      run: dotnet test --project tests/Hexalith.Memories.Benchmarks/Hexalith.Memories.Benchmarks.csproj --configuration Release --no-build --no-restore --stop-on-fail off
+
+    - name: Verify independent benchmark reproducibility
+      shell: bash
+      run: python3 tools/compare-benchmark-results.py TestResults/nightly-benchmark/benchmark-results-1.json TestResults/nightly-benchmark/benchmark-results-2.json
+
+    - name: Upload nightly integration and benchmark artifacts
+      if: ${{ always() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: memories-nightly-results
+        path: |
+          TestResults/nightly-integration/**
+          TestResults/nightly-benchmark/**
+        if-no-files-found: error
+        retention-days: 14

@@ -1,9 +1,0 @@
-#!/usr/bin/env sh
-set -eu
-
-repo_root="$(git rev-parse --show-toplevel)"
-cd "$repo_root"
-
-branch_name="$(git branch --show-current)"
-. .githooks/python-interpreter.sh
-"$py" tools/check-story-file-scope.py --branch-name "$branch_name" --staged

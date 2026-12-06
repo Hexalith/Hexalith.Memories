@@ -1,0 +1,47 @@
+name: Memories browser, SQL contract, and disposable rollout checks
+description: Run Playwright web specimen/accessibility checks, PostgreSQL C1 SQL contract checks, and disposable production rollout assertions using shared prepared Release outputs and OCI inputs.
+runs:
+  using: composite
+  steps:
+    - name: Type-check Memories web E2E workspace
+      shell: bash
+      working-directory: tests/Hexalith.Memories.Web.E2E
+      run: npm run typecheck
+
+    - name: Run Memories web specimen browser checks
+      shell: bash
+      working-directory: tests/Hexalith.Memories.Web.E2E
+      run: npm run test
+
+    - name: Validate Memories web browser artifacts
+      shell: bash
+      working-directory: tests/Hexalith.Memories.Web.E2E
+      run: npm run validate:artifacts
+
+    - name: Upload Memories web E2E artifacts
+      if: ${{ always() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: memories-web-e2e-artifacts
+        path: |
+          tests/Hexalith.Memories.Web.E2E/test-results/**
+          tests/Hexalith.Memories.Web.E2E/playwright-report/**
+        if-no-files-found: warn
+        retention-days: 14
+
+    - name: Run access-telemetry C1 SQL contract fixtures
+      shell: bash
+      run: env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -m unittest discover -s tests/tooling/access_telemetry_c1_sql_contract -p "*_test.py"
+
+    - name: Verify disposable production rollout and evidence
+      shell: bash
+      run: python3 tools/run-prepared-rollout.py
+
+    - name: Upload production deployment evidence
+      if: ${{ always() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: production-deployment-evidence
+        path: artifacts/production-deployment-verification/**
+        if-no-files-found: error
+        retention-days: 14

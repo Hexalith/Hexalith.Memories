@@ -383,16 +383,16 @@ def _report_project(report_path: Path, results_directory: Path) -> str:
     return relative.parts[0] if len(relative.parts) > 1 else "."
 
 
-def validate_coverage(results_directory: Path, configuration_path: Path, repo_root: Path) -> CoverageSummary:
-    """Validate recursively discovered Cobertura reports against the checked-in contract."""
-
-    configuration = load_configuration(configuration_path)
-    report_paths = sorted(results_directory.rglob("coverage.cobertura.xml"))
-    if not report_paths:
-        raise CoverageValidationError(f"no Cobertura reports found under {results_directory}")
+def _validate_report_entries(
+    entries: list[tuple[Path, str]],
+    configuration: CoverageConfiguration,
+    repo_root: Path,
+) -> CoverageSummary:
+    if not entries:
+        raise CoverageValidationError("no Cobertura reports supplied for validation")
 
     expected_projects = set(configuration.required_report_projects)
-    discovered_projects = {_report_project(path, results_directory) for path in report_paths}
+    discovered_projects = {project for _, project in entries}
     unexpected_projects = sorted(discovered_projects - expected_projects)
     if unexpected_projects:
         raise CoverageValidationError(
@@ -407,7 +407,7 @@ def validate_coverage(results_directory: Path, configuration_path: Path, repo_ro
     unique_reports: list[tuple[Path, str]] = []
     hashes: set[str] = set()
     duplicate_count = 0
-    for report_path in report_paths:
+    for report_path, project in entries:
         try:
             digest = hashlib.sha256(report_path.read_bytes()).hexdigest()
         except OSError as error:
@@ -416,7 +416,7 @@ def validate_coverage(results_directory: Path, configuration_path: Path, repo_ro
             duplicate_count += 1
             continue
         hashes.add(digest)
-        unique_reports.append((report_path, _report_project(report_path, results_directory)))
+        unique_reports.append((report_path, project))
 
     union_hits: dict[tuple[str, int], int] = {}
     assembly_hits: dict[str, dict[tuple[str, int], int]] = defaultdict(dict)
@@ -501,6 +501,75 @@ def validate_coverage(results_directory: Path, configuration_path: Path, repo_ro
     return summary
 
 
+def validate_coverage(results_directory: Path, configuration_path: Path, repo_root: Path) -> CoverageSummary:
+    """Validate recursively discovered Cobertura reports against the checked-in contract."""
+
+    configuration = load_configuration(configuration_path)
+    report_paths = sorted(results_directory.rglob("coverage.cobertura.xml"))
+    if not report_paths:
+        raise CoverageValidationError(f"no Cobertura reports found under {results_directory}")
+    entries = [(path, _report_project(path, results_directory)) for path in report_paths]
+    return _validate_report_entries(entries, configuration, repo_root)
+
+
+def _manifest_entries(manifest_path: Path, repo_root: Path) -> list[tuple[Path, str]]:
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise CoverageValidationError(f"coverage manifest must be a regular file: {manifest_path}")
+    try:
+        document = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise CoverageValidationError(f"cannot read coverage manifest {manifest_path}: {error}") from error
+    if (
+        not isinstance(document, dict)
+        or document.get("complete") is not True
+        or not isinstance(document.get("results"), list)
+    ):
+        raise CoverageValidationError(f"coverage manifest is missing or incomplete: {manifest_path}")
+
+    resolved_root = repo_root.resolve()
+    entries: list[tuple[Path, str]] = []
+    for item in document["results"]:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("project"), str)
+            or not item["project"]
+            or not isinstance(item.get("paths"), list)
+            or not isinstance(item.get("sha256"), dict)
+        ):
+            raise CoverageValidationError(f"malformed coverage manifest entry in {manifest_path}")
+        project_name = PurePosixPath(item["project"].replace("\\", "/")).stem
+        for relative in item["paths"]:
+            if not isinstance(relative, str) or not relative.endswith("/coverage.cobertura.xml"):
+                continue
+            expected_digest = item["sha256"].get(relative)
+            if not isinstance(expected_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
+                raise CoverageValidationError(f"missing or invalid SHA-256 digest in manifest for {relative}")
+            normalized = _normalize_relative_path(relative)
+            report_path = resolved_root / normalized
+            if (
+                report_path.is_symlink()
+                or any(parent.is_symlink() for parent in report_path.parents if parent.is_relative_to(resolved_root))
+                or not report_path.resolve().is_relative_to(resolved_root)
+                or not report_path.is_file()
+            ):
+                raise CoverageValidationError(f"manifest coverage report is missing or unsafe: {relative}")
+            actual_digest = hashlib.sha256(report_path.read_bytes()).hexdigest()
+            if actual_digest != expected_digest:
+                raise CoverageValidationError(f"manifest coverage report digest mismatch for {relative}")
+            entries.append((report_path, project_name))
+    if not entries:
+        raise CoverageValidationError(f"no Cobertura reports listed in manifest {manifest_path}")
+    return entries
+
+
+def validate_coverage_manifest(manifest_path: Path, configuration_path: Path, repo_root: Path) -> CoverageSummary:
+    """Validate Cobertura reports indexed by a completed shared-CI report manifest."""
+
+    configuration = load_configuration(configuration_path)
+    entries = _manifest_entries(manifest_path, repo_root)
+    return _validate_report_entries(entries, configuration, repo_root)
+
+
 def format_console_summary(summary: CoverageSummary) -> str:
     """Format concise human-readable coverage diagnostics."""
 
@@ -549,7 +618,9 @@ def append_github_summary(summary: CoverageSummary, path: Path) -> None:
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--results-directory", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--results-directory", type=Path)
+    source.add_argument("--manifest", type=Path)
     parser.add_argument("--config", type=Path)
     parser.add_argument("--repo-root", type=Path)
     return parser.parse_args(argv)
@@ -561,7 +632,10 @@ def main(argv: list[str] | None = None) -> int:
     repo_root = (args.repo_root or default_repo_root).resolve()
     configuration_path = args.config or repo_root / "tests" / "tooling" / "coverage_gate" / "line-coverage-gate.json"
     try:
-        summary = validate_coverage(args.results_directory, configuration_path, repo_root)
+        if args.manifest is not None:
+            summary = validate_coverage_manifest(args.manifest, configuration_path, repo_root)
+        else:
+            summary = validate_coverage(args.results_directory, configuration_path, repo_root)
     except CoverageValidationError as error:
         if error.summary is not None:
             print(format_console_summary(error.summary))

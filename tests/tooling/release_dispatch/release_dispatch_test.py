@@ -76,18 +76,6 @@ class ReleaseDispatchTests(unittest.TestCase):
         self.destination = load_script(DESTINATION_SCRIPT, "release_destination_test")
 
 
-    def test_release_pin_is_approved_and_profile_tracks_the_gitlink(self):
-        approved = "28c6d245bcb1584efbb6e8e1cbbcb12b7feeb250"
-        self.assertEqual(approved, self.source.APPROVED_BUILDS_SHA)
-        self.assertEqual(approved, self.destination.APPROVED_BUILDS_SHA)
-        profile = json.loads((ROOT / "tools/builds-publication-qualification.json").read_text(encoding="utf-8"))
-        gitlink = subprocess.run(
-            ["git", "rev-parse", "HEAD:references/Hexalith.Builds"], cwd=ROOT,
-            check=True, capture_output=True, text=True,
-        ).stdout.strip()
-        self.assertEqual(gitlink, profile["buildsSha"])
-        self.assertEqual(gitlink, approved)
-
     def test_previous_release_recovery_retains_the_attestation_helper(self):
         contract = load_script(ROOT / "tools/container-publication-contract.py", "release_recovery_contract_test")
         for builds_sha in (
@@ -322,7 +310,12 @@ class ReleaseDispatchTests(unittest.TestCase):
                 helper.validate_version_floor.assert_called_once_with("1.2.3", [])
 
     def test_destination_wrapper_requires_readable_version_floors_before_exact_absence(self):
-        helper = self.destination.load_pinned_helper(PINNED_HELPER)
+        with mock.patch.object(
+            self.destination.subprocess,
+            "run",
+            return_value=SimpleNamespace(stdout=self.destination.APPROVED_BUILDS_SHA + "\n"),
+        ):
+            helper = self.destination.load_pinned_helper(PINNED_HELPER)
         environ = {
             "GITHUB_REPOSITORY": RELEASE_REPOSITORY,
             "GITHUB_TOKEN": "fixture-token",

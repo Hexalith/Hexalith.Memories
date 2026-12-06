@@ -518,6 +518,83 @@ class ValidateCoverageTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         ET.ElementTree(coverage).write(path, encoding="utf-8", xml_declaration=True)
 
+    def test_manifest_validates_hashed_shared_ci_reports_by_project_identity(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            config = self._write_config(
+                root,
+                threshold=60.0,
+                required_report_projects=["Hexalith.Memories.One.Tests", "Hexalith.Memories.Two.Tests"],
+            )
+            first = root / "TestResults" / "shared-ci" / "unit-a" / "hash-1" / "coverage.cobertura.xml"
+            second = root / "TestResults" / "shared-ci" / "unit-a" / "hash-2" / "coverage.cobertura.xml"
+            self._write_report(
+                first,
+                {
+                    "Hexalith.Memories.Server": {
+                        "src/Hexalith.Memories.Server/Program.cs": [(10, 0), (11, 1)],
+                    }
+                },
+            )
+            self._write_report(
+                second,
+                {
+                    "Hexalith.Memories.Server": {
+                        "src/Hexalith.Memories.Server/Program.cs": [(10, 2)],
+                        "src/Hexalith.Memories.Server/Other.cs": [(5, 0)],
+                    }
+                },
+            )
+            import hashlib
+            rel1 = first.relative_to(root).as_posix()
+            rel2 = second.relative_to(root).as_posix()
+            manifest = root / "TestResults" / "shared-ci" / "unit.json"
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "complete": True,
+                        "projects": [
+                            "tests/Hexalith.Memories.One.Tests/Hexalith.Memories.One.Tests.csproj",
+                            "tests/Hexalith.Memories.Two.Tests/Hexalith.Memories.Two.Tests.csproj",
+                        ],
+                        "results": [
+                            {
+                                "project": "tests/Hexalith.Memories.One.Tests/Hexalith.Memories.One.Tests.csproj",
+                                "framework": "",
+                                "paths": [rel1],
+                                "sha256": {rel1: hashlib.sha256(first.read_bytes()).hexdigest()},
+                            },
+                            {
+                                "project": "tests/Hexalith.Memories.Two.Tests/Hexalith.Memories.Two.Tests.csproj",
+                                "framework": "",
+                                "paths": [rel2],
+                                "sha256": {rel2: hashlib.sha256(second.read_bytes()).hexdigest()},
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            summary = MODULE.validate_coverage_manifest(manifest, config, root)
+            self.assertEqual(3, summary.valid_lines)
+            self.assertEqual(2, summary.covered_lines)
+
+            # Reject incomplete manifest
+            incomplete = json.loads(manifest.read_text(encoding="utf-8"))
+            incomplete["complete"] = False
+            manifest.write_text(json.dumps(incomplete), encoding="utf-8")
+            with self.assertRaisesRegex(MODULE.CoverageValidationError, "missing or incomplete"):
+                MODULE.validate_coverage_manifest(manifest, config, root)
+
+            # Reject tampered digest
+            tampered = json.loads(manifest.read_text(encoding="utf-8"))
+            tampered["complete"] = True
+            tampered["results"][0]["sha256"][rel1] = "0" * 64
+            manifest.write_text(json.dumps(tampered), encoding="utf-8")
+            with self.assertRaisesRegex(MODULE.CoverageValidationError, "digest mismatch"):
+                MODULE.validate_coverage_manifest(manifest, config, root)
+
 
 if __name__ == "__main__":
     unittest.main()

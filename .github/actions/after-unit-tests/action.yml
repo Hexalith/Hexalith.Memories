@@ -1,0 +1,56 @@
+name: Memories unit and contract product checks
+description: Validate scoped Coverlet line coverage, built package payloads, and retained product Python suites using shared Release outputs.
+runs:
+  using: composite
+  steps:
+    - name: Validate scoped line coverage from shared Coverlet manifest
+      shell: bash
+      run: python3 tools/validate-coverage.py --manifest TestResults/shared-ci/unit.json --config tests/tooling/coverage_gate/line-coverage-gate.json
+
+    - name: Validate built Release NuGet packages without rebuilding
+      shell: bash
+      run: python3 tools/validate-built-packages.py
+
+    - name: Run coverage gate fixtures
+      shell: bash
+      run: env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY python3 -m unittest discover -s tests/tooling/coverage_gate -p "*_test.py"
+
+    - name: Run published host profile fixtures
+      shell: bash
+      run: env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY python3 -m unittest discover -s tests/tooling/published_host_profile -p "*_test.py"
+
+    - name: Run benchmark reproducibility fixtures
+      shell: bash
+      run: env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY python3 -m unittest discover -s tests/tooling/benchmark_reproducibility -p "*_test.py"
+
+    - name: Run release package fixtures
+      shell: bash
+      run: env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY python3 -m unittest discover -s tests/tooling/release_packages -p "*_test.py"
+
+    - name: Run release preflight fixtures
+      shell: bash
+      run: env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY python3 -m unittest discover -s tests/tooling/release_preflight -p "*_test.py"
+
+    - name: Run guarded release dispatch fixtures
+      shell: bash
+      run: env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY python3 -m unittest discover -s tests/tooling/release_dispatch -p "*_test.py"
+
+    - name: Run release identity snapshot fixtures
+      shell: bash
+      run: env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY python3 -m unittest discover -s tests/tooling/release_cutover -p "*_test.py"
+
+    - name: Run container publish fixtures
+      shell: bash
+      run: env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY python3 -m unittest discover -s tests/tooling/publish_containers -p "*_test.py"
+
+    - name: Run production deployment evidence fixtures
+      shell: bash
+      run: env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY python3 -m unittest discover -s tests/tooling/production_deployment_evidence -p "*_test.py"
+
+    - name: Run access-telemetry owner discovery fixtures
+      shell: bash
+      run: env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -m unittest discover -s tests/tooling/access_telemetry_owner_discovery -p "test_*.py"
+
+    - name: Run access-telemetry functional-retention safety fixtures
+      shell: bash
+      run: env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -m unittest discover -s tests/tooling/access_telemetry_functional_retention -p "test_*.py"
