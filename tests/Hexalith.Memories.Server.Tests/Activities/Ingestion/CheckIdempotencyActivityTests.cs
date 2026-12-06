@@ -177,6 +177,48 @@ public class CheckIdempotencyActivityTests
         await db.Received(1).StringGetAsync(sourceKey, Arg.Any<CommandFlags>());
     }
 
+    [Fact]
+    public async Task RunAsync_MatchingTokenAcrossFileUrlAndRefresh_UsesOperationScopedTokenKeysWithoutCrossSuppression()
+    {
+        (IDatabase db, IConnectionMultiplexer redis) = CreateRedis();
+        string fileTokenKey = DedupKeyBuilder.BuildTokenKey("tenant-1", "case-1", "ingest-file", "shared-tok");
+        string urlTokenKey = DedupKeyBuilder.BuildTokenKey("tenant-1", "case-1", "ingest-url", "shared-tok");
+        string refreshTokenKey = DedupKeyBuilder.BuildTokenKey("tenant-1", "case-1", "ingest-refresh", "shared-tok");
+
+        // Only the file operation has completed with "shared-tok".
+        db.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(RedisValue.Null);
+        db.StringGetAsync(Arg.Is<RedisKey>(k => k == fileTokenKey), Arg.Any<CommandFlags>())
+            .Returns((RedisValue)"mu-file");
+        CheckIdempotencyActivity activity = new(redis);
+        WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
+
+        IdempotencyResult fileResult = await activity.RunAsync(
+            context,
+            new IdempotencyInput("file:///doc.pdf", "tenant-1", "case-1", "shared-tok"));
+        IdempotencyResult urlResult = await activity.RunAsync(
+            context,
+            new IdempotencyInput(
+                "https://example.com/doc",
+                "tenant-1",
+                "case-1",
+                DedupKeyBuilder.EncodeScopedToken("ingest-url", "shared-tok")));
+        IdempotencyResult refreshResult = await activity.RunAsync(
+            context,
+            new IdempotencyInput(
+                "file:///doc.pdf",
+                "tenant-1",
+                "case-1",
+                "shared-tok",
+                RefreshExistingSource: true));
+
+        fileResult.IsDuplicate.ShouldBeTrue();
+        fileResult.ExistingMemoryUnitId.ShouldBe("mu-file");
+        urlResult.IsDuplicate.ShouldBeFalse();
+        refreshResult.IsDuplicate.ShouldBeFalse();
+        await db.Received(1).StringGetAsync(urlTokenKey, Arg.Any<CommandFlags>());
+        await db.Received(1).StringGetAsync(refreshTokenKey, Arg.Any<CommandFlags>());
+    }
+
     private static (IDatabase Db, IConnectionMultiplexer Redis) CreateRedis()
     {
         IDatabase db = Substitute.For<IDatabase>();

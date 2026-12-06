@@ -11,6 +11,7 @@ using Dapr.Actors;
 using Dapr.AI.Conversation.Extensions;
 using Dapr.Client;
 
+using Hexalith.EventStore.Client.Gateway;
 using Hexalith.EventStore.Client.Registration;
 using Hexalith.EventStore.DomainService;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
@@ -280,6 +281,7 @@ internal static class MemoriesServerServiceCollectionExtensions
         builder.Services.AddSingleton<IIngestionWorkflowStateReader, DaprIngestionWorkflowStateReader>();
         builder.Services.AddSingleton<ReIngestionCoordinator>();
         builder.Services.AddSingleton<IngestDedupReservation>();
+        builder.Services.AddSingleton<V1IngestionAcceptanceCoordinator>();
 
         // Story 18.5 — exact sourceUri → MemoryUnitId lookup seam over the permanent dedup record (reads the same
         // keyed-redis index SaveDedupKeyActivity/CheckIdempotencyActivity use; no parallel store).
@@ -564,6 +566,22 @@ internal static class MemoriesServerServiceCollectionExtensions
             ;
         _ = gateway.AddEventStoreDaprServiceInvocation(appId,
                 builder.Configuration["DAPR_API_TOKEN"] ?? Environment.GetEnvironmentVariable("DAPR_API_TOKEN"));
+        builder.Services.AddKeyedSingleton<IEventStoreGatewayClient>(
+            EventStoreMemoriesCommandStore.MemoryUnitsStatusClientKey,
+            static (services, _) =>
+            {
+                IHttpClientFactory httpClientFactory = services.GetRequiredService<IHttpClientFactory>();
+                IOptions<EventStoreGatewayClientOptions> options = services.GetRequiredService<IOptions<EventStoreGatewayClientOptions>>();
+                IEventStoreGatewayWorkloadAssertionSource? assertionSource = services.GetService<IEventStoreGatewayWorkloadAssertionSource>();
+                IEventStoreGatewayWorkloadAssertionSource? singleDomainAssertions = assertionSource is null
+                    ? null
+                    : new SingleDomainWorkloadAssertionAdapter(assertionSource, MemoriesDomain.MemoryUnits);
+                return new MemoryUnitsStatusGatewayClient(
+                    httpClientFactory,
+                    nameof(IEventStoreGatewayClient),
+                    options,
+                    singleDomainAssertions);
+            });
 #if HEXALITH_EVENTSTORE_MULTI_DOMAIN_WORKLOAD
         string? proofKey = builder.Configuration["EventStore:CommandGateway:BoundCommand:PrivateKeyPkcs8Base64"]
             ?? builder.Configuration["EventStoreIntegration:CommandGateway:BoundCommand:PrivateKeyPkcs8Base64"];

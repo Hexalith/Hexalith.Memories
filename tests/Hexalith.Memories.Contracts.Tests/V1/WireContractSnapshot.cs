@@ -34,7 +34,15 @@ internal sealed class WireContractSnapshot(JsonSerializerOptions options)
     {
         WireContractSnapshot snapshot = new(MemoriesJsonContext.Options);
         WireContractRegister contract = snapshot.Observe(
-            typeof(EvidencePacket), typeof(SearchResult), typeof(HybridSearchResult), typeof(TraversalResult), typeof(ErrorResponse), typeof(MemoryUnitStatus));
+            typeof(EvidencePacket),
+            typeof(SearchResult),
+            typeof(HybridSearchResult),
+            typeof(TraversalResult),
+            typeof(ErrorResponse),
+            typeof(MemoryUnitStatus),
+            typeof(IngestionAcceptedResponse),
+            typeof(UrlIngestionRequest),
+            typeof(UrlIngestionResponse));
 
         foreach (WireContractRegister predecessor in predecessors)
         {

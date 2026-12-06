@@ -5,6 +5,7 @@
 
 namespace Hexalith.Memories.Server.EventStoreIntegration;
 
+using System.Globalization;
 using System.Text.Json;
 
 using BaUlid = ByteAether.Ulid.Ulid;
@@ -13,16 +14,21 @@ using Hexalith.EventStore.Client.Gateway;
 using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.Memories.EventStore.Domain.Commands;
 
+using Microsoft.Extensions.DependencyInjection;
+
 /// <summary>EventStore gateway implementation of <see cref="IMemoriesCommandStore"/>. Story 21.2:
 /// command submission goes through the Hexalith.EventStore.Client SDK gateway contract so the
 /// authoritative write path uses the platform API instead of hand-rolled service invocation.</summary>
 internal sealed class EventStoreMemoriesCommandStore(
-    IEventStoreGatewayClient gatewayClient
+    IEventStoreGatewayClient gatewayClient,
 #if HEXALITH_EVENTSTORE_MULTI_DOMAIN_WORKLOAD
-    , IEventStoreGatewayBoundCommandProofSource? commandProofs = null
+    IEventStoreGatewayBoundCommandProofSource? commandProofs = null,
 #endif
-    ) : IMemoriesCommandStore
+    [FromKeyedServices(EventStoreMemoriesCommandStore.MemoryUnitsStatusClientKey)] IEventStoreGatewayClient? memoryUnitsStatusClient = null) : IMemoriesCommandStore
 {
+    /// <summary>Keyed DI service key for the single-domain <c>memories-memory-units</c> status client.</summary>
+    internal const string MemoryUnitsStatusClientKey = "memories-memory-units-status";
+
     private static readonly JsonSerializerOptions SerializerOptions = JsonSerializerOptions.Web;
 
     private static readonly BaUlid.GenerationOptions UlidOptions = new()
@@ -43,28 +49,227 @@ internal sealed class EventStoreMemoriesCommandStore(
         ArgumentException.ThrowIfNullOrWhiteSpace(actorId);
 
         string messageId = BaUlid.New(UlidOptions).ToString();
+        SubmitCommandResponse response = await SubmitRawAsync(
+            tenantId,
+            command,
+            actorId,
+            messageId,
+            idempotencyKey: null,
+            cancellationToken).ConfigureAwait(false);
+        return response.CorrelationId;
+    }
+
+    /// <inheritdoc/>
+    public async Task<CommandAcceptanceResult> AcceptIdempotentAsync<TCommand>(
+        string tenantId,
+        TCommand command,
+        string actorId,
+        string messageId,
+        string? idempotencyKey,
+        CancellationToken cancellationToken)
+        where TCommand : IMemoriesCommandContract
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
+        ArgumentNullException.ThrowIfNull(command);
+        ArgumentException.ThrowIfNullOrWhiteSpace(actorId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+
+        try
+        {
+            SubmitCommandResponse response = await SubmitRawAsync(
+                tenantId,
+                command,
+                actorId,
+                messageId,
+                idempotencyKey,
+                cancellationToken).ConfigureAwait(false);
+
+            string resolvedOperationId = !string.IsNullOrWhiteSpace(response.MessageId)
+                ? response.MessageId
+                : messageId;
+
+            if (response.ResultPayloadOmissionReason == ResultPayloadOmissionReason.InFlight)
+            {
+                CommandAcceptanceResult? reconciled = await TryReconcileStatusAsync(
+                    tenantId,
+                    resolvedOperationId,
+                    cancellationToken).ConfigureAwait(false);
+                return reconciled ?? CommandAcceptanceResult.Uncertain(
+                    resolvedOperationId,
+                    reasonCode: "command-in-flight",
+                    detail: "EventStore command acceptance is still in flight; retry with the same idempotency token.");
+            }
+
+            return CommandAcceptanceResult.Accepted(resolvedOperationId);
+        }
+        catch (EventStoreGatewayException ex)
+        {
+            int? retryAfterSeconds = TryParseRetryAfterSeconds(ex.RetryAfter);
+
+            if (ex.StatusCode is 400 or 401 or 403 or 404 or 422)
+            {
+                return CommandAcceptanceResult.Rejected(
+                    messageId,
+                    isConflict: false,
+                    reasonCode: ex.ReasonCode ?? ex.Code ?? $"http-{ex.StatusCode}",
+                    detail: ex.Detail ?? ex.Title);
+            }
+
+            if (ex.StatusCode == 409)
+            {
+                if (IsUncertainOrRetryableConflict(ex))
+                {
+                    CommandAcceptanceResult? reconciled = await TryReconcileStatusAsync(
+                        tenantId,
+                        messageId,
+                        cancellationToken).ConfigureAwait(false);
+                    return reconciled ?? CommandAcceptanceResult.Uncertain(
+                        messageId,
+                        reasonCode: ex.ReasonCode ?? ex.Code ?? "idempotency_outcome_unknown",
+                        detail: ex.Detail ?? ex.Title,
+                        retryAfterSeconds: retryAfterSeconds);
+                }
+
+                return CommandAcceptanceResult.Rejected(
+                    messageId,
+                    isConflict: true,
+                    reasonCode: ex.ReasonCode ?? ex.Code ?? "idempotency-conflict",
+                    detail: ex.Detail ?? ex.Title);
+            }
+
+            CommandAcceptanceResult? statusResult = await TryReconcileStatusAsync(
+                tenantId,
+                messageId,
+                cancellationToken).ConfigureAwait(false);
+            return statusResult ?? CommandAcceptanceResult.Uncertain(
+                messageId,
+                reasonCode: ex.ReasonCode ?? ex.Code ?? $"http-{ex.StatusCode}",
+                detail: ex.Detail ?? ex.Title,
+                retryAfterSeconds: retryAfterSeconds);
+        }
+        catch (HttpRequestException ex)
+        {
+            return CommandAcceptanceResult.Uncertain(
+                messageId,
+                reasonCode: "gateway-unreachable",
+                detail: ex.Message);
+        }
+        catch (TimeoutException ex)
+        {
+            return CommandAcceptanceResult.Uncertain(
+                messageId,
+                reasonCode: "gateway-timeout",
+                detail: ex.Message);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return CommandAcceptanceResult.Uncertain(
+                messageId,
+                reasonCode: "gateway-timeout",
+                detail: "EventStore gateway request timed out before acceptance could be confirmed.");
+        }
+    }
+
+    private async Task<SubmitCommandResponse> SubmitRawAsync<TCommand>(
+        string tenantId,
+        TCommand command,
+        string actorId,
+        string messageId,
+        string? idempotencyKey,
+        CancellationToken cancellationToken)
+        where TCommand : IMemoriesCommandContract
+    {
         JsonElement payload = JsonSerializer.SerializeToElement(command, SerializerOptions);
         var request = new SubmitCommandRequest(
-                messageId,
-                tenantId,
-                TCommand.Domain,
-                command.AggregateId,
-                TCommand.CommandType,
-                payload,
-                CorrelationId: messageId,
-                Extensions: new Dictionary<string, string>(StringComparer.Ordinal)
-                {
-                    ["actorId"] = actorId,
-                    ["source"] = "Hexalith.Memories.Server",
-                });
+            messageId,
+            tenantId,
+            TCommand.Domain,
+            command.AggregateId,
+            TCommand.CommandType,
+            payload,
+            CorrelationId: messageId,
+            Extensions: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["actorId"] = actorId,
+                ["source"] = "Hexalith.Memories.Server",
+            },
+            IdempotencyKey: idempotencyKey);
 #if HEXALITH_EVENTSTORE_MULTI_DOMAIN_WORKLOAD
         var bound = new BoundWorkloadCommandRequest(request, actorId);
         string? proof = commandProofs is null ? null : await commandProofs.IssueAsync(bound, cancellationToken).ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(proof)) { throw new InvalidOperationException("The exact Memories command/principal proof is unavailable."); }
-        SubmitCommandResponse response = await gatewayClient.SubmitBoundWorkloadCommandAsync(bound, proof, cancellationToken).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(proof))
+        {
+            throw new InvalidOperationException("The exact Memories command/principal proof is unavailable.");
+        }
+
+        return await gatewayClient.SubmitBoundWorkloadCommandAsync(bound, proof, cancellationToken).ConfigureAwait(false);
 #else
-        SubmitCommandResponse response = await gatewayClient.SubmitCommandAsync(request, cancellationToken).ConfigureAwait(false);
+        return await gatewayClient.SubmitCommandAsync(request, cancellationToken).ConfigureAwait(false);
 #endif
-        return response.CorrelationId;
     }
+
+    private async Task<CommandAcceptanceResult?> TryReconcileStatusAsync(
+        string tenantId,
+        string messageId,
+        CancellationToken cancellationToken)
+    {
+        IEventStoreGatewayClient statusClient = memoryUnitsStatusClient ?? gatewayClient;
+        try
+        {
+            CommandStatusQueryResponse? status = await statusClient
+                .GetWorkloadCommandStatusAsync(tenantId, messageId, cancellationToken)
+                .ConfigureAwait(false);
+            if (status is null)
+            {
+                return null;
+            }
+
+            string resolvedOperationId = !string.IsNullOrWhiteSpace(status.MessageId)
+                ? status.MessageId
+                : messageId;
+
+            if (status.StatusCode is (int)CommandStatus.EventsStored
+                or (int)CommandStatus.EventsPublished
+                or (int)CommandStatus.Completed)
+            {
+                return CommandAcceptanceResult.Accepted(resolvedOperationId);
+            }
+
+            if (status.IsRejected)
+            {
+                return CommandAcceptanceResult.Rejected(
+                    resolvedOperationId,
+                    isConflict: false,
+                    reasonCode: status.RejectionEventType ?? "domain-rejected",
+                    detail: status.RejectionEventType);
+            }
+
+            return null;
+        }
+        catch (Exception ex) when (ex is EventStoreGatewayException
+            or HttpRequestException
+            or TimeoutException
+            or InvalidOperationException
+            or ArgumentException
+            || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            return null;
+        }
+    }
+
+    private static bool IsUncertainOrRetryableConflict(EventStoreGatewayException ex)
+        => ex.Retryable is true
+            || !string.IsNullOrWhiteSpace(ex.RetryAfter)
+            || ex.Type?.EndsWith("/concurrency-conflict", StringComparison.OrdinalIgnoreCase) == true
+            || string.Equals(ex.ReasonCode, "idempotency_outcome_unknown", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(ex.Reason, "idempotency_outcome_unknown", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(ex.Code, "idempotency_outcome_unknown", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(ex.ReasonCode, "concurrency-conflict", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(ex.ReasonCode, "concurrency_conflict", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(ex.Category, "concurrency", StringComparison.OrdinalIgnoreCase);
+
+    private static int? TryParseRetryAfterSeconds(string? retryAfter)
+        => int.TryParse(retryAfter, NumberStyles.Integer, CultureInfo.InvariantCulture, out int seconds) && seconds > 0
+            ? seconds
+            : null;
 }

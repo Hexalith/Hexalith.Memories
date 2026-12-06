@@ -41,7 +41,11 @@ public sealed class CheckIdempotencyActivity : WorkflowTraceLinkedActivity<Idemp
         // record does not yet exist.
         if (!string.IsNullOrWhiteSpace(input.IdempotencyToken))
         {
-            string tokenKey = DedupKeyBuilder.BuildTokenKey(input.TenantId, input.CaseId, input.IdempotencyToken);
+            string defaultScope = input.RefreshExistingSource
+                ? Hexalith.Memories.Server.Ingestion.IngestionAcceptanceIdentity.OperationIngestRefresh
+                : Hexalith.Memories.Server.Ingestion.IngestionAcceptanceIdentity.OperationIngestFile;
+            (string operationScope, string rawToken) = DedupKeyBuilder.DecodeScopedToken(input.IdempotencyToken, defaultScope);
+            string tokenKey = DedupKeyBuilder.BuildTokenKey(input.TenantId, input.CaseId, operationScope, rawToken);
             IdempotencyResult tokenResult = await CheckKeyAsync(db, tokenKey).ConfigureAwait(false);
             if (tokenResult.IsDuplicate)
             {

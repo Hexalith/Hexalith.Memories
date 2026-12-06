@@ -96,4 +96,34 @@ public class DedupKeyBuilderTests
     public void ComputeHash_DifferentInputs_ShouldProduceDifferentHashes()
         => DedupKeyBuilder.ComputeHash("idem-xyz")
             .ShouldNotBe(DedupKeyBuilder.ComputeHash("file:///doc.pdf"));
+
+    [Fact]
+    public void BuildTokenKey_WithOperationScope_PreservesFileKeyAndIsolatesUrlAndRefresh()
+    {
+        string expectedHash = DedupKeyBuilder.ComputeHash("shared-token");
+
+        string fileKey = DedupKeyBuilder.BuildTokenKey("tenant-1", "case-1", "ingest-file", "shared-token");
+        string urlKey = DedupKeyBuilder.BuildTokenKey("tenant-1", "case-1", "ingest-url", "shared-token");
+        string refreshKey = DedupKeyBuilder.BuildTokenKey("tenant-1", "case-1", "ingest-refresh", "shared-token");
+
+        fileKey.ShouldBe($"dedup:tenant-1:case-1:tok:{expectedHash}");
+        urlKey.ShouldBe($"dedup:tenant-1:case-1:tok:ingest-url:{expectedHash}");
+        refreshKey.ShouldBe($"dedup:tenant-1:case-1:tok:ingest-refresh:{expectedHash}");
+        urlKey.ShouldNotBe(fileKey);
+        refreshKey.ShouldNotBe(fileKey);
+        refreshKey.ShouldNotBe(urlKey);
+    }
+
+    [Fact]
+    public void EncodeAndDecodeScopedToken_RoundTripsNonDefaultOperationScopesWithoutAlteringFileTokens()
+    {
+        DedupKeyBuilder.EncodeScopedToken("ingest-file", "tok-1").ShouldBe("tok-1");
+        DedupKeyBuilder.EncodeScopedToken("ingest-refresh", "tok-1").ShouldBe("tok-1");
+
+        string encodedUrl = DedupKeyBuilder.EncodeScopedToken("ingest-url", "tok-1");
+        encodedUrl.ShouldNotBe("tok-1");
+        (string scope, string raw) = DedupKeyBuilder.DecodeScopedToken(encodedUrl, "ingest-file");
+        scope.ShouldBe("ingest-url");
+        raw.ShouldBe("tok-1");
+    }
 }

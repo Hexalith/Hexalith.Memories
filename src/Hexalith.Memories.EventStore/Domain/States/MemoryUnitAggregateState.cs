@@ -5,6 +5,7 @@
 
 namespace Hexalith.Memories.EventStore.Domain.States;
 
+using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore.Domain.Events;
 
 /// <summary>Folded memory-unit aggregate state for A3-owned mutations.</summary>
@@ -19,19 +20,67 @@ public sealed class MemoryUnitAggregateState
     /// <summary>Gets the memory-unit identifier.</summary>
     public string MemoryUnitId { get; private set; } = string.Empty;
 
+    /// <summary>Gets a value indicating whether ingestion acceptance has been recorded.</summary>
+    public bool IngestionAccepted { get; private set; }
+
+    /// <summary>Gets a value indicating whether an annotation request has been recorded.</summary>
+    public bool AnnotationRequested { get; private set; }
+
+    /// <summary>Gets the accepted ingestion operation scope.</summary>
+    public string? OperationScope { get; private set; }
+
+    /// <summary>Gets the accepted optional idempotency token.</summary>
+    public string? IdempotencyToken { get; private set; }
+
+    /// <summary>Gets the accepted source URI.</summary>
+    public string? SourceUri { get; private set; }
+
+    /// <summary>Gets the accepted source type.</summary>
+    public SourceType? SourceType { get; private set; }
+
+    /// <summary>Gets the accepted content type.</summary>
+    public string? ContentType { get; private set; }
+
+    /// <summary>Gets the accepted payload SHA-256 digest.</summary>
+    public string? PayloadSha256 { get; private set; }
+
+    /// <summary>Gets the accepted payload byte length.</summary>
+    public long PayloadByteLength { get; private set; }
+
     /// <summary>Gets a value indicating whether deletion was requested.</summary>
     public bool DeletionRequested { get; private set; }
 
+    /// <summary>Applies authoritative ingestion acceptance.</summary>
+    /// <param name="event">The ingestion acceptance event.</param>
+    public void Apply(MemoryUnitIngestionAcceptedEvent @event)
+    {
+        ArgumentNullException.ThrowIfNull(@event);
+        TenantId = @event.TenantId;
+        CaseId = @event.CaseId;
+        MemoryUnitId = @event.MemoryUnitId;
+        IngestionAccepted = true;
+        OperationScope = @event.OperationScope;
+        IdempotencyToken = @event.IdempotencyToken;
+        SourceUri = @event.SourceUri;
+        SourceType = @event.SourceType;
+        ContentType = @event.ContentType;
+        PayloadSha256 = @event.PayloadSha256;
+        PayloadByteLength = @event.PayloadByteLength;
+    }
+
     /// <summary>Applies annotation intent.</summary>
+    /// <param name="event">The annotation requested event.</param>
     public void Apply(AnnotationRequestedEvent @event)
     {
         ArgumentNullException.ThrowIfNull(@event);
         TenantId = @event.TenantId;
         CaseId = @event.CaseId;
         MemoryUnitId = @event.AnnotationMemoryUnitId;
+        AnnotationRequested = true;
     }
 
     /// <summary>Applies memory-unit deletion intent.</summary>
+    /// <param name="event">The memory-unit deletion requested event.</param>
     public void Apply(MemoryUnitDeletionRequestedEvent @event)
     {
         ArgumentNullException.ThrowIfNull(@event);

@@ -357,6 +357,22 @@ public static class ErrorMessageCatalog
                 CliMessage: null,
                 CliSuggestion: "Retry the status request later; if it remains unreadable, resubmit ingestion or inspect server logs.",
                 ExitCode: 1),
+            ["INGESTION_IDEMPOTENCY_CONFLICT"] = new(
+                CliMessage: null,
+                CliSuggestion: "Reuse the exact original request payload for this idempotency token, or supply a new idempotency token for distinct content.",
+                ExitCode: 1),
+            ["INGESTION_COMMAND_REJECTED"] = new(
+                CliMessage: null,
+                CliSuggestion: "Review the ingestion request and aggregate state; EventStore rejected the ingestion command without scheduling projection.",
+                ExitCode: 1),
+            ["INGESTION_ACCEPTANCE_UNCERTAIN"] = new(
+                CliMessage: null,
+                CliSuggestion: "EventStore acceptance could not be confirmed yet. Retry with the same idempotency token after the Retry-After interval.",
+                ExitCode: 2),
+            ["INGESTION_SCHEDULING_PENDING_RECOVERY"] = new(
+                CliMessage: null,
+                CliSuggestion: "EventStore accepted the ingestion command, but workflow scheduling is pending recovery. Retry with the same idempotency token after the Retry-After interval.",
+                ExitCode: 2),
             ["BATCH_TOO_LARGE"] = new(
                 CliMessage: null,
                 CliSuggestion: "Split the ingest request into smaller batches and retry.",

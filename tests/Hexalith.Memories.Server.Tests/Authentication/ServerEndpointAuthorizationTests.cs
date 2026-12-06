@@ -252,6 +252,78 @@ public sealed class ServerEndpointAuthorizationTests : IDisposable
         _factory.FalkorDbDatabase.ReceivedCalls().ShouldBeEmpty();
     }
 
+    /// <summary>Proves unauthenticated and wrong-tenant callers on V1 file and URL ingestion fail before EventStore acceptance, content access, reservation, or scheduling.</summary>
+    [Theory]
+    [InlineData(MemoriesRoutes.Ingest, false)]
+    [InlineData(MemoriesRoutes.IngestUrl, true)]
+    public async Task V1IngestEndpoints_UnauthenticatedAndCrossTenantPrincipals_RefuseBeforeEventStoreContentReservationOrScheduling(
+        string path,
+        bool isUrl)
+    {
+        var commandStore = new Hexalith.Memories.Server.Tests.Endpoints.RecordingCommandStore();
+        var scheduler = Substitute.For<Hexalith.Memories.Server.Ingestion.IIngestionWorkflowScheduler>();
+        var payloadStore = Substitute.For<Hexalith.Memories.Server.Ingestion.IWorkflowPayloadStore>();
+        using EventStoreWebAppFactory factory = new()
+        {
+            MemoriesCommandStore = commandStore,
+            IngestionWorkflowSchedulerOverride = scheduler,
+            WorkflowPayloadStoreOverride = payloadStore,
+        };
+        factory.ConfigurationOverrides["EventStoreIntegration:Routing:PreflightDedupEnabled"] = "true";
+
+        string jsonBody = isUrl
+            ? JsonSerializer.Serialize(new UrlIngestionRequest
+            {
+                TenantId = "tenant-b",
+                CaseId = "case-1",
+                Url = "https://example.com/secret-doc",
+                IngestedBy = "attacker",
+                IdempotencyToken = "active-tenant-b-token",
+            }, MemoriesJsonContext.Options)
+            : JsonSerializer.Serialize(new IngestionInput
+            {
+                TenantId = "tenant-b",
+                CaseId = "case-1",
+                SourceUri = "file:///secret.txt",
+                ContentBytes = Encoding.UTF8.GetBytes("secret bytes"),
+                ContentType = "text/plain",
+                SourceType = SourceType.File,
+                IngestedBy = "attacker",
+                IdempotencyToken = "active-tenant-b-token",
+            }, MemoriesJsonContext.Options);
+
+        // 1. Unauthenticated caller -> 401 Unauthorized with zero side effects.
+        using (HttpClient anonymousClient = factory.CreateClient())
+        using (StringContent anonContent = new(jsonBody, Encoding.UTF8, "application/json"))
+        using (HttpResponseMessage anonResponse = await anonymousClient.PostAsync(path, anonContent, TestContext.Current.CancellationToken))
+        {
+            anonResponse.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        }
+
+        // 2. Authenticated tenant-a principal targeting tenant-b -> 403 TENANT_FORBIDDEN with zero side effects or disclosure.
+        using (HttpClient crossTenantClient = factory.CreateClient())
+        {
+            crossTenantClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+                "Bearer",
+                ServerTestBearerToken.Create(subject: "user-tenant-a", tenants: ["tenant-a"]));
+            using StringContent crossContent = new(jsonBody, Encoding.UTF8, "application/json");
+            using HttpResponseMessage crossResponse = await crossTenantClient.PostAsync(path, crossContent, TestContext.Current.CancellationToken);
+
+            crossResponse.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+            ErrorResponse error = await ReadErrorResponseAsync(crossResponse);
+            error.Code.ShouldBe("TENANT_FORBIDDEN");
+            crossResponse.Headers.Contains(Hexalith.Memories.Server.Ingestion.V1IngestionAcceptanceCoordinator.MemoryUnitIdHeader).ShouldBeFalse();
+            crossResponse.Headers.Contains(Hexalith.Memories.Server.Ingestion.V1IngestionAcceptanceCoordinator.OperationIdHeader).ShouldBeFalse();
+        }
+
+        commandStore.CallCount.ShouldBe(0);
+        scheduler.ReceivedCalls().ShouldBeEmpty();
+        payloadStore.ReceivedCalls().ShouldBeEmpty();
+        factory.DaprClient.ReceivedCalls().ShouldBeEmpty();
+        factory.RedisDatabase.ReceivedCalls().ShouldBeEmpty();
+        factory.FalkorDbDatabase.ReceivedCalls().ShouldBeEmpty();
+    }
+
     [Fact]
     public async Task ApiEndpoint_WithInvalidBearer_ReturnsInvalidTokenChallenge()
     {
