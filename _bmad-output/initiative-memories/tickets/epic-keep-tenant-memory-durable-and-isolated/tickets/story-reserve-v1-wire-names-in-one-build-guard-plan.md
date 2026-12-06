@@ -3,7 +3,7 @@ title: 'Reserve V1 wire names in one build guard'
 type: feature
 ticket: 33
 created: '2026-12-04'
-status: built
+status: done
 baseline_revision: 'c0874e2c85785815a223fb1a64a6f7693ffb828f'
 route: full
 route_source: auto
