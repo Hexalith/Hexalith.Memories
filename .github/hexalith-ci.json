@@ -1,0 +1,126 @@
+{
+  "browsers": true,
+  "buildProjects": [],
+  "buildsTag": "v6.15.3",
+  "ciTimeoutMinutes": 60,
+  "codeql": [
+    "csharp",
+    "python"
+  ],
+  "dapr": true,
+  "docs": "warn",
+  "dotnetTools": false,
+  "hooks": [
+    "after-unit-tests",
+    "after-integration-tests",
+    "nightly"
+  ],
+  "jobs": {},
+  "moduleManifest": null,
+  "nativeBuildReuse": false,
+  "npmWorkspaces": [
+    "tests/Hexalith.Memories.Web.E2E"
+  ],
+  "preparedOci": [
+    {
+      "dockerAmd64": true,
+      "id": "server",
+      "project": "src/Hexalith.Memories.Server/Hexalith.Memories.Server.csproj"
+    },
+    {
+      "dockerAmd64": true,
+      "id": "mcp",
+      "project": "src/Hexalith.Memories.Mcp/Hexalith.Memories.Mcp.csproj"
+    },
+    {
+      "dockerAmd64": true,
+      "id": "access-telemetry",
+      "project": "src/Hexalith.Memories.AccessTelemetry/Hexalith.Memories.AccessTelemetry.csproj"
+    },
+    {
+      "dockerAmd64": true,
+      "id": "access-telemetry-clock",
+      "project": "src/Hexalith.Memories.AccessTelemetry.Clock/Hexalith.Memories.AccessTelemetry.Clock.csproj"
+    },
+    {
+      "dockerAmd64": false,
+      "id": "domain-service",
+      "project": "src/Hexalith.Memories.DomainService/Hexalith.Memories.DomainService.csproj"
+    }
+  ],
+  "prerequisites": {
+    "rollout": {
+      "nodeImage": "docker.io/kindest/node:v1.35.0@sha256:4613778f3cfcd10e615029370f5786704559103cf27bef934597ba562b269661",
+      "runtimeImages": [
+        "docker.io/redis/redis-stack-server:7.4.0-v8@sha256:798ab84d9f266936b034ab11c4d04a2b8e4b441884c5aa7d17ac951eefdf742a",
+        "docker.io/falkordb/falkordb:v4.12.0@sha256:7927eb194df0fadf70e2deb6c20c8178743ec92aacd739c790f8a35ce5dee613",
+        "quay.io/openbao/openbao:2.6.4@sha256:cf2340fc9a22cb9358ca0defd1f39b65673836bd23fe2bb8984a07e11fe13ef4",
+        "ghcr.io/dapr/daprd:1.18.1@sha256:b7f7d296f01f0b4b82bf3c5f087ecf26165ce08caf3e87f94b8c72b9e11873f8"
+      ],
+      "sqlImage": "docker.io/library/postgres:18.6-trixie@sha256:5a5a84b19854a9ffaa54082c166ff4ec27473a361e496e5ea167f298f2da9722"
+    }
+  },
+  "publishedBuilds": null,
+  "registry": false,
+  "schema": "hexalith.ci.v1",
+  "solution": "Hexalith.Memories.slnx",
+  "submodules": [
+    "references/Hexalith.EventStore",
+    "references/Hexalith.Platform"
+  ],
+  "tests": {
+    "debugSource": {
+      "submodules": [
+        "references/Hexalith.Commons",
+        "references/Hexalith.FrontComposer",
+        "references/Hexalith.McpCli",
+        "references/Hexalith.Tenants"
+      ],
+      "testProject": "tests/Hexalith.Memories.EventStore.Tests/Hexalith.Memories.EventStore.Tests.csproj"
+    },
+    "exclude": {
+      "tests/Hexalith.Memories.Benchmarks/Hexalith.Memories.Benchmarks.csproj": "nightly",
+      "tests/Hexalith.Memories.Integration.NightlyTests/Hexalith.Memories.Integration.NightlyTests.csproj": "nightly"
+    },
+    "failSkips": false,
+    "integration": [],
+    "minimumExpectedTests": {},
+    "reports": {
+      "coverage": {
+        "collector": "coverlet-mtp",
+        "filters": {
+          "exclude": [
+            "[*.Tests]*",
+            "[Hexalith.Memories.TestHelpers]*",
+            "[Hexalith.Memories.Web.Specimens]*",
+            "[Hexalith.Memories.MigrateEmbeddingVectors]*"
+          ],
+          "excludeByAttribute": [
+            "GeneratedCodeAttribute",
+            "ObsoleteAttribute"
+          ],
+          "excludeByFile": [
+            "**/obj/**"
+          ],
+          "include": [
+            "[Hexalith.Memories.*]*"
+          ],
+          "skipAutoProps": true
+        },
+        "projects": [
+          "tests/Hexalith.Memories.AccessTelemetry.Tests/Hexalith.Memories.AccessTelemetry.Tests.csproj",
+          "tests/Hexalith.Memories.Cli.Tests/Hexalith.Memories.Cli.Tests.csproj",
+          "tests/Hexalith.Memories.Contracts.Tests/Hexalith.Memories.Contracts.Tests.csproj",
+          "tests/Hexalith.Memories.DerivedStores.Tests/Hexalith.Memories.DerivedStores.Tests.csproj",
+          "tests/Hexalith.Memories.DomainService.Tests/Hexalith.Memories.DomainService.Tests.csproj",
+          "tests/Hexalith.Memories.EventStore.Tests/Hexalith.Memories.EventStore.Tests.csproj",
+          "tests/Hexalith.Memories.Mcp.Tests/Hexalith.Memories.Mcp.Tests.csproj",
+          "tests/Hexalith.Memories.Server.Tests/Hexalith.Memories.Server.Tests.csproj",
+          "tests/Hexalith.Memories.Web.Tests/Hexalith.Memories.Web.Tests.csproj"
+        ]
+      },
+      "trx": true
+    }
+  },
+  "windowsCheckout": null
+}
