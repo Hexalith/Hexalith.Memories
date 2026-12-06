@@ -8,11 +8,17 @@ import select
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
 
-PROBE = Path(__file__).resolve().parents[3] / "tools/probe-dapr-secret-scope.sh"
+TOOLS_DIR = Path(__file__).resolve().parents[3] / "tools"
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+from verify_production_deployment import IN_POD_DAPR_SECRET_SCOPE_PROBE
+
+PROBE_BYTES = IN_POD_DAPR_SECRET_SCOPE_PROBE.encode("utf-8")
 VAULT = "secretstores.hashicorp.vault"
 RUNTIME = {"name": "secretstore", "type": VAULT}
 TELEMETRY = {"name": "access-telemetry-secrets", "type": VAULT}
@@ -77,7 +83,7 @@ class ScopeProbeTests(unittest.TestCase):
 
     def replay(self, cases, *, metadata_only=False, missing_response=None, input_suffix=b""):
         """Replay probe cases with an optional expected runtime diagnostic."""
-        probe = PROBE.read_bytes() + input_suffix
+        probe = PROBE_BYTES + input_suffix
         for index, (args, metadata, components, store, key, response, expected_exit, *runtime_marker) in enumerate(cases):
             with self.subTest(case=index, args=args):
                 self.state.update(requests=[], metadata=metadata, components=components, store=store, key=key,
@@ -182,7 +188,7 @@ class ScopeProbeTests(unittest.TestCase):
                 env = dict(os.environ, PATH=self.probe_path, DAPR_API_TOKEN=bad_token,
                            DAPR_HTTP_PORT=str(self.server.server_port))
                 result = subprocess.run([str(Path(self.probe_path) / "busybox"), "sh", "-s", "--", "memories", "allowed", "1.19.2"],
-                                        input=PROBE.read_bytes(), env=env, capture_output=True, timeout=20)
+                                        input=PROBE_BYTES, env=env, capture_output=True, timeout=20)
                 self.assertEqual(result.returncode, 2)
                 self.assertEqual(self.state["requests"], [], "CR/LF token must fail closed before HTTP I/O")
 

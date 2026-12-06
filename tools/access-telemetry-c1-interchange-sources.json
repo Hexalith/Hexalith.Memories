@@ -1,0 +1,24 @@
+{
+  "producerPath": "tools/verify-access-telemetry-c1.ps1",
+  "sourcePaths": [
+    "tools/verify-access-telemetry-c1.ps1",
+    "tools/access-telemetry-c1-profile.ps1",
+    "tools/access-telemetry-c1-component-backend.ps1",
+    "deploy/dapr/components/access-telemetry-config.yaml",
+    "deploy/dapr/components/access-telemetry-secrets.yaml",
+    "deploy/dapr/components/access-telemetry-store.yaml",
+    "deploy/kubernetes/base/access-telemetry-deployments.yaml",
+    "deploy/kubernetes/base/access-telemetry-postgresql.yaml",
+    "deploy/kubernetes/base/dapr/access-telemetry-clock-config.yaml",
+    "deploy/kubernetes/base/dapr/access-telemetry-config-store.yaml",
+    "deploy/kubernetes/base/dapr/access-telemetry-lifecycle-config.yaml",
+    "deploy/kubernetes/base/dapr/access-telemetry-secrets.yaml",
+    "deploy/kubernetes/base/dapr/access-telemetry-store.yaml",
+    "deploy/kubernetes/overlays/production/access-telemetry-disabled-patch.yaml",
+    "deploy/kubernetes/overlays/production/kustomization.yaml",
+    "deploy/kubernetes/overlays/qualification/physical-evidence-reporter-job.yaml",
+    "deploy/openbao/service-account-hardening.yaml",
+    "deploy/openbao/smoke-test.yaml",
+    "deploy/openbao/values.yaml"
+  ]
+}

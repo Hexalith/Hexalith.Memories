@@ -5,9 +5,12 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
+
+from production_deployment_openbao import protect_evidence_text
+from validate_production_deployment_evidence import validate_production_deployment_evidence
+from verify_production_deployment import ProductionDeploymentVerifier
 
 
 REQUIRED_OCI_IDS = (
@@ -67,49 +70,33 @@ def _require_prepared_inputs() -> tuple[dict[str, dict], dict]:
 
 def main() -> int:
     oci, rollout = _require_prepared_inputs()
-    verify = subprocess.run(
-        [
-            "pwsh",
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-File",
-            "./tools/verify-production-deployment.ps1",
-            "-ServerArchive",
-            oci["server"]["dockerAmd64"],
-            "-McpArchive",
-            oci["mcp"]["dockerAmd64"],
-            "-AccessTelemetryArchive",
-            oci["access-telemetry"]["dockerAmd64"],
-            "-AccessTelemetryClockArchive",
-            oci["access-telemetry-clock"]["dockerAmd64"],
-            "-Version",
-            PREPARED_IMAGE_VERSION,
-            "-DaprRuntimeVersion",
-            DAPR_RUNTIME_VERSION,
-            "-KindNodeImage",
-            rollout["nodeImage"],
-            "-EvidenceDirectory",
-            EVIDENCE_DIRECTORY,
-        ],
-        check=False,
-    )
-    validate = subprocess.run(
-        [
-            "pwsh",
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-File",
-            "./tools/validate-production-deployment-evidence.ps1",
-            "-EvidenceDirectory",
-            EVIDENCE_DIRECTORY,
-        ],
-        check=False,
-    )
-    if verify.returncode != 0:
-        return verify.returncode
-    return validate.returncode
+    verify_failed = False
+    try:
+        verifier = ProductionDeploymentVerifier(
+            server_archive=oci["server"]["dockerAmd64"],
+            mcp_archive=oci["mcp"]["dockerAmd64"],
+            access_telemetry_archive=oci["access-telemetry"]["dockerAmd64"],
+            access_telemetry_clock_archive=oci["access-telemetry-clock"]["dockerAmd64"],
+            version=PREPARED_IMAGE_VERSION,
+            dapr_runtime_version=DAPR_RUNTIME_VERSION,
+            kind_node_image=rollout["nodeImage"],
+            evidence_directory=EVIDENCE_DIRECTORY,
+        )
+        verifier.run()
+    except Exception as exc:
+        verify_failed = True
+        print(f"Production deployment verification failed: {protect_evidence_text(str(exc))}", file=sys.stderr)
+
+    validate_failed = False
+    try:
+        validate_production_deployment_evidence(EVIDENCE_DIRECTORY)
+    except Exception as exc:
+        validate_failed = True
+        print(f"Production deployment evidence validation failed: {protect_evidence_text(str(exc))}", file=sys.stderr)
+
+    if verify_failed or validate_failed:
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

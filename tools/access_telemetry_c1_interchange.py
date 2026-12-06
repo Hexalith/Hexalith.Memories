@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import date
 import hashlib
 import json
+from pathlib import Path
 import re
 from types import MappingProxyType
 from typing import Any
@@ -320,28 +321,11 @@ _SOURCE_FIELDS = frozenset((
     "source gitNormalizedSha256 executedBytesSha256 gitBlobOid headGitNormalizedSha256 "
     "trackedAtHead modified matchesHead"
 ).split())
-_PRODUCER_PATH = "tools/verify-access-telemetry-c1.ps1"
-_PRODUCER_SOURCE_PATHS = frozenset({
-    _PRODUCER_PATH,
-    "tools/access-telemetry-c1-profile.ps1",
-    "tools/access-telemetry-c1-component-backend.ps1",
-    "deploy/dapr/components/access-telemetry-config.yaml",
-    "deploy/dapr/components/access-telemetry-secrets.yaml",
-    "deploy/dapr/components/access-telemetry-store.yaml",
-    "deploy/kubernetes/base/access-telemetry-deployments.yaml",
-    "deploy/kubernetes/base/access-telemetry-postgresql.yaml",
-    "deploy/kubernetes/base/dapr/access-telemetry-clock-config.yaml",
-    "deploy/kubernetes/base/dapr/access-telemetry-config-store.yaml",
-    "deploy/kubernetes/base/dapr/access-telemetry-lifecycle-config.yaml",
-    "deploy/kubernetes/base/dapr/access-telemetry-secrets.yaml",
-    "deploy/kubernetes/base/dapr/access-telemetry-store.yaml",
-    "deploy/kubernetes/overlays/production/access-telemetry-disabled-patch.yaml",
-    "deploy/kubernetes/overlays/production/kustomization.yaml",
-    "deploy/kubernetes/overlays/qualification/physical-evidence-reporter-job.yaml",
-    "deploy/openbao/service-account-hardening.yaml",
-    "deploy/openbao/smoke-test.yaml",
-    "deploy/openbao/values.yaml",
-})
+_INTERCHANGE_SOURCES = json.loads(
+    (Path(__file__).resolve().with_name("access-telemetry-c1-interchange-sources.json")).read_text(encoding="utf-8")
+)
+_PRODUCER_PATH = str(_INTERCHANGE_SOURCES["producerPath"])
+_PRODUCER_SOURCE_PATHS = frozenset(_INTERCHANGE_SOURCES["sourcePaths"])
 _COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 _SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 _GATE = re.compile(r"C1\.(?:[1-9]|1[0-9]|2[0-5])\Z")

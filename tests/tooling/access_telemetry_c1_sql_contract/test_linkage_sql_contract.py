@@ -1,10 +1,11 @@
 """Disposable, real PostgreSQL verification of the collector's emitted SQL.
 
-Requires Docker, PowerShell >=7.5, OpenSSL and the exact approved image locally.
+Requires Docker, OpenSSL and the exact approved image locally.
 No Kubernetes client, live credentials, tenant tables or published ports are used.
 """
 
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -24,8 +25,13 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[3]
-COLLECTOR = ROOT / 'tools/verify-access-telemetry-c1-linkage.ps1'
-HELPER = ROOT / 'tools/access-telemetry-c1-component-backend.ps1'
+TOOLS_DIR = ROOT / 'tools'
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import access_telemetry_c1_linkage_sql as linkage_sql
+
+COLLECTOR = ROOT / 'tools/access_telemetry_c1_linkage_sql.py'
 DEPLOYMENT = ROOT / 'deploy/kubernetes/base/access-telemetry-postgresql.yaml'
 POSTGRES_REPOSITORY = 'docker.io/library/postgres'
 # ADR 27.1-001 records this immutable index and its approved linux/amd64 child.
@@ -370,53 +376,6 @@ def manifest_block(name):
     return '\n'.join(lines).rstrip() + '\n'
 
 
-# Only these function AST extents are evaluated. Neither source's top-level
-# statements, approval loading, deployment probes nor live collector are run.
-DRIVER = r'''
-param([string]$ConfigPath)
-$ErrorActionPreference = 'Stop'
-$config = Get-Content -Raw $ConfigPath | ConvertFrom-Json -DateKind String
-if ($PSVersionTable.PSVersion -lt [version]'7.5') { throw 'powershell-7.5-required' }
-function Import-Definitions([string]$Path, [string[]]$Names) {
-    $tokens = $null; $errors = $null
-    $ast = [Management.Automation.Language.Parser]::ParseFile($Path, [ref]$tokens, [ref]$errors)
-    if ($errors.Count) { throw 'source-parse-failed' }
-    foreach ($name in $Names) {
-        $matches = @($ast.FindAll({ param($node)
-            $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name
-        }, $true))
-        if ($matches.Count -ne 1) { throw 'function-missing-or-duplicate' }
-        . ([scriptblock]::Create(($matches[0].Extent.Text -replace '^function\s+', 'function script:')))
-    }
-}
-Import-Definitions $config.collector @('Get-TextSha256', 'Add-SourceHash', 'Assert-SecretSafeOutput',
-    'Assert-SecretSafeMetadata', 'Assert-UniqueMetadataJsonProperties', 'Assert-MetadataJsonShape',
-    'Get-RequiredProperty', 'Get-CollectionIdentity', 'Read-LinkageJson', 'Assert-LinkageFields',
-    'Read-LinkageTime', 'Get-LinkageSessions')
-Import-Definitions $config.helper @('Assert-C1CredentialFields', 'Get-C1RequiredString')
-$script:sourceLedger = [Collections.Generic.List[object]]::new()
-$expectedContext = 'jpiquot@local'; $namespace = 'hexalith-memories'
-$lifecycle = @{ podIp = $config.clientIp; containers = @{ daprd = @{ startedAtUtc = $config.startedAtUtc } } }
-$backend = @{ pod = $config.server; containers = @{ postgresql = @{ startedAtUtc = $config.startedAtUtc } } }
-function Invoke-KubectlObservation {
-    param([string]$Purpose, [string[]]$Arguments, [switch]$SkipSourceHash)
-    [IO.File]::WriteAllText($config.arguments, (ConvertTo-Json -InputObject $Arguments -Compress))
-    $raw = & $config.python $config.test '--execute-emitted-command' $ConfigPath
-    if ($LASTEXITCODE -ne 0) { throw 'local-psql-execution-failed' }
-    $text = $raw -join "`n"
-    Assert-SecretSafeOutput $text
-    return $text
-}
-try {
-    $value = Get-LinkageSessions 'isolated-sql-contract'
-    @{ valid = $true; value = $value; sources = @($script:sourceLedger) } | ConvertTo-Json -Depth 12 -Compress
-}
-catch {
-    @{ valid = $false; denial = $_.Exception.Message; sources = @($script:sourceLedger) } | ConvertTo-Json -Depth 12 -Compress
-}
-'''
-
-
 def execute_emitted_command(config_path):
     """Local adapter: preserve the emitted env/psql vector after exec routing."""
     config = json.loads(Path(config_path).read_text())
@@ -442,7 +401,17 @@ def execute_emitted_command(config_path):
     Path(config['rawLog']).write_text(json.dumps(result, indent=2) + '\n')
     if failure is not None:
         raise failure
-    print(result['stdout'], end='')
+    return result['stdout']
+
+
+def _load_collector_module(source_path: Path):
+    if source_path.resolve() == COLLECTOR.resolve():
+        return linkage_sql
+    spec = importlib.util.spec_from_file_location('mutated_linkage_sql_' + uuid.uuid4().hex, source_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class LinkageSqlContractTests(ReceiptOutcomeCase):
@@ -471,14 +440,13 @@ class LinkageSqlContractTests(ReceiptOutcomeCase):
                        'productionGatePassed': False, 'independentDisposition': 'pending',
                        'sources': {}}
         cls.addClassCleanup(cls.finish)
-        for source in (COLLECTOR, HELPER, DEPLOYMENT, Path(__file__)):
+        for source in (COLLECTOR, DEPLOYMENT, Path(__file__)):
             cls.receipt['sources'][str(source.relative_to(ROOT))] = sha256(source.read_bytes())
         cls.child_image = assert_manifest_contract()
         cls.docker = shutil.which('docker')
-        cls.pwsh = shutil.which('pwsh')
         cls.openssl = shutil.which('openssl')
-        if not all((cls.docker, cls.pwsh, cls.openssl)):
-            raise RuntimeError('missing-required-docker-pwsh-or-openssl')
+        if not all((cls.docker, cls.openssl)):
+            raise RuntimeError('missing-required-docker-or-openssl')
         assert_local_docker_selection(cls.docker)
         version = cls.run_docker('version', '--format', '{{.Server.Os}}/{{.Server.Arch}}')
         if version['stdout'].strip() != 'linux/amd64':
@@ -549,8 +517,6 @@ class LinkageSqlContractTests(ReceiptOutcomeCase):
                                                    '{{json .HostConfig.PortBindings}}')['stdout'])
             if inspection:
                 raise RuntimeError('published-ports-prohibited')
-        cls.driver = cls.work / 'driver.ps1'
-        cls.driver.write_text(DRIVER)
 
     @classmethod
     def run_command(cls, command, **kwargs):
@@ -639,20 +605,22 @@ class LinkageSqlContractTests(ReceiptOutcomeCase):
 
     def observe(self, *, source=COLLECTOR, overrides=None):
         number = len(self.observations)
-        config = {'collector': str(source), 'helper': str(HELPER), 'test': str(Path(__file__).resolve()),
-                  'python': sys.executable, 'docker': self.docker, 'server': self.server, 'clientIp': self.client_ip,
-                  'startedAtUtc': self.started_at, 'arguments': str(self.work / 'arguments.json'),
+        arguments_path = self.work / 'arguments.json'
+        config = {'docker': self.docker, 'server': self.server, 'clientIp': self.client_ip,
+                  'startedAtUtc': self.started_at, 'arguments': str(arguments_path),
                   'rawLog': str(self.evidence / ('psql-' + str(number) + '.json')),
                   'observerOverrides': overrides or {}}
         config_path = self.work / 'adapter.json'
         config_path.write_text(json.dumps(config))
-        # Shared runners can spend longer than the 15-second default inside the
-        # disposable collector. The bound is a hang guard, not a latency contract.
-        result = self.run_command(
-            [self.pwsh, '-NoProfile', '-File', str(self.driver), str(config_path)],
-            timeout=60)
-        value = json.loads(result['stdout'])
-        arguments = json.loads(Path(config['arguments']).read_text())
+        module = _load_collector_module(source)
+        value = module.evaluate_contract_observation(
+            client_ip=self.client_ip,
+            server=self.server,
+            started_at_utc=self.started_at,
+            arguments_path=arguments_path,
+            execute_emitted=lambda: execute_emitted_command(config_path),
+        )
+        arguments = json.loads(arguments_path.read_text())
         raw = json.loads(Path(config['rawLog']).read_text())
         self.observations.append({'test': self.id(), 'collectorSha256': sha256(source.read_bytes()),
                                   'querySha256': sha256(arguments[-1].encode()), 'emittedArguments': arguments,
@@ -744,7 +712,7 @@ class LinkageSqlContractTests(ReceiptOutcomeCase):
         source = COLLECTOR.read_bytes()
         original = b'AS "clientPort"'
         self.assertEqual(1, source.count(original))
-        mutant = self.work / 'mutated-collector.ps1'
+        mutant = self.work / 'mutated_collector.py'
         mutant.write_bytes(source.replace(original, b'AS "brokenClientPort"'))
         self.assert_denial('session-fields-invalid', source=mutant)
         self.assertEqual(source, COLLECTOR.read_bytes())
@@ -755,7 +723,7 @@ class LinkageSqlContractTests(ReceiptOutcomeCase):
         source = COLLECTOR.read_bytes()
         original = b'host(a.client_addr) AS "clientAddr"'
         self.assertEqual(1, source.count(original))
-        diagnostic = self.work / 'diagnostic-collector.ps1'
+        diagnostic = self.work / 'diagnostic_collector.py'
         diagnostic.write_bytes(source.replace(original, b'a.client_addr::text AS "clientAddr"'))
         result, raw = self.observe(source=diagnostic)
         self.observations[-1]['regressionMutation'] = 'old-inet-text-projection'
@@ -768,7 +736,7 @@ class LinkageSqlContractTests(ReceiptOutcomeCase):
         result = self.run_command([sys.executable, str(Path(__file__).resolve()), '--probe-missing-prerequisite'],
                                   check=False)
         self.assertNotEqual(0, result['exitCode'])
-        self.assertIn('missing-required-docker-pwsh-or-openssl', result['stderr'])
+        self.assertIn('missing-required-docker-or-openssl', result['stderr'])
         self.assertNotIn('skipped', result['stderr'])
         receipt_path = Path(result['stdout'].split('SQL contract receipt: ', 1)[1].split(' sha256=', 1)[0])
         receipt = json.loads(receipt_path.read_text())
@@ -1138,9 +1106,7 @@ class HarnessFailureTests(ReceiptOutcomeCase):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) == 3 and sys.argv[1] == '--execute-emitted-command':
-        execute_emitted_command(sys.argv[2])
-    elif sys.argv[1:] == ['--probe-missing-prerequisite']:
+    if sys.argv[1:] == ['--probe-missing-prerequisite']:
         os.environ['PATH'] = ''
         unittest.main(argv=[sys.argv[0], 'LinkageSqlContractTests.test_valid_idle_tls_emitted_contract'])
     else:
