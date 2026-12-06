@@ -50,6 +50,8 @@ class CampaignProfileTests(unittest.TestCase):
         self.platform = campaign_source_fixture(self.repository_root / "references/Hexalith.Platform/eng/helm-qualification")
         location = patch.object(capacity, "__file__", str(self.platform / "campaign_capacity.py"))
         location.start(); self.addCleanup(location.stop)
+        profiles.set_capacity_module(capacity)
+        self.addCleanup(profiles.set_capacity_module, None)
         capacity_root = self.root / "capacity"; capacity_root.mkdir()
         self.profile, self.now, self.write = bound_fixture(capacity_root)
         outer = self.write("profile.json", self.profile)

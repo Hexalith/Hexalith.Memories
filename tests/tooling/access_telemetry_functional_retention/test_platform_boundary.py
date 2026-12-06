@@ -225,24 +225,18 @@ class PlatformBoundaryTests(unittest.TestCase):
 
     def test_historical_target_helpers_are_not_imported_by_current_route(self):
         historical = {"access_telemetry_functional_target", "access_telemetry_functional_guest"}
-        attempted = []
-        real_import = builtins.__import__
-
-        def restricted_import(name, *args, **kwargs):
-            if name in historical:
-                attempted.append(name)
-                raise ImportError("historical-import-refused")
-            return real_import(name, *args, **kwargs)
 
         with patch.dict(sys.modules):
             for name in historical | {"access_telemetry_functional_retention", "fresh_platform_lifecycle_cli"}:
                 sys.modules.pop(name, None)
-            with patch("builtins.__import__", side_effect=restricted_import), patch("subprocess.Popen") as spawn, patch("subprocess.run") as run, patch("urllib.request.urlopen") as network, patch("socket.create_connection") as connect:
-                # Prove the restriction traps actual attempted imports, then
+            for name in historical:
+                sys.modules[name] = None
+            with patch("subprocess.Popen") as spawn, patch("subprocess.run") as run, patch("urllib.request.urlopen") as network, patch("socket.create_connection") as connect:
+                # Prove the sys.modules None sentinel halts actual attempted imports, then
                 # load the helper and CLI fresh while that same guard is active.
                 for name in sorted(historical):
-                    with self.assertRaisesRegex(ImportError, "historical-import-refused"):
-                        builtins.__import__(name)
+                    with self.assertRaises(ModuleNotFoundError):
+                        importlib.import_module(name)
                 fresh_helper = importlib.import_module("access_telemetry_functional_retention")
                 fresh_spec = importlib.util.spec_from_file_location("fresh_platform_lifecycle_cli", ROOT / "tools/verify-access-telemetry-lifecycle.py")
                 fresh_cli = importlib.util.module_from_spec(fresh_spec)
@@ -254,8 +248,8 @@ class PlatformBoundaryTests(unittest.TestCase):
                 self.assertEqual(1, exit_code)
                 self.assertFalse(json.loads(output.getvalue())["ready"])
                 self.assertEqual("", errors.getvalue())
-                self.assertEqual(sorted(historical), attempted)
-                self.assertTrue(historical.isdisjoint(sys.modules))
+                for name in historical:
+                    self.assertIsNone(sys.modules.get(name))
                 for operation in (spawn, run, network, connect):
                     operation.assert_not_called()
 

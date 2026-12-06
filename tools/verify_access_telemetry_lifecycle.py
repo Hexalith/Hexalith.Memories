@@ -2579,7 +2579,7 @@ def _normalize_repo_path(repository_root: Path, value: Any, name: str) -> str:
 def _read_git_blob(repository_root: Path, commit: str, relative: str) -> bytes:
     try:
         result = subprocess.run(
-            ("git", "-C", str(repository_root), "show", f"{commit}:{relative}"),
+            ("git", "-C", str(repository_root), "show", "--end-of-options", f"{commit}:{relative}"),
             check=False,
             capture_output=True,
             timeout=30,
@@ -4042,8 +4042,22 @@ def run_story_27_4_checkpoint(
 
 
 _INLINE_KUBECTL_LOCK = threading.Lock()
-_INLINE_KUBECTL_CODE: dict[str, Any] = {}
-_INLINE_KUBECTL_ENV_MISSING = object()
+_INLINE_KUBECTL_HANDLER: Callable[
+    [Path, Sequence[str], Mapping[str, str], bytes | None],
+    tuple[int, bytes, bytes],
+] | None = None
+
+
+def set_inline_kubectl_handler(
+    handler: Callable[
+        [Path, Sequence[str], Mapping[str, str], bytes | None],
+        tuple[int, bytes, bytes],
+    ]
+    | None,
+) -> None:
+    """Register or clear an in-process test handler for offline kubectl fakes."""
+    global _INLINE_KUBECTL_HANDLER
+    _INLINE_KUBECTL_HANDLER = handler
 
 
 def _run_inline_kubectl(
@@ -4052,7 +4066,7 @@ def _run_inline_kubectl(
     environment: Mapping[str, str] | None,
     stdin_bytes: bytes | None,
 ) -> tuple[int, bytes, bytes] | None:
-    """Execute the test kubectl fake in-process so 1,800 segments stay offline-fast."""
+    """Delegate the test kubectl fake to a registered handler when offline tests opt in."""
 
     env = dict(environment or os.environ)
     script = env.get("HEXALITH_STORY_27_4_INLINE_KUBECTL", "")
@@ -4074,48 +4088,11 @@ def _run_inline_kubectl(
     path = Path(script)
     if not path.is_file():
         raise EvidenceValidationError("inline kubectl fake is missing")
+    handler = _INLINE_KUBECTL_HANDLER
+    if handler is None:
+        return None
     with _INLINE_KUBECTL_LOCK:
-        compiled = _INLINE_KUBECTL_CODE.get(str(path))
-        if compiled is None:
-            compiled = compile(path.read_text(encoding="utf-8"), str(path), "exec")
-            _INLINE_KUBECTL_CODE[str(path)] = compiled
-        stdout = io.StringIO()
-        stderr = io.StringIO()
-        saved_argv = sys.argv
-        saved_stdout = sys.stdout
-        saved_stderr = sys.stderr
-        saved_stdin = sys.stdin
-        previous_env: dict[str, object] = {}
-        stdin_wrapper: io.TextIOWrapper | None = None
-        try:
-            sys.argv = [str(path), *[str(value) for value in command[1:]]]
-            sys.stdout = stdout
-            sys.stderr = stderr
-            for key, value in env.items():
-                previous_env[key] = os.environ.get(key, _INLINE_KUBECTL_ENV_MISSING)
-                os.environ[key] = value
-            if stdin_bytes:
-                stdin_wrapper = io.TextIOWrapper(io.BytesIO(stdin_bytes), encoding="utf-8")
-                sys.stdin = stdin_wrapper
-            exec(compiled, {"__name__": "__main__"})
-            return 0, stdout.getvalue().encode("utf-8"), stderr.getvalue().encode("utf-8")
-        except SystemExit as exc:
-            code = 0 if exc.code is None else exc.code
-            if not isinstance(code, int):
-                code = 1
-            return code, stdout.getvalue().encode("utf-8"), stderr.getvalue().encode("utf-8")
-        finally:
-            sys.argv = saved_argv
-            sys.stdout = saved_stdout
-            sys.stderr = saved_stderr
-            sys.stdin = saved_stdin
-            if stdin_wrapper is not None:
-                stdin_wrapper.close()
-            for key, value in previous_env.items():
-                if value is _INLINE_KUBECTL_ENV_MISSING:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = str(value)
+        return handler(path, command, env, stdin_bytes)
 
 
 def _run_bounded_process(
@@ -4536,7 +4513,7 @@ def _path_hash(path: Path) -> str | None:
 def _read_git_blob(repository_root: Path, commit: str, relative: str) -> bytes | None:
     try:
         result = subprocess.run(
-            ("git", "-C", str(repository_root), "show", f"{commit}:{relative}"),
+            ("git", "-C", str(repository_root), "show", "--end-of-options", f"{commit}:{relative}"),
             check=False,
             capture_output=True,
             timeout=30,
@@ -5352,7 +5329,7 @@ def _authenticate_snapshot(
 
 def _staged_blob_hash(repository_root: Path, relative: str) -> str:
     result = subprocess.run(
-        ("git", "-C", str(repository_root), "show", f":{relative}"),
+        ("git", "-C", str(repository_root), "show", "--end-of-options", f":{relative}"),
         check=False,
         capture_output=True,
         timeout=30,

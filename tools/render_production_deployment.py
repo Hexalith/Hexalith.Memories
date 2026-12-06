@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import argparse
 import re
-import subprocess
 import sys
 from pathlib import Path
+
+from production_deployment_process import run_command
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -39,12 +40,7 @@ def render_production_deployment(
     if not resolved_output.is_absolute():
         resolved_output = repo_root / resolved_output
 
-    completed = subprocess.run(
-        ["kubectl", "kustomize", str(overlay)],
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+    completed = run_command(["kubectl", "kustomize", str(overlay)])
     if completed.returncode != 0:
         raise RuntimeError(f"kubectl kustomize failed: {completed.stderr}")
     if completed.stderr.strip():

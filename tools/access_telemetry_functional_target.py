@@ -56,8 +56,51 @@ FILES = {'clientKey': 'ssh-client', 'knownHosts': 'known_hosts', 'seed': 'functi
 
 
 def _core():
-    import access_telemetry_functional_retention as core
-    return core
+    from types import SimpleNamespace
+    from access_telemetry_functional_retention import (
+        FunctionalRetentionError,
+        LIMITS,
+        PRIVATE_TARGET_ROOT,
+        STORY_27_4_PROFILE_SHA256,
+        TARGET,
+        TransportUncertain,
+        _HEX,
+        _SEMANTIC_FAILURES,
+        _file_metadata,
+        _hash_file,
+        _json,
+        _preparation_write_guard,
+        _require,
+        _utc,
+        artifact_catalog,
+        fixed_boot_argv,
+        fixed_expired_physical_query,
+        fixed_state_probe_script,
+        fixed_workload_script,
+        stage_transport_assets,
+    )
+    return SimpleNamespace(
+        FunctionalRetentionError=FunctionalRetentionError,
+        LIMITS=LIMITS,
+        PRIVATE_TARGET_ROOT=PRIVATE_TARGET_ROOT,
+        STORY_27_4_PROFILE_SHA256=STORY_27_4_PROFILE_SHA256,
+        TARGET=TARGET,
+        TransportUncertain=TransportUncertain,
+        _HEX=_HEX,
+        _SEMANTIC_FAILURES=_SEMANTIC_FAILURES,
+        _file_metadata=_file_metadata,
+        _hash_file=_hash_file,
+        _json=_json,
+        _preparation_write_guard=_preparation_write_guard,
+        _require=_require,
+        _utc=_utc,
+        artifact_catalog=artifact_catalog,
+        fixed_boot_argv=fixed_boot_argv,
+        fixed_expired_physical_query=fixed_expired_physical_query,
+        fixed_state_probe_script=fixed_state_probe_script,
+        fixed_workload_script=fixed_workload_script,
+        stage_transport_assets=stage_transport_assets,
+    )
 
 
 def _require(condition, code):

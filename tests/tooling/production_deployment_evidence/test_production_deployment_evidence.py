@@ -19,11 +19,11 @@ from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TOOLS_DIR = REPO_ROOT / "tools"
-if str(TOOLS_DIR) not in sys.path:
-    sys.path.insert(0, str(TOOLS_DIR))
+sys.path.insert(0, str(TOOLS_DIR))
 
-import production_deployment_health as health_mod
+import production_deployment_health as health_mod  # noqa: E402
 import production_deployment_openbao as openbao_mod
+import production_deployment_process as process_mod
 import production_deployment_pins as pins_mod
 import render_production_deployment as renderer_mod
 import validate_production_deployment_evidence as validator_mod
@@ -1804,7 +1804,7 @@ class PortForwardCaptureExecutionTests(unittest.TestCase):
             try:
                 with (
                     mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}),
-                    mock.patch.object(verifier_mod.subprocess, "Popen", dispatch_popen),
+                    mock.patch.object(process_mod.subprocess, "Popen", dispatch_popen),
                 ):
                     return verifier_mod.get_health_response_via_port_forward("pod-1", "server", namespace="ns")
             finally:

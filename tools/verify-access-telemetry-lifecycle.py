@@ -11,8 +11,7 @@ import sys
 
 
 TOOLS_DIR = Path(__file__).resolve().parent
-if str(TOOLS_DIR) not in sys.path:
-    sys.path.insert(0, str(TOOLS_DIR))
+sys.path.insert(0, str(TOOLS_DIR))
 
 from verify_access_telemetry_lifecycle import (  # noqa: E402
     STORY_27_4_CHECKPOINTS,
@@ -94,17 +93,20 @@ def main(argv: list[str] | None = None) -> int:
         from access_telemetry_functional_retention import run_selected_platform_retention
         return run_selected_platform_retention()
     args = _parser().parse_args(argv)
-    for name, value in (("HEXALITH_C1_OWNER_PLAN", args.owner_plan),
-                        ("HEXALITH_C1_APPROVED_PLAN_SHA256", args.approved_owner_plan_sha256),
-                        ("HEXALITH_C1_CUSTODY_ROOT", args.owner_custody_root)):
-        if value is not None:
-            os.environ[name] = value
-    for name, value in (("HEXALITH_CAMPAIGN_PROFILE", args.campaign_profile),
-                        ("HEXALITH_CAMPAIGN_APPROVED_PROFILE_SHA256", args.approved_campaign_profile_sha256),
-                        ("HEXALITH_CAMPAIGN_CAPACITY_RECEIPT", args.campaign_capacity_receipt),
-                        ("HEXALITH_CAMPAIGN_APPROVED_CAPACITY_SHA256", args.approved_campaign_capacity_sha256)):
-        if value is not None:
-            os.environ[name] = value
+    if args.owner_plan is not None:
+        os.environ["HEXALITH_C1_OWNER_PLAN"] = args.owner_plan
+    if args.approved_owner_plan_sha256 is not None:
+        os.environ["HEXALITH_C1_APPROVED_PLAN_SHA256"] = args.approved_owner_plan_sha256
+    if args.owner_custody_root is not None:
+        os.environ["HEXALITH_C1_CUSTODY_ROOT"] = args.owner_custody_root
+    if args.campaign_profile is not None:
+        os.environ["HEXALITH_CAMPAIGN_PROFILE"] = args.campaign_profile
+    if args.approved_campaign_profile_sha256 is not None:
+        os.environ["HEXALITH_CAMPAIGN_APPROVED_PROFILE_SHA256"] = args.approved_campaign_profile_sha256
+    if args.campaign_capacity_receipt is not None:
+        os.environ["HEXALITH_CAMPAIGN_CAPACITY_RECEIPT"] = args.campaign_capacity_receipt
+    if args.approved_campaign_capacity_sha256 is not None:
+        os.environ["HEXALITH_CAMPAIGN_APPROVED_CAPACITY_SHA256"] = args.approved_campaign_capacity_sha256
     repository_root = Path(args.repository_root)
     if args.checkpoint == "functional-retention":
         if args.prepare_functional_bundle:

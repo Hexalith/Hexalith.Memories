@@ -8,10 +8,20 @@ authority or adoption of any historical evidence.
 from __future__ import annotations
 
 import hashlib
-import importlib.util
+import json
 import os
 from pathlib import Path
 from contextlib import ExitStack
+import subprocess
+import sys
+
+_CAPACITY_MODULE = None
+
+
+def set_capacity_module(module):
+    """Register or clear an already-imported Platform campaign_capacity module."""
+    global _CAPACITY_MODULE
+    _CAPACITY_MODULE = module
 
 
 def _original_admission():
@@ -74,29 +84,57 @@ def selected_campaign_profile(repository_root=None, *, now_ms=None, launch=False
         module_bytes = module_path.read_bytes()
         if len(sources) != 1 or hashlib.sha256(module_bytes).hexdigest() != sources[0]["sha256"]:
             raise ValueError("capacity producer source differs from outside approval")
-        spec = importlib.util.spec_from_file_location("hexalith_platform_campaign_capacity", module_path)
-        module = importlib.util.module_from_spec(spec)
-        exec(compile(module_bytes, str(module_path), "exec"), module.__dict__)
-        profile = module.read_bound(path, expected, now_ms=now_ms, check_freshness=False)
-        expected_source = {ref["path"]: ref["sha256"] for ref in profile["inputs"]["source"]}
-        if expected_source.get(str(module_path.resolve())) != hashlib.sha256(module_path.read_bytes()).hexdigest():
-            raise ValueError("capacity producer source is not bound")
+        module = _CAPACITY_MODULE
+        if module is not None:
+            profile = module.read_bound(path, expected, now_ms=now_ms, check_freshness=False)
+            expected_source = {ref["path"]: ref["sha256"] for ref in profile["inputs"]["source"]}
+            if expected_source.get(str(module_path.resolve())) != hashlib.sha256(module_path.read_bytes()).hexdigest():
+                raise ValueError("capacity producer source is not bound")
+            original = _original_admission()
+            import time
+            current_ms = int(time.time() * 1000) if now_ms is None else now_ms
+            if original is not None:
+                module.verify_initial_admission(profile, now_ms=current_ms, **original)
+            elif require_original or not 0 <= current_ms - profile["measurements"]["observedUtcMs"] <= 86400000:
+                raise ValueError("authenticated original fresh admission is required")
+            if launch:
+                current_path = os.environ.get("HEXALITH_CAMPAIGN_CAPACITY_RECEIPT")
+                current_sha = os.environ.get("HEXALITH_CAMPAIGN_APPROVED_CAPACITY_SHA256")
+                if not current_path or not current_sha:
+                    raise ValueError("fresh outside-approved capacity receipt is required")
+                module.admit_launch(profile, current_path, current_sha, now_ms=now_ms,
+                                    original_admission=original, require_original=require_original)
+                validate_campaign_environment_binding(profile)
+            return profile
+        cli_args = [sys.executable, "-B", str(module_path), "--profile", str(path), "--approved-sha256", expected]
         original = _original_admission()
-        import time
-        current_ms = int(time.time() * 1000) if now_ms is None else now_ms
-        if original is not None:
-            module.verify_initial_admission(profile, now_ms=current_ms, **original)
-        elif require_original or not 0 <= current_ms - profile["measurements"]["observedUtcMs"] <= 86400000:
-            raise ValueError("authenticated original fresh admission is required")
         if launch:
             current_path = os.environ.get("HEXALITH_CAMPAIGN_CAPACITY_RECEIPT")
             current_sha = os.environ.get("HEXALITH_CAMPAIGN_APPROVED_CAPACITY_SHA256")
             if not current_path or not current_sha:
                 raise ValueError("fresh outside-approved capacity receipt is required")
-            module.admit_launch(profile, current_path, current_sha, now_ms=now_ms,
-                                original_admission=original, require_original=require_original)
-            validate_campaign_environment_binding(profile)
-        return profile
+            cli_args.extend(["--current-capacity-receipt", current_path, "--approved-capacity-sha256", current_sha])
+        if original is not None:
+            plan_root = os.environ["HEXALITH_C1_CUSTODY_ROOT"]
+            from access_telemetry_c1_owner_dispatch import _validated_plan
+            plan = _validated_plan(Path(os.environ["HEXALITH_C1_OWNER_PLAN"]).read_bytes(), os.environ["HEXALITH_C1_APPROVED_PLAN_SHA256"]).value
+            cli_args.extend([
+                "--original-admission", str(Path(plan_root) / plan["initialCapacityAdmission"]["path"]),
+                "--approved-original-admission-sha256", original["admission_sha256"],
+                "--admission-issuer", original["issuer"],
+                "--admission-key", plan["capacityAdmissionKeyPath"],
+                "--approved-admission-key-sha256", original["key_sha256"],
+            ])
+        elif require_original:
+            raise ValueError("authenticated original fresh admission is required")
+        completed = subprocess.run(cli_args, capture_output=True, text=True, timeout=30, check=False)
+        if completed.returncode != 0 or not json.loads(completed.stdout).get("capacityAdmitted"):
+            raise ValueError("campaign capacity CLI refused admission")
+        if hashlib.sha256(module_path.read_bytes()).hexdigest() != sources[0]["sha256"]:
+            raise ValueError("capacity producer source drifted during admission")
+        if launch:
+            validate_campaign_environment_binding(proposed)
+        return proposed
     except (OSError, ValueError, TypeError, KeyError, AttributeError, ImportError) as error:
         raise EvidenceValidationError("finite campaign profile admission refused") from error
 

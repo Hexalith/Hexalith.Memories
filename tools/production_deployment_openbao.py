@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from production_deployment_pins import read_openbao_profile_pins
+from production_deployment_process import run_command
 
 
 _OPENBAO_PROFILE = read_openbao_profile_pins()
@@ -127,27 +128,14 @@ def assert_disposable_cluster_context(
 
 
 def _run_kubectl_checked(args: list[str], *, input_text: str | None = None) -> str:
-    completed = subprocess.run(
-        ["kubectl", *args],
-        input=input_text,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        check=False,
-    )
+    completed = run_command(["kubectl", *args], input_text=input_text, merge_stderr=True)
     if completed.returncode != 0:
         raise RuntimeError(f"kubectl {' '.join(args)} failed with exit code {completed.returncode}\n{completed.stdout}")
     return completed.stdout
 
 
 def _run_openssl_checked(args: list[str]) -> str:
-    completed = subprocess.run(
-        ["openssl", *args],
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        check=False,
-    )
+    completed = run_command(["openssl", *args], merge_stderr=True)
     if completed.returncode != 0:
         raise RuntimeError(f"openssl {' '.join(args)} failed with exit code {completed.returncode}\n{completed.stdout}")
     return completed.stdout
@@ -294,14 +282,11 @@ def invoke_openbao_pod_raw(
         command.append("bao")
     command.extend(bao_arguments)
 
-    completed = subprocess.run(
+    completed = run_command(
         ["kubectl", *command],
-        input=stdin_data if has_input else None,
-        text=True,
+        input_text=stdin_data if has_input else None,
+        merge_stderr=True,
         encoding="utf-8",
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        check=False,
     )
     return {
         "ExitCode": completed.returncode,
@@ -662,7 +647,7 @@ def publish_openbao_bootstrap_secrets(
             ("openbao-runtime-bootstrap", runtime_token_path),
             ("openbao-access-telemetry-bootstrap", access_token_path),
         ):
-            completed = subprocess.run(
+            completed = run_command(
                 [
                     "kubectl",
                     "create",
@@ -675,10 +660,7 @@ def publish_openbao_bootstrap_secrets(
                     "--from-file=token=" + str(token_path),
                     "--from-file=ca.pem=" + str(ca_path),
                 ],
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                check=False,
+                merge_stderr=True,
             )
             if completed.returncode != 0:
                 reason = _K8S_STATUS_REASON_RE.search(" ".join(completed.stdout.splitlines()))

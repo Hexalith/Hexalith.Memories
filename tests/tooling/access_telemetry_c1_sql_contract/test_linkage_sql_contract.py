@@ -25,11 +25,9 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[3]
-TOOLS_DIR = ROOT / 'tools'
-if str(TOOLS_DIR) not in sys.path:
-    sys.path.insert(0, str(TOOLS_DIR))
+sys.path.insert(0, str(ROOT / 'tools'))
 
-import access_telemetry_c1_linkage_sql as linkage_sql
+import access_telemetry_c1_linkage_sql as linkage_sql  # noqa: E402
 
 COLLECTOR = ROOT / 'tools/access_telemetry_c1_linkage_sql.py'
 DEPLOYMENT = ROOT / 'deploy/kubernetes/base/access-telemetry-postgresql.yaml'
@@ -926,12 +924,11 @@ class HarnessFailureTests(ReceiptOutcomeCase):
 
                 responses = [] if endpoint is None else [endpoint if isinstance(endpoint, CommandFailure)
                                                          else {'stdout': json.dumps(endpoint)}]
-                with (mock.patch.dict(os.environ),
+                patched_env = {k: v for k, v in os.environ.items() if k not in DOCKER_ENDPOINT_VARIABLES}
+                patched_env.update(environment)
+                with (mock.patch.dict(os.environ, patched_env, clear=True),
                       mock.patch.object(shutil, 'which', side_effect=lambda executable: executable),
                       mock.patch(__name__ + '.bounded', side_effect=responses) as run):
-                    for variable in DOCKER_ENDPOINT_VARIABLES:
-                        os.environ.pop(variable, None)
-                    os.environ.update(environment)
                     try:
                         with self.assertRaisesRegex(RuntimeError, '^' + failure + '$'):
                             Probe.setUpClass()
@@ -981,7 +978,7 @@ class HarnessFailureTests(ReceiptOutcomeCase):
                 return data
 
             with os.fdopen(read_descriptor, 'rb', buffering=0) as stream:
-                with mock.patch.object(os, 'read', side_effect=split_read) as reader:
+                with mock.patch('os.read', side_effect=split_read) as reader:
                     self.assertEqual(b'1\n', read_session_response(stream, timeout=1))
                     self.assertEqual(2, reader.call_count)
         finally:
@@ -1107,7 +1104,7 @@ class HarnessFailureTests(ReceiptOutcomeCase):
 
 if __name__ == '__main__':
     if sys.argv[1:] == ['--probe-missing-prerequisite']:
-        os.environ['PATH'] = ''
-        unittest.main(argv=[sys.argv[0], 'LinkageSqlContractTests.test_valid_idle_tls_emitted_contract'])
+        with mock.patch.dict(os.environ, {'PATH': ''}):
+            unittest.main(argv=[sys.argv[0], 'LinkageSqlContractTests.test_valid_idle_tls_emitted_contract'])
     else:
         unittest.main()

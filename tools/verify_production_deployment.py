@@ -29,6 +29,7 @@ from production_deployment_openbao import (
     register_openbao_redaction_secret,
     remove_disposable_openbao,
 )
+from production_deployment_process import run_command, start_background_command
 from render_production_deployment import render_production_deployment
 
 
@@ -133,7 +134,7 @@ def get_captured_process_text(path: Path | str) -> str:
 
 
 def get_pod_application_token(pod: str, container: str, *, namespace: str = NAMESPACE) -> str:
-    completed = subprocess.run(
+    completed = run_command(
         [
             "kubectl",
             f"--request-timeout={KUBECTL_POLL_REQUEST_TIMEOUT_SECONDS}s",
@@ -148,10 +149,7 @@ def get_pod_application_token(pod: str, container: str, *, namespace: str = NAME
             "-c",
             'printf %s "${APP_API_TOKEN}"',
         ],
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        check=False,
+        discard_stderr=True,
     )
     if completed.returncode != 0:
         return "<unavailable: kubectl exec failed>"
@@ -178,7 +176,7 @@ def get_health_response_via_port_forward(
     try:
         out_file = stdout_path.open("wb")
         err_file = stderr_path.open("wb")
-        forward = subprocess.Popen(
+        forward = start_background_command(
             ["kubectl", "port-forward", "-n", namespace, f"pod/{pod}", ":8080"],
             stdout=out_file,
             stderr=err_file,
@@ -199,7 +197,7 @@ def get_health_response_via_port_forward(
             token = get_pod_application_token(pod, container, namespace=namespace)
             if token.startswith("<unavailable:"):
                 transcript.append(f"app token unavailable: {token}")
-            curl_proc = subprocess.run(
+            curl_proc = run_command(
                 [
                     "curl",
                     "-sS",
@@ -211,10 +209,7 @@ def get_health_response_via_port_forward(
                     f"dapr-api-token: {token}",
                     f"http://127.0.0.1:{local_port}/ready",
                 ],
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                check=False,
+                merge_stderr=True,
             )
             for line in curl_proc.stdout.splitlines():
                 transcript.append(line)
@@ -266,7 +261,7 @@ def get_health_response(
     namespace: str = NAMESPACE,
     port_forward_fn=None,
 ) -> dict[str, Any]:
-    completed = subprocess.run(
+    completed = run_command(
         [
             "kubectl",
             f"--request-timeout={KUBECTL_POLL_REQUEST_TIMEOUT_SECONDS}s",
@@ -281,10 +276,7 @@ def get_health_response(
             "-ec",
             IN_CONTAINER_HEALTH_PROBE,
         ],
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        check=False,
+        merge_stderr=True,
     )
     text = completed.stdout
     status_code = get_health_status_code(text)
@@ -330,12 +322,9 @@ def confirm_unmodified_openbao_secret_stores(
 ) -> None:
     assert_disposable_cluster_context(cluster_name, refusal_prefix="Refusing to confirm production secret stores")
 
-    completed = subprocess.run(
+    completed = run_command(
         ["kubectl", "get", "components.dapr.io", "-n", namespace, "-o", "json"],
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        check=False,
+        merge_stderr=True,
     )
     if completed.returncode != 0:
         raise RuntimeError(
@@ -437,7 +426,7 @@ def get_running_container_observation(
     required_annotation_value: str = "",
     namespace: str = NAMESPACE,
 ) -> dict[str, Any] | None:
-    completed = subprocess.run(
+    completed = run_command(
         [
             "kubectl",
             f"--request-timeout={KUBECTL_POLL_REQUEST_TIMEOUT_SECONDS}s",
@@ -450,10 +439,7 @@ def get_running_container_observation(
             "-o",
             "json",
         ],
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        check=False,
+        discard_stderr=True,
     )
     if completed.returncode != 0 or not completed.stdout.strip():
         return None
@@ -641,7 +627,7 @@ class ProductionDeploymentVerifier:
         access_telemetry_clock_archive: str,
         version: str,
         cluster_name: str = "hexalith-memories-verification",
-        dapr_runtime_version: str = "1.18.2",
+        dapr_runtime_version: str = "1.19.3",
         kind_node_image: str = "kindest/node:v1.35.0",
         evidence_directory: str = "artifacts/production-deployment-verification",
         keep_cluster: bool = False,
@@ -681,14 +667,7 @@ class ProductionDeploymentVerifier:
         self.evidence_path = ev if ev.is_absolute() else (repo_root / ev)
 
     def _run_kubectl(self, args: list[str], *, input_text: str | None = None) -> str:
-        completed = subprocess.run(
-            ["kubectl", *args],
-            input=input_text,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            check=False,
-        )
+        completed = run_command(["kubectl", *args], input_text=input_text, merge_stderr=True)
         if completed.returncode != 0:
             raise RuntimeError(
                 f"kubectl {' '.join(args)} failed with exit code {completed.returncode}\n{completed.stdout}"
@@ -696,13 +675,7 @@ class ProductionDeploymentVerifier:
         return completed.stdout
 
     def _run_docker(self, args: list[str]) -> str:
-        completed = subprocess.run(
-            ["docker", *args],
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            check=False,
-        )
+        completed = run_command(["docker", *args], merge_stderr=True)
         if completed.returncode != 0:
             raise RuntimeError(
                 f"docker {' '.join(args)} failed with exit code {completed.returncode}\n{completed.stdout}"
@@ -711,17 +684,11 @@ class ProductionDeploymentVerifier:
 
     def _run_kind(self, args: list[str], *, stream: bool = False) -> str:
         if stream:
-            completed = subprocess.run(["kind", *args], check=False)
+            completed = run_command(["kind", *args], capture_output=False)
             if completed.returncode != 0:
                 raise RuntimeError(f"kind {' '.join(args)} failed with exit code {completed.returncode}")
             return ""
-        completed = subprocess.run(
-            ["kind", *args],
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            check=False,
-        )
+        completed = run_command(["kind", *args], merge_stderr=True)
         if completed.returncode != 0:
             raise RuntimeError(
                 f"kind {' '.join(args)} failed with exit code {completed.returncode}\n{completed.stdout}"
@@ -729,7 +696,7 @@ class ProductionDeploymentVerifier:
         return completed.stdout
 
     def _run_dapr(self, args: list[str]) -> None:
-        completed = subprocess.run(["dapr", *args], check=False)
+        completed = run_command(["dapr", *args], capture_output=False)
         if completed.returncode != 0:
             raise RuntimeError(f"dapr {' '.join(args)} failed with exit code {completed.returncode}")
 
@@ -765,13 +732,7 @@ class ProductionDeploymentVerifier:
         )
 
     def save_kubectl_evidence(self, name: str, args: list[str]) -> None:
-        completed = subprocess.run(
-            ["kubectl", "--request-timeout=15s", *args],
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            check=False,
-        )
+        completed = run_command(["kubectl", "--request-timeout=15s", *args], merge_stderr=True)
         (self.evidence_path / name).write_text(protect_evidence_text(completed.stdout), encoding="utf-8")
 
     def write_cluster_diagnostics(self) -> None:
@@ -792,12 +753,9 @@ class ProductionDeploymentVerifier:
         self.save_kubectl_evidence("describe-pods.txt", ["describe", "pods", "-n", NAMESPACE])
         self.save_kubectl_evidence("describe-workloads.txt", ["describe", "deployments,statefulsets,services", "-n", NAMESPACE])
 
-        pods_proc = subprocess.run(
+        pods_proc = run_command(
             ["kubectl", "--request-timeout=15s", "get", "pods", "-n", NAMESPACE, "-o", "json"],
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            check=False,
+            merge_stderr=True,
         )
         (self.evidence_path / "pods.json").write_text(protect_evidence_text(pods_proc.stdout), encoding="utf-8")
         if pods_proc.returncode != 0:
@@ -851,12 +809,9 @@ class ProductionDeploymentVerifier:
         return "" if obs is None else str(obs["PodName"])
 
     def confirm_openbao_llm_access(self, server_pod: str, mcp_pod: str) -> None:
-        comp_proc = subprocess.run(
+        comp_proc = run_command(
             ["kubectl", "--request-timeout=12s", "get", "component", "llm-openai", "-n", NAMESPACE, "-o", "json"],
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            check=False,
+            discard_stderr=True,
         )
         if comp_proc.returncode != 0:
             raise RuntimeError("Could not read the deployed llm-openai component.")
@@ -883,7 +838,7 @@ class ProductionDeploymentVerifier:
             (server_pod, "memories", "rollout-llm"),
             (mcp_pod, "memories-mcp", "rollout-llm-unscoped"),
         ):
-            proc = subprocess.run(
+            proc = run_command(
                 [
                     "kubectl",
                     "--request-timeout=35s",
@@ -901,11 +856,8 @@ class ProductionDeploymentVerifier:
                     container,
                     check,
                 ],
-                input=IN_POD_DAPR_SECRET_SCOPE_PROBE,
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                check=False,
+                input_text=IN_POD_DAPR_SECRET_SCOPE_PROBE,
+                discard_stderr=True,
             )
             observations = [protect_evidence_text(line) for line in proc.stdout.splitlines()]
             for line in observations:
@@ -1027,12 +979,9 @@ class ProductionDeploymentVerifier:
         )
 
     def _can_i(self, resource: str, service_account: str, description: str) -> str:
-        proc = subprocess.run(
+        proc = run_command(
             ["kubectl", "auth", "can-i", "get", resource, "-n", NAMESPACE, "--as", f"system:serviceaccount:{NAMESPACE}:{service_account}"],
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            check=False,
+            discard_stderr=True,
         )
         if proc.returncode not in (0, 1):
             raise RuntimeError(f"Unable to evaluate {description} (kubectl exit {proc.returncode}).")
@@ -1043,7 +992,7 @@ class ProductionDeploymentVerifier:
         if timeout_arg is not None:
             kubectl_args.append(timeout_arg)
         kubectl_args.extend(["exec", "-n", NAMESPACE, pod, "-c", container, "--", "/bin/sh", "-ec", cmd])
-        return subprocess.run(kubectl_args, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+        return run_command(kubectl_args, merge_stderr=True)
 
     def run(self) -> None:
         requested_openbao = os.environ.get("OPENBAO_IMAGE", "").strip()
@@ -1465,7 +1414,7 @@ spec:
                     print(f"WARNING: {cleanup_error}", file=sys.stderr)
 
                 if not self.keep_cluster:
-                    del_proc = subprocess.run(["kind", "delete", "cluster", "--name", self.cluster_name], check=False)
+                    del_proc = run_command(["kind", "delete", "cluster", "--name", self.cluster_name], capture_output=False)
                     if del_proc.returncode == 0:
                         cleanup_error = None
                     else:
@@ -1510,7 +1459,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--access-telemetry-clock-archive", required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--cluster-name", default="hexalith-memories-verification")
-    parser.add_argument("--dapr-runtime-version", default="1.18.2")
+    parser.add_argument("--dapr-runtime-version", default="1.19.3")
     parser.add_argument("--kind-node-image", default="kindest/node:v1.35.0")
     parser.add_argument("--evidence-directory", default="artifacts/production-deployment-verification")
     parser.add_argument("--keep-cluster", action="store_true")

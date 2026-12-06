@@ -28,7 +28,7 @@ DEPLOY_OCI_IDS = (
 )
 EXPECTED_PLATFORMS = ["linux/amd64", "linux/arm64"]
 PREPARED_IMAGE_VERSION = "0.0.0"
-DAPR_RUNTIME_VERSION = "1.19.1"
+DAPR_RUNTIME_VERSION = os.environ.get("DAPR_RUNTIME_VERSION", "1.19.3")
 EVIDENCE_DIRECTORY = "artifacts/production-deployment-verification"
 
 

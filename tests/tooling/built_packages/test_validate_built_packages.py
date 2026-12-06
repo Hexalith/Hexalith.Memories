@@ -10,11 +10,9 @@ import zipfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-TOOLS_DIR = REPO_ROOT / "tools"
-if str(TOOLS_DIR) not in sys.path:
-    sys.path.insert(0, str(TOOLS_DIR))
+sys.path.insert(0, str(REPO_ROOT / "tools"))
 
-import validate_built_packages as validator
+import validate_built_packages as validator  # noqa: E402
 
 
 CANONICAL_PACKAGES = REPO_ROOT / "tools" / "release-packages.json"
