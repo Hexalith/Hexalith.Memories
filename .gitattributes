@@ -3,6 +3,7 @@
 
 # Repository metadata and Unix-executed/tooling files stay LF.
 .gitattributes text eol=lf
+.github/hexalith-ci.json text eol=lf
 *.sh text eol=lf
 *.bash text eol=lf
 *.py text eol=lf
