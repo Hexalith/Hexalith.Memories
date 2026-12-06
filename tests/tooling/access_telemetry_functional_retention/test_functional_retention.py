@@ -875,10 +875,9 @@ class PreparationTests(unittest.TestCase):
 
     def test_retired_vm_preparation_refuses_before_missing_tools_or_bundle_writes(self):
         bundle = self.root / "functional-preparation-retired"
-        with patch("access_telemetry_functional_target.prepare_transport_inputs") as transport:
+        with patch.dict(sys.modules, {"access_telemetry_functional_target": None}):
             with self.assertRaisesRegex(functional.FunctionalRetentionError, "historical-vm-route-retired"):
                 functional._historical_prepare_vm_bundle(bundle, ROOT)
-        transport.assert_not_called()
         self.assertFalse(bundle.exists())
 
 

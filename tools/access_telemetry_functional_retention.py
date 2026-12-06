@@ -620,8 +620,8 @@ def validate_plan(plan: dict, *, source_root: Path) -> None:
 
 
 def _validate_transport(transport: dict, *, custody_root: Path) -> None:
-    from access_telemetry_functional_target import validate_transport
-    validate_transport(transport, custody_root=custody_root)
+    """Refuse the retired historical VM transport route."""
+    raise FunctionalRetentionError("historical-vm-route-retired")
 
 
 def current_authority(plan_path: Path, approved_sha256: str, *, source_root: Path, custody_root: Path, now: datetime, initial_admission: bool = True) -> dict:
@@ -1145,131 +1145,13 @@ def _retain_image_provenance(root: Path, source_root: Path, applications: dict) 
 
 
 def _historical_prepare_vm_bundle(bundle_root: Path, source_root: Path) -> dict:
-    """Retired VM preparation; original implementation is preserved below."""
+    """Retired VM preparation route; historical helpers remain archived in place."""
     raise FunctionalRetentionError("historical-vm-route-retired")
-
-    from access_telemetry_functional_target import prepare_transport_inputs
-
-    root = bundle_root.absolute()
-    parent = PRIVATE_TARGET_ROOT / "evidence"
-    _require(root.parent == parent and re.fullmatch(r"functional-preparation-[a-zA-Z0-9-]{1,64}", root.name) is not None, "preparation-root")
-    _require(not root.exists() and not root.is_symlink() and not parent.is_symlink(), "preparation-root-exists-or-unsafe")
-    root.mkdir(mode=0o700)
-    _preparation_write_guard(root)
-    assets = root / "assets"
-    assets.mkdir(mode=0o700)
-    applications = {}
-    for app, temporary in (("memories", "server"), ("memories-access-telemetry", "lifecycle"), ("memories-access-telemetry-clock", "clock")):
-        original = Path("/tmp") / f"story-27-4-{temporary}-functional-oci.tar.gz"
-        destination = assets / f"{app}.tar"
-        expected, size = _copy_prepared_file(original, destination, root=root)
-        with tarfile.open(destination) as archive:
-            members = archive.getmembers()
-            _require(len(members) <= 256 and all(item.isfile() and item.name not in {"", "/"} and not item.name.startswith("/") and ".." not in Path(item.name).parts for item in members), "application-archive-shape")
-            index = json.load(archive.extractfile("index.json"))
-            _require(index.get("schemaVersion") == 2 and len(index["manifests"]) == 1, "application-archive-index")
-            descriptor = index["manifests"][0]
-            digest = descriptor["digest"].removeprefix("sha256:")
-            _require(_HEX.fullmatch(digest) is not None, "application-manifest-digest")
-            manifest_raw = archive.extractfile("blobs/sha256/" + digest).read()
-            _require(_sha(manifest_raw) == digest and len(manifest_raw) == descriptor["size"], "application-manifest-drift")
-            manifest = json.loads(manifest_raw)
-            for blob in (manifest["config"], *manifest["layers"]):
-                blob_digest = blob["digest"].removeprefix("sha256:")
-                _require(_HEX.fullmatch(blob_digest) is not None, "application-blob-digest")
-                h, length = hashlib.sha256(), 0
-                with archive.extractfile("blobs/sha256/" + blob_digest) as stream:
-                    while block := stream.read(1024**2):
-                        length += len(block)
-                        h.update(block)
-                _require(h.hexdigest() == blob_digest and length == blob["size"], "application-blob-drift")
-            config = json.load(archive.extractfile("blobs/sha256/" + manifest["config"]["digest"].removeprefix("sha256:")))
-            _require(config["os"] == "linux" and config["architecture"] == "amd64", "application-platform")
-            applications[app] = {"archivePath": str(destination), "archiveSha256": expected, "manifestDigest": "sha256:" + digest, "bytes": size}
-    _retain_image_provenance(root, source_root, applications)
-    _preparation_json(root, root / "asset-catalog.json", artifact_catalog())
-    _preparation_json(root, root / "application-images.json", applications)
-    _preparation_write_guard(root, 16 * 1024**2)
-    transport, blockers = prepare_transport_inputs(root, source_root, applications)
-    _preparation_write_guard(root)
-    if blockers:
-        result = {"schemaVersion": "hexalith.access-telemetry.functional-preparation/v1", "custodyRoot": str(root), "ready": False, "blockers": blockers, "approval": "absent", "executableAuthority": False, "qualificationCredit": False}
-        _preparation_json(root, root / "blocked-preparation.json", result)
-        return result
-    now = datetime.now(timezone.utc).replace(microsecond=0)
-    expires = min(now + timedelta(hours=48), _utc(transport["credentialExpiresUtc"]))
-    latest = expires - timedelta(seconds=15300)
-    _require(now <= latest, "preparation-window-insufficient")
-    inputs = []
-    for path in sorted(root.rglob("*")):
-        if path.is_file():
-            digest, count = _hash_file(path, custody_root=str(root))
-            inputs.append({"path": str(path), "sha256": digest, "bytes": count})
-    plan = {
-        "schemaVersion": PLAN_SCHEMA, "checkpoint": "functional-retention",
-        "policyId": POLICY, "ownerPrincipal": OWNER, "assuranceMode": ASSURANCE,
-        "profileSha256": STORY_27_4_PROFILE_SHA256, "workloadSha256": STORY_27_4_WORKLOAD_SHA256,
-        "custodyRoot": str(root), "sourceRoot": str(source_root.absolute()),
-        "sourceFiles": source_files(source_root), "target": TARGET, "limits": LIMITS,
-        "functional": FUNCTIONAL,
-        "window": {"notBefore": now.isoformat().replace("+00:00", "Z"), "latestStart": latest.isoformat().replace("+00:00", "Z"), "expires": expires.isoformat().replace("+00:00", "Z")},
-        "decisionPath": str(root / "actual-owner-decision.json"), "statusPath": str(root / "status.json"),
-        "preparedInputs": inputs, "transport": transport,
-        "ready": not blockers, "blockers": blockers,
-    }
-    validate_plan(plan, source_root=source_root)
-    raw = _preparation_json(root, root / "plan.json", plan)
-    digest = _sha(raw)
-    _preparation_json(root, root / "status.json", {"planSha256": digest, "decisionSha256": None, "executableAuthority": False, "withdrawn": False, "budgetConsumed": False})
-    command = ["/usr/bin/timeout", "--signal=TERM", "--kill-after=900s", "14400s", str(Path(sys.executable).resolve()), "-B", str(source_root.absolute() / "tools/verify-access-telemetry-lifecycle.py"), "--checkpoint", "functional-retention", "--functional-plan", str(root / "plan.json"), "--approved-plan-sha256", digest, "--evidence-root", str(root), "--repository-root", str(source_root.absolute())]
-    _preparation_json(root, root / "invocation.json", {"argv": command, "operationalApproval": "absent", "executableAuthority": False, "qualificationCredit": False})
-    return {"planPath": str(root / "plan.json"), "planSha256": digest, "ready": not blockers, "blockers": blockers, "argv": command, "approval": "absent"}
 
 
 def _historical_run_vm_retention(*, plan_path: Path, approved_plan_sha256: str, source_root: Path, custody_root: Path) -> int:
-    """Retired VM execution; original implementation is preserved below."""
+    """Retired VM execution route; historical helpers remain archived in place."""
     raise FunctionalRetentionError("historical-vm-route-retired")
-
-    grant = FunctionalAuthority(plan_path, approved_plan_sha256, source_root, custody_root)
-    result = None
-    driver = None
-    finalized = False
-    previous_handlers = {}
-    try:
-        plan = grant()
-        _require(plan["ready"] is True and not plan["blockers"], "preparation-blocked")
-        from access_telemetry_functional_target import FixedFunctionalTarget
-        driver = FixedFunctionalTarget(plan, grant)
-
-        def stop(_signum, _frame):
-            raise FunctionalRetentionError("functional-stop-requested")
-
-        for signum in (signal.SIGTERM, signal.SIGINT):
-            previous_handlers[signum] = signal.signal(signum, stop)
-        result = _run_sequence(driver, grant, run_id="functional-" + approved_plan_sha256[:24], utc_ms=lambda: int(time.time() * 1000), monotonic=time.monotonic, sleep=time.sleep)
-        result.update({"planSha256": approved_plan_sha256, "decisionSha256": _sha(grant.decision_bytes), "sourceClosureSha256": _sha(json.dumps(plan["sourceFiles"], sort_keys=True, separators=(",", ":")).encode()), "profileReferenceSha256": STORY_27_4_PROFILE_SHA256, "workloadReferenceSha256": STORY_27_4_WORKLOAD_SHA256, "target": plan["target"], "limits": plan["limits"], "applicationImages": plan["transport"]["applicationImages"], "renderedObjectsSha256": plan["transport"]["renderedObjectsSha256"], "executionFinishedUtc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"), "fullQualification": "pending-separate-full-profile-C1-C4", "functionalDeltas": ["source-built-Debug-images", "non-Production-development-signed-clock", "K3s-v1.35.9+k3s1-functional-only", "static-local-Retain-storage-functional-only", "single-file-backed-OpenBao-functional-only"], "deletionAttributionLimit": "missing-physical-tuples-without-an-explicit-actor-receipt-remain-unresolved-and-cannot-pass"})
-        if result["status"] == "functional-passed":
-            try:
-                grant()
-            except FunctionalRetentionError as error:
-                result.update({"status": "rejected", "reason": str(error)})
-        grant.finalize()
-        finalized = True
-        _exclusive_json(custody_root / "functional-result.json", result)
-    except _SEMANTIC_FAILURES as error:
-        code = str(error) if isinstance(error, FunctionalRetentionError) else "functional-input-refused"
-        result = {"schemaVersion": RESULT_SCHEMA, "checkpoint": "functional-retention", "status": "rejected" if driver is None else "incomplete", "reason": code, "targetProcessSpawns": 0 if driver is None else getattr(driver, "process_spawns", None), "targetCalls": 0 if driver is None else getattr(driver, "target_calls", None), "qualificationCredit": False, "assuranceMode": ASSURANCE}
-    finally:
-        if grant.claim_bytes is not None and not finalized:
-            try:
-                grant.finalize()
-            except _SEMANTIC_FAILURES:
-                if result is not None:
-                    result.update({"status": "incomplete", "reason": "functional-budget-finalization-unverified"})
-        for signum, handler in previous_handlers.items():
-            signal.signal(signum, handler)
-    print(json.dumps(result, sort_keys=True))
-    return 0 if result["status"] == "functional-passed" else 1
 
 
 def _recorded_platform_preparation_status() -> dict:
