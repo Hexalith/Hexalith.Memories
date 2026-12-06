@@ -129,6 +129,11 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
                 await _sourceInventory.AdmitFailedRetryAsync(instanceId, input, previous, cancellationToken).ConfigureAwait(false);
                 ownsAdmission = true;
             }
+            if (input.FailedRetry is null && !ownsAdmission
+                && await _sourceInventory.IsCompletedAdmissionAsync(instanceId, input, cancellationToken).ConfigureAwait(false))
+            {
+                return instanceId;
+            }
             input = input with { SourceInventoryTracked = true };
             if (requireExistingAdmission)
             {

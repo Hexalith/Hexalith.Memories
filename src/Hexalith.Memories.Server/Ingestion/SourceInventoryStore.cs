@@ -36,14 +36,20 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
             SourceInventoryEntry? prior = (current.Entries ?? []).FirstOrDefault(entry => entry.WorkflowInstanceId == instanceId);
             if (prior is not null)
             {
+                bool matchesIntent = prior.CaseId == input.CaseId
+                    && prior.IdempotencyTokenHash == TokenHash(input.IdempotencyToken)
+                    && prior.SourcePayloadReference == IngestionPayloadClaimCheck.GetSourceReference(instanceId, input)
+                    && prior.SourceRevisionNumber == (input.RefreshExistingSource ? input.SourceRevisionNumber : null)
+                    && prior.RefreshIdentityDigest == (input.RefreshExistingSource ? input.RefreshIdentityDigest : null);
+                if (prior.MemoryUnitId is not null && prior.State == "Completed" && matchesIntent)
+                {
+                    return current;
+                }
                 if (prior.MemoryUnitId is not null || prior.TerminalVerified)
                 {
                     throw new InvalidOperationException("source-inventory-producer-identity-terminal");
                 }
-                if (prior.CaseId != input.CaseId || prior.IdempotencyTokenHash != TokenHash(input.IdempotencyToken)
-                    || prior.SourcePayloadReference != IngestionPayloadClaimCheck.GetSourceReference(instanceId, input)
-                    || prior.SourceRevisionNumber != (input.RefreshExistingSource ? input.SourceRevisionNumber : null)
-                    || prior.RefreshIdentityDigest != (input.RefreshExistingSource ? input.RefreshIdentityDigest : null))
+                if (!matchesIntent)
                 {
                     throw new InvalidOperationException("source-inventory-admission-mismatch");
                 }
@@ -112,7 +118,22 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
         => ChangeAsync(tenant, source, current =>
         {
             SourceInventoryEntry entry = (current.Entries ?? []).Single(item => item.WorkflowInstanceId == workflow);
-            bool valid = (entry.SchedulingState, scheduling) is ("Preparing", "Scheduling") or ("Scheduling", "Scheduled")
+            if (scheduling == "Scheduling")
+            {
+                if (current.AdmissionClosed)
+                {
+                    throw new InvalidOperationException("source-inventory-admission-closed");
+                }
+
+                if (entry.State == "Deleted" || entry.TerminalVerified || entry.MemoryUnitId is not null)
+                {
+                    throw new InvalidOperationException("source-inventory-scheduling-conflict");
+                }
+            }
+
+            bool valid = (entry.SchedulingState, scheduling) is ("Preparing", "Scheduling")
+                or ("Unscheduled", "Scheduling")
+                or ("Scheduling", "Scheduled")
                 or ("Preparing", "Unscheduled");
             if (entry.SchedulingState == scheduling) { return current; }
             if (!valid) { throw new InvalidOperationException("source-inventory-scheduling-conflict"); }
@@ -254,6 +275,37 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
     {
         SourceInventorySnapshot current = await ReadSnapshotAsync(tenantId, sourceUri, cancellationToken).ConfigureAwait(false);
         if (current.AdmissionClosed) { throw new InvalidOperationException("source-inventory-admission-closed"); }
+    }
+
+    /// <summary>Verifies read-only whether a transient fence is eligible to reopen for <paramref name="expectedVersion"/> without mutating state.</summary>
+    internal async Task EnsureCanReopenAsync(string tenantId, string sourceUri, string expectedVersion, CancellationToken cancellationToken)
+    {
+        SourceInventorySnapshot current = await ReadSnapshotAsync(tenantId, sourceUri, cancellationToken).ConfigureAwait(false);
+        if (!current.Permanent && !current.AdmissionClosed && current.CoverageComplete && current.LastReopenedFromVersion == expectedVersion)
+        {
+            return;
+        }
+
+        if (current.Permanent || !current.AdmissionClosed || !current.CoverageComplete || current.Version != expectedVersion
+            || (current.Entries ?? []).Any(entry => entry.State != "Deleted" || (entry.WorkflowInstanceId is not null && !entry.TerminalVerified)))
+        {
+            throw new InvalidOperationException("source-inventory-reopen-rejected");
+        }
+    }
+
+    /// <summary>Returns <see langword="true"/> when the exact workflow identity already completed for matching intent.</summary>
+    internal async Task<bool> IsCompletedAdmissionAsync(string instanceId, IngestionInput input, CancellationToken cancellationToken)
+    {
+        SourceInventorySnapshot current = await ReadSnapshotAsync(input.TenantId, input.SourceUri, cancellationToken).ConfigureAwait(false);
+        SourceInventoryEntry? prior = (current.Entries ?? []).FirstOrDefault(entry => entry.WorkflowInstanceId == instanceId);
+        return prior is not null
+            && prior.MemoryUnitId is not null
+            && prior.State == "Completed"
+            && prior.CaseId == input.CaseId
+            && prior.IdempotencyTokenHash == TokenHash(input.IdempotencyToken)
+            && prior.SourcePayloadReference == IngestionPayloadClaimCheck.GetSourceReference(instanceId, input)
+            && prior.SourceRevisionNumber == (input.RefreshExistingSource ? input.SourceRevisionNumber : null)
+            && prior.RefreshIdentityDigest == (input.RefreshExistingSource ? input.RefreshIdentityDigest : null);
     }
 
     /// <summary>Closes producer admission before consumers enumerate obligations.</summary>

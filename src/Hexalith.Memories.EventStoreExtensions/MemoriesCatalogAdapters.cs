@@ -11,7 +11,7 @@ namespace Hexalith.Memories.EventStoreExtensions;
 /// <summary>Typed local policy adapters owned by the existing Memories command contracts.</summary>
 public static class MemoriesCatalogAdapters
 {
-    /// <summary>Creates the exact six internal command adapters without enabling hosted admission.</summary>
+    /// <summary>Creates the exact seven internal command adapters without enabling hosted admission.</summary>
     /// <exception cref="NotSupportedException">The selected EventStore packages do not expose canonical payload hashing.</exception>
 #if HEXALITH_DEVELOPMENT_CATALOG_SOURCE
     public static IReadOnlyList<IDeclaredIdempotencyIntentAdapter> Create() => [
@@ -20,7 +20,8 @@ public static class MemoriesCatalogAdapters
         Adapter<CreateCaseCommand>(),
         Adapter<DeleteCaseCommand>(),
         Adapter<RequestAnnotationCommand>(),
-        Adapter<DeleteMemoryUnitCommand>()];
+        Adapter<DeleteMemoryUnitCommand>(),
+        Adapter<AcceptMemoryUnitIngestionCommand>()];
 
     private static DeclaredIdempotencyIntentAdapter<T> Adapter<T>() => new(
         MemoriesCatalogDeclarations.Commands.Single(c => c.Route.Execution!.HandlerType == typeof(T).FullName),

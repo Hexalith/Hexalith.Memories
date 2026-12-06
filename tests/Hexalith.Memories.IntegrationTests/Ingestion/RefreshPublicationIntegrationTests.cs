@@ -217,7 +217,7 @@ public sealed class RefreshPublicationIntegrationTests(RedisStackFixture redis, 
         newer = newer with { RefreshIdentityDigest = await publication.PrepareAsync(newer, token) };
         (await publication.PublishAsync(newer, current, token)).ShouldBeTrue();
         (await redis.Connection.GetDatabase().StringGetAsync(DedupKeyBuilder.BuildKey(tenant, caseId, source))).ToString().ShouldBe(current);
-        (await redis.Connection.GetDatabase().StringGetAsync(DedupKeyBuilder.BuildTokenKey(tenant, caseId, "revision-two"))).ToString().ShouldBe(current);
+        (await redis.Connection.GetDatabase().StringGetAsync(DedupKeyBuilder.BuildTokenKey(tenant, caseId, IngestionAcceptanceIdentity.OperationIngestRefresh, "revision-two"))).ToString().ShouldBe(current);
         await Should.ThrowAsync<InvalidOperationException>(() => publication.PrepareAsync(newer with { ContentBytes = Encoding.UTF8.GetBytes("changed retry body") }, token));
 
         // Use actual producer indexing and search, with obsolete matches ahead of a

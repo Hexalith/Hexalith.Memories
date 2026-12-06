@@ -20,7 +20,7 @@ public static partial class IngestionWorkflowDeterminismGuardTests
         (string RelativePath, int Line, string Method, string NameExpression)[] expected =
         [
             ("src/Hexalith.Memories.Server/Activities/Cases/ScheduleAnnotationIngestionActivity.cs", 95, "direct", "nameof(IngestionWorkflow)"),
-            ("src/Hexalith.Memories.Server/Ingestion/DaprIngestionWorkflowScheduler.cs", 181, "direct", "nameof(IngestionWorkflow)"),
+            ("src/Hexalith.Memories.Server/Ingestion/DaprIngestionWorkflowScheduler.cs", 186, "direct", "nameof(IngestionWorkflow)"),
             ("src/Hexalith.Memories.Server/Workflows/AnnotationProjectionWorkflow.cs", 47, "child", "nameof(IngestionWorkflow)"),
         ];
 
@@ -88,12 +88,19 @@ public static partial class IngestionWorkflowDeterminismGuardTests
             "IngestionInput configuredInput = workflowTraceContextCapture.Apply(workflowConfigurationCapture.Apply(input));",
             "return IngestionPayloadClaimCheck.PrepareAsync(payloadStore, instanceId, configuredInput, cancellationToken);");
 
+        string coordinator = LoadNormalizedSource(
+            repoRoot,
+            "src/Hexalith.Memories.Server/Ingestion/V1IngestionAcceptanceCoordinator.cs");
+
         AssertContains(
             endpoints,
             "SourceUri = request.Url, ContentBytes = null,");
         AssertContains(
             endpoints,
-            "await workflowScheduler.ScheduleAsync(workflowConfigurationCapture.NewUnitId(), input, cancellationToken);");
+            "await acceptanceCoordinator .ExecuteAsync( httpContext, input, IngestionAcceptanceIdentity.OperationIngestUrl,");
+        AssertContains(
+            coordinator,
+            "await _workflowScheduler .ScheduleAsync(memoryUnitId, input, CancellationToken.None)");
 
         AssertOrdered(
             annotationActivity,
@@ -201,9 +208,12 @@ public static partial class IngestionWorkflowDeterminismGuardTests
     {
         string repoRoot = ResolveRepoRoot();
         string endpoints = LoadNormalizedSource(repoRoot, "src/Hexalith.Memories.Server/Endpoints/IngestionEndpoints.cs");
+        string coordinator = LoadNormalizedSource(repoRoot, "src/Hexalith.Memories.Server/Ingestion/V1IngestionAcceptanceCoordinator.cs");
         string scheduler = LoadNormalizedSource(repoRoot, "src/Hexalith.Memories.Server/Ingestion/DaprIngestionWorkflowScheduler.cs");
         endpoints.ShouldNotContain("ScheduleNewWorkflowAsync(nameof(IngestionWorkflow)");
-        AssertContains(endpoints, "await workflowScheduler.ScheduleAsync(workflowConfigurationCapture.NewUnitId(), input, cancellationToken);");
+        coordinator.ShouldNotContain("ScheduleNewWorkflowAsync(nameof(IngestionWorkflow)");
+        AssertContains(endpoints, "await acceptanceCoordinator .ExecuteAsync( httpContext, input, IngestionAcceptanceIdentity.OperationIngestUrl,");
+        AssertContains(coordinator, "await _workflowScheduler .ScheduleAsync(memoryUnitId, input, CancellationToken.None)");
         AssertOrdered(scheduler, "await _sourceInventory.AdmitWithOwnershipAsync(instanceId, input, cancellationToken, requireExistingAdmission)",
             "slimInput = await PrepareInputAsync(", "ScheduleNewWorkflowAsync(nameof(IngestionWorkflow)");
         AssertOrdered(scheduler, "workflowTraceContextCapture.Apply(workflowConfigurationCapture.Apply(input))",

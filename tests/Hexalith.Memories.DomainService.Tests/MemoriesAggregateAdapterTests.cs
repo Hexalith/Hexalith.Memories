@@ -94,6 +94,44 @@ public sealed class MemoriesAggregateAdapterTests
         (await Process(aggregate, Envelope(annotate), state)).IsNoOp.ShouldBeTrue();
     }
 
+    [Fact]
+    public async Task MemoryUnitIngestionAcceptanceDispatchesReplaysRejectsConflictAndRefusesForeignCase()
+    {
+        var aggregate = new MemoriesMemoryUnitAggregateAdapter();
+        AcceptMemoryUnitIngestionCommand command = new(
+            "tenant-a",
+            "case-a",
+            "unit-ing-1",
+            "ingest-file",
+            "tok-1",
+            "file:///doc.txt",
+            SourceType.File,
+            "text/plain",
+            "actor",
+            new string('c', 64),
+            12,
+            "cause-1",
+            "corr-1");
+
+        DomainResult first = await Process(aggregate, Envelope(command), null);
+        first.IsSuccess.ShouldBeTrue();
+        MemoryUnitIngestionAcceptedEvent accepted = first.Events.ShouldHaveSingleItem().ShouldBeOfType<MemoryUnitIngestionAcceptedEvent>();
+
+        MemoryUnitAggregateState snapshot = new();
+        snapshot.Apply(accepted);
+        object state = new DomainServiceCurrentState(JsonSerializer.SerializeToElement(snapshot, Json), [], 1, 1);
+
+        DomainResult replay = await Process(aggregate, Envelope(command), state);
+        replay.IsNoOp.ShouldBeTrue();
+
+        DomainResult conflict = await Process(aggregate, Envelope(command with { PayloadSha256 = new string('d', 64) }), state);
+        conflict.IsRejection.ShouldBeTrue();
+        conflict.Events.ShouldHaveSingleItem().ShouldBeOfType<MemoryUnitIngestionConflictRejectionEvent>()
+            .Reason.ShouldBe("ingestion-identity-conflict");
+
+        await AssertScopeRefusal(() => Process(aggregate, Envelope(command with { CaseId = "other-case" }), state));
+    }
+
     [Theory]
     [InlineData("tenant")]
     [InlineData("domain")]

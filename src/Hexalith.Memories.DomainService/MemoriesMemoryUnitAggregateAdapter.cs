@@ -17,6 +17,17 @@ public sealed class MemoriesMemoryUnitAggregateAdapter : ScopedMemoriesAggregate
     /// <inheritdoc />
     protected override string OwnedDomain => MemoriesDomain.MemoryUnits;
 
+    /// <summary>Delegates memory-unit ingestion acceptance.</summary>
+    /// <param name="command">The ingestion acceptance command.</param>
+    /// <param name="state">The current aggregate state, or <see langword="null"/> for a new unit.</param>
+    /// <param name="envelope">The authenticated command envelope.</param>
+    /// <returns>The domain result containing acceptance events, rejection events, or no-op.</returns>
+    public static DomainResult Handle(AcceptMemoryUnitIngestionCommand command, MemoryUnitAggregateState? state, CommandEnvelope envelope)
+    {
+        MemoriesCommandScope.Validate(command, command.TenantId, envelope, state is null || (state.TenantId == envelope.TenantId && state.MemoryUnitId == envelope.AggregateId && state.CaseId == command.CaseId));
+        return new(MemoryUnitAggregate.Handle(command, state).Events);
+    }
+
     /// <summary>Delegates annotation intent.</summary>
     public static DomainResult Handle(RequestAnnotationCommand command, MemoryUnitAggregateState? state, CommandEnvelope envelope)
     {

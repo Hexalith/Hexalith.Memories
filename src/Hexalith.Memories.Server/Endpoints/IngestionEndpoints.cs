@@ -54,12 +54,10 @@ internal static class IngestionEndpoints
         ArgumentNullException.ThrowIfNull(app);
 
         app.MapPost(MemoriesRoutes.Ingest, async (
-            IIngestionWorkflowScheduler workflowScheduler,
-            IngestionWorkflowConfigurationCapture ownershipConfiguration,
+            V1IngestionAcceptanceCoordinator acceptanceCoordinator,
             TenantStatusGuard tenantGuard,
-            IngestDedupReservation ingestReservation,
             SourceInventoryStore sourceInventory,
-            IOptionsMonitor<Hexalith.Memories.EventStore.TenantEventRoutingOptions> ingestRoutingOptions,
+            RefreshPublicationStore refreshPublication,
             ILogger<AccessTelemetryCategory> auditLogger,
             HttpContext httpContext,
             IngestionInput? input) =>
@@ -115,64 +113,39 @@ internal static class IngestionEndpoints
                     return TenantStatusGuard.ToHttpResult(tenantStatusError);
                 }
 
-                if (!input.RefreshExistingSource)
+                if (input.RefreshExistingSource)
                 {
-                    // This also rejects preflight dedup acknowledgements after closure;
-                    // the scheduler's atomic admission independently fences the race.
+                    // Strictly read-only pre-EventStore validation; mutating PrepareAsync runs inside the scheduler after EventStore confirms.
+                    await refreshPublication
+                        .ValidateBeforeAcceptanceAsync(input, httpContext.RequestAborted)
+                        .ConfigureAwait(false);
+                }
+                else
+                {
+                    // Reject fenced admission before committing in EventStore or consulting preflight dedup.
                     await sourceInventory.EnsureAdmissionOpenAsync(input.TenantId, input.SourceUri, httpContext.RequestAborted).ConfigureAwait(false);
                 }
 
-                // Story 18.4 (MEM-4) — atomic preflight dedup reservation closes the concurrent-ingest race on the
-                // REST path. The candidate id becomes the workflow instance id (and, for SourceType.File, the
-                // MemoryUnitId), so a losing concurrent ingest returns the winner's instance and observes the same
-                // MemoryUnitId without scheduling a second workflow.
-                string candidateInstanceId = ownershipConfiguration.NewUnitId();
-                Hexalith.Memories.EventStore.TenantEventRoutingOptions routing = ingestRoutingOptions.CurrentValue;
-                bool reservationHeld = false;
+                string operationScope = IngestionAcceptanceIdentity.ResolveOperationScope(input);
+                return await acceptanceCoordinator
+                    .ExecuteAsync(
+                        httpContext,
+                        input,
+                        operationScope,
+                        createAcceptedResult: (instanceId, operationId) =>
+                        {
+                            if (input.RefreshExistingSource)
+                            {
+                                httpContext.Response.Headers[SourceRefreshProtocol.AcknowledgementHeader] = SourceRefreshProtocol.Version;
+                            }
 
-                if (routing.PreflightDedupEnabled && !input.RefreshExistingSource)
-                {
-                    IngestReservationResult reservation = await ingestReservation.TryReserveAsync(
-                        input.TenantId,
-                        input.CaseId,
-                        input.SourceUri,
-                        input.IdempotencyToken,
-                        candidateInstanceId,
-                        routing.PreflightDedupTtl,
-                        httpContext.RequestAborted);
-
-                    if (reservation.Outcome == IngestReservationOutcome.DuplicateInFlight)
-                    {
-                        string winnerInstanceId = reservation.ExistingInstanceId!;
-                        return Results.Accepted(MemoriesRoutes.IngestStatusLocation(winnerInstanceId), new { instanceId = winnerInstanceId });
-                    }
-
-                    // Reserved → we own the reservation; FailOpen (Redis down, ADR 9.1-B) → proceed anyway.
-                    reservationHeld = reservation.Outcome == IngestReservationOutcome.Reserved;
-                }
-
-                try
-                {
-                    string instanceId = await workflowScheduler
-                        .ScheduleAsync(candidateInstanceId, input, CancellationToken.None)
-                        .ConfigureAwait(false);
-                    if (input.RefreshExistingSource)
-                    {
-                        httpContext.Response.Headers[SourceRefreshProtocol.AcknowledgementHeader] = SourceRefreshProtocol.Version;
-                    }
-                    return Results.Accepted(MemoriesRoutes.IngestStatusLocation(instanceId), new { instanceId });
-                }
-                catch
-                {
-                    if (reservationHeld)
-                    {
-                        await ingestReservation.ReleaseAsync(
-                            input.TenantId, input.CaseId, input.SourceUri, input.IdempotencyToken,
-                            candidateInstanceId, CancellationToken.None);
-                    }
-
-                    throw;
-                }
+                            return Results.Accepted(
+                                MemoriesRoutes.IngestStatusLocation(instanceId),
+                                new IngestionAcceptedResponse(instanceId, instanceId, operationId));
+                        },
+                        onErrorCode: scope.MarkValidationError,
+                        cancellationToken: httpContext.RequestAborted)
+                    .ConfigureAwait(false);
             }
             catch (InvalidOperationException ex) when (ex.Message == "source-inventory-admission-closed")
             {
@@ -277,10 +250,9 @@ internal static class IngestionEndpoints
         });
 
         app.MapPost(MemoriesRoutes.IngestUrl, async (
-            IIngestionWorkflowScheduler workflowScheduler,
-            IngestionWorkflowConfigurationCapture workflowConfigurationCapture,
-            WorkflowTraceContextCapture workflowTraceContextCapture,
+            V1IngestionAcceptanceCoordinator acceptanceCoordinator,
             TenantStatusGuard tenantGuard,
+            SourceInventoryStore sourceInventory,
             Microsoft.Extensions.Options.IOptions<UrlFetcherOptions> urlFetcherOptions,
             ILoggerFactory loggerFactory,
             ILogger<AccessTelemetryCategory> auditLogger,
@@ -341,6 +313,9 @@ internal static class IngestionEndpoints
                     return TenantStatusGuard.ToHttpResult(tenantStatusError);
                 }
 
+                // Reject fenced admission before committing in EventStore or consulting preflight dedup.
+                await sourceInventory.EnsureAdmissionOpenAsync(request.TenantId, request.Url, cancellationToken).ConfigureAwait(false);
+
                 IngestionInput input = new()
                 {
                     TenantId = request.TenantId,
@@ -353,21 +328,38 @@ internal static class IngestionEndpoints
                     Metadata = request.Metadata,
                     CausationId = request.CausationId,
                     CorrelationId = request.CorrelationId,
+                    IdempotencyToken = request.IdempotencyToken,
                 };
 
-                input = workflowTraceContextCapture.Apply(workflowConfigurationCapture.Apply(input));
-
-                string instanceId = await workflowScheduler.ScheduleAsync(workflowConfigurationCapture.NewUnitId(), input, cancellationToken);
-
-                IngestionEndpointLog.LogUrlIngestionScheduled(
-                    urlLogger,
-                    request.TenantId,
-                    request.CaseId,
-                    instanceId);
-
-                return Results.Accepted(
-                    MemoriesRoutes.IngestStatusLocation(instanceId),
-                    new UrlIngestionResponse(instanceId, request.Url));
+                return await acceptanceCoordinator
+                    .ExecuteAsync(
+                        httpContext,
+                        input,
+                        IngestionAcceptanceIdentity.OperationIngestUrl,
+                        createAcceptedResult: (instanceId, operationId) => Results.Accepted(
+                            MemoriesRoutes.IngestStatusLocation(instanceId),
+                            new UrlIngestionResponse(instanceId, request.Url, instanceId)
+                            {
+                                OperationId = operationId,
+                            }),
+                        onErrorCode: code =>
+                        {
+                            scope.MarkValidationError(code);
+                            IngestionEndpointLog.LogUrlIngestionRejected(urlLogger, request.TenantId, request.CaseId, code);
+                        },
+                        onScheduled: instanceId => IngestionEndpointLog.LogUrlIngestionScheduled(
+                            urlLogger,
+                            request.TenantId,
+                            request.CaseId,
+                            instanceId),
+                        cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (InvalidOperationException ex) when (ex.Message == "source-inventory-admission-closed")
+            {
+                scope.MarkValidationError("SOURCE_ADMISSION_CLOSED");
+                IngestionEndpointLog.LogUrlIngestionRejected(urlLogger, request?.TenantId ?? "(missing)", request?.CaseId ?? "(missing)", "SOURCE_ADMISSION_CLOSED");
+                return Results.Conflict(new ErrorResponse("SOURCE_ADMISSION_CLOSED", "This source is fenced against new producers.", "Permanent erasure fences cannot be reopened."));
             }
             catch (Exception ex)
             {
@@ -642,6 +634,15 @@ internal static class IngestionEndpoints
                 "Use an http(s) URL with a publicly routable host. Set Ingestion:UrlFetcher:AllowPrivateHosts=true in configuration to allow private hosts (development only).");
         }
 
+        string? tokenError = IngestionAcceptanceIdentity.ValidateIdempotencyToken(request.IdempotencyToken);
+        if (tokenError is not null)
+        {
+            return new ErrorResponse(
+                "INVALID_INPUT",
+                tokenError,
+                "Provide an idempotency token of at most 200 characters without control characters.");
+        }
+
         foreach ((string key, MetadataField field) in request.Metadata)
         {
             if (string.IsNullOrWhiteSpace(key))
@@ -711,6 +712,15 @@ internal static class IngestionEndpoints
 
     private static ErrorResponse? ValidateIngestionRequest(IngestionInput input)
     {
+        string? tokenError = IngestionAcceptanceIdentity.ValidateIdempotencyToken(input.IdempotencyToken);
+        if (tokenError is not null)
+        {
+            return new ErrorResponse(
+                "INVALID_INPUT",
+                tokenError,
+                "Provide an idempotency token of at most 200 characters without control characters.");
+        }
+
         try
         {
             IngestionInputValidator.Validate(input, requireInlineRefreshContent: true);

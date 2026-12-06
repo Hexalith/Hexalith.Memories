@@ -177,6 +177,16 @@
       "axesUsed": {"member": "AxesUsed", "shape": "array<string>", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 13, "introducedIn": "1.0"},
       "evidencePacket": {"member": "EvidencePacket", "shape": "object:EvidencePacket", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 14, "introducedIn": "1.0"}
     },
+    "IngestionAcceptedResponse": {
+      "instanceId": {"member": "InstanceId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.2"},
+      "memoryUnitId": {"member": "MemoryUnitId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.2"},
+      "operationId": {"member": "OperationId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.2"}
+    },
+    "MetadataField": {
+      "value": {"member": "Value", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.2"},
+      "origin": {"member": "Origin", "shape": "string:enum:MetadataOrigin", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.2"},
+      "confidence": {"member": "Confidence", "shape": "number:float32", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.2"}
+    },
     "ScoredResult": {
       "memoryUnitId": {"member": "MemoryUnitId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 0, "introducedIn": "1.0"},
       "score": {"member": "Score", "shape": "number:float64", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 1, "introducedIn": "1.0"},
@@ -246,6 +256,23 @@
       "degraded": {"member": "Degraded", "shape": "boolean", "nullable": false, "presence": "omitDefault", "requiredOnRead": false, "order": 9, "introducedIn": "1.0"},
       "unavailableAxes": {"member": "UnavailableAxes", "shape": "array<string>", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 10, "introducedIn": "1.0"},
       "primaryPathIntact": {"member": "PrimaryPathIntactJson", "shape": "boolean", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 11, "introducedIn": "1.0"}
+    },
+    "UrlIngestionRequest": {
+      "tenantId": {"member": "TenantId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 0, "introducedIn": "1.2"},
+      "caseId": {"member": "CaseId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 1, "introducedIn": "1.2"},
+      "url": {"member": "Url", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 2, "introducedIn": "1.2"},
+      "ingestedBy": {"member": "IngestedBy", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 3, "introducedIn": "1.2"},
+      "metadata": {"member": "Metadata", "shape": "map<string,object:MetadataField>", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 4, "introducedIn": "1.2"},
+      "causationId": {"member": "CausationId", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 5, "introducedIn": "1.2"},
+      "correlationId": {"member": "CorrelationId", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 6, "introducedIn": "1.2"},
+      "idempotencyToken": {"member": "IdempotencyToken", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 7, "introducedIn": "1.2"}
+    },
+    "UrlIngestionResponse": {
+      "instanceId": {"member": "InstanceId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.2"},
+      "sourceUri": {"member": "SourceUri", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.2"},
+      "memoryUnitId": {"member": "MemoryUnitId", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.2"},
+      "sourceType": {"member": "SourceType", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 3, "introducedIn": "1.2"},
+      "operationId": {"member": "OperationId", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 4, "introducedIn": "1.2"}
     }
   },
   "closedSets": {
@@ -343,6 +370,10 @@
       "indexing": {"identity": "Indexing=3", "shape": "string", "introducedIn": "1.0"},
       "queued": {"identity": "Queued=0", "shape": "string", "introducedIn": "1.0"}
     },
+    "MetadataOrigin": {
+      "ai": {"identity": "Ai=1", "shape": "string", "introducedIn": "1.2"},
+      "human": {"identity": "Human=0", "shape": "string", "introducedIn": "1.2"}
+    },
     "OmittedReason": {
       "backendDegraded": {"identity": "BackendDegraded=2", "shape": "string", "introducedIn": "1.0"},
       "combined": {"identity": "Combined=3", "shape": "string", "introducedIn": "1.0"},
@@ -400,6 +431,10 @@
       "IMPORT_EMPTY": {"identity": "IMPORT_EMPTY", "shape": "string", "introducedIn": "1.0"},
       "IMPORT_MANIFEST_UNREADABLE": {"identity": "IMPORT_MANIFEST_UNREADABLE", "shape": "string", "introducedIn": "1.0"},
       "IMPORT_TOO_LARGE": {"identity": "IMPORT_TOO_LARGE", "shape": "string", "introducedIn": "1.0"},
+      "INGESTION_ACCEPTANCE_UNCERTAIN": {"identity": "INGESTION_ACCEPTANCE_UNCERTAIN", "shape": "string", "introducedIn": "1.2"},
+      "INGESTION_COMMAND_REJECTED": {"identity": "INGESTION_COMMAND_REJECTED", "shape": "string", "introducedIn": "1.2"},
+      "INGESTION_IDEMPOTENCY_CONFLICT": {"identity": "INGESTION_IDEMPOTENCY_CONFLICT", "shape": "string", "introducedIn": "1.2"},
+      "INGESTION_SCHEDULING_PENDING_RECOVERY": {"identity": "INGESTION_SCHEDULING_PENDING_RECOVERY", "shape": "string", "introducedIn": "1.2"},
       "INGESTION_STATUS_NOT_FOUND": {"identity": "INGESTION_STATUS_NOT_FOUND", "shape": "string", "introducedIn": "1.0"},
       "INGESTION_STATUS_UNREADABLE": {"identity": "INGESTION_STATUS_UNREADABLE", "shape": "string", "introducedIn": "1.0"},
       "INVALID_ANNOTATION_CONTENT": {"identity": "INVALID_ANNOTATION_CONTENT", "shape": "string", "introducedIn": "1.0"},

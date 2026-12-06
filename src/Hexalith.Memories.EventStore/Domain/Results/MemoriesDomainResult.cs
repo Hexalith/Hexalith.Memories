@@ -5,13 +5,17 @@
 
 namespace Hexalith.Memories.EventStore.Domain.Results;
 
+using Hexalith.EventStore.Contracts.Events;
 using Hexalith.Memories.EventStore.Domain.Events;
 
 /// <summary>Represents the events emitted by a pure Memories aggregate command handler.</summary>
 public sealed record MemoriesDomainResult(IReadOnlyList<IMemoriesEventPayload> Events)
 {
-    /// <summary>Gets a value indicating whether the command emitted at least one event.</summary>
-    public bool IsSuccess => Events.Count > 0;
+    /// <summary>Gets a value indicating whether the command emitted at least one non-rejection event.</summary>
+    public bool IsSuccess => Events.Count > 0 && !IsRejection;
+
+    /// <summary>Gets a value indicating whether the command emitted domain rejection events.</summary>
+    public bool IsRejection => Events.Count > 0 && Events.All(static item => item is IRejectionEvent);
 
     /// <summary>Gets a value indicating whether the command was idempotently ignored.</summary>
     public bool IsNoOp => Events.Count == 0;
@@ -25,7 +29,23 @@ public sealed record MemoriesDomainResult(IReadOnlyList<IMemoriesEventPayload> E
 
         return events.Count == 0
             ? throw new ArgumentException("Success result requires at least one event.", nameof(events))
-            : new MemoriesDomainResult(events);
+            : events.Any(static item => item is IRejectionEvent)
+                ? throw new ArgumentException("Success result cannot contain rejection events.", nameof(events))
+                : new MemoriesDomainResult(events);
+    }
+
+    /// <summary>Creates a domain rejection result.</summary>
+    /// <param name="rejectionEvents">The emitted rejection event payloads.</param>
+    /// <returns>A rejection result.</returns>
+    public static MemoriesDomainResult Rejection(IReadOnlyList<IMemoriesEventPayload> rejectionEvents)
+    {
+        ArgumentNullException.ThrowIfNull(rejectionEvents);
+
+        return rejectionEvents.Count == 0
+            ? throw new ArgumentException("Rejection result requires at least one rejection event.", nameof(rejectionEvents))
+            : !rejectionEvents.All(static item => item is IRejectionEvent)
+                ? throw new ArgumentException("Rejection result may contain only IRejectionEvent payloads.", nameof(rejectionEvents))
+                : new MemoriesDomainResult(rejectionEvents);
     }
 
     /// <summary>Creates a no-op domain result.</summary>

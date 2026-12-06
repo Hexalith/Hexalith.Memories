@@ -93,6 +93,7 @@ public class UrlAndDirectoryIngestionSerializationTests
             IngestedBy = "dev",
             CausationId = "cause-1",
             CorrelationId = "corr-1",
+            IdempotencyToken = "url-tok-1",
         };
         original.Metadata["k"] = new MetadataField("v", MetadataOrigin.Human, 0.5f);
 
@@ -101,6 +102,7 @@ public class UrlAndDirectoryIngestionSerializationTests
 
         back.ShouldNotBeNull();
         back.TenantId.ShouldBe("t1");
+        back.IdempotencyToken.ShouldBe("url-tok-1");
         back.Metadata.ShouldContainKey("k");
         back.Metadata["k"].Value.ShouldBe("v");
     }
@@ -108,7 +110,15 @@ public class UrlAndDirectoryIngestionSerializationTests
     [Fact]
     public void UrlIngestionResponse_RoundTrips()
     {
-        UrlIngestionResponse original = new("instance-1", "https://example.com/doc");
+        UrlIngestionResponse original = new("instance-1", "https://example.com/doc", "mu-1")
+        {
+            OperationId = "ing-0123456789abcdef0123456789abcdef",
+        };
+        (string deconstructedInstanceId, string deconstructedSourceUri, string? deconstructedUnitId, string deconstructedSourceType) = original;
+        deconstructedInstanceId.ShouldBe("instance-1");
+        deconstructedSourceUri.ShouldBe("https://example.com/doc");
+        deconstructedUnitId.ShouldBe("mu-1");
+        deconstructedSourceType.ShouldBe("url");
 
         string json = JsonSerializer.Serialize(original, MemoriesPersistenceJsonContext.Options);
         UrlIngestionResponse? back = JsonSerializer.Deserialize<UrlIngestionResponse>(json, MemoriesPersistenceJsonContext.Options);
@@ -116,7 +126,20 @@ public class UrlAndDirectoryIngestionSerializationTests
         back.ShouldNotBeNull();
         back.InstanceId.ShouldBe("instance-1");
         back.SourceUri.ShouldBe("https://example.com/doc");
+        back.MemoryUnitId.ShouldBe("mu-1");
         back.SourceType.ShouldBe("url");
+        back.OperationId.ShouldBe("ing-0123456789abcdef0123456789abcdef");
+    }
+
+    [Fact]
+    public void IngestionAcceptedResponse_RoundTrips()
+    {
+        IngestionAcceptedResponse original = new("mu-1", "mu-1", "ing-0123456789abcdef0123456789abcdef");
+
+        string json = JsonSerializer.Serialize(original, MemoriesJsonContext.Options);
+        IngestionAcceptedResponse? back = JsonSerializer.Deserialize<IngestionAcceptedResponse>(json, MemoriesJsonContext.Options);
+
+        back.ShouldBe(original);
     }
 
     [Fact]

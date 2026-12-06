@@ -5,11 +5,22 @@
 
 namespace Hexalith.Memories.Server.EventStoreIntegration;
 
+using System.Collections.Concurrent;
+using System.Text.Json;
+
 using Hexalith.Memories.EventStore.Domain.Commands;
 
-/// <summary>Test fallback command store used only when a caller manually constructs services.</summary>
+/// <summary>Test fallback command store used when the EventStore gateway is not composed.</summary>
 internal sealed class InMemoryMemoriesCommandStore : IMemoriesCommandStore
 {
+    private static readonly JsonSerializerOptions SerializerOptions = JsonSerializerOptions.Web;
+
+    private readonly ConcurrentDictionary<string, (string OperationId, string Payload)> _entries = new(StringComparer.Ordinal);
+    private int _mutationCount;
+
+    /// <summary>Gets the number of distinct authoritative mutations accepted by this store.</summary>
+    internal int MutationCount => Volatile.Read(ref _mutationCount);
+
     /// <inheritdoc/>
     public Task<string> AcceptAsync<TCommand>(
         string tenantId,
@@ -21,6 +32,53 @@ internal sealed class InMemoryMemoriesCommandStore : IMemoriesCommandStore
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         ArgumentNullException.ThrowIfNull(command);
         ArgumentException.ThrowIfNullOrWhiteSpace(actorId);
+        cancellationToken.ThrowIfCancellationRequested();
         return Task.FromResult($"{TCommand.CommandType}:{command.AggregateId}");
+    }
+
+    /// <inheritdoc/>
+    public Task<CommandAcceptanceResult> AcceptIdempotentAsync<TCommand>(
+        string tenantId,
+        TCommand command,
+        string actorId,
+        string messageId,
+        string? idempotencyKey,
+        CancellationToken cancellationToken)
+        where TCommand : IMemoriesCommandContract
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
+        ArgumentNullException.ThrowIfNull(command);
+        ArgumentException.ThrowIfNullOrWhiteSpace(actorId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        string key = string.IsNullOrWhiteSpace(idempotencyKey)
+            ? $"{tenantId}|{TCommand.Domain}|{command.AggregateId}|msg:{messageId}"
+            : $"{tenantId}|{TCommand.Domain}|{command.AggregateId}|key:{idempotencyKey}";
+        string payload = JsonSerializer.Serialize(command, SerializerOptions);
+        (string OperationId, string Payload) candidate = (messageId, payload);
+
+        if (_entries.TryAdd(key, candidate))
+        {
+            _ = Interlocked.Increment(ref _mutationCount);
+            return Task.FromResult(CommandAcceptanceResult.Accepted(messageId));
+        }
+
+        if (_entries.TryGetValue(key, out (string OperationId, string Payload) existing))
+        {
+            return string.Equals(existing.Payload, payload, StringComparison.Ordinal)
+                ? Task.FromResult(CommandAcceptanceResult.Accepted(existing.OperationId))
+                : Task.FromResult(CommandAcceptanceResult.Rejected(
+                    existing.OperationId,
+                    isConflict: true,
+                    reasonCode: "idempotency-conflict",
+                    detail: "The idempotency key was already accepted with a different command payload."));
+        }
+
+        // Unreachable in practice because entries are never removed, but fail safely as uncertain.
+        return Task.FromResult(CommandAcceptanceResult.Uncertain(
+            messageId,
+            reasonCode: "idempotency_outcome_unknown",
+            detail: "Concurrent idempotency state could not be confirmed."));
     }
 }

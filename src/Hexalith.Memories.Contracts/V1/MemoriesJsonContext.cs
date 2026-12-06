@@ -74,6 +74,7 @@ using Hexalith.Memories.Contracts.V1.DerivedStores;
 [JsonSerializable(typeof(GraphEdge))]
 [JsonSerializable(typeof(IReadOnlyList<ScoredResult>))]
 [JsonSerializable(typeof(IngestionActivityRetryConfiguration))]
+[JsonSerializable(typeof(IngestionAcceptedResponse))]
 [JsonSerializable(typeof(IngestionInput))]
 [JsonSerializable(typeof(FailedIngestionRetry))]
 [JsonSerializable(typeof(SourceInventoryEntry))]

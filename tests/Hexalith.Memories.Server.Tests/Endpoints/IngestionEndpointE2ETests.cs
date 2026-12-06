@@ -176,6 +176,7 @@ public sealed class IngestionEndpointE2ETests : IDisposable
     public async Task PostIngest_ExplicitRefreshAcknowledgesTheProducerProtocolOnlyAfterScheduling()
     {
         StubTenantActive();
+        StubRefreshPrepareRedis(currentUnitId: "prior");
         _scheduler.ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>()).Returns("refresh-workflow");
         IngestionInput request = IngestionInputFactory.Create(tenantId: TenantId, caseId: CaseId) with
         { RefreshExistingSource = true, SourceRevisionNumber = 2, IdempotencyToken = "stable-refresh", ExpectedMemoryUnitId = "prior" };
@@ -186,6 +187,8 @@ public sealed class IngestionEndpointE2ETests : IDisposable
         response.Headers.GetValues(SourceRefreshProtocol.AcknowledgementHeader).ShouldBe([SourceRefreshProtocol.Version]);
         await _scheduler.Received(1).ScheduleAsync(Arg.Any<string>(), Arg.Is<IngestionInput>(input =>
             input.RefreshExistingSource && input.SourceRevisionNumber == 2 && input.ExpectedMemoryUnitId == "prior"), Arg.Any<CancellationToken>());
+        await _factory.RedisDatabase.DidNotReceive().ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>());
+        await _factory.FalkorDbDatabase.DidNotReceive().ExecuteAsync(Arg.Any<string>(), Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>());
     }
 
     [Fact]
@@ -213,15 +216,55 @@ public sealed class IngestionEndpointE2ETests : IDisposable
     public async Task PostIngest_RefreshAcrossNewFence_ReturnsConflict(string failure, string code)
     {
         StubTenantActive();
-        _scheduler.ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromException<string>(new InvalidOperationException(failure)));
-        IngestionInput request = IngestionInputFactory.Create(tenantId: TenantId, caseId: CaseId) with
-        { RefreshExistingSource = true, SourceRevisionNumber = 1, IdempotencyToken = "stable-refresh", ReopenSourceVersion = "stale-fence" };
+        if (failure == "source-inventory-admission-closed")
+        {
+            string closedSnapshot = JsonSerializer.Serialize(new
+            {
+                tenantId = TenantId,
+                sourceUri = "file:///evidence/refresh-fence.txt",
+                version = "v-closed",
+                coverageComplete = true,
+                coverageEvidenceId = "ev-closed",
+                admissionClosed = true,
+                permanent = true,
+                entries = Array.Empty<object>(),
+            });
+            _factory.RedisDatabase.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
+                .Returns((RedisValue)closedSnapshot);
+        }
+        else
+        {
+            string mismatchSnapshot = JsonSerializer.Serialize(new
+            {
+                tenantId = TenantId,
+                sourceUri = "file:///evidence/refresh-fence.txt",
+                version = "v-newer",
+                coverageComplete = true,
+                coverageEvidenceId = "ev-newer",
+                admissionClosed = true,
+                permanent = false,
+                entries = Array.Empty<object>(),
+            });
+            _factory.RedisDatabase.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
+                .Returns((RedisValue)mismatchSnapshot);
+        }
+
+        IngestionInput request = IngestionInputFactory.Create(
+            tenantId: TenantId,
+            caseId: CaseId,
+            sourceUri: "file:///evidence/refresh-fence.txt") with
+        {
+            RefreshExistingSource = true,
+            SourceRevisionNumber = 1,
+            IdempotencyToken = "stable-refresh",
+            ReopenSourceVersion = failure == "source-inventory-reopen-rejected" ? "stale-fence" : null,
+        };
         using HttpClient client = CreateAuthorizedClient();
         using HttpResponseMessage response = await client.PostAsJsonAsync("/api/v1/ingest", request,
             MemoriesJsonContext.Options, TestContext.Current.CancellationToken);
         response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
         (await ReadJsonAsync<ErrorResponse>(response)).Code.ShouldBe(code);
+        await _scheduler.DidNotReceive().ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -281,7 +324,12 @@ public sealed class IngestionEndpointE2ETests : IDisposable
         using HttpResponseMessage response = await client.PostAsJsonAsync(
             "/api/v1/ingest", request, MemoriesJsonContext.Options, TestContext.Current.CancellationToken);
 
-        response.StatusCode.ShouldBe(HttpStatusCode.InternalServerError);
+        response.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        ErrorResponse error = await ReadJsonAsync<ErrorResponse>(response);
+        error.Code.ShouldBe("INGESTION_SCHEDULING_PENDING_RECOVERY");
+        response.Headers.Contains("Retry-After").ShouldBeTrue();
+        response.Headers.TryGetValues(V1IngestionAcceptanceCoordinator.MemoryUnitIdHeader, out IEnumerable<string>? unitValues).ShouldBeTrue();
+        string acceptedUnitId = unitValues!.Single();
         var set = _factory.RedisDatabase.ReceivedCalls()
             .Single(call => call.GetMethodInfo().Name == nameof(IDatabase.StringSetAsync));
         var release = _factory.RedisDatabase.ReceivedCalls()
@@ -289,7 +337,7 @@ public sealed class IngestionEndpointE2ETests : IDisposable
         ((RedisKey[])release.GetArguments()[1]!).ShouldBe([(RedisKey)set.GetArguments()[0]!]);
         ((RedisValue[])release.GetArguments()[2]!).ShouldBe([(RedisValue)set.GetArguments()[1]!]);
         await _scheduler.Received(1).ScheduleAsync(
-            ((RedisValue)set.GetArguments()[1]!).ToString(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>());
+            acceptedUnitId, Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -441,6 +489,28 @@ public sealed class IngestionEndpointE2ETests : IDisposable
                 Arg.Any<IReadOnlyDictionary<string, string>?>(),
                 Arg.Any<CancellationToken>())
             .Returns(entry);
+    }
+
+    private void StubRefreshPrepareRedis(string? currentUnitId)
+    {
+        _factory.RedisDatabase.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
+            .Returns(RedisValue.Null);
+        _factory.RedisDatabase.StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>())
+            .Returns(call =>
+            {
+                RedisKey[] keys = call.Arg<RedisKey[]>();
+                RedisValue[] values = new RedisValue[keys.Length];
+                if (keys.Length > 0 && currentUnitId is not null)
+                {
+                    values[0] = (RedisValue)currentUnitId;
+                }
+
+                return values;
+            });
+        _factory.RedisDatabase.KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
+            .Returns(false);
+        _factory.RedisDatabase.HashGetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(call => new RedisValue[call.Arg<RedisValue[]>().Length]);
     }
 
     private static ActivityListener CreateServerTraceListener()

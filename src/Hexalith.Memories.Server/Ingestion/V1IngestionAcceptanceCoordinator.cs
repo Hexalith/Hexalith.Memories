@@ -1,0 +1,377 @@
+// <copyright file="V1IngestionAcceptanceCoordinator.cs" company="ITANEO">
+// Copyright (c) ITANEO (https://www.itaneo.com). All rights reserved.
+// Licensed under the MIT license. See LICENSE file in the project root for full license information.
+// </copyright>
+
+namespace Hexalith.Memories.Server.Ingestion;
+
+using System.Security.Cryptography;
+
+using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.EventStore;
+using Hexalith.Memories.EventStore.Domain.Commands;
+using Hexalith.Memories.Server.Endpoints;
+using Hexalith.Memories.Server.EventStoreIntegration;
+
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+/// <summary>
+/// Coordinates EventStore-first V1 ingestion acceptance, two-phase Redis preflight leasing,
+/// workflow scheduling, and non-destructive scheduling-failure recovery for both
+/// <c>POST /api/v1/ingest</c> and <c>POST /api/v1/ingest/url</c>.
+/// </summary>
+internal sealed partial class V1IngestionAcceptanceCoordinator
+{
+    /// <summary>Response header carrying the durably accepted memory unit id when scheduling is pending recovery.</summary>
+    internal const string MemoryUnitIdHeader = "X-Memories-Memory-Unit-Id";
+
+    /// <summary>Response header carrying the durably accepted EventStore operation id when scheduling is pending recovery.</summary>
+    internal const string OperationIdHeader = "X-Memories-Operation-Id";
+
+    private const int DefaultRetryAfterSeconds = 5;
+    private static readonly TimeSpan MaxPendingLeaseTtl = TimeSpan.FromSeconds(30);
+
+    private readonly IMemoriesCommandStore _commandStore;
+    private readonly IIngestionWorkflowScheduler _workflowScheduler;
+    private readonly IngestionWorkflowConfigurationCapture _ownershipConfiguration;
+    private readonly IngestDedupReservation _ingestReservation;
+    private readonly IOptionsMonitor<TenantEventRoutingOptions> _routingOptions;
+    private readonly ILogger<V1IngestionAcceptanceCoordinator> _logger;
+
+    /// <summary>Initializes a new instance of the <see cref="V1IngestionAcceptanceCoordinator"/> class.</summary>
+    /// <param name="commandStore">The authoritative EventStore command store.</param>
+    /// <param name="workflowScheduler">The durable ingestion workflow scheduler.</param>
+    /// <param name="ownershipConfiguration">The ownership configuration for unit identifier qualification.</param>
+    /// <param name="ingestReservation">The two-phase Redis preflight reservation store.</param>
+    /// <param name="routingOptions">Live routing options controlling preflight dedup enablement and TTL.</param>
+    /// <param name="logger">Structured logger for scheduling recovery diagnostics.</param>
+    public V1IngestionAcceptanceCoordinator(
+        IMemoriesCommandStore commandStore,
+        IIngestionWorkflowScheduler workflowScheduler,
+        IngestionWorkflowConfigurationCapture ownershipConfiguration,
+        IngestDedupReservation ingestReservation,
+        IOptionsMonitor<TenantEventRoutingOptions> routingOptions,
+        ILogger<V1IngestionAcceptanceCoordinator> logger)
+    {
+        ArgumentNullException.ThrowIfNull(commandStore);
+        ArgumentNullException.ThrowIfNull(workflowScheduler);
+        ArgumentNullException.ThrowIfNull(ownershipConfiguration);
+        ArgumentNullException.ThrowIfNull(ingestReservation);
+        ArgumentNullException.ThrowIfNull(routingOptions);
+        ArgumentNullException.ThrowIfNull(logger);
+        _commandStore = commandStore;
+        _workflowScheduler = workflowScheduler;
+        _ownershipConfiguration = ownershipConfiguration;
+        _ingestReservation = ingestReservation;
+        _routingOptions = routingOptions;
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// Executes the EventStore-first acceptance protocol and schedules <see cref="Workflows.IngestionWorkflow"/>
+    /// only after EventStore durably confirms acceptance.
+    /// </summary>
+    /// <param name="httpContext">The current authenticated HTTP context.</param>
+    /// <param name="input">The validated ingestion input.</param>
+    /// <param name="operationScope">The V1 operation scope (<c>ingest-file</c>, <c>ingest-refresh</c>, or <c>ingest-url</c>).</param>
+    /// <param name="createAcceptedResult">Builds the <c>202 Accepted</c> response from <c>(instanceId, operationId)</c>.</param>
+    /// <param name="onErrorCode">Optional callback recording error codes for endpoint telemetry.</param>
+    /// <param name="onScheduled">Optional callback invoked after workflow scheduling succeeds.</param>
+    /// <param name="cancellationToken">Request cancellation token for pre-scheduling steps.</param>
+    /// <returns>The HTTP result representing confirmed acceptance+scheduling, rejection, uncertainty, or pending recovery.</returns>
+    public async Task<IResult> ExecuteAsync(
+        HttpContext httpContext,
+        IngestionInput input,
+        string operationScope,
+        Func<string, string, IResult> createAcceptedResult,
+        Action<string>? onErrorCode = null,
+        Action<string>? onScheduled = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(httpContext);
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentException.ThrowIfNullOrWhiteSpace(operationScope);
+        ArgumentNullException.ThrowIfNull(createAcceptedResult);
+
+        bool hasToken = !string.IsNullOrWhiteSpace(input.IdempotencyToken);
+        string? normalizedToken = hasToken ? input.IdempotencyToken : null;
+        TenantEventRoutingOptions routing = _routingOptions.CurrentValue;
+        bool usePreflight = routing.PreflightDedupEnabled
+            && !input.RefreshExistingSource
+            && (hasToken || !string.Equals(operationScope, IngestionAcceptanceIdentity.OperationIngestUrl, StringComparison.Ordinal));
+        TimeSpan pendingLeaseTtl = routing.PreflightDedupTtl > TimeSpan.Zero && routing.PreflightDedupTtl < MaxPendingLeaseTtl
+            ? routing.PreflightDedupTtl
+            : MaxPendingLeaseTtl;
+
+        // Tokenless preflight short-circuit: only an already-"scheduled" (or legacy plain-id) winner
+        // may return 202 before EventStore, preventing orphaned EventStore mutations and mismatched IDs.
+        if (!hasToken && usePreflight)
+        {
+            (string MemoryUnitId, string? OperationId)? scheduledWinner = await _ingestReservation
+                .TryGetScheduledWinnerAsync(
+                    input.TenantId,
+                    input.CaseId,
+                    input.SourceUri,
+                    operationScope,
+                    idempotencyToken: null,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (scheduledWinner is { } existing)
+            {
+                string winnerOperationId = !string.IsNullOrWhiteSpace(existing.OperationId)
+                    ? existing.OperationId
+                    : existing.MemoryUnitId;
+                return createAcceptedResult(existing.MemoryUnitId, winnerOperationId);
+            }
+        }
+
+        (string memoryUnitId, string operationId, string? idempotencyKey) = IngestionAcceptanceIdentity.Derive(
+            input.TenantId,
+            input.CaseId,
+            operationScope,
+            normalizedToken,
+            _ownershipConfiguration);
+
+        string actorId = IngestionAcceptanceIdentity.ResolveActorId(httpContext.User);
+        (string? payloadSha256, long payloadByteLength) = ResolvePayloadDigest(input);
+
+        AcceptMemoryUnitIngestionCommand command = new(
+            input.TenantId,
+            input.CaseId,
+            memoryUnitId,
+            operationScope,
+            normalizedToken,
+            input.SourceUri,
+            input.SourceType,
+            input.ContentType,
+            input.IngestedBy,
+            payloadSha256,
+            payloadByteLength,
+            input.CausationId,
+            input.CorrelationId);
+
+        CommandAcceptanceResult acceptance = await _commandStore
+            .AcceptIdempotentAsync(
+                input.TenantId,
+                command,
+                actorId,
+                operationId,
+                idempotencyKey,
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        if (acceptance.Outcome == CommandAcceptanceOutcome.Rejected)
+        {
+            if (acceptance.IsConflict)
+            {
+                onErrorCode?.Invoke("INGESTION_IDEMPOTENCY_CONFLICT");
+                return Results.Conflict(new ErrorResponse(
+                    "INGESTION_IDEMPOTENCY_CONFLICT",
+                    "The ingestion idempotency token conflicts with an existing accepted command.",
+                    "Reuse the exact original request payload for this idempotency token or supply a new idempotency token."));
+            }
+
+            onErrorCode?.Invoke("INGESTION_COMMAND_REJECTED");
+            return Results.UnprocessableEntity(new ErrorResponse(
+                "INGESTION_COMMAND_REJECTED",
+                "EventStore rejected the ingestion command.",
+                "Review the ingestion request and aggregate state before retrying."));
+        }
+
+        if (acceptance.Outcome == CommandAcceptanceOutcome.Uncertain)
+        {
+            onErrorCode?.Invoke("INGESTION_ACCEPTANCE_UNCERTAIN");
+            ErrorResults.SetRetryAfter(httpContext, acceptance.RetryAfterSeconds ?? DefaultRetryAfterSeconds);
+            return Results.Json(
+                new ErrorResponse(
+                    "INGESTION_ACCEPTANCE_UNCERTAIN",
+                    "EventStore acceptance could not be confirmed before timeout or transient failure.",
+                    "Retry with the same idempotency token after the Retry-After interval to reconcile the original operation."),
+                statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+
+        string confirmedOperationId = !string.IsNullOrWhiteSpace(acceptance.OperationId)
+            ? acceptance.OperationId
+            : operationId;
+
+        IngestReservationResult? heldReservation = null;
+        if (usePreflight)
+        {
+            IngestReservationResult reservation = await _ingestReservation
+                .TryReservePendingAsync(
+                    input.TenantId,
+                    input.CaseId,
+                    input.SourceUri,
+                    operationScope,
+                    normalizedToken,
+                    memoryUnitId,
+                    confirmedOperationId,
+                    pendingLeaseTtl,
+                    cancellationToken)
+                .ConfigureAwait(false);
+
+            if (reservation.Outcome == IngestReservationOutcome.DuplicateInFlight)
+            {
+                if (hasToken && reservation.IsScheduled && !string.IsNullOrWhiteSpace(reservation.ExistingInstanceId))
+                {
+                    string winnerUnitId = reservation.ExistingInstanceId;
+                    string winnerOperationId = !string.IsNullOrWhiteSpace(reservation.OperationId)
+                        ? reservation.OperationId
+                        : winnerUnitId;
+                    return createAcceptedResult(winnerUnitId, winnerOperationId);
+                }
+
+                // For pending (unscheduled) leases or tokenless requests that already committed their own
+                // memoryUnitId in EventStore, fall through to idempotent workflow scheduling rather than
+                // returning premature 202, wedging in 503, or orphaning the committed EventStore unit.
+            }
+
+            if (reservation.Outcome == IngestReservationOutcome.Reserved)
+            {
+                heldReservation = reservation;
+            }
+        }
+
+        try
+        {
+            string instanceId = await _workflowScheduler
+                .ScheduleAsync(memoryUnitId, input, CancellationToken.None)
+                .ConfigureAwait(false);
+
+            if (heldReservation is { PendingLeaseValue: { } pendingLease, AcquisitionToken: { } acqToken })
+            {
+                bool promoted = await _ingestReservation
+                    .PromoteToScheduledAsync(
+                        input.TenantId,
+                        input.CaseId,
+                        input.SourceUri,
+                        operationScope,
+                        normalizedToken,
+                        pendingLease,
+                        instanceId,
+                        confirmedOperationId,
+                        acqToken,
+                        routing.PreflightDedupTtl,
+                        CancellationToken.None)
+                    .ConfigureAwait(false);
+                if (!promoted)
+                {
+                    await ReleaseHeldReservationAsync(
+                        heldReservation,
+                        input,
+                        operationScope,
+                        normalizedToken).ConfigureAwait(false);
+                }
+            }
+
+            onScheduled?.Invoke(instanceId);
+            return createAcceptedResult(instanceId, confirmedOperationId);
+        }
+        catch (InvalidOperationException ex) when (IsSourceInventoryOrRefreshConflict(ex))
+        {
+            await ReleaseHeldReservationAsync(
+                heldReservation,
+                input,
+                operationScope,
+                normalizedToken).ConfigureAwait(false);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await ReleaseHeldReservationAsync(
+                heldReservation,
+                input,
+                operationScope,
+                normalizedToken).ConfigureAwait(false);
+            LogSchedulingPendingRecovery(_logger, ex, input.TenantId, memoryUnitId, confirmedOperationId);
+            return CreateSchedulingPendingRecoveryResult(
+                httpContext,
+                memoryUnitId,
+                confirmedOperationId,
+                onErrorCode);
+        }
+    }
+
+    private async Task ReleaseHeldReservationAsync(
+        IngestReservationResult? heldReservation,
+        IngestionInput input,
+        string operationScope,
+        string? normalizedToken)
+    {
+        if (heldReservation is { PendingLeaseValue: { } pendingLease })
+        {
+            await _ingestReservation
+                .ReleaseOwnedAsync(
+                    input.TenantId,
+                    input.CaseId,
+                    input.SourceUri,
+                    operationScope,
+                    normalizedToken,
+                    pendingLease,
+                    CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+    }
+
+    private static IResult CreateSchedulingPendingRecoveryResult(
+        HttpContext httpContext,
+        string memoryUnitId,
+        string operationId,
+        Action<string>? onErrorCode)
+    {
+        onErrorCode?.Invoke("INGESTION_SCHEDULING_PENDING_RECOVERY");
+        ErrorResults.SetRetryAfter(httpContext, DefaultRetryAfterSeconds);
+        if (!httpContext.Response.HasStarted)
+        {
+            httpContext.Response.Headers[MemoryUnitIdHeader] = memoryUnitId;
+            httpContext.Response.Headers[OperationIdHeader] = operationId;
+        }
+
+        return Results.Json(
+            new ErrorResponse(
+                "INGESTION_SCHEDULING_PENDING_RECOVERY",
+                "EventStore durably accepted the ingestion command, but workflow scheduling is pending recovery.",
+                "Retry with the same idempotency token after the Retry-After interval to resume scheduling without duplicating the memory unit."),
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+
+    private static (string? Sha256, long ByteLength) ResolvePayloadDigest(IngestionInput input)
+    {
+        if (input.SourceType == SourceType.Url)
+        {
+            return (null, 0);
+        }
+
+        if (input.ContentBytes is { Length: > 0 } bytes)
+        {
+            return (Convert.ToHexStringLower(SHA256.HashData(bytes)), bytes.LongLength);
+        }
+
+        if (input.PayloadReference is { } reference)
+        {
+            return (reference.Sha256Hash.ToLowerInvariant(), reference.ByteLength);
+        }
+
+        return (null, 0);
+    }
+
+    private static bool IsSourceInventoryOrRefreshConflict(InvalidOperationException ex)
+        => ex.Message is "source-inventory-admission-closed"
+            or "source-refresh-revision-stale"
+            or "source-refresh-identity-mismatch"
+            or "source-inventory-reopen-rejected"
+            or "source-refresh-predecessor-mismatch";
+
+    [LoggerMessage(
+        EventId = 9135,
+        Level = LogLevel.Warning,
+        Message = "EventStore accepted ingestion for tenant {TenantId}, unit {MemoryUnitId}, operation {OperationId}, but workflow scheduling failed and requires retry.")]
+    private static partial void LogSchedulingPendingRecovery(
+        ILogger logger,
+        Exception exception,
+        string tenantId,
+        string memoryUnitId,
+        string operationId);
+}

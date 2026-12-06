@@ -25,4 +25,7 @@ public sealed record UrlIngestionRequest
     public string? CausationId { get; init; }
 
     public string? CorrelationId { get; init; }
+
+    /// <summary>Gets the optional explicit idempotency token scoped ordinally by tenant, case, and operation.</summary>
+    public string? IdempotencyToken { get; init; }
 }

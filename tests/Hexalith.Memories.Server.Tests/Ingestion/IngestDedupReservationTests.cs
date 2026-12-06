@@ -392,6 +392,103 @@ public class IngestDedupReservationTests
             "tenant-1", "case-1", "file:///doc.pdf", idempotencyToken: null, "wf-owner", CancellationToken.None));
     }
 
+    [Fact]
+    public async Task TwoPhaseLease_PendingDoesNotExposeScheduledWinner_PromoteExposesWinner_AndStaleTokenCannotDeleteRetry()
+    {
+        Dictionary<string, string> store = new(StringComparer.Ordinal);
+        (IDatabase db, IConnectionMultiplexer redis) = CreateRedis();
+        db.StringSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), Arg.Any<When>())
+            .Returns(call =>
+            {
+                string key = call.Arg<RedisKey>().ToString();
+                string val = call.Arg<RedisValue>().ToString();
+                if (call.Arg<When>() == When.NotExists && store.ContainsKey(key))
+                {
+                    return false;
+                }
+
+                store[key] = val;
+                return true;
+            });
+        db.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
+            .Returns(call => store.TryGetValue(call.Arg<RedisKey>().ToString(), out string? val)
+                ? (RedisValue)val
+                : RedisValue.Null);
+        db.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(call =>
+            {
+                string script = call.Arg<string>();
+                string key = call.Arg<RedisKey[]>()[0].ToString();
+                RedisValue[] values = call.Arg<RedisValue[]>();
+                if (script.Contains("DEL", StringComparison.Ordinal))
+                {
+                    if (store.TryGetValue(key, out string? current) && current == values[0].ToString())
+                    {
+                        _ = store.Remove(key);
+                        return RedisResult.Create((RedisValue)1L);
+                    }
+
+                    return RedisResult.Create((RedisValue)0L);
+                }
+
+                if (store.TryGetValue(key, out string? existing) && existing == values[0].ToString())
+                {
+                    store[key] = values[1].ToString();
+                    return RedisResult.Create((RedisValue)1L);
+                }
+
+                return RedisResult.Create((RedisValue)0L);
+            });
+
+        IngestDedupReservation reservation = new(redis, NullLogger<IngestDedupReservation>.Instance);
+
+        // First attempt acquires a pending lease with a fresh opaque acquisition token.
+        IngestReservationResult first = await reservation.TryReservePendingAsync(
+            "tenant-1", "case-1", "file:///doc.pdf", "ingest-file", "tok-1", "mu-1", "ing-op-1", Ttl, CancellationToken.None);
+        first.Outcome.ShouldBe(IngestReservationOutcome.Reserved);
+        first.AcquisitionToken.ShouldNotBeNullOrWhiteSpace();
+        first.PendingLeaseValue.ShouldNotBeNullOrWhiteSpace();
+
+        // While pending, TryGetScheduledWinnerAsync returns null and a concurrent loser sees IsScheduled=false.
+        (await reservation.TryGetScheduledWinnerAsync("tenant-1", "case-1", "file:///doc.pdf", "ingest-file", "tok-1", CancellationToken.None))
+            .ShouldBeNull();
+        IngestReservationResult concurrentLoser = await reservation.TryReservePendingAsync(
+            "tenant-1", "case-1", "file:///doc.pdf", "ingest-file", "tok-1", "mu-1", "ing-op-1", Ttl, CancellationToken.None);
+        concurrentLoser.Outcome.ShouldBe(IngestReservationOutcome.DuplicateInFlight);
+        concurrentLoser.IsScheduled.ShouldBeFalse();
+        concurrentLoser.ExistingInstanceId.ShouldBe("mu-1");
+        concurrentLoser.OperationId.ShouldBe("ing-op-1");
+
+        // Simulate attempt 1 expiring / being replaced by retry attempt 2 with a distinct fresh acquisition token.
+        store.Clear();
+        IngestReservationResult second = await reservation.TryReservePendingAsync(
+            "tenant-1", "case-1", "file:///doc.pdf", "ingest-file", "tok-1", "mu-1", "ing-op-1", Ttl, CancellationToken.None);
+        second.Outcome.ShouldBe(IngestReservationOutcome.Reserved);
+        second.AcquisitionToken.ShouldNotBe(first.AcquisitionToken);
+
+        // Late cleanup from attempt 1 MUST NOT delete attempt 2's lease.
+        await reservation.ReleaseOwnedAsync(
+            "tenant-1", "case-1", "file:///doc.pdf", "ingest-file", "tok-1", first.PendingLeaseValue!, CancellationToken.None);
+        store.Count.ShouldBe(1);
+
+        // Promote attempt 2 to scheduled; now TryGetScheduledWinnerAsync and DuplicateInFlight expose IsScheduled=true.
+        bool promoted = await reservation.PromoteToScheduledAsync(
+            "tenant-1", "case-1", "file:///doc.pdf", "ingest-file", "tok-1",
+            second.PendingLeaseValue!, "mu-1", "ing-op-1", second.AcquisitionToken!, Ttl, CancellationToken.None);
+        promoted.ShouldBeTrue();
+
+        (string MemoryUnitId, string? OperationId)? winner = await reservation.TryGetScheduledWinnerAsync(
+            "tenant-1", "case-1", "file:///doc.pdf", "ingest-file", "tok-1", CancellationToken.None);
+        winner.ShouldNotBeNull();
+        winner.Value.MemoryUnitId.ShouldBe("mu-1");
+        winner.Value.OperationId.ShouldBe("ing-op-1");
+
+        // Different operation scope (ingest-url) with the same token does NOT collide with ingest-file.
+        IngestReservationResult urlReservation = await reservation.TryReservePendingAsync(
+            "tenant-1", "case-1", "https://example.com/doc", "ingest-url", "tok-1", "mu-url", "ing-op-url", Ttl, CancellationToken.None);
+        urlReservation.Outcome.ShouldBe(IngestReservationOutcome.Reserved);
+    }
+
     private static void SetNxReturns(IDatabase db, bool acquired)
         => db.StringSetAsync(
                 Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(),

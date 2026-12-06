@@ -92,9 +92,13 @@ public class IngestionWorkflow : Workflow<IngestionInput, IngestionResult>
             }
             currentStage = "idempotency";
             string dedupKey = DedupKeyBuilder.BuildKey(input.TenantId, input.CaseId, input.SourceUri);
+            string operationScope = IngestionAcceptanceIdentity.ResolveOperationScope(input);
+            string? workflowIdempotencyToken = string.IsNullOrWhiteSpace(input.IdempotencyToken)
+                ? null
+                : DedupKeyBuilder.EncodeScopedToken(operationScope, input.IdempotencyToken);
             IdempotencyResult idempotency = await context.CallActivityAsync<IdempotencyResult>(
                 nameof(CheckIdempotencyActivity),
-                new IdempotencyInput(input.SourceUri, input.TenantId, input.CaseId, input.IdempotencyToken, traceContext, input.RefreshExistingSource),
+                new IdempotencyInput(input.SourceUri, input.TenantId, input.CaseId, workflowIdempotencyToken, traceContext, input.RefreshExistingSource),
                 For(nameof(CheckIdempotencyActivity)));
 
             if (idempotency.IsDuplicate)
@@ -520,7 +524,7 @@ public class IngestionWorkflow : Workflow<IngestionInput, IngestionResult>
                     // Stories 18.5/18.6's sourceUri → MemoryUnitId lookup and stability remain intact.
                     if (!string.IsNullOrWhiteSpace(input.IdempotencyToken))
                     {
-                        string tokenDedupKey = DedupKeyBuilder.BuildTokenKey(input.TenantId, input.CaseId, input.IdempotencyToken);
+                        string tokenDedupKey = DedupKeyBuilder.BuildTokenKey(input.TenantId, input.CaseId, operationScope, input.IdempotencyToken);
                         DedupKeySaveResult tokenSave = await context.CallActivityAsync<DedupKeySaveResult>(
                             nameof(SaveDedupKeyActivity),
                             new DedupKeyInput(tokenDedupKey, memoryUnitId, traceContext),

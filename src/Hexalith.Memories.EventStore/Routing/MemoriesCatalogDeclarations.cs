@@ -9,7 +9,7 @@ using Hexalith.Memories.EventStore.Domain.Commands;
 
 namespace Hexalith.Memories.EventStore.Routing;
 
-/// <summary>The six existing internal service commands; no REST or MCP operation is added.</summary>
+/// <summary>The seven existing internal service commands; no REST or MCP operation is added.</summary>
 public static class MemoriesCatalogDeclarations
 {
 #if HEXALITH_DEVELOPMENT_CATALOG_SOURCE
@@ -31,7 +31,8 @@ public static class MemoriesCatalogDeclarations
         Command<CreateCaseCommand>(),
         Command<DeleteCaseCommand>(),
         Command<RequestAnnotationCommand>(),
-        Command<DeleteMemoryUnitCommand>()];
+        Command<DeleteMemoryUnitCommand>(),
+        Command<AcceptMemoryUnitIngestionCommand>()];
 
     /// <summary>Complete existing command-only receiver inventory.</summary>
     public static IReadOnlyList<RouteContractDeclaration> Routes { get; } = Commands.Select(c => c.Route).ToArray();

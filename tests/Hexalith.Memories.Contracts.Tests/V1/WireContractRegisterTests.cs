@@ -10,6 +10,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 
+using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.TestHelpers.Documentation;
 
 using Shouldly;
@@ -531,6 +532,43 @@ public sealed class WireContractRegisterTests
     [InlineData("workflow_dispatch", "{}")]
     public void HostedChecksRejectUnusablePredecessor(string eventName, string payload)
         => Should.Throw<InvalidOperationException>(() => WireContractPredecessor.ReadHostedRevision(eventName, payload));
+
+    /// <summary>Verifies V1 ingestion acceptance wire types preserve explicit nulls, optional retry token compatibility, and 4-tuple deconstruction.</summary>
+    [Fact]
+    public void V1IngestionAcceptanceContractsPreserveAdditiveCompatibility()
+    {
+        UrlIngestionRequest withoutToken = JsonSerializer.Deserialize<UrlIngestionRequest>(
+            """{"tenantId":"tenant-a","caseId":"case-1","url":"https://example.com/doc","ingestedBy":"user-1"}""",
+            MemoriesJsonContext.Options)!;
+        withoutToken.IdempotencyToken.ShouldBeNull();
+
+        string serializedWithoutToken = JsonSerializer.Serialize(withoutToken, MemoriesJsonContext.Options);
+        using (JsonDocument doc = JsonDocument.Parse(serializedWithoutToken))
+        {
+            doc.RootElement.TryGetProperty("idempotencyToken", out JsonElement tokenProp).ShouldBeTrue();
+            tokenProp.ValueKind.ShouldBe(JsonValueKind.Null);
+        }
+
+        UrlIngestionResponse response = new("wf-1", "https://example.com/doc", "mu-1") { OperationId = "ing-0123456789abcdef0123456789abcdef" };
+        (string instanceId, string sourceUri, string? memoryUnitId, string sourceType) = response;
+        instanceId.ShouldBe("wf-1");
+        sourceUri.ShouldBe("https://example.com/doc");
+        memoryUnitId.ShouldBe("mu-1");
+        sourceType.ShouldBe("url");
+
+        UrlIngestionResponse legacyResponse = new("wf-2", "https://example.com/legacy");
+        using (JsonDocument legacyDoc = JsonDocument.Parse(JsonSerializer.Serialize(legacyResponse, MemoriesJsonContext.Options)))
+        {
+            legacyDoc.RootElement.TryGetProperty("operationId", out JsonElement opProp).ShouldBeTrue();
+            opProp.ValueKind.ShouldBe(JsonValueKind.Null);
+        }
+
+        IngestionAcceptedResponse accepted = new("mu-1", "mu-1", "ing-0123456789abcdef0123456789abcdef");
+        IngestionAcceptedResponse? roundTripped = JsonSerializer.Deserialize<IngestionAcceptedResponse>(
+            JsonSerializer.Serialize(accepted, MemoriesJsonContext.Options),
+            MemoriesJsonContext.Options);
+        roundTripped.ShouldBe(accepted);
+    }
 
     private static WireContractRegister Fixture()
     {

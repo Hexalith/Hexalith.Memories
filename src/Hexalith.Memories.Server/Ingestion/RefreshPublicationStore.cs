@@ -41,6 +41,60 @@ internal sealed class RefreshPublicationStore([FromKeyedServices("redis")] IConn
         return 1
         """;
 
+    /// <summary>
+    /// Performs strictly read-only admission, reopen-eligibility, revision, retry-binding, predecessor, and
+    /// syntactic-scope checks before EventStore acceptance, performing zero Redis or FalkorDB mutations.
+    /// </summary>
+    internal async Task ValidateBeforeAcceptanceAsync(IngestionInput input, CancellationToken cancellationToken)
+    {
+        IngestionInputValidator.Validate(input, requireInlineRefreshContent: true);
+        ArgumentNullException.ThrowIfNull(input.ContentBytes);
+        if (input.ReopenSourceVersion is not null)
+        {
+            await inventory.EnsureCanReopenAsync(input.TenantId, input.SourceUri, input.ReopenSourceVersion, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            await inventory.EnsureAdmissionOpenAsync(input.TenantId, input.SourceUri, cancellationToken).ConfigureAwait(false);
+        }
+
+        string source = DedupKeyBuilder.BuildKey(input.TenantId, input.CaseId, input.SourceUri);
+        string tokenKey = DedupKeyBuilder.BuildTokenKey(input.TenantId, input.CaseId, IngestionAcceptanceIdentity.OperationIngestRefresh, input.IdempotencyToken!);
+        IDatabase db = redis.GetDatabase();
+        string digest = SourceRefreshProtocol.CreateIdentityDigest(input.SourceUri, input.ContentType, input.SourceRevisionNumber,
+            input.Metadata, input.ContentBytes!);
+        RedisValue[] values = await db.StringGetAsync([(RedisKey)source, (RedisKey)tokenKey, (RedisKey)RevisionKey(source), (RedisKey)TokenBindingKey(tokenKey)]).WaitAsync(cancellationToken).ConfigureAwait(false);
+        string? current = values[0].HasValue ? values[0].ToString() : null;
+        bool duplicateCurrent = values[1].HasValue && values[1] == values[0] && values[3].ToString() == digest;
+        bool erasedPredecessor = current is not null && await db.KeyExistsAsync(SourcePublicationVisibility.Tombstone(input.TenantId, current))
+            .WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (!duplicateCurrent && values[2].HasValue && (!long.TryParse(values[2].ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out long revision)
+            || input.SourceRevisionNumber < revision || (input.SourceRevisionNumber == revision && !erasedPredecessor)))
+        {
+            throw new InvalidOperationException("source-refresh-revision-stale");
+        }
+
+        if (values[3].HasValue && values[3].ToString() != digest)
+        {
+            throw new InvalidOperationException("source-refresh-identity-mismatch");
+        }
+
+        if (!duplicateCurrent && current != input.ExpectedMemoryUnitId)
+        {
+            throw new InvalidOperationException("source-refresh-predecessor-mismatch");
+        }
+
+        if (current is not null)
+        {
+            RedisValue[] scope = await db.HashGetAsync(IndexSchemaDefinitions.BuildSyntacticKey(input.TenantId, current),
+                [(RedisValue)"caseId", (RedisValue)"sourceUri"]).WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (scope.Any(value => value.HasValue) && (scope[0].ToString() != input.CaseId || scope[1].ToString() != input.SourceUri))
+            {
+                throw new InvalidOperationException("source-refresh-predecessor-mismatch");
+            }
+        }
+    }
+
     /// <summary>Establishes the publication visibility barrier before a candidate can reach any derived store.</summary>
     internal async Task<string> PrepareAsync(IngestionInput input, CancellationToken cancellationToken)
     {
@@ -52,7 +106,7 @@ internal sealed class RefreshPublicationStore([FromKeyedServices("redis")] IConn
         }
         await inventory.EnsureAdmissionOpenAsync(input.TenantId, input.SourceUri, cancellationToken).ConfigureAwait(false);
         string source = DedupKeyBuilder.BuildKey(input.TenantId, input.CaseId, input.SourceUri);
-        string tokenKey = DedupKeyBuilder.BuildTokenKey(input.TenantId, input.CaseId, input.IdempotencyToken!);
+        string tokenKey = DedupKeyBuilder.BuildTokenKey(input.TenantId, input.CaseId, IngestionAcceptanceIdentity.OperationIngestRefresh, input.IdempotencyToken!);
         IDatabase db = redis.GetDatabase();
         string digest = SourceRefreshProtocol.CreateIdentityDigest(input.SourceUri, input.ContentType, input.SourceRevisionNumber,
             input.Metadata, input.ContentBytes!);
@@ -108,7 +162,7 @@ internal sealed class RefreshPublicationStore([FromKeyedServices("redis")] IConn
     internal async Task<bool> PublishAsync(IngestionInput input, string candidateId, CancellationToken cancellationToken)
     {
         string source = DedupKeyBuilder.BuildKey(input.TenantId, input.CaseId, input.SourceUri);
-        string tokenKey = DedupKeyBuilder.BuildTokenKey(input.TenantId, input.CaseId, input.IdempotencyToken!);
+        string tokenKey = DedupKeyBuilder.BuildTokenKey(input.TenantId, input.CaseId, IngestionAcceptanceIdentity.OperationIngestRefresh, input.IdempotencyToken!);
         RedisResult result = await TenantIngestionOwnership.WriteAsync(redis.GetDatabase(), input.TenantId, Publish,
             [(RedisKey)source, (RedisKey)tokenKey, (RedisKey)RevisionKey(source), (RedisKey)TokenBindingKey(tokenKey),
                 (RedisKey)SourcePublicationVisibility.Keys(input.TenantId, candidateId),
