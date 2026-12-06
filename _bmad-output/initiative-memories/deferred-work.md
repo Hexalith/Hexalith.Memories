@@ -6497,3 +6497,8 @@ Selection followed recorded severity and then ledger order. The earlier entries 
 | DW-593, DW-596, DW-730 | The disabled lifecycle deployment still needs approved UTC authorities and the Production enablement and qualification prerequisites. |
 | DW-562, DW-563 | The available host is shared, and the recent persisted-data trials exceeded the required 2× latency bound. |
 | DW-739 | The published Redis instrumentation remains prerelease. [NuGet package history](https://www.nuget.org/packages/OpenTelemetry.Instrumentation.StackExchangeRedis/). |
+
+
+## Deferred from: code review of story-accept-v1-ingestion-at-eventstore-first-plan (2026-12-06)
+
+- Map `RedisException`/`TimeoutException` from fail-closed pre-EventStore `EnsureAdmissionOpenAsync` / `ValidateBeforeAcceptanceAsync` calls in `src/Hexalith.Memories.Server/Endpoints/IngestionEndpoints.cs:116-127,317` to `503 BACKEND_UNAVAILABLE` instead of unhandled HTTP `500` (pre-existing `POST /api/v1/ingest` Redis error-mapping posture extended consistently to URL/refresh admission checks).
