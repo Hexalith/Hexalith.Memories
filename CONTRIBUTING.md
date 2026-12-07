@@ -558,24 +558,28 @@ Package-only mode builds and packs exactly the ten projects in `tools/release-pa
 container/deployment preparation. It does not invoke semantic-release, publish packages, or require a
 publishing credential.
 
-DW-718 prepares a separate package-reference check for the shared Release lane. Reproduce the
-shared step on Linux in a disposable standalone checkout created with `run-with-temp`.
-Prepare the Release solution with the pinned SDK and the direct Builds checkout approved
-for the existing-feed runner. Run from the module root, with `./nupkgs` absent:
+DW-718 runs the isolated package consumer check in governed CI (`Hexalith.Builds@v6.16.2`) via
+`.github/actions/after-unit-tests/action.yml`. Reproduce the check on Linux after building the
+Release solution (`dotnet build Hexalith.Memories.slnx --configuration Release -p:UseHexalithProjectReferences=false`)
+with the pinned SDK and the direct `references/Hexalith.Builds` checkout, using a non-existent
+temporary feed directory outside the repository:
 
 ```bash
-python3 scripts/pack-release-packages.py ./nupkgs 0.0.0-ci-test
-python3 scripts/validate-nuget-packages.py ./nupkgs
-python3 scripts/validate-consumer-package-references.py ./nupkgs
+feed_dir="$(mktemp -u /tmp/memories-consumer-packages-XXXXXX)"
+trap 'rm -rf "${feed_dir}"' EXIT
+python3 scripts/pack-release-packages.py "${feed_dir}"
+python3 scripts/validate-nuget-packages.py "${feed_dir}"
+python3 scripts/validate-consumer-package-references.py "${feed_dir}"
 ```
 
-The check packs the sentinel version into private build artifacts so the preceding Release
-build remains available to the shared test step. It validates all ten release archives. Builds
-signs only private copies and restores
-nine isolated library consumers with audits and signature checks enabled. The CLI remains
-a `DotnetTool` and is validated as an archive. Network access to nuget.org and the Builds
-runner's timestamp authority is necessary. A local pass does not enable the caller.
-CiCd owns delivery of the paired Builds pin and shared step.
+`scripts/pack-release-packages.py` packs all ten projects in `tools/release-packages.json`
+with `--no-build --no-restore` at the Stage 2 evaluated Release `PackageVersion` without
+rebuilding or modifying `bin/Release` outputs. `scripts/validate-nuget-packages.py` validates
+all ten archives, and `scripts/validate-consumer-package-references.py` delegates to
+`references/Hexalith.Builds/Github/lib/product_validation.py`, which signs private copies,
+authenticates `Hexalith.Memories.Cli` as an archive-only `DotnetTool`, and restores, builds,
+and runs nine isolated library consumers with audits and signature checks enabled. Network
+access to nuget.org and the Builds runner's timestamp authority is required.
 
 Linux and macOS contributors should use `./tools/test.sh` (the script CI runs) for full parity with the
 PR lanes; `./tools/test.ps1` is the Windows-first variant and is used in `CONTRIBUTING.md` examples for

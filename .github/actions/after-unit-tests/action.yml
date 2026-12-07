@@ -11,9 +11,25 @@ runs:
       shell: bash
       run: python3 tools/validate-built-packages.py
 
+    - name: Validate Memories NuGet package consumers without rebuilding
+      shell: bash
+      run: |
+        set -euo pipefail
+        temp_root="${RUNNER_TEMP:-/tmp}"
+        feed_dir="${temp_root%/}/memories-consumer-packages"
+        rm -rf "${feed_dir}"
+        trap 'rm -rf "${feed_dir}"' EXIT
+        python3 scripts/pack-release-packages.py "${feed_dir}"
+        python3 scripts/validate-nuget-packages.py "${feed_dir}"
+        python3 scripts/validate-consumer-package-references.py "${feed_dir}"
+
     - name: Run built package and container inventory fixtures
       shell: bash
       run: env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY python3 -m unittest discover -s tests/tooling/built_packages -p "test_*.py"
+
+    - name: Run release package consumer validation fixtures
+      shell: bash
+      run: env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY python3 -m unittest discover -s tests/tooling/release_packages -p "test_*.py"
 
     - name: Run coverage gate fixtures
       shell: bash
