@@ -125,5 +125,30 @@ public class DedupKeyBuilderTests
         (string scope, string raw) = DedupKeyBuilder.DecodeScopedToken(encodedUrl, "ingest-file");
         scope.ShouldBe("ingest-url");
         raw.ShouldBe("tok-1");
+
+        // Reject internal delimiter injection in both token and operationScope.
+        Should.Throw<ArgumentException>(() => DedupKeyBuilder.EncodeScopedToken("ingest-url", "bad\u0001tok"));
+        Should.Throw<ArgumentException>(() => DedupKeyBuilder.EncodeScopedToken("bad\u0001scope", "tok-1"));
+
+        // Malformed scoped token envelopes fall back cleanly to defaultOperationScope + raw token.
+        DedupKeyBuilder.DecodeScopedToken("\u0001missing-end", "ingest-file").ShouldBe(("ingest-file", "\u0001missing-end"));
+        DedupKeyBuilder.DecodeScopedToken("\u0001\u0001empty-scope", "ingest-file").ShouldBe(("ingest-file", "\u0001\u0001empty-scope"));
+        DedupKeyBuilder.DecodeScopedToken("\u0001scope-only\u0001", "ingest-file").ShouldBe(("ingest-file", "\u0001scope-only\u0001"));
+    }
+
+    [Fact]
+    public void BuildIdentityKey_WithNonDefaultOperationScopeAndNullToken_IsolatesSourceUriByScope()
+    {
+        string expectedHash = DedupKeyBuilder.ComputeHash("https://example.com/doc");
+        string fileKey = DedupKeyBuilder.BuildIdentityKey("tenant-1", "case-1", "https://example.com/doc", "ingest-file", null);
+        string urlKey = DedupKeyBuilder.BuildIdentityKey("tenant-1", "case-1", "https://example.com/doc", "ingest-url", null);
+        string refreshKey = DedupKeyBuilder.BuildIdentityKey("tenant-1", "case-1", "https://example.com/doc", "ingest-refresh", null);
+
+        fileKey.ShouldBe($"dedup:tenant-1:case-1:{expectedHash}");
+        urlKey.ShouldBe($"dedup:tenant-1:case-1:ingest-url:{expectedHash}");
+        refreshKey.ShouldBe($"dedup:tenant-1:case-1:ingest-refresh:{expectedHash}");
+        urlKey.ShouldNotBe(fileKey);
+        refreshKey.ShouldNotBe(fileKey);
+        refreshKey.ShouldNotBe(urlKey);
     }
 }

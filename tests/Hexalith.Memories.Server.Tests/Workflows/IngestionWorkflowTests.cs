@@ -1123,6 +1123,75 @@ public class IngestionWorkflowTests
     }
 
     [Fact]
+    public async Task RunAsync_UrlIngestionWithToken_ShouldEncodeScopedTokenAndSaveUrlScopedDedupKey()
+    {
+        IngestionInput input = IngestionInputFactory.Create(
+            sourceUri: "https://example.com/article",
+            contentBytes: null,
+            sourceType: SourceType.Url) with
+        {
+            IdempotencyToken = "url-tok-1",
+        };
+        WorkflowContext context = CreateMockContext();
+        SetupHappyPathActivities(context, input);
+        byte[] fetchedHtml = Encoding.UTF8.GetBytes("fetched html");
+        context.CallActivityAsync<UrlFetchResult>(
+                nameof(FetchUrlActivity),
+                Arg.Any<FetchUrlInput>(),
+                Arg.Any<WorkflowTaskOptions>())
+            .Returns(new UrlFetchResult(
+                fetchedHtml,
+                "text/html",
+                fetchedHtml.LongLength,
+                "https://example.com/article",
+                200));
+        IngestionWorkflow workflow = new();
+
+        await workflow.RunAsync(context, input);
+
+        string expectedEncoded = DedupKeyBuilder.EncodeScopedToken("ingest-url", "url-tok-1");
+        string expectedUrlTokenKey = DedupKeyBuilder.BuildTokenKey(input.TenantId, input.CaseId, "ingest-url", "url-tok-1");
+        await context.Received(1).CallActivityAsync<IdempotencyResult>(
+            nameof(CheckIdempotencyActivity),
+            Arg.Is<IdempotencyInput>(i => i!.IdempotencyToken == expectedEncoded),
+            Arg.Any<WorkflowTaskOptions>());
+        await context.Received(1).CallActivityAsync<DedupKeySaveResult>(
+            nameof(SaveDedupKeyActivity),
+            Arg.Is<DedupKeyInput>(d => d!.DedupKey == expectedUrlTokenKey && d.MemoryUnitId == TestGuid.ToString()),
+            Arg.Any<WorkflowTaskOptions>());
+    }
+
+    [Fact]
+    public async Task RunAsync_RefreshIngestionWithToken_ShouldPassRefreshFlagAndUnwrappedTokenToCheckIdempotency()
+    {
+        IngestionInput input = IngestionInputFactory.Create(sourceUri: "file:///refresh-doc.txt") with
+        {
+            IdempotencyToken = "refresh-tok-1",
+            RefreshExistingSource = true,
+            SourceRevisionNumber = 2,
+            ExpectedMemoryUnitId = "mu-prior",
+            RefreshIdentityDigest = "digest-v2",
+        };
+        WorkflowContext context = CreateMockContext();
+        SetupHappyPathActivities(context, input);
+        context.CallActivityAsync<bool>(
+                nameof(PublishRefreshActivity),
+                Arg.Any<RefreshPublicationInput>(),
+                Arg.Any<WorkflowTaskOptions>())
+            .Returns(true);
+        IngestionWorkflow workflow = new();
+
+        await workflow.RunAsync(context, input);
+
+        string expectedEncoded = DedupKeyBuilder.EncodeScopedToken("ingest-refresh", "refresh-tok-1");
+        expectedEncoded.ShouldBe("refresh-tok-1");
+        await context.Received(1).CallActivityAsync<IdempotencyResult>(
+            nameof(CheckIdempotencyActivity),
+            Arg.Is<IdempotencyInput>(i => i!.IdempotencyToken == expectedEncoded && i.RefreshExistingSource),
+            Arg.Any<WorkflowTaskOptions>());
+    }
+
+    [Fact]
     public async Task RunAsync_SuccessfulIngestionWithoutToken_ShouldPersistOnlySourceUriDedupRecord()
     {
         IngestionInput input = IngestionInputFactory.Create();

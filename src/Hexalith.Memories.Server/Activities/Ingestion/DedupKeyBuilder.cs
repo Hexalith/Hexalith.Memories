@@ -101,6 +101,21 @@ internal static class DedupKeyBuilder
     /// <returns>The unchanged token for <c>ingest-file</c> and <c>ingest-refresh</c>, or a control-delimited scoped token.</returns>
     internal static string EncodeScopedToken(string operationScope, string idempotencyToken)
     {
+        ArgumentNullException.ThrowIfNull(idempotencyToken);
+        if (idempotencyToken.Contains(ScopedTokenDelimiter, StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                "IdempotencyToken must not contain the internal scoped-token delimiter.",
+                nameof(idempotencyToken));
+        }
+
+        if (operationScope?.Contains(ScopedTokenDelimiter, StringComparison.Ordinal) == true)
+        {
+            throw new ArgumentException(
+                "OperationScope must not contain the internal scoped-token delimiter.",
+                nameof(operationScope));
+        }
+
         if (string.IsNullOrWhiteSpace(operationScope)
             || string.Equals(operationScope, IngestionAcceptanceIdentity.OperationIngestFile, StringComparison.Ordinal)
             || string.Equals(operationScope, IngestionAcceptanceIdentity.OperationIngestRefresh, StringComparison.Ordinal))

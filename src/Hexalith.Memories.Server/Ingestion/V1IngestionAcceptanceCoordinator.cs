@@ -31,6 +31,7 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
     internal const string OperationIdHeader = "X-Memories-Operation-Id";
 
     private const int DefaultRetryAfterSeconds = 5;
+    private static readonly TimeSpan MinLeaseTtl = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan MaxPendingLeaseTtl = TimeSpan.FromSeconds(30);
 
     private readonly IMemoriesCommandStore _commandStore;
@@ -101,8 +102,11 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
         bool usePreflight = routing.PreflightDedupEnabled
             && !input.RefreshExistingSource
             && (hasToken || !string.Equals(operationScope, IngestionAcceptanceIdentity.OperationIngestUrl, StringComparison.Ordinal));
-        TimeSpan pendingLeaseTtl = routing.PreflightDedupTtl > TimeSpan.Zero && routing.PreflightDedupTtl < MaxPendingLeaseTtl
-            ? routing.PreflightDedupTtl
+        TimeSpan effectiveScheduledTtl = routing.PreflightDedupTtl < MinLeaseTtl
+            ? MinLeaseTtl
+            : routing.PreflightDedupTtl;
+        TimeSpan pendingLeaseTtl = effectiveScheduledTtl < MaxPendingLeaseTtl
+            ? effectiveScheduledTtl
             : MaxPendingLeaseTtl;
 
         // Tokenless preflight short-circuit: only an already-"scheduled" (or legacy plain-id) winner
@@ -136,6 +140,7 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
 
         string actorId = IngestionAcceptanceIdentity.ResolveActorId(httpContext.User);
         (string? payloadSha256, long payloadByteLength) = ResolvePayloadDigest(input);
+        string? metadataSha256 = IngestionAcceptanceIdentity.ComputeMetadataSha256(input.Metadata);
 
         AcceptMemoryUnitIngestionCommand command = new(
             input.TenantId,
@@ -150,7 +155,11 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
             payloadSha256,
             payloadByteLength,
             input.CausationId,
-            input.CorrelationId);
+            input.CorrelationId,
+            metadataSha256,
+            input.RefreshExistingSource ? input.SourceRevisionNumber : null,
+            input.RefreshExistingSource ? input.ExpectedMemoryUnitId : null,
+            input.RefreshExistingSource ? input.ReopenSourceVersion : null);
 
         CommandAcceptanceResult acceptance = await _commandStore
             .AcceptIdempotentAsync(
@@ -180,7 +189,7 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
                 "Review the ingestion request and aggregate state before retrying."));
         }
 
-        if (acceptance.Outcome == CommandAcceptanceOutcome.Uncertain)
+        if (acceptance.Outcome != CommandAcceptanceOutcome.Accepted)
         {
             onErrorCode?.Invoke("INGESTION_ACCEPTANCE_UNCERTAIN");
             ErrorResults.SetRetryAfter(httpContext, acceptance.RetryAfterSeconds ?? DefaultRetryAfterSeconds);
@@ -209,18 +218,19 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
                     memoryUnitId,
                     confirmedOperationId,
                     pendingLeaseTtl,
-                    cancellationToken)
+                    CancellationToken.None)
                 .ConfigureAwait(false);
 
             if (reservation.Outcome == IngestReservationOutcome.DuplicateInFlight)
             {
-                if (hasToken && reservation.IsScheduled && !string.IsNullOrWhiteSpace(reservation.ExistingInstanceId))
+                if (hasToken
+                    && reservation.IsScheduled
+                    && string.Equals(reservation.ExistingInstanceId, memoryUnitId, StringComparison.Ordinal))
                 {
-                    string winnerUnitId = reservation.ExistingInstanceId;
                     string winnerOperationId = !string.IsNullOrWhiteSpace(reservation.OperationId)
                         ? reservation.OperationId
-                        : winnerUnitId;
-                    return createAcceptedResult(winnerUnitId, winnerOperationId);
+                        : confirmedOperationId;
+                    return createAcceptedResult(memoryUnitId, winnerOperationId);
                 }
 
                 // For pending (unscheduled) leases or tokenless requests that already committed their own
@@ -253,7 +263,7 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
                         instanceId,
                         confirmedOperationId,
                         acqToken,
-                        routing.PreflightDedupTtl,
+                        effectiveScheduledTtl,
                         CancellationToken.None)
                     .ConfigureAwait(false);
                 if (!promoted)
@@ -277,6 +287,19 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
                 operationScope,
                 normalizedToken).ConfigureAwait(false);
             throw;
+        }
+        catch (InvalidOperationException ex) when (IsTerminalOrIdentityInventoryConflict(ex))
+        {
+            await ReleaseHeldReservationAsync(
+                heldReservation,
+                input,
+                operationScope,
+                normalizedToken).ConfigureAwait(false);
+            onErrorCode?.Invoke("INGESTION_IDEMPOTENCY_CONFLICT");
+            return Results.Conflict(new ErrorResponse(
+                "INGESTION_IDEMPOTENCY_CONFLICT",
+                "The accepted ingestion identity conflicts with a terminal or mismatched source inventory entry.",
+                "Supply a new idempotency token for a fresh ingestion or reconcile the source inventory state."));
         }
         catch (Exception ex)
         {
@@ -344,14 +367,14 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
             return (null, 0);
         }
 
-        if (input.ContentBytes is { Length: > 0 } bytes)
-        {
-            return (Convert.ToHexStringLower(SHA256.HashData(bytes)), bytes.LongLength);
-        }
-
         if (input.PayloadReference is { } reference)
         {
             return (reference.Sha256Hash.ToLowerInvariant(), reference.ByteLength);
+        }
+
+        if (input.ContentBytes is { Length: > 0 } bytes)
+        {
+            return (Convert.ToHexStringLower(SHA256.HashData(bytes)), bytes.LongLength);
         }
 
         return (null, 0);
@@ -363,6 +386,11 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
             or "source-refresh-identity-mismatch"
             or "source-inventory-reopen-rejected"
             or "source-refresh-predecessor-mismatch";
+
+    private static bool IsTerminalOrIdentityInventoryConflict(InvalidOperationException ex)
+        => ex.Message is "source-inventory-producer-identity-terminal"
+            or "source-inventory-admission-mismatch"
+            or "source-inventory-existing-workflow-identity";
 
     [LoggerMessage(
         EventId = 9135,

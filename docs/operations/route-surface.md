@@ -1,4 +1,4 @@
-<!-- Review cadence: update when an application `/api/v1/*` route is added/removed/renamed, when the pub/sub delivery or subscription-discovery route changes, when a health-probe path changes, or when the MCP transport route changes; otherwise quarterly — whichever comes first. Last reviewed: 2026-07-04. -->
+<!-- Review cadence: update when an application `/api/v1/*` route is added/removed/renamed, when the pub/sub delivery or subscription-discovery route changes, when a health-probe path changes, or when the MCP transport route changes; otherwise quarterly — whichever comes first. Last reviewed: 2026-12-07. -->
 
 # Invocable Route and Operation Surface Contract (Story 18.3)
 
@@ -141,7 +141,7 @@ The Memories MCP host (`src/Hexalith.Memories.Mcp/Program.cs`) exposes a single 
 
 There is **no `/process` operation anywhere on the native Memories Server surface** — not in its `/api/v1/*` REST routes, pub/sub controller or framework routes. Domain-event intake still uses `POST /events/ingest`. The drift guard checks the native Server endpoints and scans route declarations across production host, controller, and Razor sources.
 
-The separate `Hexalith.Memories.DomainService` executable hosts authoritative commands and replay for `memories-tenants`, `memories-cases` and `memories-memory-units` through the canonical EventStore SDK. Its independently authenticated SDK routes include `POST /process`, `POST /replay-state` and `POST /admin/operational-index-metadata`; they do not become native Server or pub/sub routes. Route the three exact domains to this host with version `v1`, and permit only the authenticated EventStore caller through deny-default Dapr ACLs and app-channel/workload authentication. The host executes the existing seven commands and unchanged event contracts. Publishing and configuring this additional workload is an owner deployment prerequisite, independent of native REST route compatibility.
+The separate `Hexalith.Memories.DomainService` executable hosts authoritative commands and replay for `memories-tenants`, `memories-cases` and `memories-memory-units` through the canonical EventStore SDK. Its independently authenticated SDK routes include `POST /process`, `POST /replay-state` and `POST /admin/operational-index-metadata`; they do not become native Server or pub/sub routes. Route the three exact domains to this host with version `v1`, and permit only the authenticated EventStore caller through deny-default Dapr ACLs and app-channel/workload authentication. The host executes the seven registered domain commands and their corresponding event contracts. Publishing and configuring this additional workload is an owner deployment prerequisite, independent of native REST route compatibility.
 
 ## The guarantee (rename = breaking-change-for-consumers)
 

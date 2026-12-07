@@ -47,6 +47,16 @@ public sealed class CheckIdempotencyActivity : WorkflowTraceLinkedActivity<Idemp
             (string operationScope, string rawToken) = DedupKeyBuilder.DecodeScopedToken(input.IdempotencyToken, defaultScope);
             string tokenKey = DedupKeyBuilder.BuildTokenKey(input.TenantId, input.CaseId, operationScope, rawToken);
             IdempotencyResult tokenResult = await CheckKeyAsync(db, tokenKey).ConfigureAwait(false);
+            if (!tokenResult.IsDuplicate && input.RefreshExistingSource)
+            {
+                string legacyTokenKey = DedupKeyBuilder.BuildTokenKey(input.TenantId, input.CaseId, rawToken);
+                if (!string.Equals(legacyTokenKey, tokenKey, StringComparison.Ordinal)
+                    && await db.KeyExistsAsync("refresh-token-binding:" + legacyTokenKey).ConfigureAwait(false))
+                {
+                    tokenResult = await CheckKeyAsync(db, legacyTokenKey).ConfigureAwait(false);
+                }
+            }
+
             if (tokenResult.IsDuplicate)
             {
                 if (input.RefreshExistingSource)

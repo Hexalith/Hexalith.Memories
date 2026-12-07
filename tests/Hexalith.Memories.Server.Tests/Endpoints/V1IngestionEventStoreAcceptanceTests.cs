@@ -6,29 +6,44 @@
 namespace Hexalith.Memories.Server.Tests.Endpoints;
 
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
 using Dapr.Client;
+using Dapr.Common.Serialization;
 using Dapr.Workflow;
 
+using Hexalith.EventStore.Client.Gateway;
 using Hexalith.EventStore.Client.Queries;
+using Hexalith.EventStore.Contracts.Commands;
+using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.EventStore.Domain;
+using Hexalith.Memories.EventStore.Domain.Aggregates;
 using Hexalith.Memories.EventStore.Domain.Commands;
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.EventStoreIntegration;
+using Hexalith.Memories.Server.Hosting;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.NaturalLanguage;
 using Hexalith.Memories.Server.Tenants;
 using Hexalith.Memories.Server.Tests.Authentication;
 using Hexalith.Memories.Server.Tests.EventStoreIntegration;
+using Hexalith.Memories.Server.Tests.Hosting;
 using Hexalith.Memories.Server.Tests.Telemetry.Infrastructure;
 using Hexalith.Memories.Server.Workflows;
 using Hexalith.Memories.TestHelpers.Factories;
 
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -92,8 +107,22 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         using HttpResponseMessage first = responses[0];
         using HttpResponseMessage concurrent = responses[1];
 
-        // Post-restart retry (same EventStore state, no preflight cache).
-        using HttpResponseMessage restartRetry = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, payload, MemoriesJsonContext.Options, ct);
+        // Post-restart retry through a fresh EventStoreWebAppFactory host backed by the SAME EventStore command store.
+        IIngestionWorkflowScheduler restartedScheduler = Substitute.For<IIngestionWorkflowScheduler>();
+        restartedScheduler.ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
+            .Returns(call => call.ArgAt<string>(0));
+        using EventStoreWebAppFactory restartedFactory = new()
+        {
+            MemoriesCommandStore = _commandStore,
+            IngestionWorkflowSchedulerOverride = restartedScheduler,
+        };
+        restartedFactory.ConfigurationOverrides["EventStoreIntegration:Routing:PreflightDedupEnabled"] = "false";
+        StubTenantActive(restartedFactory, TenantA);
+        using HttpClient restartedClient = restartedFactory.CreateClient();
+        restartedClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer",
+            ServerTestBearerToken.Create(subject: "auth-subject-1", tenants: [TenantA]));
+        using HttpResponseMessage restartRetry = await restartedClient.PostAsJsonAsync(MemoriesRoutes.Ingest, payload, MemoriesJsonContext.Options, ct);
 
         first.StatusCode.ShouldBe(HttpStatusCode.Accepted);
         concurrent.StatusCode.ShouldBe(HttpStatusCode.Accepted);
@@ -109,6 +138,8 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         body2.ShouldBe(body1);
         body3.ShouldBe(body1);
         first.Headers.Location!.ToString().ShouldBe($"/api/v1/ingest/{body1.InstanceId}");
+        await _scheduler.Received().ScheduleAsync(body1.MemoryUnitId, Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>());
+        await restartedScheduler.Received(1).ScheduleAsync(body1.MemoryUnitId, Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>());
 
         // Exactly one durable EventStore mutation, actor derived from authenticated principal, zero raw ContentBytes.
         _commandStore.MutationCount.ShouldBe(1);
@@ -122,35 +153,86 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         JsonSerializer.Serialize(cmd, MemoriesJsonContext.Options).ShouldNotContain("authoritative payload bytes");
     }
 
-    /// <summary>AC 2: URL ingestion supports optional IdempotencyToken, preserves tokenless V1 compatibility, and validates invalid tokens before acceptance.</summary>
+    /// <summary>AC 2: URL ingestion supports optional IdempotencyToken (including concurrent repeats, AC 3/AC 4 outcomes, and command fields), preserves tokenless V1 compatibility, and validates invalid inputs before acceptance.</summary>
     [Fact]
     public async Task UrlIngest_WithOptionalToken_TokenlessCompatibility_AndInvalidTokenValidation()
     {
         StubTenantActive(TenantA);
-        using HttpClient client = CreateAuthorizedClient(TenantA);
+        using HttpClient client = CreateAuthorizedClient(TenantA, subject: "url-principal-1");
         CancellationToken ct = TestContext.Current.CancellationToken;
 
-        // 1. Populated token: deterministic identity across retries.
+        // 1. Populated token: deterministic identity across concurrent repeats and retry + Location + emitted command fields.
         UrlIngestionRequest withToken = new()
         {
             TenantId = TenantA,
             CaseId = Case1,
             Url = "https://example.com/article",
-            IngestedBy = "user-1",
+            IngestedBy = "caller-supplied-url-actor",
             IdempotencyToken = "url-idem-1",
         };
-        using HttpResponseMessage r1 = await client.PostAsJsonAsync(MemoriesRoutes.IngestUrl, withToken, MemoriesJsonContext.Options, ct);
-        using HttpResponseMessage r2 = await client.PostAsJsonAsync(MemoriesRoutes.IngestUrl, withToken, MemoriesJsonContext.Options, ct);
+        Task<HttpResponseMessage> urlConcurrent1 = client.PostAsJsonAsync(MemoriesRoutes.IngestUrl, withToken, MemoriesJsonContext.Options, ct);
+        Task<HttpResponseMessage> urlConcurrent2 = client.PostAsJsonAsync(MemoriesRoutes.IngestUrl, withToken, MemoriesJsonContext.Options, ct);
+        HttpResponseMessage[] urlResponses = await Task.WhenAll(urlConcurrent1, urlConcurrent2);
+        using HttpResponseMessage r1 = urlResponses[0];
+        using HttpResponseMessage r2 = urlResponses[1];
         r1.StatusCode.ShouldBe(HttpStatusCode.Accepted);
         r2.StatusCode.ShouldBe(HttpStatusCode.Accepted);
         UrlIngestionResponse u1 = (await r1.Content.ReadFromJsonAsync<UrlIngestionResponse>(MemoriesJsonContext.Options, ct))!;
         UrlIngestionResponse u2 = (await r2.Content.ReadFromJsonAsync<UrlIngestionResponse>(MemoriesJsonContext.Options, ct))!;
         u1.MemoryUnitId.ShouldBe(u1.InstanceId);
         u1.OperationId.ShouldNotBeNullOrWhiteSpace();
+        r1.Headers.Location!.ToString().ShouldBe($"/api/v1/ingest/{u1.InstanceId}");
         u2.ShouldBe(u1);
         _commandStore.MutationCount.ShouldBe(1);
+        var urlSub = _commandStore.Submissions[0];
+        urlSub.ActorId.ShouldBe("url-principal-1");
+        AcceptMemoryUnitIngestionCommand urlCmd = urlSub.Command.ShouldBeOfType<AcceptMemoryUnitIngestionCommand>();
+        urlCmd.OperationScope.ShouldBe(IngestionAcceptanceIdentity.OperationIngestUrl);
+        urlCmd.SourceType.ShouldBe(SourceType.Url);
+        urlCmd.PayloadSha256.ShouldBeNull();
+        urlCmd.PayloadByteLength.ShouldBe(0);
 
-        // 2. Omitted/null token: preserves V1 compatibility with fresh identities per call.
+        // 1b. URL AC 3 rejection/uncertainty + AC 4 scheduling-failure recovery.
+        UrlIngestionRequest ac3Url = withToken with { IdempotencyToken = "url-ac3-tok" };
+        _commandStore.Handler = (_, _, _, msgId, _, _) => Task.FromResult(CommandAcceptanceResult.Rejected(msgId, isConflict: false, "domain-rejected"));
+        using (HttpResponseMessage urlRej = await client.PostAsJsonAsync(MemoriesRoutes.IngestUrl, ac3Url, MemoriesJsonContext.Options, ct))
+        {
+            urlRej.StatusCode.ShouldBe(HttpStatusCode.UnprocessableEntity);
+            (await urlRej.Content.ReadFromJsonAsync<ErrorResponse>(MemoriesJsonContext.Options, ct))!.Code.ShouldBe("INGESTION_COMMAND_REJECTED");
+        }
+
+        _commandStore.Handler = (_, _, _, msgId, _, _) => Task.FromResult(CommandAcceptanceResult.Uncertain(msgId, "gateway-timeout", retryAfterSeconds: 4));
+        using (HttpResponseMessage urlUnc = await client.PostAsJsonAsync(MemoriesRoutes.IngestUrl, ac3Url, MemoriesJsonContext.Options, ct))
+        {
+            urlUnc.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+            urlUnc.Headers.RetryAfter!.Delta.ShouldBe(TimeSpan.FromSeconds(4));
+            (await urlUnc.Content.ReadFromJsonAsync<ErrorResponse>(MemoriesJsonContext.Options, ct))!.Code.ShouldBe("INGESTION_ACCEPTANCE_UNCERTAIN");
+        }
+
+        _commandStore.Handler = null;
+        UrlIngestionRequest ac4Url = withToken with { IdempotencyToken = "url-ac4-tok" };
+        int urlSchedAttempt = 0;
+        _scheduler.ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
+            .Returns(call => Interlocked.Increment(ref urlSchedAttempt) == 1
+                ? Task.FromException<string>(new InvalidOperationException("transient-url-schedule-outage"))
+                : Task.FromResult(call.ArgAt<string>(0)));
+        using (HttpResponseMessage urlSchedFail = await client.PostAsJsonAsync(MemoriesRoutes.IngestUrl, ac4Url, MemoriesJsonContext.Options, ct))
+        {
+            urlSchedFail.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+            (await urlSchedFail.Content.ReadFromJsonAsync<ErrorResponse>(MemoriesJsonContext.Options, ct))!.Code.ShouldBe("INGESTION_SCHEDULING_PENDING_RECOVERY");
+            string failedUrlUnit = urlSchedFail.Headers.GetValues(V1IngestionAcceptanceCoordinator.MemoryUnitIdHeader).Single();
+            string failedUrlOp = urlSchedFail.Headers.GetValues(V1IngestionAcceptanceCoordinator.OperationIdHeader).Single();
+            using HttpResponseMessage urlSchedRetry = await client.PostAsJsonAsync(MemoriesRoutes.IngestUrl, ac4Url, MemoriesJsonContext.Options, ct);
+            urlSchedRetry.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+            UrlIngestionResponse recoveredUrl = (await urlSchedRetry.Content.ReadFromJsonAsync<UrlIngestionResponse>(MemoriesJsonContext.Options, ct))!;
+            recoveredUrl.MemoryUnitId.ShouldBe(failedUrlUnit);
+            recoveredUrl.OperationId.ShouldBe(failedUrlOp);
+        }
+
+        _scheduler.ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
+            .Returns(call => call.ArgAt<string>(0));
+
+        // 2. Omitted/null AND whitespace-only tokens: preserve V1 compatibility with fresh identities per call.
         UrlIngestionRequest withoutToken = new()
         {
             TenantId = TenantA,
@@ -159,7 +241,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
             IngestedBy = "user-1",
         };
         using HttpResponseMessage t1 = await client.PostAsJsonAsync(MemoriesRoutes.IngestUrl, withoutToken, MemoriesJsonContext.Options, ct);
-        using HttpResponseMessage t2 = await client.PostAsJsonAsync(MemoriesRoutes.IngestUrl, withoutToken, MemoriesJsonContext.Options, ct);
+        using HttpResponseMessage t2 = await client.PostAsJsonAsync(MemoriesRoutes.IngestUrl, withoutToken with { IdempotencyToken = "   " }, MemoriesJsonContext.Options, ct);
         t1.StatusCode.ShouldBe(HttpStatusCode.Accepted);
         t2.StatusCode.ShouldBe(HttpStatusCode.Accepted);
         UrlIngestionResponse ut1 = (await t1.Content.ReadFromJsonAsync<UrlIngestionResponse>(MemoriesJsonContext.Options, ct))!;
@@ -167,7 +249,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         ut1.MemoryUnitId.ShouldNotBe(ut2.MemoryUnitId);
         ut1.OperationId.ShouldNotBe(ut2.OperationId);
 
-        // 3. Invalid tokens (>200 chars or control chars) fail 400 INVALID_INPUT before EventStore acceptance.
+        // 3. Invalid tokens (>200 chars or control chars) AND overlong CaseId/Url bounds fail 400 INVALID_INPUT before EventStore acceptance.
         int callsBeforeInvalid = _commandStore.CallCount;
         foreach (string badToken in new[] { new string('x', 201), "bad\ntoken", "bad\u0000token" })
         {
@@ -181,9 +263,29 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
             error.Code.ShouldBe("INVALID_INPUT");
         }
 
+        using (HttpResponseMessage badCaseId = await client.PostAsJsonAsync(
+            MemoriesRoutes.IngestUrl,
+            withoutToken with { CaseId = new string('c', 513) },
+            MemoriesJsonContext.Options,
+            ct))
+        {
+            badCaseId.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+            (await badCaseId.Content.ReadFromJsonAsync<ErrorResponse>(MemoriesJsonContext.Options, ct))!.Code.ShouldBe("INVALID_INPUT");
+        }
+
+        using (HttpResponseMessage badUrlLength = await client.PostAsJsonAsync(
+            MemoriesRoutes.IngestUrl,
+            withoutToken with { Url = "https://example.com/" + new string('u', 4100) },
+            MemoriesJsonContext.Options,
+            ct))
+        {
+            badUrlLength.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+            (await badUrlLength.Content.ReadFromJsonAsync<ErrorResponse>(MemoriesJsonContext.Options, ct))!.Code.ShouldBe("INVALID_INPUT");
+        }
+
         _commandStore.CallCount.ShouldBe(callsBeforeInvalid);
 
-        // 4. Whitespace-only IdempotencyToken > 200 chars on POST /api/v1/ingest fails 400 INVALID_INPUT before EventStore.
+        // 4. Whitespace-only IdempotencyToken > 200 chars and caller-supplied FailedRetry on POST /api/v1/ingest fail 400 INVALID_INPUT before EventStore.
         IngestionInput whitespaceOverflow = IngestionInputFactory.Create(tenantId: TenantA, caseId: Case1) with
         {
             IdempotencyToken = new string(' ', 201),
@@ -191,13 +293,24 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         using HttpResponseMessage badFileToken = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, whitespaceOverflow, MemoriesJsonContext.Options, ct);
         badFileToken.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
         (await badFileToken.Content.ReadFromJsonAsync<ErrorResponse>(MemoriesJsonContext.Options, ct))!.Code.ShouldBe("INVALID_INPUT");
+
+        IngestionInput callerFailedRetry = IngestionInputFactory.Create(tenantId: TenantA, caseId: Case1) with
+        {
+            FailedRetry = new FailedIngestionRetry("prev-wf", "mu-prev"),
+        };
+        using HttpResponseMessage badFailedRetry = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, callerFailedRetry, MemoriesJsonContext.Options, ct);
+        badFailedRetry.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        (await badFailedRetry.Content.ReadFromJsonAsync<ErrorResponse>(MemoriesJsonContext.Options, ct))!.Code.ShouldBe("INVALID_INPUT");
+
         _commandStore.CallCount.ShouldBe(callsBeforeInvalid);
     }
 
-    /// <summary>AC 3: EventStore domain rejection (422), idempotency conflict (409), and uncertain outcome (503) schedule zero workflows and reconcile on retry.</summary>
+    /// <summary>AC 3: EventStore domain rejection (422), idempotency conflict (409), uncertain outcome (503), and unrecognized outcome fail closed with zero reservation/scheduling and reconcile the committed mutation on retry.</summary>
     [Fact]
     public async Task EventStoreRejectionVsUncertainty_DistinctResponsesZeroSchedulingAndRetryReconciliation()
     {
+        _factory.ConfigurationOverrides["EventStoreIntegration:Routing:PreflightDedupEnabled"] = "true";
+        ConcurrentDictionary<string, string> redisStore = StubInMemoryPreflightRedis();
         StubTenantActive(TenantA);
         using HttpClient client = CreateAuthorizedClient(TenantA);
         CancellationToken ct = TestContext.Current.CancellationToken;
@@ -219,12 +332,23 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
             (await conflict.Content.ReadFromJsonAsync<ErrorResponse>(MemoriesJsonContext.Options, ct))!.Code.ShouldBe("INGESTION_IDEMPOTENCY_CONFLICT");
         }
 
-        // Uncertain acceptance -> 503 + Retry-After + INGESTION_ACCEPTANCE_UNCERTAIN.
+        // Unrecognized CommandAcceptanceOutcome fails closed to 503 INGESTION_ACCEPTANCE_UNCERTAIN with zero scheduling.
+        _commandStore.Handler = (_, _, _, msgId, _, _) => Task.FromResult(new CommandAcceptanceResult((CommandAcceptanceOutcome)999, msgId));
+        using (HttpResponseMessage unknownOutcome = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, request, MemoriesJsonContext.Options, ct))
+        {
+            unknownOutcome.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+            (await unknownOutcome.Content.ReadFromJsonAsync<ErrorResponse>(MemoriesJsonContext.Options, ct))!.Code.ShouldBe("INGESTION_ACCEPTANCE_UNCERTAIN");
+        }
+
+        // Uncertain acceptance AFTER EventStore actually committed the mutation (simulating response timeout after durable write).
         string? observedUncertainMessageId = null;
-        _commandStore.Handler = (_, _, _, msgId, _, _) =>
+        _commandStore.Handler = async (tenantId, cmd, actorId, msgId, idemKey, token) =>
         {
             observedUncertainMessageId = msgId;
-            return Task.FromResult(CommandAcceptanceResult.Uncertain(msgId, "gateway-timeout", retryAfterSeconds: 9));
+            // Persist the real mutation into the inner EventStore first, then simulate response loss / timeout.
+            _commandStore.Handler = null;
+            _ = await _commandStore.AcceptIdempotentAsync(tenantId, (AcceptMemoryUnitIngestionCommand)cmd, actorId, msgId, idemKey, token);
+            return CommandAcceptanceResult.Uncertain(msgId, "gateway-timeout", retryAfterSeconds: 9);
         };
         using (HttpResponseMessage uncertain = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, request, MemoriesJsonContext.Options, ct))
         {
@@ -234,24 +358,28 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
             (await uncertain.Content.ReadFromJsonAsync<ErrorResponse>(MemoriesJsonContext.Options, ct))!.Code.ShouldBe("INGESTION_ACCEPTANCE_UNCERTAIN");
         }
 
-        // Zero scheduling across all three failure outcomes.
+        // Zero scheduling AND zero preflight reservation/cleanup across all non-accepted outcomes.
         await _scheduler.DidNotReceive().ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>());
+        redisStore.ShouldBeEmpty();
+        await _factory.RedisDatabase.DidNotReceive().StringSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), Arg.Any<When>());
+        await _factory.RedisDatabase.DidNotReceive().ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>());
+        _commandStore.MutationCount.ShouldBe(1);
 
-        // Retry after EventStore confirms -> reconciles the exact original operationId and schedules once.
-        _commandStore.Handler = null;
+        // Retry with same token reconciles the ALREADY-COMMITTED mutation without a second mutation and schedules once.
         using HttpResponseMessage reconciled = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, request, MemoriesJsonContext.Options, ct);
         reconciled.StatusCode.ShouldBe(HttpStatusCode.Accepted);
         IngestionAcceptedResponse accepted = (await reconciled.Content.ReadFromJsonAsync<IngestionAcceptedResponse>(MemoriesJsonContext.Options, ct))!;
         accepted.OperationId.ShouldBe(observedUncertainMessageId);
+        _commandStore.MutationCount.ShouldBe(1);
         await _scheduler.Received(1).ScheduleAsync(accepted.MemoryUnitId, Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>());
     }
 
-    /// <summary>AC 4: Durable EventStore acceptance followed by transient scheduling failure returns 503 pending recovery without rollback and resumes on retry.</summary>
+    /// <summary>AC 4: Durable EventStore acceptance followed by transient scheduling failure returns 503 pending recovery without rollback, releases its owned preflight lease via Lua DEL, and resumes on retry.</summary>
     [Fact]
     public async Task AcceptedThenSchedulingFails_PreservesEventStoreCommitReleasesLeaseAndResumesOnRetry()
     {
         _factory.ConfigurationOverrides["EventStoreIntegration:Routing:PreflightDedupEnabled"] = "true";
-        StubInMemoryPreflightRedis();
+        ConcurrentDictionary<string, string> redisStore = StubInMemoryPreflightRedis();
         StubTenantActive(TenantA);
 
         int scheduleAttempt = 0;
@@ -267,10 +395,12 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
             });
 
         IngestionInput request = IngestionInputFactory.Create(tenantId: TenantA, caseId: Case1) with { IdempotencyToken = "ac4-recover" };
+        string reservationKey = IngestDedupReservation.BuildReservationKey(
+            TenantA, Case1, request.SourceUri, IngestionAcceptanceIdentity.OperationIngestFile, request.IdempotencyToken);
         using HttpClient client = CreateAuthorizedClient(TenantA);
         CancellationToken ct = TestContext.Current.CancellationToken;
 
-        // First call: EventStore accepts, scheduler throws -> 503 INGESTION_SCHEDULING_PENDING_RECOVERY + headers.
+        // First call: EventStore accepts, scheduler throws -> 503 INGESTION_SCHEDULING_PENDING_RECOVERY + headers + owned lease deleted via Lua DEL.
         using HttpResponseMessage failedSchedule = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, request, MemoriesJsonContext.Options, ct);
         failedSchedule.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
         failedSchedule.Headers.Contains("Retry-After").ShouldBeTrue();
@@ -279,28 +409,37 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         (await failedSchedule.Content.ReadFromJsonAsync<ErrorResponse>(MemoriesJsonContext.Options, ct))!.Code
             .ShouldBe("INGESTION_SCHEDULING_PENDING_RECOVERY");
         _commandStore.MutationCount.ShouldBe(1);
+        redisStore.ContainsKey(reservationKey).ShouldBeFalse();
+        await _factory.RedisDatabase.Received(1).ScriptEvaluateAsync(
+            Arg.Is<string>(s => s.Contains("DEL", StringComparison.Ordinal)),
+            Arg.Is<RedisKey[]>(keys => keys.Length == 1 && keys[0] == (RedisKey)reservationKey),
+            Arg.Any<RedisValue[]>(),
+            Arg.Any<CommandFlags>());
 
-        // Retry with same token: EventStore confirms without a second mutation, scheduling succeeds with original IDs.
+        // Retry with same token: EventStore confirms without a second mutation, scheduling succeeds with original IDs and promotes lease.
         using HttpResponseMessage retry = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, request, MemoriesJsonContext.Options, ct);
         retry.StatusCode.ShouldBe(HttpStatusCode.Accepted);
         IngestionAcceptedResponse accepted = (await retry.Content.ReadFromJsonAsync<IngestionAcceptedResponse>(MemoriesJsonContext.Options, ct))!;
         accepted.MemoryUnitId.ShouldBe(headerUnitId);
         accepted.OperationId.ShouldBe(headerOpId);
         _commandStore.MutationCount.ShouldBe(1);
+        redisStore.TryGetValue(reservationKey, out string? promotedLease).ShouldBeTrue();
+        promotedLease!.ShouldContain("|scheduled|");
     }
 
-    /// <summary>Pass 1 &amp; 2 preflight race safety: bounded pending TTL, non-wedging pending fallthrough, OCE lease cleanup, promote-false cleanup, tokenless URL compatibility, and no orphaned tokenless units.</summary>
+    /// <summary>Pass 1 &amp; 2 preflight race safety: bounded pending TTL, non-wedging pending fallthrough, OCE lease cleanup, promote-false/RedisException resilience, tokenless post-EventStore DuplicateInFlight fallthrough, and tokenless URL compatibility.</summary>
     [Fact]
     public async Task PreflightRaces_PendingLeaseFallsThroughIdempotently_TokenlessUrlStaysFresh_AndOceReleasesLease()
     {
         _factory.ConfigurationOverrides["EventStoreIntegration:Routing:PreflightDedupEnabled"] = "true";
+        _factory.ConfigurationOverrides["EventStoreIntegration:Routing:PreflightDedupTtl"] = "00:05:00";
         ConcurrentDictionary<string, string> redisStore = StubInMemoryPreflightRedis();
         StubTenantActive(TenantA);
 
         using HttpClient client = CreateAuthorizedClient(TenantA);
         CancellationToken ct = TestContext.Current.CancellationToken;
 
-        // 1. Same-token race: block attempt 1 inside ScheduleAsync so lease stays "pending" (TTL <= 30s).
+        // 1. Same-token race: block attempt 1 inside ScheduleAsync so lease stays "pending" (TTL capped at <= 30s despite 5m PreflightDedupTtl).
         TaskCompletionSource scheduleEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource releaseSchedule = new(TaskCreationOptions.RunContinuationsAsynchronously);
         int raceScheduleCalls = 0;
@@ -320,27 +459,41 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         {
             IdempotencyToken = "race-tok",
         };
+        IngestionAcceptedResponse accepted1;
         Task<HttpResponseMessage> attempt1Task = client.PostAsJsonAsync(MemoriesRoutes.Ingest, tokenRequest, MemoriesJsonContext.Options, ct);
-        await scheduleEntered.Task.WaitAsync(ct);
+        try
+        {
+            await scheduleEntered.Task.WaitAsync(ct);
 
-        // Verify pending reservation used bounded TTL <= 30s (not 24h).
-        var setCalls = _factory.RedisDatabase.ReceivedCalls()
-            .Where(call => call.GetMethodInfo().Name == nameof(IDatabase.StringSetAsync))
-            .ToArray();
-        setCalls.ShouldNotBeEmpty();
-        ((TimeSpan?)setCalls[0].GetArguments()[2])!.Value.ShouldBeLessThanOrEqualTo(TimeSpan.FromSeconds(30));
+            // Verify pending reservation used bounded TTL == 30s (capped from 5m PreflightDedupTtl).
+            var setCalls = _factory.RedisDatabase.ReceivedCalls()
+                .Where(call => call.GetMethodInfo().Name == nameof(IDatabase.StringSetAsync))
+                .ToArray();
+            setCalls.ShouldNotBeEmpty();
+            ((TimeSpan?)setCalls[0].GetArguments()[2])!.Value.ShouldBe(TimeSpan.FromSeconds(30));
 
-        // Attempt 2 arrives while attempt 1 holds a "pending" lease -> falls through to idempotent scheduler (does not wedge in 503!).
-        using HttpResponseMessage attempt2 = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, tokenRequest, MemoriesJsonContext.Options, ct);
-        attempt2.StatusCode.ShouldBe(HttpStatusCode.Accepted);
-        IngestionAcceptedResponse accepted2 = (await attempt2.Content.ReadFromJsonAsync<IngestionAcceptedResponse>(MemoriesJsonContext.Options, ct))!;
+            // Attempt 2 arrives while attempt 1 holds a "pending" lease -> falls through to idempotent scheduler (does not wedge in 503!).
+            using HttpResponseMessage attempt2 = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, tokenRequest, MemoriesJsonContext.Options, ct);
+            attempt2.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+            IngestionAcceptedResponse accepted2 = (await attempt2.Content.ReadFromJsonAsync<IngestionAcceptedResponse>(MemoriesJsonContext.Options, ct))!;
 
-        // Let attempt 1 finish scheduling and promote lease to "scheduled".
-        releaseSchedule.SetResult();
-        using HttpResponseMessage attempt1 = await attempt1Task;
-        attempt1.StatusCode.ShouldBe(HttpStatusCode.Accepted);
-        IngestionAcceptedResponse accepted1 = (await attempt1.Content.ReadFromJsonAsync<IngestionAcceptedResponse>(MemoriesJsonContext.Options, ct))!;
-        accepted2.ShouldBe(accepted1);
+            // Let attempt 1 finish scheduling and promote lease to "scheduled" with full 300000ms (5m) TTL.
+            releaseSchedule.TrySetResult();
+            using HttpResponseMessage attempt1 = await attempt1Task;
+            attempt1.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+            accepted1 = (await attempt1.Content.ReadFromJsonAsync<IngestionAcceptedResponse>(MemoriesJsonContext.Options, ct))!;
+            accepted2.ShouldBe(accepted1);
+            _commandStore.MutationCount.ShouldBe(1);
+        }
+        finally
+        {
+            releaseSchedule.TrySetResult();
+        }
+
+        var promoteCall = _factory.RedisDatabase.ReceivedCalls()
+            .First(call => call.GetMethodInfo().Name == nameof(IDatabase.ScriptEvaluateAsync)
+                && ((string)call.GetArguments()[0]!).Contains("'PX'", StringComparison.Ordinal));
+        ((RedisValue[])promoteCall.GetArguments()[2]!)[2].ToString().ShouldBe("300000");
 
         // Attempt 3 arrives after promotion -> short-circuits via scheduled lease without calling scheduler again.
         int callsBeforeAttempt3 = raceScheduleCalls;
@@ -362,9 +515,48 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         (await oceResp.Content.ReadFromJsonAsync<ErrorResponse>(MemoriesJsonContext.Options, ct))!.Code.ShouldBe("INGESTION_SCHEDULING_PENDING_RECOVERY");
         redisStore.ContainsKey(oceKey).ShouldBeFalse();
 
-        // Restore normal scheduler.
+        // 2b. PromoteToScheduledAsync returning false (lease evicted/replaced) triggers best-effort owned release AND still returns 202 Accepted.
+        string promoteFalseUri = "file:///race/promote-false.txt";
+        string promoteFalseKey = IngestDedupReservation.BuildReservationKey(TenantA, Case1, promoteFalseUri, IngestionAcceptanceIdentity.OperationIngestFile, "promote-false-tok");
         _scheduler.ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
-            .Returns(call => call.ArgAt<string>(0));
+            .Returns(call =>
+            {
+                // Overwrite key during scheduling so CAS promotion returns 0 (false).
+                redisStore[promoteFalseKey] = IngestDedupReservation.FormatLeaseValue("acq-other", "pending", "mu-other", "op-other");
+                return Task.FromResult(call.ArgAt<string>(0));
+            });
+        int delCallsBeforePromoteFalse = _factory.RedisDatabase.ReceivedCalls()
+            .Count(c => c.GetMethodInfo().Name == nameof(IDatabase.ScriptEvaluateAsync)
+                && ((string)c.GetArguments()[0]!).Contains("DEL", StringComparison.Ordinal));
+        IngestionInput promoteFalseReq = IngestionInputFactory.Create(tenantId: TenantA, caseId: Case1, sourceUri: promoteFalseUri) with
+        {
+            IdempotencyToken = "promote-false-tok",
+        };
+        using HttpResponseMessage promoteFalseResp = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, promoteFalseReq, MemoriesJsonContext.Options, ct);
+        promoteFalseResp.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+        _factory.RedisDatabase.ReceivedCalls()
+            .Count(c => c.GetMethodInfo().Name == nameof(IDatabase.ScriptEvaluateAsync)
+                && ((string)c.GetArguments()[0]!).Contains("DEL", StringComparison.Ordinal))
+            .ShouldBeGreaterThan(delCallsBeforePromoteFalse);
+
+        // 2c. PromoteToScheduledAsync encountering RedisException still returns 202 Accepted (never fails already-scheduled workflow).
+        _scheduler.ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
+            .Returns(call => Task.FromResult(call.ArgAt<string>(0)));
+        _factory.RedisDatabase.ScriptEvaluateAsync(
+                Arg.Is<string>(s => s.Contains("'PX'", StringComparison.Ordinal)),
+                Arg.Any<RedisKey[]>(),
+                Arg.Any<RedisValue[]>(),
+                Arg.Any<CommandFlags>())
+            .Returns(_ => Task.FromException<RedisResult>(new RedisConnectionException(ConnectionFailureType.UnableToConnect, StackExchange.Redis.CommandFlags.None, "redis-promote-down")));
+        IngestionInput promoteErrReq = IngestionInputFactory.Create(tenantId: TenantA, caseId: Case1, sourceUri: "file:///race/promote-err.txt") with
+        {
+            IdempotencyToken = "promote-err-tok",
+        };
+        using HttpResponseMessage promoteErrResp = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, promoteErrReq, MemoriesJsonContext.Options, ct);
+        promoteErrResp.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+
+        // Restore in-memory Redis handlers after the forced RedisException sub-case.
+        redisStore = StubInMemoryPreflightRedis();
 
         // 3. Tokenless file request with already-"scheduled" winner short-circuits BEFORE EventStore (zero orphaned mutation).
         string tokenlessUri = "file:///race/tokenless.txt";
@@ -379,6 +571,24 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         tokenlessBody.MemoryUnitId.ShouldBe("mu-winner-1");
         tokenlessBody.OperationId.ShouldBe("op-winner-1");
         _commandStore.CallCount.ShouldBe(commandCallsBeforeTokenless);
+
+        // 3b. Concurrent tokenless request whose pre-EventStore check misses, commits in EventStore, and then sees DuplicateInFlight
+        // falls through to schedule its own committed memoryUnitId instead of orphaning it!
+        string racingTokenlessUri = "file:///race/tokenless-post-es.txt";
+        string racingTokenlessKey = IngestDedupReservation.BuildReservationKey(TenantA, Case1, racingTokenlessUri, IngestionAcceptanceIdentity.OperationIngestFile, null);
+        _commandStore.Handler = async (t, c, a, m, k, token) =>
+        {
+            // Simulate a concurrent winner writing a scheduled lease between pre-EventStore check and TryReservePendingAsync.
+            redisStore[racingTokenlessKey] = IngestDedupReservation.FormatLeaseValue("acq-racer", "scheduled", "mu-racer", "op-racer");
+            _commandStore.Handler = null;
+            return await _commandStore.AcceptIdempotentAsync(t, (AcceptMemoryUnitIngestionCommand)c, a, m, k, token);
+        };
+        IngestionInput racingTokenlessReq = IngestionInputFactory.Create(tenantId: TenantA, caseId: Case1, sourceUri: racingTokenlessUri);
+        using HttpResponseMessage racingTokenlessResp = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, racingTokenlessReq, MemoriesJsonContext.Options, ct);
+        racingTokenlessResp.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+        IngestionAcceptedResponse racingBody = (await racingTokenlessResp.Content.ReadFromJsonAsync<IngestionAcceptedResponse>(MemoriesJsonContext.Options, ct))!;
+        racingBody.MemoryUnitId.ShouldNotBe("mu-racer");
+        await _scheduler.Received(1).ScheduleAsync(racingBody.MemoryUnitId, Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>());
 
         // 4. Tokenless URL request with PreflightDedupEnabled=true preserves AC 2 V1 compatibility (fresh distinct IDs per call).
         UrlIngestionRequest tokenlessUrl = new()
@@ -438,7 +648,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         _factory.RedisDatabase.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
             .Returns(RedisValue.Null);
         _factory.RedisDatabase.StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>())
-            .Returns(new RedisValue[] { (RedisValue)"mu-prior", RedisValue.Null, (RedisValue)"10", RedisValue.Null });
+            .Returns(new RedisValue[] { (RedisValue)"mu-prior", RedisValue.Null, (RedisValue)"10", RedisValue.Null, RedisValue.Null, RedisValue.Null });
         _factory.RedisDatabase.KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(false);
 
         IngestionInput staleRefresh = IngestionInputFactory.Create(tenantId: TenantA, caseId: Case1, sourceUri: "file:///stale.txt") with
@@ -546,7 +756,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         await workflowClient.Received(1).ScheduleNewWorkflowAsync(
             nameof(IngestionWorkflow), unitId, Arg.Any<IngestionInput>(), Arg.Any<DateTimeOffset?>(), Arg.Any<CancellationToken>());
 
-        // 4. Token-keyed workflow that completed as a sourceUri duplicate (MemoryUnitId != instanceId, State == "Completed") also reconciles idempotently.
+        // 4. Token-keyed workflow that completed as a sourceUri duplicate (MemoryUnitId != instanceId, State == "Completed") also reconciles idempotently without rescheduling.
         IngestionInput dupInput = input with { SourceUri = "file:///real-scheduler-dup.txt", IdempotencyToken = "real-sched-dup-tok" };
         (string dupUnitId, _, _) = IngestionAcceptanceIdentity.Derive(
             TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, dupInput.IdempotencyToken, configCapture);
@@ -554,8 +764,23 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         await inventory.CompleteAsync(TenantA, dupInput.SourceUri, dupUnitId, Case1, "mu-older-canonical", TestContext.Current.CancellationToken);
         string dupRetryId = await scheduler.ScheduleAsync(dupUnitId, dupInput, TestContext.Current.CancellationToken);
         dupRetryId.ShouldBe(dupUnitId);
+        await workflowClient.DidNotReceive().ScheduleNewWorkflowAsync(
+            nameof(IngestionWorkflow), dupUnitId, Arg.Any<IngestionInput>(), Arg.Any<DateTimeOffset?>(), Arg.Any<CancellationToken>());
 
-        // 5. SetSchedulingAsync("Scheduling") refuses fenced admission and deleted/completed terminal entries.
+        // 5. Deleted / TerminalVerified entries are rejected by BOTH scheduler.ScheduleAsync and inventory.SetSchedulingAsync.
+        IngestionInput deletedInput = input with { SourceUri = "file:///real-scheduler-deleted.txt", IdempotencyToken = "real-sched-del-tok" };
+        (string delUnitId, _, _) = IngestionAcceptanceIdentity.Derive(
+            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, deletedInput.IdempotencyToken, configCapture);
+        _ = await inventory.AdmitWithOwnershipAsync(delUnitId, deletedInput, TestContext.Current.CancellationToken);
+        await inventory.CompleteAsync(TenantA, deletedInput.SourceUri, delUnitId, Case1, delUnitId, TestContext.Current.CancellationToken);
+        await inventory.MarkDeletedAsync(TenantA, delUnitId, TestContext.Current.CancellationToken);
+        (await Should.ThrowAsync<InvalidOperationException>(() =>
+            scheduler.ScheduleAsync(delUnitId, deletedInput, TestContext.Current.CancellationToken)))
+            .Message.ShouldBe("source-inventory-producer-identity-terminal");
+        (await Should.ThrowAsync<InvalidOperationException>(() =>
+            inventory.SetSchedulingAsync(TenantA, deletedInput.SourceUri, delUnitId, "Scheduling", TestContext.Current.CancellationToken)))
+            .Message.ShouldBe("source-inventory-scheduling-conflict");
+
         await inventory.FenceAsync(TenantA, input.SourceUri, permanent: true, TestContext.Current.CancellationToken);
         (await Should.ThrowAsync<InvalidOperationException>(() =>
             inventory.SetSchedulingAsync(TenantA, input.SourceUri, unitId, "Scheduling", TestContext.Current.CancellationToken)))
@@ -563,6 +788,214 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         (await Should.ThrowAsync<InvalidOperationException>(() =>
             inventory.SetSchedulingAsync(TenantA, dupInput.SourceUri, dupUnitId, "Scheduling", TestContext.Current.CancellationToken)))
             .Message.ShouldBe("source-inventory-scheduling-conflict");
+
+        // 6. Concurrent same-token race into DaprIngestionWorkflowScheduler: when ScheduleNewWorkflowAsync throws on loser
+        // after winner already created the workflow, scheduler converges to unitId without deleting _inFlightRegistry!
+        IngestionInput raceSchedInput = input with { SourceUri = "file:///real-scheduler-race.txt", IdempotencyToken = "real-sched-race-tok" };
+        (string raceUnitId, _, _) = IngestionAcceptanceIdentity.Derive(
+            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, raceSchedInput.IdempotencyToken, configCapture);
+        _ = await inventory.AdmitWithOwnershipAsync(raceUnitId, raceSchedInput, TestContext.Current.CancellationToken);
+        await inventory.SetSchedulingAsync(TenantA, raceSchedInput.SourceUri, raceUnitId, "Scheduling", TestContext.Current.CancellationToken);
+
+        WorkflowState existingWinnerState = CreateWorkflowState(
+            raceUnitId,
+            nameof(IngestionWorkflow),
+            raceSchedInput with { SourceInventoryTracked = true });
+        int raceGetStateCalls = 0;
+        workflowClient.GetWorkflowStateAsync(raceUnitId, true, Arg.Any<CancellationToken>())
+            .Returns(_ => Interlocked.Increment(ref raceGetStateCalls) == 1
+                ? Task.FromResult<WorkflowState>(null!)
+                : Task.FromResult(existingWinnerState));
+        workflowClient.ScheduleNewWorkflowAsync(nameof(IngestionWorkflow), raceUnitId, Arg.Any<IngestionInput>(), Arg.Any<DateTimeOffset?>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException<string>(new InvalidOperationException("workflow-already-exists")));
+        inFlight.ClearReceivedCalls();
+
+        string convergedId = await scheduler.ScheduleAsync(raceUnitId, raceSchedInput, TestContext.Current.CancellationToken);
+        convergedId.ShouldBe(raceUnitId);
+        await inFlight.DidNotReceive().RemoveAsync(raceUnitId, Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>Proves deleted, terminal-verified, fenced, failed/terminated/suspended, and unverified-completed workflows never converge or re-track in-flight.</summary>
+    [Fact]
+    public async Task RealSchedulerAndSourceInventory_RefusesConvergenceForDeletedTerminalVerifiedFencedAndFailedWorkflows()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        ConcurrentDictionary<string, string> redisStore = new(StringComparer.Ordinal);
+        IDatabase db = CreateInMemoryRedisDatabase(redisStore);
+        IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
+        redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
+        SourceInventoryStore inventory = new(redis, Substitute.For<IQueryCursorCodec>());
+
+        IDaprWorkflowClient workflowClient = Substitute.For<IDaprWorkflowClient>();
+        IWorkflowPayloadStore payloadStore = Substitute.For<IWorkflowPayloadStore>();
+        IIngestionWorkflowInFlightRegistry inFlight = Substitute.For<IIngestionWorkflowInFlightRegistry>();
+        IngestionWorkflowConfigurationCapture configCapture = new(
+            Options.Create(new IngestionSettings()),
+            Options.Create(new NaturalLanguageDescriptionOptions()));
+        DaprIngestionWorkflowScheduler scheduler = new(
+            workflowClient,
+            payloadStore,
+            configCapture,
+            new WorkflowTraceContextCapture(),
+            inFlight,
+            TimeProvider.System,
+            NullLogger<DaprIngestionWorkflowScheduler>.Instance,
+            sourceInventory: inventory);
+
+        IngestionInput baseInput = IngestionInputFactory.Create(
+            tenantId: TenantA,
+            caseId: Case1,
+            sourceUri: "file:///converge-guard-base.txt",
+            contentBytes: Encoding.UTF8.GetBytes("convergence guard bytes"));
+
+        // 1. Deleted entry: SetSchedulingAsync("Scheduled") throws, and both convergence methods refuse with zero TrackAsync calls.
+        IngestionInput deletedInput = baseInput with { SourceUri = "file:///converge-deleted.txt", IdempotencyToken = "conv-del-tok" };
+        (string delUnitId, _, _) = IngestionAcceptanceIdentity.Derive(
+            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, deletedInput.IdempotencyToken, configCapture);
+        _ = await inventory.AdmitWithOwnershipAsync(delUnitId, deletedInput, ct);
+        await inventory.SetSchedulingAsync(TenantA, deletedInput.SourceUri, delUnitId, "Scheduling", ct);
+        await inventory.CompleteAsync(TenantA, deletedInput.SourceUri, delUnitId, Case1, delUnitId, ct);
+        await inventory.MarkDeletedAsync(TenantA, delUnitId, ct);
+
+        (await Should.ThrowAsync<InvalidOperationException>(() =>
+            inventory.SetSchedulingAsync(TenantA, deletedInput.SourceUri, delUnitId, "Scheduled", ct)))
+            .Message.ShouldBe("source-inventory-scheduling-conflict");
+
+        workflowClient.GetWorkflowStateAsync(delUnitId, true, Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(CreateWorkflowState(delUnitId, nameof(IngestionWorkflow), deletedInput with { SourceInventoryTracked = true }, WorkflowRuntimeStatus.Running)));
+        inFlight.ClearReceivedCalls();
+
+        (await scheduler.TryConvergeExistingWorkflowAsync(delUnitId, deletedInput, ct)).ShouldBeFalse();
+        (bool delAbsent, bool delConverged) = await scheduler.TryInspectOrConvergeAfterScheduleFailureAsync(delUnitId, deletedInput, ct);
+        delAbsent.ShouldBeFalse();
+        delConverged.ShouldBeFalse();
+        await inFlight.DidNotReceiveWithAnyArgs().TrackAsync(default!, default);
+
+        // 2. TerminalVerified entry: SetSchedulingAsync("Scheduled") throws, and both convergence methods refuse with zero TrackAsync calls.
+        IngestionInput terminalInput = baseInput with { SourceUri = "file:///converge-terminal.txt", IdempotencyToken = "conv-term-tok" };
+        (string termUnitId, _, _) = IngestionAcceptanceIdentity.Derive(
+            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, terminalInput.IdempotencyToken, configCapture);
+        _ = await inventory.AdmitWithOwnershipAsync(termUnitId, terminalInput, ct);
+        await inventory.SetSchedulingAsync(TenantA, terminalInput.SourceUri, termUnitId, "Scheduling", ct);
+        await inventory.CompleteAsync(TenantA, terminalInput.SourceUri, termUnitId, Case1, termUnitId, ct);
+        await inventory.RecordTerminalEvidenceAsync(
+            TenantA,
+            terminalInput.SourceUri,
+            new SourceInventoryEntry(Case1, termUnitId, MemoryUnitId: termUnitId),
+            ct);
+
+        (await Should.ThrowAsync<InvalidOperationException>(() =>
+            inventory.SetSchedulingAsync(TenantA, terminalInput.SourceUri, termUnitId, "Scheduled", ct)))
+            .Message.ShouldBe("source-inventory-scheduling-conflict");
+
+        workflowClient.GetWorkflowStateAsync(termUnitId, true, Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(CreateWorkflowState(termUnitId, nameof(IngestionWorkflow), terminalInput with { SourceInventoryTracked = true }, WorkflowRuntimeStatus.Running)));
+        inFlight.ClearReceivedCalls();
+
+        (await scheduler.TryConvergeExistingWorkflowAsync(termUnitId, terminalInput, ct)).ShouldBeFalse();
+        (bool termAbsent, bool termConverged) = await scheduler.TryInspectOrConvergeAfterScheduleFailureAsync(termUnitId, terminalInput, ct);
+        termAbsent.ShouldBeFalse();
+        termConverged.ShouldBeFalse();
+        await inFlight.DidNotReceiveWithAnyArgs().TrackAsync(default!, default);
+
+        // 3. Fenced (AdmissionClosed) inventory: IsCompletedAdmissionAsync returns false and both convergence methods refuse with zero TrackAsync calls.
+        IngestionInput fencedInput = baseInput with { SourceUri = "file:///converge-fenced.txt", IdempotencyToken = "conv-fence-tok" };
+        (string fenceUnitId, _, _) = IngestionAcceptanceIdentity.Derive(
+            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, fencedInput.IdempotencyToken, configCapture);
+        _ = await inventory.AdmitWithOwnershipAsync(fenceUnitId, fencedInput, ct);
+        await inventory.CompleteAsync(TenantA, fencedInput.SourceUri, fenceUnitId, Case1, fenceUnitId, ct);
+        await inventory.FenceAsync(TenantA, fencedInput.SourceUri, permanent: true, ct);
+
+        (await inventory.IsCompletedAdmissionAsync(fenceUnitId, fencedInput, ct)).ShouldBeFalse();
+        workflowClient.GetWorkflowStateAsync(fenceUnitId, true, Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(CreateWorkflowState(fenceUnitId, nameof(IngestionWorkflow), fencedInput with { SourceInventoryTracked = true }, WorkflowRuntimeStatus.Completed)));
+        inFlight.ClearReceivedCalls();
+
+        (await scheduler.TryConvergeExistingWorkflowAsync(fenceUnitId, fencedInput, ct)).ShouldBeFalse();
+        (bool fenceAbsent, bool fenceConverged) = await scheduler.TryInspectOrConvergeAfterScheduleFailureAsync(fenceUnitId, fencedInput, ct);
+        fenceAbsent.ShouldBeFalse();
+        fenceConverged.ShouldBeFalse();
+        await inFlight.DidNotReceiveWithAnyArgs().TrackAsync(default!, default);
+
+        // 4. Failed / Terminated / Suspended / unverified-Completed runtime statuses on open inventory refuse convergence with zero TrackAsync calls.
+        IngestionInput badStatusInput = baseInput with { SourceUri = "file:///converge-bad-status.txt", IdempotencyToken = "conv-status-tok" };
+        (string badStatusUnitId, _, _) = IngestionAcceptanceIdentity.Derive(
+            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, badStatusInput.IdempotencyToken, configCapture);
+        _ = await inventory.AdmitWithOwnershipAsync(badStatusUnitId, badStatusInput, ct);
+
+        WorkflowRuntimeStatus[] refusedStatuses =
+        [
+            WorkflowRuntimeStatus.Failed,
+            WorkflowRuntimeStatus.Terminated,
+            WorkflowRuntimeStatus.Suspended,
+            WorkflowRuntimeStatus.Completed,
+        ];
+        foreach (WorkflowRuntimeStatus refusedStatus in refusedStatuses)
+        {
+            workflowClient.GetWorkflowStateAsync(badStatusUnitId, true, Arg.Any<CancellationToken>())
+                .Returns(Task.FromResult(CreateWorkflowState(badStatusUnitId, nameof(IngestionWorkflow), badStatusInput with { SourceInventoryTracked = true }, refusedStatus)));
+            inFlight.ClearReceivedCalls();
+
+            (await scheduler.TryConvergeExistingWorkflowAsync(badStatusUnitId, badStatusInput, ct)).ShouldBeFalse();
+            (bool absent, bool converged) = await scheduler.TryInspectOrConvergeAfterScheduleFailureAsync(badStatusUnitId, badStatusInput, ct);
+            absent.ShouldBeFalse();
+            converged.ShouldBeFalse();
+            await inFlight.DidNotReceiveWithAnyArgs().TrackAsync(default!, default);
+        }
+
+        // 5. End-to-end HTTP check: failed workflow observed after ScheduleNewWorkflowAsync failure returns non-202 (503).
+        StubTenantActive(TenantA);
+        IngestionInput httpFailedInput = baseInput with { SourceUri = "file:///converge-http-failed.txt", IdempotencyToken = "conv-http-failed-tok" };
+        (string httpFailedUnitId, _, _) = IngestionAcceptanceIdentity.Derive(
+            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, httpFailedInput.IdempotencyToken, configCapture);
+        ConcurrentDictionary<string, string> httpRedisStore = new(StringComparer.Ordinal);
+        IDatabase httpDb = CreateInMemoryRedisDatabase(httpRedisStore);
+        IConnectionMultiplexer httpRedis = Substitute.For<IConnectionMultiplexer>();
+        httpRedis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(httpDb);
+        SourceInventoryStore httpInventory = new(httpRedis, Substitute.For<IQueryCursorCodec>());
+        IDaprWorkflowClient httpWfClient = Substitute.For<IDaprWorkflowClient>();
+        int httpGetCalls = 0;
+        httpWfClient.GetWorkflowStateAsync(httpFailedUnitId, true, Arg.Any<CancellationToken>())
+            .Returns(_ => Interlocked.Increment(ref httpGetCalls) == 1
+                ? Task.FromResult<WorkflowState>(null!)
+                : Task.FromResult(CreateWorkflowState(httpFailedUnitId, nameof(IngestionWorkflow), httpFailedInput with { SourceInventoryTracked = true }, WorkflowRuntimeStatus.Failed)));
+        httpWfClient.ScheduleNewWorkflowAsync(nameof(IngestionWorkflow), httpFailedUnitId, Arg.Any<IngestionInput>(), Arg.Any<DateTimeOffset?>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException<string>(new InvalidOperationException("workflow-already-exists")));
+        IWorkflowPayloadStore httpPayload = Substitute.For<IWorkflowPayloadStore>();
+        httpPayload.SaveAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<WorkflowPayloadKind>(), Arg.Any<ReadOnlyMemory<byte>>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(call => Task.FromResult(IngestionPayloadClaimCheck.GetSourceReference(call.ArgAt<string>(1), httpFailedInput)!));
+        IIngestionWorkflowInFlightRegistry httpInFlight = Substitute.For<IIngestionWorkflowInFlightRegistry>();
+        DaprIngestionWorkflowScheduler httpScheduler = new(
+            httpWfClient,
+            httpPayload,
+            configCapture,
+            new WorkflowTraceContextCapture(),
+            httpInFlight,
+            TimeProvider.System,
+            NullLogger<DaprIngestionWorkflowScheduler>.Instance,
+            sourceInventory: httpInventory);
+
+        using WebApplicationFactory<Program> failedConvergenceFactory = _factory.WithWebHostBuilder(webBuilder =>
+        {
+            webBuilder.ConfigureServices(services =>
+            {
+                ServiceDescriptor? existing = services.SingleOrDefault(d => d.ServiceType == typeof(IIngestionWorkflowScheduler));
+                if (existing is not null)
+                {
+                    services.Remove(existing);
+                }
+
+                services.AddSingleton<IIngestionWorkflowScheduler>(httpScheduler);
+            });
+        });
+        using HttpClient httpClient = failedConvergenceFactory.CreateClient();
+        httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer",
+            ServerTestBearerToken.Create(subject: "operator-1", tenants: [TenantA]));
+
+        using HttpResponseMessage failedResp = await httpClient.PostAsJsonAsync(MemoriesRoutes.Ingest, httpFailedInput, MemoriesJsonContext.Options, ct);
+        failedResp.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        (await failedResp.Content.ReadFromJsonAsync<ErrorResponse>(MemoriesJsonContext.Options, ct))!.Code.ShouldBe("INGESTION_SCHEDULING_PENDING_RECOVERY");
     }
 
     /// <summary>AC 5: Matching IdempotencyToken across authorized tenants, cases, operations, casing, and Unicode forms yields distinct identities.</summary>
@@ -598,6 +1031,23 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         urlResp.StatusCode.ShouldBe(HttpStatusCode.Accepted);
         UrlIngestionResponse tenantACase1Url = (await urlResp.Content.ReadFromJsonAsync<UrlIngestionResponse>(MemoriesJsonContext.Options, ct))!;
 
+        // Include RefreshExistingSource = true (OperationIngestRefresh) sharing the exact same token ("Token-Cafe")!
+        _factory.RedisDatabase.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(RedisValue.Null);
+        _factory.RedisDatabase.StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>())
+            .Returns(call => new RedisValue[call.Arg<RedisKey[]>().Length]);
+        _factory.RedisDatabase.KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(false);
+        _factory.RedisDatabase.HashGetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(call => new RedisValue[call.Arg<RedisValue[]>().Length]);
+        IngestionInput refreshInput = IngestionInputFactory.Create(tenantId: TenantA, caseId: Case1, sourceUri: "file:///same-token-refresh.txt") with
+        {
+            IdempotencyToken = "Token-Cafe",
+            RefreshExistingSource = true,
+            SourceRevisionNumber = 1,
+        };
+        using HttpResponseMessage refreshResp = await clientA.PostAsJsonAsync(MemoriesRoutes.Ingest, refreshInput, MemoriesJsonContext.Options, ct);
+        refreshResp.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+        IngestionAcceptedResponse tenantACase1Refresh = (await refreshResp.Content.ReadFromJsonAsync<IngestionAcceptedResponse>(MemoriesJsonContext.Options, ct))!;
+
         string[] unitIds =
         [
             tenantACase1File.MemoryUnitId,
@@ -607,6 +1057,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
             nfcTokenFile.MemoryUnitId,
             nfdTokenFile.MemoryUnitId,
             tenantACase1Url.MemoryUnitId!,
+            tenantACase1Refresh.MemoryUnitId,
         ];
         string[] operationIds =
         [
@@ -617,10 +1068,260 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
             nfcTokenFile.OperationId,
             nfdTokenFile.OperationId,
             tenantACase1Url.OperationId!,
+            tenantACase1Refresh.OperationId,
         ];
 
         unitIds.Distinct(StringComparer.Ordinal).Count().ShouldBe(unitIds.Length);
         operationIds.Distinct(StringComparer.Ordinal).Count().ShouldBe(operationIds.Length);
+    }
+
+    /// <summary>Covers RefreshExistingSource HTTP acceptance/retry (OperationIngestRefresh, single mutation, preflight bypass, refresh intent fields) and PayloadReference digest priority.</summary>
+    [Fact]
+    public async Task RefreshAndPayloadReference_EmitCompleteIntentFieldsBypassPreflightAndPrioritizePayloadReference()
+    {
+        _factory.ConfigurationOverrides["EventStoreIntegration:Routing:PreflightDedupEnabled"] = "true";
+        StubTenantActive(TenantA);
+        _factory.RedisDatabase.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(RedisValue.Null);
+        _factory.RedisDatabase.StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>())
+            .Returns(call =>
+            {
+                RedisValue[] vals = new RedisValue[call.Arg<RedisKey[]>().Length];
+                vals[0] = (RedisValue)"mu-prev";
+                return vals;
+            });
+        _factory.RedisDatabase.KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(false);
+        _factory.RedisDatabase.HashGetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(call => new RedisValue[call.Arg<RedisValue[]>().Length]);
+
+        using HttpClient client = CreateAuthorizedClient(TenantA);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+
+        // 1. RefreshExistingSource = true: OperationIngestRefresh, single EventStore mutation across retries, preflight bypassed, refresh fields + MetadataSha256 captured.
+        IngestionInput refresh = IngestionInputFactory.Create(tenantId: TenantA, caseId: Case1, sourceUri: "file:///refresh-intent.txt") with
+        {
+            IdempotencyToken = "refresh-e2e-tok",
+            RefreshExistingSource = true,
+            SourceRevisionNumber = 3,
+            ExpectedMemoryUnitId = "mu-prev",
+            Metadata = new Dictionary<string, MetadataField>(StringComparer.Ordinal)
+            {
+                ["author"] = new("alice", MetadataOrigin.Human, 1.0f),
+            },
+        };
+        using HttpResponseMessage r1 = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, refresh, MemoriesJsonContext.Options, ct);
+        using HttpResponseMessage r2 = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, refresh, MemoriesJsonContext.Options, ct);
+        r1.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+        r2.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+        IngestionAcceptedResponse b1 = (await r1.Content.ReadFromJsonAsync<IngestionAcceptedResponse>(MemoriesJsonContext.Options, ct))!;
+        IngestionAcceptedResponse b2 = (await r2.Content.ReadFromJsonAsync<IngestionAcceptedResponse>(MemoriesJsonContext.Options, ct))!;
+        b2.ShouldBe(b1);
+        _commandStore.MutationCount.ShouldBe(1);
+        await _factory.RedisDatabase.DidNotReceive().StringSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), Arg.Any<When>());
+        AcceptMemoryUnitIngestionCommand refreshCmd = _commandStore.Submissions[0].Command.ShouldBeOfType<AcceptMemoryUnitIngestionCommand>();
+        refreshCmd.OperationScope.ShouldBe(IngestionAcceptanceIdentity.OperationIngestRefresh);
+        refreshCmd.SourceRevisionNumber.ShouldBe(3);
+        refreshCmd.ExpectedMemoryUnitId.ShouldBe("mu-prev");
+        refreshCmd.MetadataSha256.ShouldBe(IngestionAcceptanceIdentity.ComputeMetadataSha256(refresh.Metadata));
+
+        // 2. PayloadReference-only AND PayloadReference + ContentBytes prioritize PayloadReference digest/byte-length.
+        string refSha = new string('d', 64);
+        WorkflowPayloadReference payloadRef = new("mu-ref:sourcebytes:ref", refSha, 1234, WorkflowPayloadKind.SourceBytes, TenantA, "mu-ref");
+        IngestionInput refOnly = IngestionInputFactory.Create(tenantId: TenantA, caseId: Case1, sourceUri: "file:///ref-only.txt") with
+        {
+            ContentBytes = null,
+            PayloadReference = payloadRef,
+            IdempotencyToken = "ref-only-tok",
+        };
+        IngestionInput refAndBytes = refOnly with
+        {
+            ContentBytes = Encoding.UTF8.GetBytes("different inline bytes"),
+            IdempotencyToken = "ref-priority-tok",
+        };
+        using HttpResponseMessage refOnlyResp = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, refOnly, MemoriesJsonContext.Options, ct);
+        using HttpResponseMessage refAndBytesResp = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, refAndBytes, MemoriesJsonContext.Options, ct);
+        refOnlyResp.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+        refAndBytesResp.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+
+        AcceptMemoryUnitIngestionCommand refOnlyCmd = _commandStore.Submissions[^2].Command.ShouldBeOfType<AcceptMemoryUnitIngestionCommand>();
+        AcceptMemoryUnitIngestionCommand refPriorityCmd = _commandStore.Submissions[^1].Command.ShouldBeOfType<AcceptMemoryUnitIngestionCommand>();
+        refOnlyCmd.PayloadSha256.ShouldBe(refSha);
+        refOnlyCmd.PayloadByteLength.ShouldBe(1234);
+        refPriorityCmd.PayloadSha256.ShouldBe(refSha);
+        refPriorityCmd.PayloadByteLength.ShouldBe(1234);
+    }
+
+    /// <summary>Connected HTTP -> Coordinator -> real EventStoreMemoriesCommandStore + EventStoreGatewayClient + BoundWorkloadCommandProof.Verify + MemoryUnitAggregate AND HTTP -> real DaprIngestionWorkflowScheduler + SourceInventoryStore.</summary>
+    [Fact]
+    public async Task ConnectedHttpPipelines_ExerciseRealGatewayProofAndRealSchedulerSourceInventory()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+
+        // Pipeline A: HTTP -> V1IngestionAcceptanceCoordinator -> real EventStoreMemoriesCommandStore -> real EventStoreGatewayClient + BoundWorkloadCommandProof + MemoryUnitAggregate.
+        using RSA rsa = RSA.Create(2048);
+        var gatewayCapture = new MemoriesGatewayCapturingHandler();
+        IIngestionWorkflowScheduler pipelineAScheduler = Substitute.For<IIngestionWorkflowScheduler>();
+        pipelineAScheduler.ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
+            .Returns(call => call.ArgAt<string>(0));
+        using (EventStoreWebAppFactory gatewayBase = new() { IngestionWorkflowSchedulerOverride = pipelineAScheduler })
+        {
+            gatewayBase.ConfigurationOverrides["EventStoreIntegration:Routing:PreflightDedupEnabled"] = "false";
+            StubTenantActive(gatewayBase, TenantA);
+            string pkcs8 = Convert.ToBase64String(rsa.ExportPkcs8PrivateKey());
+            using WebApplicationFactory<Program> gatewayFactory = gatewayBase.WithWebHostBuilder(webBuilder =>
+            {
+                webBuilder.UseSetting("Authentication:WorkloadIssuer:Workload", "memories");
+                webBuilder.UseSetting("EventStore:CommandGateway:BaseAddress", "http://configured.invalid/target/");
+                webBuilder.UseSetting("EventStore:CommandGateway:BoundCommand:PrivateKeyPkcs8Base64", pkcs8);
+                webBuilder.UseSetting("DAPR_API_TOKEN", "owned-sidecar-token");
+                webBuilder.ConfigureTestServices(services =>
+                {
+                    services.RemoveAll<IMemoriesCommandStore>();
+                    services.AddSingleton<IMemoriesCommandStore, EventStoreMemoriesCommandStore>();
+                    services.AddHttpClient<IEventStoreGatewayClient, EventStoreGatewayClient>()
+                        .ConfigurePrimaryHttpMessageHandler(() => gatewayCapture);
+                });
+            });
+
+            using HttpClient client = gatewayFactory.CreateClient();
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+                "Bearer",
+                ServerTestBearerToken.Create(subject: "connected-user", tenants: [TenantA]));
+            IngestionInput payload = IngestionInputFactory.Create(tenantId: TenantA, caseId: Case1, sourceUri: "file:///connected-gw.txt") with
+            {
+                IdempotencyToken = "connected-gw-tok",
+            };
+            using HttpResponseMessage response = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, payload, MemoriesJsonContext.Options, ct);
+            response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+            IngestionAcceptedResponse accepted = (await response.Content.ReadFromJsonAsync<IngestionAcceptedResponse>(MemoriesJsonContext.Options, ct))!;
+
+            gatewayCapture.Address.ShouldBe("http://configured.invalid/target/api/v1/commands/bound/workload");
+            BoundWorkloadCommandRequest bound = JsonSerializer.Deserialize<BoundWorkloadCommandRequest>(gatewayCapture.Body!, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+            bound.PrincipalId.ShouldBe("connected-user");
+            bound.Command.MessageId.ShouldBe(accepted.OperationId);
+            string pubKey = Convert.ToBase64String(rsa.ExportSubjectPublicKeyInfo());
+            BoundWorkloadCommandProof.Verify(bound, gatewayCapture.CommandProof, "memories", pubKey, DateTimeOffset.UtcNow).ShouldBeTrue();
+            AcceptMemoryUnitIngestionCommand parsedCmd = bound.Command.Payload.Deserialize<AcceptMemoryUnitIngestionCommand>(JsonSerializerOptions.Web)!;
+            MemoryUnitAggregate.Handle(parsedCmd, state: null).IsSuccess.ShouldBeTrue();
+        }
+
+        // Pipeline B: HTTP -> V1IngestionAcceptanceCoordinator -> real DaprIngestionWorkflowScheduler + real SourceInventoryStore (using in-memory Redis store).
+        ConcurrentDictionary<string, string> invRedis = new(StringComparer.Ordinal);
+        IDaprWorkflowClient wfClient = Substitute.For<IDaprWorkflowClient>();
+        wfClient.GetWorkflowStateAsync(Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<WorkflowState>(null!));
+        wfClient.ScheduleNewWorkflowAsync(nameof(IngestionWorkflow), Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<DateTimeOffset?>(), Arg.Any<CancellationToken>())
+            .Returns(call => call.ArgAt<string>(1));
+        IWorkflowPayloadStore payloadStore = Substitute.For<IWorkflowPayloadStore>();
+        payloadStore.SaveAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<WorkflowPayloadKind>(), Arg.Any<ReadOnlyMemory<byte>>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(call => Task.FromResult(new WorkflowPayloadReference(
+                $"{call.ArgAt<string>(1)}:sourcebytes:ref",
+                Convert.ToHexStringLower(SHA256.HashData(call.ArgAt<ReadOnlyMemory<byte>>(3).Span)),
+                call.ArgAt<ReadOnlyMemory<byte>>(3).Length,
+                WorkflowPayloadKind.SourceBytes,
+                call.ArgAt<string>(0),
+                call.ArgAt<string>(1))));
+        using (EventStoreWebAppFactory realSchedBase = new() { WorkflowPayloadStoreOverride = payloadStore })
+        {
+            realSchedBase.ConfigurationOverrides["EventStoreIntegration:Routing:PreflightDedupEnabled"] = "false";
+            ConfigureInMemoryDatabase(realSchedBase.RedisDatabase, invRedis);
+            StubTenantActive(realSchedBase, TenantA);
+            using WebApplicationFactory<Program> realSchedFactory = realSchedBase.WithWebHostBuilder(webBuilder =>
+                webBuilder.ConfigureTestServices(services =>
+                {
+                    services.RemoveAll<IDaprWorkflowClient>();
+                    services.AddSingleton(wfClient);
+                }));
+
+            using HttpClient client = realSchedFactory.CreateClient();
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+                "Bearer",
+                ServerTestBearerToken.Create(subject: "connected-sched-user", tenants: [TenantA]));
+            IngestionInput payload = IngestionInputFactory.Create(tenantId: TenantA, caseId: Case1, sourceUri: "file:///connected-sched.txt") with
+            {
+                IdempotencyToken = "connected-sched-tok",
+            };
+            using HttpResponseMessage resp1 = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, payload, MemoriesJsonContext.Options, ct);
+            resp1.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+            IngestionAcceptedResponse b1 = (await resp1.Content.ReadFromJsonAsync<IngestionAcceptedResponse>(MemoriesJsonContext.Options, ct))!;
+            await wfClient.Received(1).ScheduleNewWorkflowAsync(nameof(IngestionWorkflow), b1.MemoryUnitId, Arg.Any<IngestionInput>(), Arg.Any<DateTimeOffset?>(), Arg.Any<CancellationToken>());
+        }
+    }
+
+    /// <summary>Key-aware unit tests for RefreshPublicationStore.ValidateBeforeAcceptanceAsync (including legacy unscoped fallback) and SourceInventoryStore.EnsureCanReopenAsync.</summary>
+    [Fact]
+    public async Task RefreshValidateBeforeAcceptanceAndEnsureCanReopen_EnforceKeysLegacyFallbackAndFenceInvariants()
+    {
+        ConcurrentDictionary<string, string> redisStore = new(StringComparer.Ordinal);
+        IDatabase db = CreateInMemoryRedisDatabase(redisStore);
+        IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
+        redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
+        IConnectionMultiplexer falkor = Substitute.For<IConnectionMultiplexer>();
+        SourceInventoryStore inventory = new(
+            redis,
+            new QueryCursorCodec(new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider(), "RefreshValidateTests"));
+        RefreshPublicationStore refreshStore = new(redis, inventory, falkor);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+
+        IngestionInput refreshInput = IngestionInputFactory.Create(tenantId: TenantA, caseId: Case1, sourceUri: "file:///key-aware-refresh.txt") with
+        {
+            RefreshExistingSource = true,
+            SourceRevisionNumber = 2,
+            IdempotencyToken = "key-aware-tok",
+            ExpectedMemoryUnitId = "mu-v1",
+        };
+        string sourceKey = DedupKeyBuilder.BuildKey(TenantA, Case1, refreshInput.SourceUri);
+        string scopedTokenKey = DedupKeyBuilder.BuildTokenKey(TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestRefresh, refreshInput.IdempotencyToken);
+        string legacyTokenKey = DedupKeyBuilder.BuildTokenKey(TenantA, Case1, refreshInput.IdempotencyToken);
+        string digest = SourceRefreshProtocol.CreateIdentityDigest(
+            refreshInput.SourceUri, refreshInput.ContentType, refreshInput.SourceRevisionNumber, refreshInput.Metadata, refreshInput.ContentBytes!);
+
+        // 1. Pre-upgrade legacy unscoped duplicateCurrent retry succeeds read-only without mutations.
+        redisStore[sourceKey] = "mu-v2";
+        redisStore["refresh-version:" + sourceKey] = "2";
+        redisStore[legacyTokenKey] = "mu-v2";
+        redisStore["refresh-token-binding:" + legacyTokenKey] = digest;
+        await Should.NotThrowAsync(() => refreshStore.ValidateBeforeAcceptanceAsync(refreshInput, ct));
+
+        // 2. Scoped token key duplicateCurrent retry succeeds read-only; mismatched digest throws source-refresh-identity-mismatch.
+        redisStore.Clear();
+        redisStore[sourceKey] = "mu-v2";
+        redisStore["refresh-version:" + sourceKey] = "2";
+        redisStore[scopedTokenKey] = "mu-v2";
+        redisStore["refresh-token-binding:" + scopedTokenKey] = digest;
+        await Should.NotThrowAsync(() => refreshStore.ValidateBeforeAcceptanceAsync(refreshInput, ct));
+
+        redisStore[sourceKey] = "mu-v1";
+        redisStore["refresh-version:" + sourceKey] = "1";
+        redisStore["refresh-token-binding:" + scopedTokenKey] = "wrong-digest";
+        (await Should.ThrowAsync<InvalidOperationException>(() => refreshStore.ValidateBeforeAcceptanceAsync(refreshInput, ct)))
+            .Message.ShouldBe("source-refresh-identity-mismatch");
+
+        // 3. Predecessor mismatch throws source-refresh-predecessor-mismatch.
+        redisStore.Clear();
+        redisStore[sourceKey] = "mu-other-current";
+        redisStore["refresh-version:" + sourceKey] = "1";
+        (await Should.ThrowAsync<InvalidOperationException>(() => refreshStore.ValidateBeforeAcceptanceAsync(refreshInput, ct)))
+            .Message.ShouldBe("source-refresh-predecessor-mismatch");
+
+        // 4. SourceInventoryStore.EnsureCanReopenAsync: closed reconciled transient fence succeeds, permanent/wrong-version/non-deleted fail.
+        redisStore.Clear();
+        string reopenUri = "file:///reopen-check.txt";
+        await inventory.FenceAsync(TenantA, reopenUri, permanent: false, ct);
+        SourceInventoryPage fencedPage = await inventory.ReadAsync(TenantA, reopenUri, null, 10, ct);
+        await inventory.ReconcileAsync(TenantA, reopenUri, fencedPage.Version, [], "ev-reopen-1", ct);
+        SourceInventoryPage reconciledPage = await inventory.ReadAsync(TenantA, reopenUri, null, 10, ct);
+
+        await Should.NotThrowAsync(() => inventory.EnsureCanReopenAsync(TenantA, reopenUri, reconciledPage.Version, ct));
+        (await Should.ThrowAsync<InvalidOperationException>(() => inventory.EnsureCanReopenAsync(TenantA, reopenUri, "wrong-version", ct)))
+            .Message.ShouldBe("source-inventory-reopen-rejected");
+
+        await inventory.ReopenAsync(TenantA, reopenUri, reconciledPage.Version, ct);
+        await Should.NotThrowAsync(() => inventory.EnsureCanReopenAsync(TenantA, reopenUri, reconciledPage.Version, ct));
+
+        await inventory.FenceAsync(TenantA, reopenUri, permanent: true, ct);
+        SourceInventoryPage permPage = await inventory.ReadAsync(TenantA, reopenUri, null, 10, ct);
+        (await Should.ThrowAsync<InvalidOperationException>(() => inventory.EnsureCanReopenAsync(TenantA, reopenUri, permPage.Version, ct)))
+            .Message.ShouldBe("source-inventory-reopen-rejected");
     }
 
     /// <summary>Pass 1 Finding #8: InMemoryMemoriesCommandStore is atomic under concurrency and detects payload conflicts.</summary>
@@ -678,12 +1379,15 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
     }
 
     private void StubTenantActive(string tenantId)
+        => StubTenantActive(_factory, tenantId);
+
+    private static void StubTenantActive(EventStoreWebAppFactory factory, string tenantId)
     {
         TenantRegistryEntry entry = new(
             new TenantInfo(tenantId, tenantId, TenantStatus.Active, DateTimeOffset.UtcNow),
             WorkflowInstanceId: null);
 
-        _factory.DaprClient
+        factory.DaprClient
             .GetStateAsync<StoredTenantRegistryEntry?>(
                 StoreName,
                 Arg.Is<string>(key => key == $"tenant-registry-{tenantId}"),
@@ -691,6 +1395,35 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
                 Arg.Any<IReadOnlyDictionary<string, string>?>(),
                 Arg.Any<CancellationToken>())
             .Returns(entry);
+    }
+
+    private static readonly JsonDaprSerializer DaprSerializer = new(MemoriesJsonContext.Options);
+    private static readonly Type WorkflowMetadataType = Type.GetType(
+        "Dapr.Workflow.Client.WorkflowMetadata, Dapr.Workflow",
+        throwOnError: true)!;
+
+    private static WorkflowState CreateWorkflowState(
+        string instanceId,
+        string workflowName,
+        IngestionInput input,
+        WorkflowRuntimeStatus runtimeStatus = WorkflowRuntimeStatus.Running)
+    {
+        DateTime now = DateTime.UtcNow;
+        object metadata = Activator.CreateInstance(
+            WorkflowMetadataType,
+            instanceId,
+            workflowName,
+            runtimeStatus,
+            now,
+            now,
+            DaprSerializer)!;
+        WorkflowMetadataType.GetProperty("SerializedInput")!.SetValue(metadata, DaprSerializer.Serialize(input));
+        return (WorkflowState)Activator.CreateInstance(
+            typeof(WorkflowState),
+            BindingFlags.Instance | BindingFlags.NonPublic,
+            binder: null,
+            args: [metadata],
+            culture: null)!;
     }
 
     private ConcurrentDictionary<string, string> StubInMemoryPreflightRedis()
@@ -730,6 +1463,14 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
             .Returns(call => call.Arg<RedisKey[]>()
                 .Select(k => store.TryGetValue(k.ToString(), out string? val) ? (RedisValue)val : RedisValue.Null)
                 .ToArray());
+        db.KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
+            .Returns(call => store.ContainsKey(call.Arg<RedisKey>().ToString()));
+        db.HashGetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(call => new RedisValue[call.Arg<RedisValue[]>().Length]);
+        db.SetMembersAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
+            .Returns(call => store.TryGetValue(call.Arg<RedisKey>().ToString(), out string? members)
+                ? members.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(static m => (RedisValue)m).ToArray()
+                : []);
         db.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
             .Returns(call =>
             {
@@ -741,25 +1482,23 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
                 // IngestDedupReservation delete-if-owned script
                 if (script.Contains("DEL", StringComparison.Ordinal))
                 {
-                    if (store.TryGetValue(key, out string? current) && current == values[0].ToString())
-                    {
-                        _ = store.TryRemove(key, out _);
-                        return RedisResult.Create((RedisValue)1L);
-                    }
-
-                    return RedisResult.Create((RedisValue)0L);
+                    return store.TryRemove(KeyValuePair.Create(key, values[0].ToString()))
+                        ? RedisResult.Create((RedisValue)1L)
+                        : RedisResult.Create((RedisValue)0L);
                 }
 
                 // IngestDedupReservation promote-if-owned script
                 if (script.Contains("'PX'", StringComparison.Ordinal))
                 {
-                    if (store.TryGetValue(key, out string? current) && current == values[0].ToString())
+                    if (!long.TryParse(values[2].ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long ttlMs)
+                        || ttlMs < 1000L)
                     {
-                        store[key] = values[1].ToString();
-                        return RedisResult.Create((RedisValue)1L);
+                        throw new ArgumentOutOfRangeException(nameof(values), "PX TTL argument must be an integer >= 1000ms.");
                     }
 
-                    return RedisResult.Create((RedisValue)0L);
+                    return store.TryUpdate(key, values[1].ToString(), values[0].ToString())
+                        ? RedisResult.Create((RedisValue)1L)
+                        : RedisResult.Create((RedisValue)0L);
                 }
 
                 // SourceInventoryStore insert / compare-exchange / issued-ownership scripts (wrapped by TenantIngestionOwnership)
@@ -769,31 +1508,37 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
                     string replacement = values[1].ToString();
                     if (string.IsNullOrEmpty(expected))
                     {
-                        if (!store.ContainsKey(key))
-                        {
-                            store[key] = replacement;
-                            return RedisResult.Create((RedisValue)1L);
-                        }
-
-                        return RedisResult.Create((RedisValue)0L);
+                        return store.TryAdd(key, replacement)
+                            ? RedisResult.Create((RedisValue)1L)
+                            : RedisResult.Create((RedisValue)0L);
                     }
 
-                    if (store.TryGetValue(key, out string? current) && current == expected)
-                    {
-                        store[key] = replacement;
-                        return RedisResult.Create((RedisValue)1L);
-                    }
+                    return store.TryUpdate(key, replacement, expected)
+                        ? RedisResult.Create((RedisValue)1L)
+                        : RedisResult.Create((RedisValue)0L);
+                }
 
-                    return RedisResult.Create((RedisValue)0L);
+                // SourceInventoryStore MarkDeletedAsync deletion receipt script
+                if (script.Contains("redis.call('SET',KEYS[1],'1')", StringComparison.Ordinal))
+                {
+                    store[key] = "1";
+                    return RedisResult.Create((RedisValue)1L);
                 }
 
                 // SourceInventoryStore retainAlias script
                 if (script.Contains("SISMEMBER", StringComparison.Ordinal))
                 {
+                    string member = values[0].ToString();
+                    _ = store.AddOrUpdate(
+                        key,
+                        member,
+                        (_, existing) => existing.Split('\n', StringSplitOptions.RemoveEmptyEntries).Contains(member, StringComparer.Ordinal)
+                            ? existing
+                            : existing + "\n" + member);
                     return RedisResult.Create((RedisValue)1L);
                 }
 
-                return RedisResult.Create((RedisValue)1L);
+                throw new NotSupportedException($"Unrecognized Lua script in test Redis stub: {script}");
             });
     }
 }

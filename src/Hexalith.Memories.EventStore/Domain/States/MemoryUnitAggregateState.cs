@@ -41,11 +41,32 @@ public sealed class MemoryUnitAggregateState
     /// <summary>Gets the accepted content type.</summary>
     public string? ContentType { get; private set; }
 
+    /// <summary>Gets the accepted ingesting principal identity.</summary>
+    public string? IngestedBy { get; private set; }
+
     /// <summary>Gets the accepted payload SHA-256 digest.</summary>
     public string? PayloadSha256 { get; private set; }
 
     /// <summary>Gets the accepted payload byte length.</summary>
     public long PayloadByteLength { get; private set; }
+
+    /// <summary>Gets the accepted optional causation identifier.</summary>
+    public string? CausationId { get; private set; }
+
+    /// <summary>Gets the accepted optional correlation identifier.</summary>
+    public string? CorrelationId { get; private set; }
+
+    /// <summary>Gets the accepted canonical metadata SHA-256 digest, or <see langword="null"/> when empty.</summary>
+    public string? MetadataSha256 { get; private set; }
+
+    /// <summary>Gets the accepted optional refresh source revision number.</summary>
+    public long? SourceRevisionNumber { get; private set; }
+
+    /// <summary>Gets the accepted optional refresh predecessor memory-unit identifier.</summary>
+    public string? ExpectedMemoryUnitId { get; private set; }
+
+    /// <summary>Gets the accepted optional refresh reopen source version.</summary>
+    public string? ReopenSourceVersion { get; private set; }
 
     /// <summary>Gets a value indicating whether deletion was requested.</summary>
     public bool DeletionRequested { get; private set; }
@@ -64,9 +85,21 @@ public sealed class MemoryUnitAggregateState
         SourceUri = @event.SourceUri;
         SourceType = @event.SourceType;
         ContentType = @event.ContentType;
+        IngestedBy = @event.IngestedBy;
         PayloadSha256 = @event.PayloadSha256;
         PayloadByteLength = @event.PayloadByteLength;
+        CausationId = @event.CausationId;
+        CorrelationId = @event.CorrelationId;
+        MetadataSha256 = @event.MetadataSha256;
+        SourceRevisionNumber = @event.SourceRevisionNumber;
+        ExpectedMemoryUnitId = @event.ExpectedMemoryUnitId;
+        ReopenSourceVersion = @event.ReopenSourceVersion;
     }
+
+    /// <summary>Applies a persisted ingestion conflict rejection event as a no-op during replay.</summary>
+    /// <param name="event">The ingestion conflict rejection event.</param>
+    public void Apply(MemoryUnitIngestionConflictRejectionEvent @event)
+        => ArgumentNullException.ThrowIfNull(@event);
 
     /// <summary>Applies annotation intent.</summary>
     /// <param name="event">The annotation requested event.</param>

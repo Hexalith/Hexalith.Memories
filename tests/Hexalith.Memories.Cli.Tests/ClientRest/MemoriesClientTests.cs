@@ -313,6 +313,105 @@ public class MemoriesClientTests
         failure.Error.Message.ShouldContain("did not acknowledge");
     }
 
+    [Fact]
+    public async Task IngestAndRefreshAsync_ParseIngestionAcceptedResponseAndSurfaceEventStoreErrorCodes()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        string acceptedJson = JsonSerializer.Serialize(
+            new IngestionAcceptedResponse("mu-accepted-1", "mu-accepted-1", "ing-0123456789abcdef0123456789abcdef"),
+            MemoriesJsonContext.Options);
+        (MemoriesClient okClient, _) = CreateCapturingClient(acceptedJson, SourceRefreshProtocol.Version);
+
+        string ingestId = await okClient.IngestAsync(
+            "tenant-1",
+            "case-1",
+            "file:///doc.txt",
+            Encoding.UTF8.GetBytes("hello"),
+            "text/plain",
+            "user-1",
+            metadata: null,
+            idempotencyToken: "tok-1",
+            ct);
+        ingestId.ShouldBe("mu-accepted-1");
+
+        string refreshId = await okClient.RefreshAsync(
+            "tenant-1",
+            "case-1",
+            "file:///doc.txt",
+            Encoding.UTF8.GetBytes("hello-v2"),
+            "text/plain",
+            "user-1",
+            metadata: null,
+            idempotencyToken: "tok-refresh",
+            expectedMemoryUnitId: "mu-prev",
+            sourceRevisionNumber: 2,
+            ct);
+        refreshId.ShouldBe("mu-accepted-1");
+
+        (HttpStatusCode Status, string Code)[] errorCases =
+        [
+            (HttpStatusCode.Conflict, "INGESTION_IDEMPOTENCY_CONFLICT"),
+            (HttpStatusCode.UnprocessableEntity, "INGESTION_COMMAND_REJECTED"),
+            (HttpStatusCode.ServiceUnavailable, "INGESTION_ACCEPTANCE_UNCERTAIN"),
+            (HttpStatusCode.ServiceUnavailable, "INGESTION_SCHEDULING_PENDING_RECOVERY"),
+        ];
+
+        foreach ((HttpStatusCode status, string code) in errorCases)
+        {
+            var handler = new TestDelegatingHandler((_, _) =>
+            {
+                HttpResponseMessage response = new(status)
+                {
+                    Content = new StringContent(
+                        JsonSerializer.Serialize(new ErrorResponse(code, $"Error {code}", "Retry or reconcile."), MemoriesJsonContext.Options),
+                        Encoding.UTF8,
+                        "application/json"),
+                };
+                if (status == HttpStatusCode.ServiceUnavailable)
+                {
+                    response.Headers.TryAddWithoutValidation("Retry-After", "5");
+                }
+
+                return Task.FromResult(response);
+            });
+            using var httpClient = new HttpClient(handler) { BaseAddress = Endpoint };
+            var errorClient = new MemoriesClient(
+                httpClient,
+                Options.Create(new MemoriesClientOptions { Endpoint = Endpoint }),
+                NullLogger<MemoriesClient>.Instance);
+
+            MemoriesRemoteException ingestFailure = await Should.ThrowAsync<MemoriesRemoteException>(() =>
+                errorClient.IngestAsync(
+                    "tenant-1",
+                    "case-1",
+                    "file:///doc.txt",
+                    Encoding.UTF8.GetBytes("hello"),
+                    "text/plain",
+                    "user-1",
+                    metadata: null,
+                    idempotencyToken: "tok-err",
+                    ct));
+            ingestFailure.StatusCode.ShouldBe(status);
+            ingestFailure.Error.Code.ShouldBe(code);
+
+            MemoriesRemoteException refreshFailure = await Should.ThrowAsync<MemoriesRemoteException>(() =>
+                errorClient.RefreshAsync(
+                    "tenant-1",
+                    "case-1",
+                    "file:///doc.txt",
+                    Encoding.UTF8.GetBytes("hello"),
+                    "text/plain",
+                    "user-1",
+                    metadata: null,
+                    idempotencyToken: "tok-err",
+                    expectedMemoryUnitId: "mu-prev",
+                    sourceRevisionNumber: 2,
+                    ct));
+            refreshFailure.StatusCode.ShouldBe(status);
+            refreshFailure.Error.Code.ShouldBe(code);
+        }
+    }
+
     private static (MemoriesClient Client, Func<string?> CapturedBody) CreateCapturingClient(string responseBody, string? refreshAcknowledgement = null)
     {
         string? captured = null;

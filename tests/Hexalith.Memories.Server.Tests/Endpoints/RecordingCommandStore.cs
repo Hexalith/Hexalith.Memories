@@ -55,8 +55,9 @@ internal sealed class RecordingCommandStore : IMemoriesCommandStore
         where TCommand : IMemoriesCommandContract
     {
         _submissions.Enqueue((tenantId, command, actorId, messageId, idempotencyKey));
-        return Handler is not null
-            ? Handler(tenantId, command, actorId, messageId, idempotencyKey, cancellationToken)
+        Func<string, object, string, string, string?, CancellationToken, Task<CommandAcceptanceResult>>? handler = Handler;
+        return handler is not null
+            ? handler(tenantId, command, actorId, messageId, idempotencyKey, cancellationToken)
             : _inner.AcceptIdempotentAsync(tenantId, command, actorId, messageId, idempotencyKey, cancellationToken);
     }
 }

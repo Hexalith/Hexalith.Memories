@@ -367,11 +367,11 @@ public static class ErrorMessageCatalog
                 ExitCode: 1),
             ["INGESTION_ACCEPTANCE_UNCERTAIN"] = new(
                 CliMessage: null,
-                CliSuggestion: "EventStore acceptance could not be confirmed yet. Retry with the same idempotency token after the Retry-After interval.",
+                CliSuggestion: "EventStore acceptance could not be confirmed yet. Retry after the Retry-After interval with the same idempotency token to reconcile the original operation (or verify whether the unit was already accepted before retrying tokenless requests).",
                 ExitCode: 2),
             ["INGESTION_SCHEDULING_PENDING_RECOVERY"] = new(
                 CliMessage: null,
-                CliSuggestion: "EventStore accepted the ingestion command, but workflow scheduling is pending recovery. Retry with the same idempotency token after the Retry-After interval.",
+                CliSuggestion: "EventStore accepted the ingestion command, but workflow scheduling is pending recovery. Inspect X-Memories-Memory-Unit-Id and X-Memories-Operation-Id response headers and retry after the Retry-After interval with the same idempotency token (or reconcile using those headers for tokenless requests).",
                 ExitCode: 2),
             ["BATCH_TOO_LARGE"] = new(
                 CliMessage: null,

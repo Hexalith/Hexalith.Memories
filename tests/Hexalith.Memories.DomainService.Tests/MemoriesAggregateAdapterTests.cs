@@ -126,10 +126,40 @@ public sealed class MemoriesAggregateAdapterTests
 
         DomainResult conflict = await Process(aggregate, Envelope(command with { PayloadSha256 = new string('d', 64) }), state);
         conflict.IsRejection.ShouldBeTrue();
-        conflict.Events.ShouldHaveSingleItem().ShouldBeOfType<MemoryUnitIngestionConflictRejectionEvent>()
-            .Reason.ShouldBe("ingestion-identity-conflict");
+        MemoryUnitIngestionConflictRejectionEvent rejection = conflict.Events.ShouldHaveSingleItem().ShouldBeOfType<MemoryUnitIngestionConflictRejectionEvent>();
+        rejection.Reason.ShouldBe("ingestion-identity-conflict");
 
         await AssertScopeRefusal(() => Process(aggregate, Envelope(command with { CaseId = "other-case" }), state));
+
+        // Event-tail reconstruction (SnapshotState: null) including a persisted rejection event must fold cleanly.
+        object tailState = new DomainServiceCurrentState(
+            null,
+            [
+                Stored(accepted, MemoriesDomain.MemoryUnits, "unit-ing-1", 1),
+                Stored(rejection, MemoriesDomain.MemoryUnits, "unit-ing-1", 2),
+            ],
+            0,
+            2);
+        (await Process(aggregate, Envelope(command), tailState)).IsNoOp.ShouldBeTrue();
+        (await Process(aggregate, Envelope(command with { MetadataSha256 = new string('e', 64) }), tailState))
+            .Events.ShouldHaveSingleItem().ShouldBeOfType<MemoryUnitIngestionConflictRejectionEvent>()
+            .Reason.ShouldBe("ingestion-identity-conflict");
+
+        // Admin IAggregateReplay.Replay with accepted + persisted rejection events must succeed without MissingApplyMethodException.
+        AggregateReconstructionResult adminReplay = aggregate.Replay(new(
+            "tenant-a",
+            MemoriesDomain.MemoryUnits,
+            nameof(MemoriesMemoryUnitAggregateAdapter),
+            "unit-ing-1",
+            2,
+            [Replay(accepted, 1), Replay(rejection, 2)],
+            true,
+            "replay"));
+        adminReplay.Status.ShouldBe(AggregateReconstructionStatus.Succeeded);
+        using JsonDocument replayedDoc = JsonDocument.Parse(adminReplay.StateJson!);
+        replayedDoc.RootElement.GetProperty("ingestionAccepted").GetBoolean().ShouldBeTrue();
+        replayedDoc.RootElement.GetProperty("operationScope").GetString().ShouldBe("ingest-file");
+        replayedDoc.RootElement.GetProperty("ingestedBy").GetString().ShouldBe("actor");
     }
 
     [Theory]

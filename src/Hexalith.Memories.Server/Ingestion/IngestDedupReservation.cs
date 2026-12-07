@@ -14,40 +14,6 @@ using Microsoft.Extensions.Logging;
 
 using StackExchange.Redis;
 
-/// <summary>Outcome of a REST-ingress preflight dedup reservation attempt (Story 18.4).</summary>
-internal enum IngestReservationOutcome
-{
-    /// <summary>The caller atomically reserved the dedup identity and owns the scheduled workflow.</summary>
-    Reserved,
-
-    /// <summary>A concurrent (or recent) same-identity ingest already reserved the key; the existing
-    /// workflow instance id is returned so the loser observes the winner's memory unit.</summary>
-    DuplicateInFlight,
-
-    /// <summary>Redis is unavailable; the caller should proceed (fail-open, ADR 9.1-B) — the workflow-level
-    /// permanent dedup key and <see cref="CheckIdempotencyActivity"/> remain authoritative.</summary>
-    FailOpen,
-}
-
-/// <summary>Result of a REST-ingress preflight reservation attempt.</summary>
-/// <param name="Outcome">The reservation outcome.</param>
-/// <param name="ExistingInstanceId">On <see cref="IngestReservationOutcome.DuplicateInFlight"/>, the winning
-/// ingest's workflow instance id; otherwise the caller's own instance id (Reserved) or <see langword="null"/>.</param>
-internal readonly record struct IngestReservationResult(IngestReservationOutcome Outcome, string? ExistingInstanceId)
-{
-    /// <summary>Gets the fresh per-attempt opaque acquisition token when reserved via two-phase preflight.</summary>
-    public string? AcquisitionToken { get; init; }
-
-    /// <summary>Gets the accepted EventStore operation identifier associated with the reservation, when present.</summary>
-    public string? OperationId { get; init; }
-
-    /// <summary>Gets the exact pending lease value written to Redis, used for atomic CAS promotion or release.</summary>
-    public string? PendingLeaseValue { get; init; }
-
-    /// <summary>Gets a value indicating whether an observed <see cref="IngestReservationOutcome.DuplicateInFlight"/> winner has confirmed scheduling.</summary>
-    public bool IsScheduled { get; init; }
-}
-
 /// <summary>
 /// Closes the REST <c>/api/v1/ingest</c> and <c>/api/v1/ingest/url</c> race by atomically reserving the
 /// operation-scoped dedup identity via Redis <c>SET … NX</c> with a fresh per-attempt opaque acquisition token
@@ -58,6 +24,7 @@ internal sealed partial class IngestDedupReservation
     private const string ReservationKeyPrefix = "ingest-reserve:";
     private const string PendingState = "pending";
     private const string ScheduledState = "scheduled";
+    private static readonly TimeSpan MinLeaseTtl = TimeSpan.FromSeconds(1);
     private const string ReleaseIfOwnedScript = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end";
     private const string PromoteIfOwnedScript = "if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3]); return 1 else return 0 end";
 
@@ -176,11 +143,12 @@ internal sealed partial class IngestDedupReservation
 
         string acquisitionToken = "acq-" + Guid.NewGuid().ToString("N");
         string pendingLeaseValue = FormatLeaseValue(acquisitionToken, PendingState, memoryUnitId, operationId);
+        TimeSpan effectiveTtl = ttl < MinLeaseTtl ? MinLeaseTtl : ttl;
 
         try
         {
             IDatabase db = _redis.GetDatabase();
-            Task<bool> setTask = db.StringSetAsync(reservationKey, pendingLeaseValue, ttl, when: When.NotExists);
+            Task<bool> setTask = db.StringSetAsync(reservationKey, pendingLeaseValue, effectiveTtl, when: When.NotExists);
             bool acquired;
             try
             {
@@ -317,7 +285,22 @@ internal sealed partial class IngestDedupReservation
     /// <param name="operationId">The accepted EventStore operation identifier.</param>
     /// <returns>The pipe-delimited lease value.</returns>
     internal static string FormatLeaseValue(string acquisitionToken, string state, string memoryUnitId, string operationId)
-        => $"{acquisitionToken}|{state}|{memoryUnitId}|{operationId}";
+    {
+        ValidateLeaseComponent(acquisitionToken, nameof(acquisitionToken));
+        ValidateLeaseComponent(state, nameof(state));
+        ValidateLeaseComponent(memoryUnitId, nameof(memoryUnitId));
+        ValidateLeaseComponent(operationId, nameof(operationId));
+        return $"{acquisitionToken}|{state}|{memoryUnitId}|{operationId}";
+    }
+
+    private static void ValidateLeaseComponent(string value, string paramName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(value, paramName);
+        if (value.Contains('|', StringComparison.Ordinal))
+        {
+            throw new ArgumentException("Preflight lease components must not contain the '|' delimiter.", paramName);
+        }
+    }
 
     /// <summary>Parses a stored two-phase or legacy plain-identifier preflight lease value.</summary>
     /// <param name="raw">The raw Redis value.</param>
@@ -408,10 +391,7 @@ internal sealed partial class IngestDedupReservation
                         OperationId = winnerOpId,
                         IsScheduled = isScheduled,
                     }
-                    : new IngestReservationResult(IngestReservationOutcome.DuplicateInFlight, existing.ToString())
-                    {
-                        IsScheduled = true,
-                    };
+                    : new IngestReservationResult(IngestReservationOutcome.FailOpen, null);
             }
 
             return new IngestReservationResult(IngestReservationOutcome.FailOpen, null);

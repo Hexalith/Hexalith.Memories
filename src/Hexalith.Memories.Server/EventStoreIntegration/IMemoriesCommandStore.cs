@@ -36,7 +36,7 @@ public interface IMemoriesCommandStore
     /// <param name="idempotencyKey">Optional opaque EventStore idempotency key.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The classified acceptance result.</returns>
-    async Task<CommandAcceptanceResult> AcceptIdempotentAsync<TCommand>(
+    Task<CommandAcceptanceResult> AcceptIdempotentAsync<TCommand>(
         string tenantId,
         TCommand command,
         string actorId,
@@ -44,9 +44,6 @@ public interface IMemoriesCommandStore
         string? idempotencyKey,
         CancellationToken cancellationToken)
         where TCommand : IMemoriesCommandContract
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
-        string acceptedId = await AcceptAsync(tenantId, command, actorId, cancellationToken).ConfigureAwait(false);
-        return CommandAcceptanceResult.Accepted(string.IsNullOrWhiteSpace(acceptedId) ? messageId : acceptedId);
-    }
+        => throw new NotSupportedException(
+            $"{GetType().Name} does not implement idempotent EventStore command acceptance.");
 }

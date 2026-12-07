@@ -189,6 +189,18 @@ public sealed class IngestionEndpointE2ETests : IDisposable
             input.RefreshExistingSource && input.SourceRevisionNumber == 2 && input.ExpectedMemoryUnitId == "prior"), Arg.Any<CancellationToken>());
         await _factory.RedisDatabase.DidNotReceive().ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>());
         await _factory.FalkorDbDatabase.DidNotReceive().ExecuteAsync(Arg.Any<string>(), Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>());
+
+        // When refresh scheduling fails, X-Memories-Source-Refresh-Ack MUST be withheld.
+        _scheduler.ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<string>(new InvalidOperationException("transient-refresh-schedule-failure")));
+        using HttpResponseMessage failedRefresh = await client.PostAsJsonAsync(
+            "/api/v1/ingest",
+            request with { IdempotencyToken = "stable-refresh-fail" },
+            MemoriesJsonContext.Options,
+            TestContext.Current.CancellationToken);
+        failedRefresh.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        failedRefresh.Headers.Contains(SourceRefreshProtocol.AcknowledgementHeader).ShouldBeFalse();
+        (await ReadJsonAsync<ErrorResponse>(failedRefresh)).Code.ShouldBe("INGESTION_SCHEDULING_PENDING_RECOVERY");
     }
 
     [Fact]
@@ -213,8 +225,12 @@ public sealed class IngestionEndpointE2ETests : IDisposable
     [Theory]
     [InlineData("source-inventory-reopen-rejected", "SOURCE_REOPEN_CONFLICT")]
     [InlineData("source-inventory-admission-closed", "SOURCE_ADMISSION_CLOSED")]
+    [InlineData("source-refresh-identity-mismatch", "SOURCE_REVISION_IDENTITY_MISMATCH")]
+    [InlineData("source-refresh-predecessor-mismatch", "SOURCE_REVISION_CONFLICT")]
     public async Task PostIngest_RefreshAcrossNewFence_ReturnsConflict(string failure, string code)
     {
+        var commandStore = new RecordingCommandStore();
+        _factory.MemoriesCommandStore = commandStore;
         StubTenantActive();
         if (failure == "source-inventory-admission-closed")
         {
@@ -232,7 +248,7 @@ public sealed class IngestionEndpointE2ETests : IDisposable
             _factory.RedisDatabase.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
                 .Returns((RedisValue)closedSnapshot);
         }
-        else
+        else if (failure == "source-inventory-reopen-rejected")
         {
             string mismatchSnapshot = JsonSerializer.Serialize(new
             {
@@ -248,6 +264,22 @@ public sealed class IngestionEndpointE2ETests : IDisposable
             _factory.RedisDatabase.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
                 .Returns((RedisValue)mismatchSnapshot);
         }
+        else if (failure == "source-refresh-identity-mismatch")
+        {
+            _factory.RedisDatabase.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
+                .Returns(RedisValue.Null);
+            _factory.RedisDatabase.StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>())
+                .Returns(new RedisValue[] { (RedisValue)"mu-prior", RedisValue.Null, (RedisValue)"0", (RedisValue)"different-digest", RedisValue.Null, RedisValue.Null });
+            _factory.RedisDatabase.KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(false);
+        }
+        else
+        {
+            _factory.RedisDatabase.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
+                .Returns(RedisValue.Null);
+            _factory.RedisDatabase.StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>())
+                .Returns(new RedisValue[] { (RedisValue)"mu-changed", RedisValue.Null, (RedisValue)"0", RedisValue.Null, RedisValue.Null, RedisValue.Null });
+            _factory.RedisDatabase.KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(false);
+        }
 
         IngestionInput request = IngestionInputFactory.Create(
             tenantId: TenantId,
@@ -257,6 +289,7 @@ public sealed class IngestionEndpointE2ETests : IDisposable
             RefreshExistingSource = true,
             SourceRevisionNumber = 1,
             IdempotencyToken = "stable-refresh",
+            ExpectedMemoryUnitId = failure is "source-refresh-identity-mismatch" or "source-refresh-predecessor-mismatch" ? "mu-prior" : null,
             ReopenSourceVersion = failure == "source-inventory-reopen-rejected" ? "stale-fence" : null,
         };
         using HttpClient client = CreateAuthorizedClient();
@@ -264,7 +297,51 @@ public sealed class IngestionEndpointE2ETests : IDisposable
             MemoriesJsonContext.Options, TestContext.Current.CancellationToken);
         response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
         (await ReadJsonAsync<ErrorResponse>(response)).Code.ShouldBe(code);
+        commandStore.CallCount.ShouldBe(0);
         await _scheduler.DidNotReceive().ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("source-inventory-admission-closed", "SOURCE_ADMISSION_CLOSED")]
+    [InlineData("source-refresh-revision-stale", "SOURCE_REVISION_STALE")]
+    [InlineData("source-refresh-identity-mismatch", "SOURCE_REVISION_IDENTITY_MISMATCH")]
+    [InlineData("source-inventory-reopen-rejected", "SOURCE_REOPEN_CONFLICT")]
+    [InlineData("source-refresh-predecessor-mismatch", "SOURCE_REVISION_CONFLICT")]
+    [InlineData("source-inventory-producer-identity-terminal", "INGESTION_IDEMPOTENCY_CONFLICT")]
+    [InlineData("source-inventory-admission-mismatch", "INGESTION_IDEMPOTENCY_CONFLICT")]
+    [InlineData("source-inventory-existing-workflow-identity", "INGESTION_IDEMPOTENCY_CONFLICT")]
+    public async Task PostIngest_WhenSchedulerThrowsConflictAfterEventStoreAcceptance_ReleasesLeaseAndReturnsConflict(
+        string exceptionMessage,
+        string expectedErrorCode)
+    {
+        _factory.ConfigurationOverrides["EventStoreIntegration:Routing:PreflightDedupEnabled"] = "true";
+        StubTenantActive();
+        _factory.RedisDatabase.StringSetAsync(
+                Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), Arg.Any<When>())
+            .Returns(true);
+        _scheduler.ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<string>(new InvalidOperationException(exceptionMessage)));
+
+        IngestionInput request = IngestionInputFactory.Create(
+            tenantId: TenantId,
+            caseId: CaseId,
+            sourceUri: "file:///evidence/post-es-conflict.txt") with
+        {
+            IdempotencyToken = "tok-post-es-conflict-" + exceptionMessage,
+        };
+        using HttpClient client = CreateAuthorizedClient();
+        using HttpResponseMessage response = await client.PostAsJsonAsync(
+            "/api/v1/ingest", request, MemoriesJsonContext.Options, TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        (await ReadJsonAsync<ErrorResponse>(response)).Code.ShouldBe(expectedErrorCode);
+        response.Headers.Contains("Retry-After").ShouldBeFalse();
+        var set = _factory.RedisDatabase.ReceivedCalls()
+            .Single(call => call.GetMethodInfo().Name == nameof(IDatabase.StringSetAsync));
+        var release = _factory.RedisDatabase.ReceivedCalls()
+            .Single(call => call.GetMethodInfo().Name == nameof(IDatabase.ScriptEvaluateAsync));
+        ((string)release.GetArguments()[0]!).ShouldContain("DEL");
+        ((RedisValue[])release.GetArguments()[2]!).ShouldBe([(RedisValue)set.GetArguments()[1]!]);
     }
 
     [Fact]
@@ -294,7 +371,10 @@ public sealed class IngestionEndpointE2ETests : IDisposable
             TestContext.Current.CancellationToken);
 
         response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
-        (await ReadInstanceIdAsync(response)).ShouldBe(winnerInstanceId);
+        IngestionAcceptedResponse accepted = await ReadJsonAsync<IngestionAcceptedResponse>(response);
+        accepted.InstanceId.ShouldBe(winnerInstanceId);
+        accepted.MemoryUnitId.ShouldBe(winnerInstanceId);
+        accepted.OperationId.ShouldBe(winnerInstanceId);
         response.Headers.Location.ShouldNotBeNull();
         response.Headers.Location!.ToString().ShouldBe($"/api/v1/ingest/{winnerInstanceId}");
         await _scheduler.DidNotReceive().ScheduleAsync(
@@ -329,11 +409,19 @@ public sealed class IngestionEndpointE2ETests : IDisposable
         error.Code.ShouldBe("INGESTION_SCHEDULING_PENDING_RECOVERY");
         response.Headers.Contains("Retry-After").ShouldBeTrue();
         response.Headers.TryGetValues(V1IngestionAcceptanceCoordinator.MemoryUnitIdHeader, out IEnumerable<string>? unitValues).ShouldBeTrue();
+        response.Headers.TryGetValues(V1IngestionAcceptanceCoordinator.OperationIdHeader, out IEnumerable<string>? opValues).ShouldBeTrue();
         string acceptedUnitId = unitValues!.Single();
+        string acceptedOpId = opValues!.Single();
+        acceptedOpId.ShouldNotBeNullOrWhiteSpace();
         var set = _factory.RedisDatabase.ReceivedCalls()
             .Single(call => call.GetMethodInfo().Name == nameof(IDatabase.StringSetAsync));
+        string storedLease = ((RedisValue)set.GetArguments()[1]!).ToString();
+        storedLease.ShouldContain("|pending|");
+        storedLease.ShouldContain(acceptedUnitId);
+        storedLease.ShouldContain(acceptedOpId);
         var release = _factory.RedisDatabase.ReceivedCalls()
             .Single(call => call.GetMethodInfo().Name == nameof(IDatabase.ScriptEvaluateAsync));
+        ((string)release.GetArguments()[0]!).ShouldContain("DEL");
         ((RedisKey[])release.GetArguments()[1]!).ShouldBe([(RedisKey)set.GetArguments()[0]!]);
         ((RedisValue[])release.GetArguments()[2]!).ShouldBe([(RedisValue)set.GetArguments()[1]!]);
         await _scheduler.Received(1).ScheduleAsync(
@@ -341,13 +429,13 @@ public sealed class IngestionEndpointE2ETests : IDisposable
     }
 
     [Fact]
-    public async Task PostIngest_CanceledWhileReservationPending_CancelsWithoutSchedulingAndCleansLateSuccess()
+    public async Task PostIngest_CanceledWhileReservationPending_StillSchedulesCommittedUnitAfterEventStoreAcceptance()
     {
         _factory.ConfigurationOverrides["EventStoreIntegration:Routing:PreflightDedupEnabled"] = "true";
         StubTenantActive();
         TaskCompletionSource<bool> pendingSet = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource reservationStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource cleanupDispatched = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource scheduleInvoked = new(TaskCreationOptions.RunContinuationsAsynchronously);
         _factory.RedisDatabase.StringSetAsync(
                 Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), Arg.Any<When>())
             .Returns(_ =>
@@ -357,10 +445,12 @@ public sealed class IngestionEndpointE2ETests : IDisposable
             });
         _factory.RedisDatabase.ScriptEvaluateAsync(
                 Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
-            .Returns(_ =>
+            .Returns(_ => Task.FromResult(RedisResult.Create((RedisValue)1L)));
+        _scheduler.ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
             {
-                cleanupDispatched.TrySetResult();
-                return Task.FromResult(RedisResult.Create((RedisValue)1L));
+                scheduleInvoked.TrySetResult();
+                return Task.FromResult(call.ArgAt<string>(0));
             });
         IngestionInput request = IngestionInputFactory.Create(
             tenantId: TenantId,
@@ -379,20 +469,30 @@ public sealed class IngestionEndpointE2ETests : IDisposable
             requestCancellation.Token);
         await reservationStarted.Task.WaitAsync(TestContext.Current.CancellationToken);
 
-        requestCancellation.Cancel();
-        await Should.ThrowAsync<OperationCanceledException>(() => response);
-        pendingSet.SetResult(true);
-        await cleanupDispatched.Task.WaitAsync(TestContext.Current.CancellationToken);
+        // Client disconnects after EventStore already committed; server finishes reservation + scheduling with CancellationToken.None so the unit is never orphaned.
+        try
+        {
+            requestCancellation.Cancel();
+            pendingSet.SetResult(true);
+            await scheduleInvoked.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            try
+            {
+                using HttpResponseMessage _ = await response.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected when the client's HttpClient observes requestCancellation.
+            }
+        }
+        finally
+        {
+            pendingSet.TrySetResult(true);
+        }
 
-        await _scheduler.DidNotReceive().ScheduleAsync(
+        await _scheduler.Received(1).ScheduleAsync(
             Arg.Any<string>(),
             Arg.Any<IngestionInput>(),
-            Arg.Any<CancellationToken>());
-        var setCall = _factory.RedisDatabase.ReceivedCalls()
-            .Single(call => call.GetMethodInfo().Name == nameof(IDatabase.StringSetAsync));
-        var cleanupCall = _factory.RedisDatabase.ReceivedCalls()
-            .Single(call => call.GetMethodInfo().Name == nameof(IDatabase.ScriptEvaluateAsync));
-        ((RedisValue[])cleanupCall.GetArguments()[2]!)[0].ShouldBe((RedisValue)setCall.GetArguments()[1]!);
+            CancellationToken.None);
     }
 
     [Fact]

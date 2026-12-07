@@ -9,6 +9,7 @@ using System.Globalization;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
 using BaUlid = ByteAether.Ulid.Ulid;
 
@@ -18,7 +19,7 @@ using Hexalith.Memories.Contracts.V1;
 /// Derives deterministic, ordinal-scoped EventStore and workflow identities for V1 ingestion acceptance
 /// without case folding, Unicode normalization, or an auxiliary mutable store.
 /// </summary>
-internal static class IngestionAcceptanceIdentity
+internal static partial class IngestionAcceptanceIdentity
 {
     /// <summary>Operation scope for ordinary file/content ingestion on <c>POST /api/v1/ingest</c>.</summary>
     internal const string OperationIngestFile = "ingest-file";
@@ -115,22 +116,83 @@ internal static class IngestionAcceptanceIdentity
         return (memoryUnitId, operationId, idempotencyKey);
     }
 
+    /// <summary>Maximum allowed length for EventStore <c>BoundWorkloadCommandProof.Scope</c> principal identifiers.</summary>
+    private const int MaxActorIdLength = 200;
+
+    private static readonly char[] DangerousActorChars = ['<', '>', '&', '\'', '"'];
+
     /// <summary>Derives the EventStore command <c>actorId</c> exclusively from the authenticated principal.</summary>
     /// <param name="principal">The authenticated request principal.</param>
-    /// <returns>A non-empty actor identifier bound to the authenticated principal.</returns>
+    /// <returns>A non-empty actor identifier bound to the authenticated principal and safe for EventStore command validation.</returns>
     internal static string ResolveActorId(ClaimsPrincipal? principal)
     {
-        string? actor = principal?.FindFirstValue(ClaimTypes.NameIdentifier)
-            ?? principal?.FindFirstValue("sub")
-            ?? principal?.FindFirstValue(ClaimTypes.Name)
-            ?? principal?.FindFirstValue("name")
-            ?? principal?.FindFirstValue("azp")
-            ?? principal?.FindFirstValue("client_id")
-            ?? principal?.Identity?.Name;
-        return string.IsNullOrWhiteSpace(actor) ? "authenticated-principal" : actor;
+        if (principal?.Identity?.IsAuthenticated != true)
+        {
+            return "authenticated-principal";
+        }
+
+        string? actor = FindFirstNonWhitespaceClaim(principal, ClaimTypes.NameIdentifier)
+            ?? FindFirstNonWhitespaceClaim(principal, "sub")
+            ?? FindFirstNonWhitespaceClaim(principal, "preferred_username")
+            ?? FindFirstNonWhitespaceClaim(principal, ClaimTypes.Name)
+            ?? FindFirstNonWhitespaceClaim(principal, "name")
+            ?? FindFirstNonWhitespaceClaim(principal, "azp")
+            ?? FindFirstNonWhitespaceClaim(principal, "client_id")
+            ?? (!string.IsNullOrWhiteSpace(principal.Identity.Name) ? principal.Identity.Name : null);
+
+        if (string.IsNullOrWhiteSpace(actor))
+        {
+            return "authenticated-principal";
+        }
+
+        if (actor.Length > MaxActorIdLength
+            || actor.AsSpan().IndexOfAny(DangerousActorChars) >= 0
+            || actor.Any(char.IsControl)
+            || ActorInjectionPattern().IsMatch(actor))
+        {
+            return "principal-sha256-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(actor)));
+        }
+
+        return actor;
     }
 
-    private static string EncodeLengthPrefixed(params ReadOnlySpan<string> segments)
+    /// <summary>
+    /// Computes a deterministic, content-free canonical ordinal SHA-256 hex digest of ingestion metadata,
+    /// or <see langword="null"/> when <paramref name="metadata"/> is null or empty.
+    /// </summary>
+    /// <param name="metadata">Optional ingestion metadata dictionary.</param>
+    /// <returns>The 64-character lowercase SHA-256 hex digest, or <see langword="null"/> when empty.</returns>
+    internal static string? ComputeMetadataSha256(IReadOnlyDictionary<string, MetadataField>? metadata)
+    {
+        if (metadata is null || metadata.Count == 0)
+        {
+            return null;
+        }
+
+        StringBuilder canonical = new("memories:v1:meta|");
+        bool first = true;
+        foreach (KeyValuePair<string, MetadataField> entry in metadata.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+        {
+            if (!first)
+            {
+                _ = canonical.Append(';');
+            }
+
+            first = false;
+            MetadataField? field = entry.Value;
+            string fieldValue = field?.Value ?? string.Empty;
+            string confidence = (field?.Confidence ?? 0f).ToString("R", CultureInfo.InvariantCulture);
+            string origin = ((int)(field?.Origin ?? default)).ToString(CultureInfo.InvariantCulture);
+            _ = canonical.Append(EncodeLengthPrefixed(entry.Key, fieldValue, confidence, origin));
+        }
+
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical.ToString())));
+    }
+
+    /// <summary>Encodes ordered segments with explicit UTF-8 byte-length prefixes to prevent boundary collisions.</summary>
+    /// <param name="segments">The ordered segments to encode.</param>
+    /// <returns>The unambiguous length-prefixed encoding.</returns>
+    internal static string EncodeLengthPrefixed(params ReadOnlySpan<string> segments)
     {
         StringBuilder builder = new();
         for (int i = 0; i < segments.Length; i++)
@@ -149,4 +211,21 @@ internal static class IngestionAcceptanceIdentity
 
         return builder.ToString();
     }
+
+    private static string? FindFirstNonWhitespaceClaim(ClaimsPrincipal principal, string claimType)
+    {
+        foreach (Claim claim in principal.Claims)
+        {
+            if (string.Equals(claim.Type, claimType, StringComparison.Ordinal)
+                && !string.IsNullOrWhiteSpace(claim.Value))
+            {
+                return claim.Value;
+            }
+        }
+
+        return null;
+    }
+
+    [GeneratedRegex(@"(?i)(javascript\s*:|on\w+\s*=|<\s*script)", RegexOptions.CultureInvariant)]
+    private static partial Regex ActorInjectionPattern();
 }

@@ -60,12 +60,22 @@ internal sealed class RefreshPublicationStore([FromKeyedServices("redis")] IConn
 
         string source = DedupKeyBuilder.BuildKey(input.TenantId, input.CaseId, input.SourceUri);
         string tokenKey = DedupKeyBuilder.BuildTokenKey(input.TenantId, input.CaseId, IngestionAcceptanceIdentity.OperationIngestRefresh, input.IdempotencyToken!);
+        string legacyTokenKey = DedupKeyBuilder.BuildTokenKey(input.TenantId, input.CaseId, input.IdempotencyToken!);
         IDatabase db = redis.GetDatabase();
         string digest = SourceRefreshProtocol.CreateIdentityDigest(input.SourceUri, input.ContentType, input.SourceRevisionNumber,
             input.Metadata, input.ContentBytes!);
-        RedisValue[] values = await db.StringGetAsync([(RedisKey)source, (RedisKey)tokenKey, (RedisKey)RevisionKey(source), (RedisKey)TokenBindingKey(tokenKey)]).WaitAsync(cancellationToken).ConfigureAwait(false);
+        RedisValue[] values = await db.StringGetAsync([
+            (RedisKey)source,
+            (RedisKey)tokenKey,
+            (RedisKey)RevisionKey(source),
+            (RedisKey)TokenBindingKey(tokenKey),
+            (RedisKey)legacyTokenKey,
+            (RedisKey)TokenBindingKey(legacyTokenKey),
+        ]).WaitAsync(cancellationToken).ConfigureAwait(false);
         string? current = values[0].HasValue ? values[0].ToString() : null;
-        bool duplicateCurrent = values[1].HasValue && values[1] == values[0] && values[3].ToString() == digest;
+        bool scopedDuplicateCurrent = values[1].HasValue && values[1] == values[0] && values[3].HasValue && values[3].ToString() == digest;
+        bool legacyDuplicateCurrent = values[4].HasValue && values[4] == values[0] && values[5].HasValue && values[5].ToString() == digest;
+        bool duplicateCurrent = scopedDuplicateCurrent || legacyDuplicateCurrent;
         bool erasedPredecessor = current is not null && await db.KeyExistsAsync(SourcePublicationVisibility.Tombstone(input.TenantId, current))
             .WaitAsync(cancellationToken).ConfigureAwait(false);
         if (!duplicateCurrent && values[2].HasValue && (!long.TryParse(values[2].ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out long revision)
@@ -74,7 +84,8 @@ internal sealed class RefreshPublicationStore([FromKeyedServices("redis")] IConn
             throw new InvalidOperationException("source-refresh-revision-stale");
         }
 
-        if (values[3].HasValue && values[3].ToString() != digest)
+        if ((values[3].HasValue && values[3].ToString() != digest)
+            || (!values[3].HasValue && values[5].HasValue && values[5].ToString() != digest))
         {
             throw new InvalidOperationException("source-refresh-identity-mismatch");
         }
@@ -107,12 +118,22 @@ internal sealed class RefreshPublicationStore([FromKeyedServices("redis")] IConn
         await inventory.EnsureAdmissionOpenAsync(input.TenantId, input.SourceUri, cancellationToken).ConfigureAwait(false);
         string source = DedupKeyBuilder.BuildKey(input.TenantId, input.CaseId, input.SourceUri);
         string tokenKey = DedupKeyBuilder.BuildTokenKey(input.TenantId, input.CaseId, IngestionAcceptanceIdentity.OperationIngestRefresh, input.IdempotencyToken!);
+        string legacyTokenKey = DedupKeyBuilder.BuildTokenKey(input.TenantId, input.CaseId, input.IdempotencyToken!);
         IDatabase db = redis.GetDatabase();
         string digest = SourceRefreshProtocol.CreateIdentityDigest(input.SourceUri, input.ContentType, input.SourceRevisionNumber,
             input.Metadata, input.ContentBytes!);
-        RedisValue[] values = await db.StringGetAsync([(RedisKey)source, (RedisKey)tokenKey, (RedisKey)RevisionKey(source), (RedisKey)TokenBindingKey(tokenKey)]).WaitAsync(cancellationToken).ConfigureAwait(false);
+        RedisValue[] values = await db.StringGetAsync([
+            (RedisKey)source,
+            (RedisKey)tokenKey,
+            (RedisKey)RevisionKey(source),
+            (RedisKey)TokenBindingKey(tokenKey),
+            (RedisKey)legacyTokenKey,
+            (RedisKey)TokenBindingKey(legacyTokenKey),
+        ]).WaitAsync(cancellationToken).ConfigureAwait(false);
         string? current = values[0].HasValue ? values[0].ToString() : null;
-        bool duplicateCurrent = values[1].HasValue && values[1] == values[0] && values[3].ToString() == digest;
+        bool scopedDuplicateCurrent = values[1].HasValue && values[1] == values[0] && values[3].HasValue && values[3].ToString() == digest;
+        bool legacyDuplicateCurrent = values[4].HasValue && values[4] == values[0] && values[5].HasValue && values[5].ToString() == digest;
+        bool duplicateCurrent = scopedDuplicateCurrent || legacyDuplicateCurrent;
         bool erasedPredecessor = current is not null && await db.KeyExistsAsync(SourcePublicationVisibility.Tombstone(input.TenantId, current))
             .WaitAsync(cancellationToken).ConfigureAwait(false);
         if (!duplicateCurrent && values[2].HasValue && (!long.TryParse(values[2].ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out long revision)
@@ -120,7 +141,8 @@ internal sealed class RefreshPublicationStore([FromKeyedServices("redis")] IConn
         {
             throw new InvalidOperationException("source-refresh-revision-stale");
         }
-        if (values[3].HasValue && values[3].ToString() != digest)
+        if ((values[3].HasValue && values[3].ToString() != digest)
+            || (!values[3].HasValue && values[5].HasValue && values[5].ToString() != digest))
         {
             throw new InvalidOperationException("source-refresh-identity-mismatch");
         }

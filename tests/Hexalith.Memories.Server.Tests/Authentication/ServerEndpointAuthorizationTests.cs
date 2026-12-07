@@ -252,13 +252,15 @@ public sealed class ServerEndpointAuthorizationTests : IDisposable
         _factory.FalkorDbDatabase.ReceivedCalls().ShouldBeEmpty();
     }
 
-    /// <summary>Proves unauthenticated and wrong-tenant callers on V1 file and URL ingestion fail before EventStore acceptance, content access, reservation, or scheduling.</summary>
+    /// <summary>Proves unauthenticated and wrong-tenant callers on V1 file, refresh, and URL ingestion fail before EventStore acceptance, content access, reservation, or scheduling.</summary>
     [Theory]
-    [InlineData(MemoriesRoutes.Ingest, false)]
-    [InlineData(MemoriesRoutes.IngestUrl, true)]
+    [InlineData(MemoriesRoutes.Ingest, false, false)]
+    [InlineData(MemoriesRoutes.Ingest, false, true)]
+    [InlineData(MemoriesRoutes.IngestUrl, true, false)]
     public async Task V1IngestEndpoints_UnauthenticatedAndCrossTenantPrincipals_RefuseBeforeEventStoreContentReservationOrScheduling(
         string path,
-        bool isUrl)
+        bool isUrl,
+        bool isRefresh)
     {
         var commandStore = new Hexalith.Memories.Server.Tests.Endpoints.RecordingCommandStore();
         var scheduler = Substitute.For<Hexalith.Memories.Server.Ingestion.IIngestionWorkflowScheduler>();
@@ -270,6 +272,18 @@ public sealed class ServerEndpointAuthorizationTests : IDisposable
             WorkflowPayloadStoreOverride = payloadStore,
         };
         factory.ConfigurationOverrides["EventStoreIntegration:Routing:PreflightDedupEnabled"] = "true";
+
+        // Seed active tenant-b state so auth refusal is proven independent of missing-tenant guards.
+        factory.DaprClient
+            .GetStateAsync<Hexalith.Memories.Server.Serialization.StoredTenantRegistryEntry?>(
+                "statestore",
+                "tenant-registry-tenant-b",
+                Arg.Any<Dapr.Client.ConsistencyMode?>(),
+                Arg.Any<IReadOnlyDictionary<string, string>?>(),
+                Arg.Any<CancellationToken>())
+            .Returns((Hexalith.Memories.Server.Serialization.StoredTenantRegistryEntry)new Hexalith.Memories.Server.Tenants.TenantRegistryEntry(
+                new TenantInfo("tenant-b", "tenant-b", TenantStatus.Active, DateTimeOffset.UtcNow),
+                WorkflowInstanceId: null));
 
         string jsonBody = isUrl
             ? JsonSerializer.Serialize(new UrlIngestionRequest
@@ -290,14 +304,19 @@ public sealed class ServerEndpointAuthorizationTests : IDisposable
                 SourceType = SourceType.File,
                 IngestedBy = "attacker",
                 IdempotencyToken = "active-tenant-b-token",
+                RefreshExistingSource = isRefresh,
+                SourceRevisionNumber = isRefresh ? 2 : 0,
+                ExpectedMemoryUnitId = isRefresh ? "mu-prev" : null,
             }, MemoriesJsonContext.Options);
 
-        // 1. Unauthenticated caller -> 401 Unauthorized with zero side effects.
+        // 1. Unauthenticated caller -> 401 Unauthorized with zero side effects and zero X-Memories-* headers.
         using (HttpClient anonymousClient = factory.CreateClient())
         using (StringContent anonContent = new(jsonBody, Encoding.UTF8, "application/json"))
         using (HttpResponseMessage anonResponse = await anonymousClient.PostAsync(path, anonContent, TestContext.Current.CancellationToken))
         {
             anonResponse.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+            anonResponse.Headers.Contains(Hexalith.Memories.Server.Ingestion.V1IngestionAcceptanceCoordinator.MemoryUnitIdHeader).ShouldBeFalse();
+            anonResponse.Headers.Contains(Hexalith.Memories.Server.Ingestion.V1IngestionAcceptanceCoordinator.OperationIdHeader).ShouldBeFalse();
         }
 
         // 2. Authenticated tenant-a principal targeting tenant-b -> 403 TENANT_FORBIDDEN with zero side effects or disclosure.
@@ -322,6 +341,81 @@ public sealed class ServerEndpointAuthorizationTests : IDisposable
         factory.DaprClient.ReceivedCalls().ShouldBeEmpty();
         factory.RedisDatabase.ReceivedCalls().ShouldBeEmpty();
         factory.FalkorDbDatabase.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    /// <summary>Proves non-Active tenant status and mismatched PayloadReference.TenantId fail before EventStore acceptance.</summary>
+    [Fact]
+    public async Task V1IngestEndpoints_NonActiveTenantAndForeignPayloadReference_RefuseWithZeroEventStoreCalls()
+    {
+        var commandStore = new Hexalith.Memories.Server.Tests.Endpoints.RecordingCommandStore();
+        var scheduler = Substitute.For<Hexalith.Memories.Server.Ingestion.IIngestionWorkflowScheduler>();
+        using EventStoreWebAppFactory factory = new()
+        {
+            MemoriesCommandStore = commandStore,
+            IngestionWorkflowSchedulerOverride = scheduler,
+        };
+        factory.DaprClient
+            .GetStateAsync<Hexalith.Memories.Server.Serialization.StoredTenantRegistryEntry?>(
+                "statestore",
+                "tenant-registry-tenant-a",
+                Arg.Any<Dapr.Client.ConsistencyMode?>(),
+                Arg.Any<IReadOnlyDictionary<string, string>?>(),
+                Arg.Any<CancellationToken>())
+            .Returns((Hexalith.Memories.Server.Serialization.StoredTenantRegistryEntry)new Hexalith.Memories.Server.Tenants.TenantRegistryEntry(
+                new TenantInfo("tenant-a", "tenant-a", TenantStatus.Deleting, DateTimeOffset.UtcNow),
+                WorkflowInstanceId: null));
+
+        using HttpClient client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer",
+            ServerTestBearerToken.Create(subject: "user-a", tenants: ["tenant-a"]));
+
+        // 1. Non-Active tenant (Deleting) refuses both file and URL ingestion with zero EventStore calls.
+        IngestionInput deletingFile = new()
+        {
+            TenantId = "tenant-a",
+            CaseId = "case-1",
+            SourceUri = "file:///deleting.txt",
+            ContentBytes = Encoding.UTF8.GetBytes("bytes"),
+            ContentType = "text/plain",
+            SourceType = SourceType.File,
+            IngestedBy = "user-a",
+            IdempotencyToken = "del-tok",
+        };
+        using (HttpResponseMessage resp = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, deletingFile, MemoriesJsonContext.Options, TestContext.Current.CancellationToken))
+        {
+            resp.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+            (await ReadErrorResponseAsync(resp)).Code.ShouldBe("TENANT_DELETING");
+        }
+
+        UrlIngestionRequest deletingUrl = new()
+        {
+            TenantId = "tenant-a",
+            CaseId = "case-1",
+            Url = "https://example.com/deleting",
+            IngestedBy = "user-a",
+            IdempotencyToken = "del-url-tok",
+        };
+        using (HttpResponseMessage resp = await client.PostAsJsonAsync(MemoriesRoutes.IngestUrl, deletingUrl, MemoriesJsonContext.Options, TestContext.Current.CancellationToken))
+        {
+            resp.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+            (await ReadErrorResponseAsync(resp)).Code.ShouldBe("TENANT_DELETING");
+        }
+
+        // 2. Mismatched PayloadReference.TenantId refuses 400 INVALID_INPUT with zero EventStore calls.
+        IngestionInput foreignRef = deletingFile with
+        {
+            ContentBytes = null,
+            PayloadReference = new("mu-foreign:sourcebytes:ref", new string('a', 64), 5, WorkflowPayloadKind.SourceBytes, "tenant-b", "mu-foreign"),
+        };
+        using (HttpResponseMessage resp = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, foreignRef, MemoriesJsonContext.Options, TestContext.Current.CancellationToken))
+        {
+            resp.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+            (await ReadErrorResponseAsync(resp)).Code.ShouldBe("INVALID_INPUT");
+        }
+
+        commandStore.CallCount.ShouldBe(0);
+        scheduler.ReceivedCalls().ShouldBeEmpty();
     }
 
     [Fact]

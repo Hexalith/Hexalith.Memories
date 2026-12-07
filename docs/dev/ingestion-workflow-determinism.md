@@ -32,12 +32,7 @@ serialized context; absent context preserves all previous histories and identity
 
 Every path that starts `IngestionWorkflow` has one of these obligations:
 
-- **Normal top-level path:** call `IIngestionWorkflowScheduler.ScheduleAsync`; it
-  freshly captures current configuration before its claim-check and Dapr scheduling.
-- **Necessary direct Dapr path:** explicitly apply
-  `IngestionWorkflowConfigurationCapture` before `ScheduleNewWorkflowAsync`, as the
-  URL endpoint does. Also capture trace context at the non-orchestrator boundary and
-  run claim-check first when the input has inline bytes.
+- **Normal top-level path:** call `IIngestionWorkflowScheduler.ScheduleAsync` (including both `POST /api/v1/ingest` and `POST /api/v1/ingest/url` via `V1IngestionAcceptanceCoordinator`); it freshly captures current configuration before its claim-check and Dapr scheduling.
 - **Child workflow path:** capture configuration before the parent workflow is
   scheduled, carry it on the parent's durable input, and copy the same value to every
   `IngestionInput` child. `AnnotationProjectionWorkflow` follows this rule. Never read
@@ -47,12 +42,11 @@ Every path that starts `IngestionWorkflow` has one of these obligations:
   contains no configuration because activity execution is an I/O boundary, not
   replayed orchestration.
 
-The Server inventory is intentionally closed to these four reviewed starts:
+The Server inventory is intentionally closed to these three reviewed starts:
 
 | Start owner | Classification | Required data-flow proof |
 |-------------|----------------|--------------------------|
 | `DaprIngestionWorkflowScheduler` | Shared top-level scheduler | Capture configuration and trace, then claim-check, then pass the prepared input to Dapr |
-| URL endpoint in `IngestionEndpoints` | Direct URL exception | Assign captured configuration/trace to the same byte-free input passed to Dapr |
 | `ScheduleAnnotationIngestionActivity` | Activity-owned exception | Preserve parent configuration (or capture the legacy fallback), claim-check inline bytes, then pass the prepared input to Dapr |
 | `AnnotationProjectionWorkflow` | Observed child exception | Copy the parent's captured configuration unchanged and preserve the existing child failure/compensation semantics |
 

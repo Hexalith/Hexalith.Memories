@@ -118,21 +118,39 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
         {
             IngestionInputValidator.Validate(input, requireInlineRefreshContent: true);
             if (_refreshPublication is null) { throw new InvalidOperationException("source-refresh-unavailable"); }
+            if (_sourceInventory is not null && input.FailedRetry is null && input.ContentBytes is not null)
+            {
+                string refreshDigest = SourceRefreshProtocol.CreateIdentityDigest(
+                    input.SourceUri,
+                    input.ContentType,
+                    input.SourceRevisionNumber,
+                    input.Metadata,
+                    input.ContentBytes);
+                if (await _sourceInventory.IsCompletedAdmissionAsync(instanceId, input with { RefreshIdentityDigest = refreshDigest }, cancellationToken).ConfigureAwait(false))
+                {
+                    return instanceId;
+                }
+            }
+
             input = input with { RefreshIdentityDigest = await _refreshPublication.PrepareAsync(input, cancellationToken).ConfigureAwait(false) };
         }
         bool ownsAdmission = false;
         if (_sourceInventory is not null)
         {
-            if (input.FailedRetry is null) { ownsAdmission = await _sourceInventory.AdmitWithOwnershipAsync(instanceId, input, cancellationToken, requireExistingAdmission).ConfigureAwait(false); }
+            if (input.FailedRetry is null)
+            {
+                SourceInventoryAdmissionResult admission = await _sourceInventory.AdmitWithOwnershipAsync(instanceId, input, cancellationToken, requireExistingAdmission).ConfigureAwait(false);
+                if (admission.AlreadyCompleted)
+                {
+                    return instanceId;
+                }
+
+                ownsAdmission = admission.OwnsAdmission;
+            }
             else
             {
                 await _sourceInventory.AdmitFailedRetryAsync(instanceId, input, previous, cancellationToken).ConfigureAwait(false);
                 ownsAdmission = true;
-            }
-            if (input.FailedRetry is null && !ownsAdmission
-                && await _sourceInventory.IsCompletedAdmissionAsync(instanceId, input, cancellationToken).ConfigureAwait(false))
-            {
-                return instanceId;
             }
             input = input with { SourceInventoryTracked = true };
             if (requireExistingAdmission)
@@ -165,6 +183,15 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
                 await _sourceInventory.SetSchedulingAsync(input.TenantId, input.SourceUri, instanceId, "Scheduling", cancellationToken).ConfigureAwait(false);
             }
         }
+        catch (InvalidOperationException ex) when (ex.Message == "source-inventory-scheduling-conflict" && _sourceInventory is not null && input.FailedRetry is null)
+        {
+            if (await TryConvergeExistingWorkflowAsync(instanceId, input, cancellationToken).ConfigureAwait(false))
+            {
+                return instanceId;
+            }
+
+            throw;
+        }
         catch
         {
             if (_sourceInventory is not null && ownsAdmission)
@@ -193,6 +220,25 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            if (input.FailedRetry is null)
+            {
+                (bool verifiedAbsent, bool converged) = await TryInspectOrConvergeAfterScheduleFailureAsync(
+                    instanceId,
+                    input,
+                    cancellationToken).ConfigureAwait(false);
+                if (converged)
+                {
+                    return instanceId;
+                }
+
+                if (!verifiedAbsent)
+                {
+                    // Cannot prove workflow is absent; never delete a potentially live concurrent winner's tracking entry.
+                    LogWorkflowSchedulingFailed(_logger, ex, input.TenantId, instanceId);
+                    throw;
+                }
+            }
+
             try
             {
                 await _inFlightRegistry.RemoveAsync(instanceId, cancellationToken).ConfigureAwait(false);
@@ -205,6 +251,144 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
             LogWorkflowSchedulingFailed(_logger, ex, input.TenantId, instanceId);
             throw;
         }
+    }
+
+    /// <summary>Attempts to converge a scheduling conflict onto an already-live or completed eligible workflow.</summary>
+    internal async Task<bool> TryConvergeExistingWorkflowAsync(string instanceId, IngestionInput input, CancellationToken cancellationToken)
+    {
+        if (_sourceInventory is not null
+            && !await _sourceInventory.CanConvergeWorkflowAsync(instanceId, input, cancellationToken).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        if (_sourceInventory is not null
+            && await _sourceInventory.IsCompletedAdmissionAsync(instanceId, input, cancellationToken).ConfigureAwait(false))
+        {
+            return true;
+        }
+
+        WorkflowState? observed;
+        try
+        {
+            observed = await _workflowClient.GetWorkflowStateAsync(instanceId, true, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+
+        if (observed?.Exists != true)
+        {
+            return false;
+        }
+
+        if (!MatchesScheduledIdentity(observed, input))
+        {
+            throw new InvalidOperationException("source-inventory-existing-workflow-identity");
+        }
+
+        if (!await IsObservedWorkflowConvergeableAsync(instanceId, input, observed, cancellationToken).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        if (observed.RuntimeStatus == WorkflowRuntimeStatus.Completed)
+        {
+            return true;
+        }
+
+        await _inFlightRegistry.TrackAsync(new(input.TenantId, instanceId, _timeProvider.GetUtcNow()), cancellationToken).ConfigureAwait(false);
+        if (_sourceInventory is not null)
+        {
+            await _sourceInventory.SetSchedulingAsync(input.TenantId, input.SourceUri, instanceId, "Scheduled", cancellationToken).ConfigureAwait(false);
+        }
+
+        return true;
+    }
+
+    /// <summary>Inspects workflow state after a scheduling failure, converging only when inventory and runtime status prove an eligible workflow.</summary>
+    internal async Task<(bool VerifiedAbsent, bool Converged)> TryInspectOrConvergeAfterScheduleFailureAsync(
+        string instanceId,
+        IngestionInput input,
+        CancellationToken cancellationToken)
+    {
+        WorkflowState? observed;
+        try
+        {
+            observed = await _workflowClient.GetWorkflowStateAsync(instanceId, true, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            return (VerifiedAbsent: false, Converged: false);
+        }
+
+        if (observed?.Exists != true)
+        {
+            return (VerifiedAbsent: true, Converged: false);
+        }
+
+        if (!MatchesScheduledIdentity(observed, input))
+        {
+            throw new InvalidOperationException("source-inventory-existing-workflow-identity");
+        }
+
+        if (_sourceInventory is not null
+            && !await _sourceInventory.CanConvergeWorkflowAsync(instanceId, input, cancellationToken).ConfigureAwait(false))
+        {
+            return (VerifiedAbsent: false, Converged: false);
+        }
+
+        if (!await IsObservedWorkflowConvergeableAsync(instanceId, input, observed, cancellationToken).ConfigureAwait(false))
+        {
+            return (VerifiedAbsent: false, Converged: false);
+        }
+
+        if (observed.RuntimeStatus == WorkflowRuntimeStatus.Completed)
+        {
+            return (VerifiedAbsent: false, Converged: true);
+        }
+
+        await _inFlightRegistry.TrackAsync(new(input.TenantId, instanceId, _timeProvider.GetUtcNow()), cancellationToken).ConfigureAwait(false);
+        if (_sourceInventory is not null)
+        {
+            await _sourceInventory.SetSchedulingAsync(input.TenantId, input.SourceUri, instanceId, "Scheduled", cancellationToken).ConfigureAwait(false);
+        }
+
+        return (VerifiedAbsent: false, Converged: true);
+    }
+
+    private async Task<bool> IsObservedWorkflowConvergeableAsync(
+        string instanceId,
+        IngestionInput input,
+        WorkflowState observed,
+        CancellationToken cancellationToken)
+    {
+        if (observed.RuntimeStatus is WorkflowRuntimeStatus.Failed
+            or WorkflowRuntimeStatus.Terminated
+            or WorkflowRuntimeStatus.Suspended)
+        {
+            return false;
+        }
+
+        if (observed.RuntimeStatus == WorkflowRuntimeStatus.Completed)
+        {
+            return _sourceInventory is not null
+                && await _sourceInventory.IsCompletedAdmissionAsync(instanceId, input, cancellationToken).ConfigureAwait(false);
+        }
+
+        return true;
+    }
+
+    private bool MatchesScheduledIdentity(WorkflowState observed, IngestionInput input)
+    {
+        IngestionInput? prior = observed.ReadInputAs<IngestionInput>();
+        return observed.WorkflowName == nameof(IngestionWorkflow)
+            && prior is not null
+            && (_sourceInventory is null || prior.SourceInventoryTracked)
+            && string.Equals(prior.TenantId, input.TenantId, StringComparison.Ordinal)
+            && string.Equals(prior.CaseId, input.CaseId, StringComparison.Ordinal)
+            && string.Equals(prior.SourceUri, input.SourceUri, StringComparison.Ordinal);
     }
 
     internal static Task<IngestionInput> PrepareInputAsync(

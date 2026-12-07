@@ -273,7 +273,7 @@ internal sealed partial class DirectoryIngestionService
             {
                 if (_sourceInventory is not null && _settings.Value.OwnershipGeneration is not null)
                 {
-                    ownsAdmission = await _sourceInventory.AdmitWithOwnershipAsync(requestedInstanceId, input, schedulingCancellationToken).ConfigureAwait(false);
+                    ownsAdmission = (await _sourceInventory.AdmitWithOwnershipAsync(requestedInstanceId, input, schedulingCancellationToken).ConfigureAwait(false)).OwnsAdmission;
                 }
                 if (_payloadStore is not null)
                 {

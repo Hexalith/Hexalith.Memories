@@ -487,6 +487,133 @@ public class IngestDedupReservationTests
         IngestReservationResult urlReservation = await reservation.TryReservePendingAsync(
             "tenant-1", "case-1", "https://example.com/doc", "ingest-url", "tok-1", "mu-url", "ing-op-url", Ttl, CancellationToken.None);
         urlReservation.Outcome.ShouldBe(IngestReservationOutcome.Reserved);
+
+        // Post-promotion TryReservePendingAsync returns DuplicateInFlight with IsScheduled = true.
+        IngestReservationResult postPromote = await reservation.TryReservePendingAsync(
+            "tenant-1", "case-1", "file:///doc.pdf", "ingest-file", "tok-1", "mu-1", "ing-op-1", Ttl, CancellationToken.None);
+        postPromote.Outcome.ShouldBe(IngestReservationOutcome.DuplicateInFlight);
+        postPromote.IsScheduled.ShouldBeTrue();
+        postPromote.ExistingInstanceId.ShouldBe("mu-1");
+        postPromote.OperationId.ShouldBe("ing-op-1");
+
+        // Owner-mismatch PromoteToScheduledAsync returns false without modifying the scheduled lease.
+        bool wrongOwnerPromoted = await reservation.PromoteToScheduledAsync(
+            "tenant-1", "case-1", "file:///doc.pdf", "ingest-file", "tok-1",
+            first.PendingLeaseValue!, "mu-other", "ing-other", first.AcquisitionToken!, Ttl, CancellationToken.None);
+        wrongOwnerPromoted.ShouldBeFalse();
+
+        // Owner-match ReleaseOwnedAsync deletes the owned lease.
+        await reservation.ReleaseOwnedAsync(
+            "tenant-1", "case-1", "https://example.com/doc", "ingest-url", "tok-1", urlReservation.PendingLeaseValue!, CancellationToken.None);
+        store.ContainsKey(IngestDedupReservation.BuildReservationKey("tenant-1", "case-1", "https://example.com/doc", "ingest-url", "tok-1"))
+            .ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task TwoPhaseLease_EnforcesTtlFloor_RejectsPipeDelimiter_HandlesMalformedAndCancellationCleanup()
+    {
+        // FormatLeaseValue rejects '|' delimiter in any component.
+        Should.Throw<ArgumentException>(() => IngestDedupReservation.FormatLeaseValue("acq|bad", "pending", "mu-1", "op-1"));
+        Should.Throw<ArgumentException>(() => IngestDedupReservation.FormatLeaseValue("acq-1", "pending", "mu|1", "op-1"));
+        Should.Throw<ArgumentException>(() => IngestDedupReservation.FormatLeaseValue("acq-1", "pending", "mu-1", "op|1"));
+
+        // TryParseLease legacy plain-id and malformed edge cases.
+        IngestDedupReservation.TryParseLease("legacy-unit-1", out string legacyUnit, out string? legacyOp, out bool legacySched).ShouldBeTrue();
+        legacyUnit.ShouldBe("legacy-unit-1");
+        legacyOp.ShouldBeNull();
+        legacySched.ShouldBeTrue();
+        IngestDedupReservation.TryParseLease(string.Empty, out _, out _, out _).ShouldBeFalse();
+        IngestDedupReservation.TryParseLease("a|unknown|mu-1|op-1", out _, out _, out _).ShouldBeFalse();
+        IngestDedupReservation.TryParseLease("a|pending|mu-1", out _, out _, out _).ShouldBeFalse();
+        IngestDedupReservation.TryParseLease("a|pending||op-1", out _, out _, out _).ShouldBeFalse();
+
+        // TryReserveLegacyAsync returns FailOpen on malformed stored lease.
+        (IDatabase malformedDb, IConnectionMultiplexer malformedRedis) = CreateRedis();
+        SetNxReturns(malformedDb, false);
+        malformedDb.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns((RedisValue)"a|corrupt|b");
+        IngestDedupReservation malformedReservation = new(malformedRedis, NullLogger<IngestDedupReservation>.Instance);
+        (await malformedReservation.TryReserveAsync("tenant-1", "case-1", "file:///a", null, "wf-1", Ttl, CancellationToken.None))
+            .Outcome.ShouldBe(IngestReservationOutcome.FailOpen);
+
+        // 'PX' 1000ms TTL floor on PromoteToScheduledAsync and 1s floor on TryReservePendingAsync when TTL <= 0.
+        (IDatabase ttlDb, IConnectionMultiplexer ttlRedis) = CreateRedis();
+        TimeSpan? capturedPendingTtl = null;
+        string? capturedPromotePx = null;
+        ttlDb.StringSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), Arg.Any<When>())
+            .Returns(call =>
+            {
+                capturedPendingTtl = call.Arg<TimeSpan?>();
+                return true;
+            });
+        ttlDb.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(call =>
+            {
+                capturedPromotePx = call.Arg<RedisValue[]>()[2].ToString();
+                return RedisResult.Create((RedisValue)1L);
+            });
+        IngestDedupReservation ttlReservation = new(ttlRedis, NullLogger<IngestDedupReservation>.Instance);
+        IngestReservationResult zeroTtlReserved = await ttlReservation.TryReservePendingAsync(
+            "tenant-1", "case-1", "file:///ttl.txt", "ingest-file", "tok-ttl", "mu-1", "op-1", TimeSpan.Zero, CancellationToken.None);
+        capturedPendingTtl.ShouldBe(TimeSpan.FromSeconds(1));
+        (await ttlReservation.PromoteToScheduledAsync(
+            "tenant-1", "case-1", "file:///ttl.txt", "ingest-file", "tok-ttl",
+            zeroTtlReserved.PendingLeaseValue!, "mu-1", "op-1", zeroTtlReserved.AcquisitionToken!, TimeSpan.FromMilliseconds(200), CancellationToken.None))
+            .ShouldBeTrue();
+        capturedPromotePx.ShouldBe("1000");
+
+        // Two-phase TryReservePendingAsync cancellation performs late-set atomic cleanup when SET completes later.
+        (IDatabase cancelDb, IConnectionMultiplexer cancelRedis) = CreateRedis();
+        TaskCompletionSource<bool> pendingSet = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource cleanupDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        string? setLeaseValue = null;
+        cancelDb.StringSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), Arg.Any<When>())
+            .Returns(call =>
+            {
+                setLeaseValue = call.Arg<RedisValue>().ToString();
+                return pendingSet.Task;
+            });
+        cancelDb.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(call =>
+            {
+                call.Arg<RedisValue[]>()[0].ToString().ShouldBe(setLeaseValue);
+                cleanupDone.TrySetResult();
+                return RedisResult.Create((RedisValue)1L);
+            });
+        IngestDedupReservation cancelReservation = new(cancelRedis, NullLogger<IngestDedupReservation>.Instance);
+        using CancellationTokenSource cts = new();
+        Task<IngestReservationResult> pendingCall = cancelReservation.TryReservePendingAsync(
+            "tenant-1", "case-1", "file:///cancel.txt", "ingest-file", "tok-cancel", "mu-c", "op-c", Ttl, cts.Token);
+        cts.Cancel();
+        await Should.ThrowAsync<OperationCanceledException>(() => pendingCall);
+        pendingSet.SetResult(true);
+        await cleanupDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task TwoPhaseMethods_OnRedisOrTimeoutException_FailOpenGracefully()
+    {
+        Exception[] transientFailures =
+        [
+            new RedisConnectionException(ConnectionFailureType.UnableToConnect, StackExchange.Redis.CommandFlags.None, "down"),
+            new TimeoutException("redis timeout"),
+        ];
+
+        foreach (Exception failure in transientFailures)
+        {
+            (IDatabase db, IConnectionMultiplexer redis) = CreateRedis();
+            db.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).ThrowsAsync(failure);
+            db.StringSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), Arg.Any<When>()).ThrowsAsync(failure);
+            db.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>()).ThrowsAsync(failure);
+
+            IngestDedupReservation reservation = new(redis, NullLogger<IngestDedupReservation>.Instance);
+
+            (await reservation.TryGetScheduledWinnerAsync("tenant-1", "case-1", "file:///a", "ingest-file", null, CancellationToken.None))
+                .ShouldBeNull();
+            (await reservation.TryReservePendingAsync("tenant-1", "case-1", "file:///a", "ingest-file", "tok", "mu-1", "op-1", Ttl, CancellationToken.None))
+                .Outcome.ShouldBe(IngestReservationOutcome.FailOpen);
+            (await reservation.PromoteToScheduledAsync("tenant-1", "case-1", "file:///a", "ingest-file", "tok", "acq|pending|mu-1|op-1", "mu-1", "op-1", "acq", Ttl, CancellationToken.None))
+                .ShouldBeFalse();
+        }
     }
 
     private static void SetNxReturns(IDatabase db, bool acquired)

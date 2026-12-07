@@ -5,10 +5,16 @@
 
 namespace Hexalith.Memories.IntegrationTests.Ingestion;
 
+using System.Text;
+
+using Hexalith.EventStore.Client.Queries;
+using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Ingestion;
+using Hexalith.Memories.TestHelpers.Factories;
 
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 using Shouldly;
@@ -281,6 +287,202 @@ public sealed class IngestDedupReservationIntegrationTests
         finally
         {
             _ = await database.KeyDeleteAsync(key);
+        }
+    }
+
+    [Fact]
+    public async Task TwoPhaseLuaPreflightScripts_ReservePromoteAndOwnerCheckedRelease_EnforceAtomicOwnershipAndTtlOnRealRedis()
+    {
+        string suffix = Guid.NewGuid().ToString("N");
+        string tenantId = $"tenant-{suffix}";
+        string caseId = $"case-{suffix}";
+        string sourceUri = $"file:///two-phase-{suffix}.txt";
+        string token = $"tok-{suffix}";
+        string fileKey = IngestDedupReservation.BuildReservationKey(tenantId, caseId, sourceUri, IngestionAcceptanceIdentity.OperationIngestFile, token);
+        string urlKey = IngestDedupReservation.BuildReservationKey(tenantId, caseId, sourceUri, IngestionAcceptanceIdentity.OperationIngestUrl, token);
+        IDatabase database = _redis.Connection.GetDatabase();
+        var reservation = new IngestDedupReservation(_redis.Connection, NullLogger<IngestDedupReservation>.Instance);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+
+        try
+        {
+            // 1. Acquire pending lease with short TTL (<= 30s).
+            IngestReservationResult first = await reservation.TryReservePendingAsync(
+                tenantId, caseId, sourceUri, IngestionAcceptanceIdentity.OperationIngestFile, token,
+                "mu-1", "ing-op-1", TimeSpan.FromSeconds(15), ct);
+            first.Outcome.ShouldBe(IngestReservationOutcome.Reserved);
+            first.AcquisitionToken.ShouldNotBeNullOrWhiteSpace();
+            first.PendingLeaseValue.ShouldNotBeNullOrWhiteSpace();
+            (await database.StringGetAsync(fileKey)).ToString().ShouldBe(first.PendingLeaseValue);
+            (await database.KeyTimeToLiveAsync(fileKey)).ShouldNotBeNull().ShouldBeLessThanOrEqualTo(TimeSpan.FromSeconds(15));
+
+            // 2. While pending, scheduled winner is null and concurrent attempt sees DuplicateInFlight(IsScheduled: false).
+            (await reservation.TryGetScheduledWinnerAsync(tenantId, caseId, sourceUri, IngestionAcceptanceIdentity.OperationIngestFile, token, ct))
+                .ShouldBeNull();
+            IngestReservationResult loser = await reservation.TryReservePendingAsync(
+                tenantId, caseId, sourceUri, IngestionAcceptanceIdentity.OperationIngestFile, token,
+                "mu-1", "ing-op-1", TimeSpan.FromSeconds(15), ct);
+            loser.Outcome.ShouldBe(IngestReservationOutcome.DuplicateInFlight);
+            loser.IsScheduled.ShouldBeFalse();
+            loser.ExistingInstanceId.ShouldBe("mu-1");
+            loser.OperationId.ShouldBe("ing-op-1");
+
+            // 3. Wrong-owner promote and wrong-owner release do NOT mutate or delete the real Redis key.
+            string wrongLease = IngestDedupReservation.FormatLeaseValue("acq-wrong", "pending", "mu-1", "ing-op-1");
+            (await reservation.PromoteToScheduledAsync(
+                tenantId, caseId, sourceUri, IngestionAcceptanceIdentity.OperationIngestFile, token,
+                wrongLease, "mu-1", "ing-op-1", "acq-wrong", ReservationTtl, ct)).ShouldBeFalse();
+            await reservation.ReleaseOwnedAsync(
+                tenantId, caseId, sourceUri, IngestionAcceptanceIdentity.OperationIngestFile, token, wrongLease, ct);
+            (await database.StringGetAsync(fileKey)).ToString().ShouldBe(first.PendingLeaseValue);
+
+            // 4. Matching-owner Lua CAS promotes to scheduled with extended PX TTL.
+            (await reservation.PromoteToScheduledAsync(
+                tenantId, caseId, sourceUri, IngestionAcceptanceIdentity.OperationIngestFile, token,
+                first.PendingLeaseValue!, "mu-1", "ing-op-1", first.AcquisitionToken!, ReservationTtl, ct)).ShouldBeTrue();
+            (string MemoryUnitId, string? OperationId)? winner = await reservation.TryGetScheduledWinnerAsync(
+                tenantId, caseId, sourceUri, IngestionAcceptanceIdentity.OperationIngestFile, token, ct);
+            winner.ShouldNotBeNull();
+            winner.Value.MemoryUnitId.ShouldBe("mu-1");
+            winner.Value.OperationId.ShouldBe("ing-op-1");
+            (await database.KeyTimeToLiveAsync(fileKey)).ShouldNotBeNull().ShouldBeGreaterThan(TimeSpan.FromMinutes(4));
+
+            // 5. Same token under ingest-url reserves independently and owner release removes ONLY urlKey.
+            IngestReservationResult urlReserved = await reservation.TryReservePendingAsync(
+                tenantId, caseId, sourceUri, IngestionAcceptanceIdentity.OperationIngestUrl, token,
+                "mu-url-1", "ing-op-url-1", TimeSpan.FromSeconds(15), ct);
+            urlReserved.Outcome.ShouldBe(IngestReservationOutcome.Reserved);
+            await reservation.ReleaseOwnedAsync(
+                tenantId, caseId, sourceUri, IngestionAcceptanceIdentity.OperationIngestUrl, token, urlReserved.PendingLeaseValue!, ct);
+            (await database.KeyExistsAsync(urlKey)).ShouldBeFalse();
+            (await database.KeyExistsAsync(fileKey)).ShouldBeTrue();
+        }
+        finally
+        {
+            _ = await database.KeyDeleteAsync([fileKey, urlKey]);
+        }
+    }
+
+    [Fact]
+    public async Task SourceInventoryStore_UnscheduledRetryCompletedReconciliationAndEnsureCanReopen_WorkOnRealRedis()
+    {
+        string suffix = Guid.NewGuid().ToString("N");
+        string tenantId = $"tenant-{suffix}";
+        string caseId = $"case-{suffix}";
+        string sourceUri = $"file:///inventory-live-{suffix}.txt";
+        string reopenUri = $"file:///inventory-reopen-{suffix}.txt";
+        var inventory = new SourceInventoryStore(
+            _redis.Connection,
+            new QueryCursorCodec(new EphemeralDataProtectionProvider(), "LiveInventoryRecoveryTests"));
+        CancellationToken ct = TestContext.Current.CancellationToken;
+
+        IngestionInput input = IngestionInputFactory.Create(
+            tenantId: tenantId,
+            caseId: caseId,
+            sourceUri: sourceUri,
+            contentBytes: Encoding.UTF8.GetBytes("live-redis-inventory")) with
+        {
+            IdempotencyToken = $"inv-tok-{suffix}",
+        };
+        string unitId = $"mu-{suffix}";
+
+        // 1. Admit -> Unscheduled -> ("Unscheduled", "Scheduling") -> Scheduled -> Completed -> idempotent AlreadyCompleted.
+        SourceInventoryAdmissionResult admitted = await inventory.AdmitWithOwnershipAsync(unitId, input, ct);
+        admitted.OwnsAdmission.ShouldBeTrue();
+        admitted.AlreadyCompleted.ShouldBeFalse();
+
+        await inventory.SetUnscheduledIfPreparingAsync(unitId, input, ct);
+        await inventory.SetSchedulingAsync(tenantId, sourceUri, unitId, "Scheduling", ct);
+        await inventory.SetSchedulingAsync(tenantId, sourceUri, unitId, "Scheduled", ct);
+        await inventory.CompleteAsync(tenantId, sourceUri, unitId, caseId, unitId, ct);
+
+        SourceInventoryAdmissionResult completedRetry = await inventory.AdmitWithOwnershipAsync(unitId, input, ct);
+        completedRetry.OwnsAdmission.ShouldBeFalse();
+        completedRetry.AlreadyCompleted.ShouldBeTrue();
+
+        // 2. Deleted unit refuses both AdmitWithOwnershipAsync and SetSchedulingAsync("Scheduling").
+        await inventory.MarkDeletedAsync(tenantId, unitId, ct);
+        (await Should.ThrowAsync<InvalidOperationException>(() => inventory.AdmitWithOwnershipAsync(unitId, input, ct)))
+            .Message.ShouldBe("source-inventory-producer-identity-terminal");
+        (await Should.ThrowAsync<InvalidOperationException>(() => inventory.SetSchedulingAsync(tenantId, sourceUri, unitId, "Scheduling", ct)))
+            .Message.ShouldBe("source-inventory-scheduling-conflict");
+
+        // 3. EnsureCanReopenAsync on real Redis verifies transient fence version and rejects wrong version / permanent fence.
+        await inventory.FenceAsync(tenantId, reopenUri, permanent: false, ct);
+        SourceInventoryPage fenced = await inventory.ReadAsync(tenantId, reopenUri, null, 10, ct);
+        await inventory.ReconcileAsync(tenantId, reopenUri, fenced.Version, [], "ev-live-reopen", ct);
+        SourceInventoryPage reconciled = await inventory.ReadAsync(tenantId, reopenUri, null, 10, ct);
+
+        await Should.NotThrowAsync(() => inventory.EnsureCanReopenAsync(tenantId, reopenUri, reconciled.Version, ct));
+        (await Should.ThrowAsync<InvalidOperationException>(() => inventory.EnsureCanReopenAsync(tenantId, reopenUri, "wrong-version", ct)))
+            .Message.ShouldBe("source-inventory-reopen-rejected");
+    }
+
+    [Fact]
+    public async Task RefreshPublicationStore_ValidateBeforeAcceptanceAsync_SupportsScopedAndLegacyKeysReadOnlyOnRealRedis()
+    {
+        string suffix = Guid.NewGuid().ToString("N");
+        string tenantId = $"tenant-{suffix}";
+        string caseId = $"case-{suffix}";
+        string sourceUri = $"file:///refresh-live-{suffix}.txt";
+        string token = $"refresh-tok-{suffix}";
+        IDatabase database = _redis.Connection.GetDatabase();
+        var inventory = new SourceInventoryStore(
+            _redis.Connection,
+            new QueryCursorCodec(new EphemeralDataProtectionProvider(), "LiveRefreshValidateTests"));
+        var refreshStore = new RefreshPublicationStore(_redis.Connection, inventory, _redis.Connection);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+
+        IngestionInput input = IngestionInputFactory.Create(
+            tenantId: tenantId,
+            caseId: caseId,
+            sourceUri: sourceUri,
+            contentBytes: Encoding.UTF8.GetBytes("refresh-live-v2")) with
+        {
+            RefreshExistingSource = true,
+            SourceRevisionNumber = 2,
+            IdempotencyToken = token,
+            ExpectedMemoryUnitId = "mu-prev",
+        };
+        string sourceKey = DedupKeyBuilder.BuildKey(tenantId, caseId, sourceUri);
+        string scopedTokenKey = DedupKeyBuilder.BuildTokenKey(tenantId, caseId, IngestionAcceptanceIdentity.OperationIngestRefresh, token);
+        string legacyTokenKey = DedupKeyBuilder.BuildTokenKey(tenantId, caseId, token);
+        string revKey = "refresh-version:" + sourceKey;
+        string scopedBindKey = "refresh-token-binding:" + scopedTokenKey;
+        string legacyBindKey = "refresh-token-binding:" + legacyTokenKey;
+        string digest = SourceRefreshProtocol.CreateIdentityDigest(
+            input.SourceUri, input.ContentType, input.SourceRevisionNumber, input.Metadata, input.ContentBytes!);
+
+        try
+        {
+            // 1. Legacy pre-upgrade unscoped keys succeed read-only without writing new keys.
+            _ = await database.StringSetAsync(sourceKey, "mu-v2");
+            _ = await database.StringSetAsync(revKey, "2");
+            _ = await database.StringSetAsync(legacyTokenKey, "mu-v2");
+            _ = await database.StringSetAsync(legacyBindKey, digest);
+            await Should.NotThrowAsync(() => refreshStore.ValidateBeforeAcceptanceAsync(input, ct));
+            (await database.KeyExistsAsync(scopedBindKey)).ShouldBeFalse();
+
+            // 2. Scoped OperationIngestRefresh keys succeed for matching digest and reject mismatched digest.
+            _ = await database.KeyDeleteAsync([legacyTokenKey, legacyBindKey]);
+            _ = await database.StringSetAsync(scopedTokenKey, "mu-v2");
+            _ = await database.StringSetAsync(scopedBindKey, digest);
+            await Should.NotThrowAsync(() => refreshStore.ValidateBeforeAcceptanceAsync(input, ct));
+
+            _ = await database.StringSetAsync(sourceKey, "mu-prev");
+            _ = await database.StringSetAsync(revKey, "1");
+            _ = await database.StringSetAsync(scopedBindKey, "wrong-digest");
+            (await Should.ThrowAsync<InvalidOperationException>(() => refreshStore.ValidateBeforeAcceptanceAsync(input, ct)))
+                .Message.ShouldBe("source-refresh-identity-mismatch");
+
+            // 3. Fenced source fails with source-inventory-admission-closed.
+            await inventory.FenceAsync(tenantId, sourceUri, permanent: true, ct);
+            (await Should.ThrowAsync<InvalidOperationException>(() => refreshStore.ValidateBeforeAcceptanceAsync(input, ct)))
+                .Message.ShouldBe("source-inventory-admission-closed");
+        }
+        finally
+        {
+            _ = await database.KeyDeleteAsync([sourceKey, revKey, scopedTokenKey, scopedBindKey, legacyTokenKey, legacyBindKey]);
         }
     }
 

@@ -52,7 +52,9 @@ internal sealed class MemoryUnitsStatusGatewayClient : IEventStoreGatewayClient
     {
         using HttpClient httpClient = _httpClientFactory.CreateClient(_httpClientName);
         var client = new EventStoreGatewayClient(httpClient, _options, _workloadAssertions);
-        return await client.GetWorkloadCommandStatusAsync(tenant, messageId, cancellationToken).ConfigureAwait(false);
+        return _workloadAssertions is not null
+            ? await client.GetWorkloadCommandStatusAsync(tenant, messageId, cancellationToken).ConfigureAwait(false)
+            : await client.GetCommandStatusAsync(messageId, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>

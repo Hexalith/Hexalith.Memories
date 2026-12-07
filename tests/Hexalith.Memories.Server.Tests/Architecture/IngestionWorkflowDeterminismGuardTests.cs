@@ -20,7 +20,7 @@ public static partial class IngestionWorkflowDeterminismGuardTests
         (string RelativePath, int Line, string Method, string NameExpression)[] expected =
         [
             ("src/Hexalith.Memories.Server/Activities/Cases/ScheduleAnnotationIngestionActivity.cs", 95, "direct", "nameof(IngestionWorkflow)"),
-            ("src/Hexalith.Memories.Server/Ingestion/DaprIngestionWorkflowScheduler.cs", 186, "direct", "nameof(IngestionWorkflow)"),
+            ("src/Hexalith.Memories.Server/Ingestion/DaprIngestionWorkflowScheduler.cs", 213, "direct", "nameof(IngestionWorkflow)"),
             ("src/Hexalith.Memories.Server/Workflows/AnnotationProjectionWorkflow.cs", 47, "child", "nameof(IngestionWorkflow)"),
         ];
 
@@ -92,15 +92,22 @@ public static partial class IngestionWorkflowDeterminismGuardTests
             repoRoot,
             "src/Hexalith.Memories.Server/Ingestion/V1IngestionAcceptanceCoordinator.cs");
 
-        AssertContains(
+        AssertOrdered(
             endpoints,
-            "SourceUri = request.Url, ContentBytes = null,");
-        AssertContains(
+            "await refreshPublication .ValidateBeforeAcceptanceAsync(input, httpContext.RequestAborted)",
+            "await sourceInventory.EnsureAdmissionOpenAsync(input.TenantId, input.SourceUri, httpContext.RequestAborted)",
+            "await acceptanceCoordinator .ExecuteAsync( httpContext, input, operationScope,");
+        AssertOrdered(
             endpoints,
+            "await sourceInventory.EnsureAdmissionOpenAsync(request.TenantId, request.Url, cancellationToken)",
+            "SourceUri = request.Url, ContentBytes = null,",
             "await acceptanceCoordinator .ExecuteAsync( httpContext, input, IngestionAcceptanceIdentity.OperationIngestUrl,");
-        AssertContains(
+        AssertOrdered(
             coordinator,
-            "await _workflowScheduler .ScheduleAsync(memoryUnitId, input, CancellationToken.None)");
+            "await _commandStore .AcceptIdempotentAsync(",
+            "await _ingestReservation .TryReservePendingAsync(",
+            "await _workflowScheduler .ScheduleAsync(memoryUnitId, input, CancellationToken.None)",
+            "await _ingestReservation .PromoteToScheduledAsync(");
 
         AssertOrdered(
             annotationActivity,

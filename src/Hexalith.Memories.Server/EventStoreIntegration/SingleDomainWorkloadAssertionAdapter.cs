@@ -35,5 +35,14 @@ internal sealed class SingleDomainWorkloadAssertionAdapter : IEventStoreGatewayW
 
     /// <inheritdoc/>
     public ValueTask<string?> IssueAsync(string operation, string tenant, string domain, CancellationToken cancellationToken)
-        => _inner.IssueAsync(operation, tenant, domain, cancellationToken);
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(domain);
+        if (!string.Equals(domain, _domain, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"SingleDomainWorkloadAssertionAdapter is bound to domain '{_domain}' and cannot issue assertions for '{domain}'.");
+        }
+
+        return _inner.IssueAsync(operation, tenant, _domain, cancellationToken);
+    }
 }

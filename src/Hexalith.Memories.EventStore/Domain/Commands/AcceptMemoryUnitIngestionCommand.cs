@@ -22,6 +22,10 @@ using Hexalith.Memories.EventStore.Domain;
 /// <param name="PayloadByteLength">The byte length of source content, or <c>0</c> for URL fetches.</param>
 /// <param name="CausationId">Optional causation identifier.</param>
 /// <param name="CorrelationId">Optional correlation identifier.</param>
+/// <param name="MetadataSha256">Optional canonical ordinal SHA-256 digest of ingestion metadata, or <see langword="null"/> when empty.</param>
+/// <param name="SourceRevisionNumber">Optional monotonic source revision number for refresh requests, or <see langword="null"/> for non-refresh requests.</param>
+/// <param name="ExpectedMemoryUnitId">Optional canonical predecessor memory-unit identifier for refresh requests.</param>
+/// <param name="ReopenSourceVersion">Optional transient cleanup snapshot version to reopen for refresh requests.</param>
 public sealed record AcceptMemoryUnitIngestionCommand(
     string TenantId,
     string CaseId,
@@ -35,7 +39,11 @@ public sealed record AcceptMemoryUnitIngestionCommand(
     string? PayloadSha256,
     long PayloadByteLength,
     string? CausationId,
-    string? CorrelationId) : IMemoriesCommandContract, Hexalith.EventStore.Contracts.Commands.ICommandContract
+    string? CorrelationId,
+    string? MetadataSha256 = null,
+    long? SourceRevisionNumber = null,
+    string? ExpectedMemoryUnitId = null,
+    string? ReopenSourceVersion = null) : IMemoriesCommandContract, Hexalith.EventStore.Contracts.Commands.ICommandContract
 {
     /// <inheritdoc/>
     public static string Domain => MemoriesDomain.MemoryUnits;

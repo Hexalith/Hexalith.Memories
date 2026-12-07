@@ -12,6 +12,7 @@ using BaUlid = ByteAether.Ulid.Ulid;
 
 using Hexalith.EventStore.Client.Gateway;
 using Hexalith.EventStore.Contracts.Commands;
+using Hexalith.Memories.EventStore.Domain;
 using Hexalith.Memories.EventStore.Domain.Commands;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -92,6 +93,8 @@ internal sealed class EventStoreMemoriesCommandStore(
             {
                 CommandAcceptanceResult? reconciled = await TryReconcileStatusAsync(
                     tenantId,
+                    TCommand.Domain,
+                    command.AggregateId,
                     resolvedOperationId,
                     cancellationToken).ConfigureAwait(false);
                 return reconciled ?? CommandAcceptanceResult.Uncertain(
@@ -100,11 +103,36 @@ internal sealed class EventStoreMemoriesCommandStore(
                     detail: "EventStore command acceptance is still in flight; retry with the same idempotency token.");
             }
 
+            if (response.ResultPayloadOmissionReason == ResultPayloadOmissionReason.PublishFailed)
+            {
+                CommandAcceptanceResult? reconciled = await TryReconcileStatusAsync(
+                    tenantId,
+                    TCommand.Domain,
+                    command.AggregateId,
+                    resolvedOperationId,
+                    cancellationToken).ConfigureAwait(false);
+                return reconciled is { Outcome: CommandAcceptanceOutcome.Rejected }
+                    ? reconciled
+                    : CommandAcceptanceResult.Uncertain(
+                        resolvedOperationId,
+                        reasonCode: "command-publish-failed",
+                        detail: "EventStore event publication failed and acceptance cannot be confirmed.");
+            }
+
+            if (response.ResultPayloadOmissionReason is not null)
+            {
+                return CommandAcceptanceResult.Uncertain(
+                    resolvedOperationId,
+                    reasonCode: "command-outcome-omitted",
+                    detail: "EventStore omitted the command result payload; acceptance cannot be confirmed.");
+            }
+
             return CommandAcceptanceResult.Accepted(resolvedOperationId);
         }
         catch (EventStoreGatewayException ex)
         {
             int? retryAfterSeconds = TryParseRetryAfterSeconds(ex.RetryAfter);
+            bool hasIdempotencyKey = !string.IsNullOrWhiteSpace(idempotencyKey);
 
             if (ex.StatusCode is 400 or 401 or 403 or 404 or 422)
             {
@@ -119,10 +147,16 @@ internal sealed class EventStoreMemoriesCommandStore(
             {
                 if (IsUncertainOrRetryableConflict(ex))
                 {
-                    CommandAcceptanceResult? reconciled = await TryReconcileStatusAsync(
-                        tenantId,
-                        messageId,
-                        cancellationToken).ConfigureAwait(false);
+                    // Never reconcile tokenized commands via payload-independent messageId status lookup
+                    // on failed submission: a conflicting payload reuses the deterministic messageId.
+                    CommandAcceptanceResult? reconciled = !hasIdempotencyKey
+                        ? await TryReconcileStatusAsync(
+                            tenantId,
+                            TCommand.Domain,
+                            command.AggregateId,
+                            messageId,
+                            cancellationToken).ConfigureAwait(false)
+                        : null;
                     return reconciled ?? CommandAcceptanceResult.Uncertain(
                         messageId,
                         reasonCode: ex.ReasonCode ?? ex.Code ?? "idempotency_outcome_unknown",
@@ -137,10 +171,23 @@ internal sealed class EventStoreMemoriesCommandStore(
                     detail: ex.Detail ?? ex.Title);
             }
 
-            CommandAcceptanceResult? statusResult = await TryReconcileStatusAsync(
-                tenantId,
-                messageId,
-                cancellationToken).ConfigureAwait(false);
+            if (ex.StatusCode >= 500 && ex.Retryable is false)
+            {
+                return CommandAcceptanceResult.Rejected(
+                    messageId,
+                    isConflict: false,
+                    reasonCode: ex.ReasonCode ?? ex.Code ?? $"http-{ex.StatusCode}",
+                    detail: ex.Detail ?? ex.Title);
+            }
+
+            CommandAcceptanceResult? statusResult = !hasIdempotencyKey
+                ? await TryReconcileStatusAsync(
+                    tenantId,
+                    TCommand.Domain,
+                    command.AggregateId,
+                    messageId,
+                    cancellationToken).ConfigureAwait(false)
+                : null;
             return statusResult ?? CommandAcceptanceResult.Uncertain(
                 messageId,
                 reasonCode: ex.ReasonCode ?? ex.Code ?? $"http-{ex.StatusCode}",
@@ -210,16 +257,29 @@ internal sealed class EventStoreMemoriesCommandStore(
 
     private async Task<CommandAcceptanceResult?> TryReconcileStatusAsync(
         string tenantId,
+        string expectedDomain,
+        string expectedAggregateId,
         string messageId,
         CancellationToken cancellationToken)
     {
-        IEventStoreGatewayClient statusClient = memoryUnitsStatusClient ?? gatewayClient;
+        IEventStoreGatewayClient statusClient =
+            string.Equals(expectedDomain, MemoriesDomain.MemoryUnits, StringComparison.Ordinal)
+            && memoryUnitsStatusClient is not null
+                ? memoryUnitsStatusClient
+                : gatewayClient;
         try
         {
             CommandStatusQueryResponse? status = await statusClient
                 .GetWorkloadCommandStatusAsync(tenantId, messageId, cancellationToken)
                 .ConfigureAwait(false);
             if (status is null)
+            {
+                return null;
+            }
+
+            if ((!string.IsNullOrWhiteSpace(status.TenantId) && !string.Equals(status.TenantId, tenantId, StringComparison.Ordinal))
+                || (!string.IsNullOrWhiteSpace(status.Domain) && !string.Equals(status.Domain, expectedDomain, StringComparison.Ordinal))
+                || (!string.IsNullOrWhiteSpace(status.AggregateId) && !string.Equals(status.AggregateId, expectedAggregateId, StringComparison.Ordinal)))
             {
                 return null;
             }
@@ -242,6 +302,25 @@ internal sealed class EventStoreMemoriesCommandStore(
                     isConflict: false,
                     reasonCode: status.RejectionEventType ?? "domain-rejected",
                     detail: status.RejectionEventType);
+            }
+
+            if (status.StatusCode == (int)CommandStatus.Rejected && status.Retryable is not true)
+            {
+                return CommandAcceptanceResult.Rejected(
+                    resolvedOperationId,
+                    isConflict: false,
+                    reasonCode: status.RejectionEventType ?? status.FailureReason ?? "command-rejected",
+                    detail: status.FailureReason ?? status.RejectionEventType);
+            }
+
+            if (status.StatusCode == (int)CommandStatus.PublishFailed
+                && !string.IsNullOrWhiteSpace(status.RejectionEventType))
+            {
+                return CommandAcceptanceResult.Rejected(
+                    resolvedOperationId,
+                    isConflict: false,
+                    reasonCode: status.RejectionEventType,
+                    detail: status.FailureReason ?? status.RejectionEventType);
             }
 
             return null;
@@ -269,7 +348,30 @@ internal sealed class EventStoreMemoriesCommandStore(
             || string.Equals(ex.Category, "concurrency", StringComparison.OrdinalIgnoreCase);
 
     private static int? TryParseRetryAfterSeconds(string? retryAfter)
-        => int.TryParse(retryAfter, NumberStyles.Integer, CultureInfo.InvariantCulture, out int seconds) && seconds > 0
-            ? seconds
-            : null;
+    {
+        if (string.IsNullOrWhiteSpace(retryAfter))
+        {
+            return null;
+        }
+
+        string trimmed = retryAfter.Trim();
+        if (int.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out int seconds))
+        {
+            return seconds > 0 ? seconds : null;
+        }
+
+        if (DateTimeOffset.TryParse(
+            trimmed,
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+            out DateTimeOffset retryAt))
+        {
+            double remainingSeconds = Math.Ceiling((retryAt - DateTimeOffset.UtcNow).TotalSeconds);
+            return remainingSeconds >= 1
+                ? (int)Math.Min(remainingSeconds, int.MaxValue)
+                : 1;
+        }
+
+        return null;
+    }
 }

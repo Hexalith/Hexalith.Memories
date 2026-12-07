@@ -6,6 +6,8 @@ using System.Text.Json;
 using Hexalith.EventStore.DomainService;
 using Hexalith.EventStore.Contracts.Routing;
 using Hexalith.EventStore.ServiceDefaults.Routing;
+using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.EventStore.Domain.Commands;
 using Hexalith.Memories.EventStore.Routing;
 using Shouldly;
 
@@ -50,5 +52,47 @@ public sealed class ProductionCatalogAdapterTests
             operation.Ingress.ShouldBe("internal");
             operation.Digest.ShouldBe(RouteCatalogCodec.ComputeOperationContractDigest(operation));
         }
+
+        IDeclaredIdempotencyIntentAdapter ingestAdapter = actual.Single(
+            adapter => adapter.Declaration.Route.Execution!.HandlerType == typeof(AcceptMemoryUnitIngestionCommand).FullName);
+        AcceptMemoryUnitIngestionCommand command = new(
+            "tenant-a",
+            "case-1",
+            "mu-1",
+            "ingest-file",
+            "tok-1",
+            "file:///doc.txt",
+            SourceType.File,
+            "text/plain",
+            "user-1",
+            new string('a', 64),
+            12,
+            "cause-1",
+            "corr-1",
+            new string('e', 64));
+        IdempotencyCanonicalIntent firstIntent = ingestAdapter.CreateIntent(new IdempotencyIntentCommand(
+            AcceptMemoryUnitIngestionCommand.CommandType,
+            "tenant-a",
+            AcceptMemoryUnitIngestionCommand.Domain,
+            "mu-1",
+            JsonSerializer.SerializeToUtf8Bytes(command, JsonSerializerOptions.Web),
+            null));
+        IdempotencyCanonicalIntent repeatIntent = ingestAdapter.CreateIntent(new IdempotencyIntentCommand(
+            AcceptMemoryUnitIngestionCommand.CommandType,
+            "tenant-a",
+            AcceptMemoryUnitIngestionCommand.Domain,
+            "mu-1",
+            JsonSerializer.SerializeToUtf8Bytes(command with { }, JsonSerializerOptions.Web),
+            null));
+        IdempotencyCanonicalIntent alteredIntent = ingestAdapter.CreateIntent(new IdempotencyIntentCommand(
+            AcceptMemoryUnitIngestionCommand.CommandType,
+            "tenant-a",
+            AcceptMemoryUnitIngestionCommand.Domain,
+            "mu-1",
+            JsonSerializer.SerializeToUtf8Bytes(command with { SourceRevisionNumber = 2 }, JsonSerializerOptions.Web),
+            null));
+
+        firstIntent.SemanticPayload.ShouldBe(repeatIntent.SemanticPayload);
+        firstIntent.SemanticPayload.ShouldNotBe(alteredIntent.SemanticPayload);
     }
 }

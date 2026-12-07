@@ -24,14 +24,16 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
     internal Task AdmitAsync(string instanceId, IngestionInput input, CancellationToken cancellationToken, bool requireExistingAdmission = false)
         => AdmitWithOwnershipAsync(instanceId, input, cancellationToken, requireExistingAdmission);
 
-    /// <summary>Reports only an acknowledged admission created by this call's successful CAS.</summary>
-    internal async Task<bool> AdmitWithOwnershipAsync(string instanceId, IngestionInput input, CancellationToken cancellationToken, bool requireExistingAdmission = false)
+    /// <summary>Reports both whether this call's CAS created the admission and whether an existing admission already completed for the same intent.</summary>
+    internal async Task<SourceInventoryAdmissionResult> AdmitWithOwnershipAsync(string instanceId, IngestionInput input, CancellationToken cancellationToken, bool requireExistingAdmission = false)
     {
         IngestionIdentityGuard.Input(input, instanceId);
         bool created = false;
+        bool alreadyCompleted = false;
         await ChangeAsync(input.TenantId, input.SourceUri, current =>
         {
             created = false;
+            alreadyCompleted = false;
             if (current.AdmissionClosed) { throw new InvalidOperationException("source-inventory-admission-closed"); }
             SourceInventoryEntry? prior = (current.Entries ?? []).FirstOrDefault(entry => entry.WorkflowInstanceId == instanceId);
             if (prior is not null)
@@ -43,6 +45,7 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
                     && prior.RefreshIdentityDigest == (input.RefreshExistingSource ? input.RefreshIdentityDigest : null);
                 if (prior.MemoryUnitId is not null && prior.State == "Completed" && matchesIntent)
                 {
+                    alreadyCompleted = true;
                     return current;
                 }
                 if (prior.MemoryUnitId is not null || prior.TerminalVerified)
@@ -65,7 +68,7 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
                 SourceRevisionNumber: input.RefreshExistingSource ? input.SourceRevisionNumber : null,
                 RefreshIdentityDigest: input.RefreshExistingSource ? input.RefreshIdentityDigest : null)] };
         }, cancellationToken, freshAdmission: instanceId).ConfigureAwait(false);
-        return created;
+        return new SourceInventoryAdmissionResult(created, alreadyCompleted);
     }
 
     /// <summary>Finds the newest potential failed producer; only conclusively never-scheduled retries can be skipped.</summary>
@@ -129,6 +132,10 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
                 {
                     throw new InvalidOperationException("source-inventory-scheduling-conflict");
                 }
+            }
+            else if (scheduling == "Scheduled" && (entry.State == "Deleted" || entry.TerminalVerified))
+            {
+                throw new InvalidOperationException("source-inventory-scheduling-conflict");
             }
 
             bool valid = (entry.SchedulingState, scheduling) is ("Preparing", "Scheduling")
@@ -293,10 +300,30 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
         }
     }
 
-    /// <summary>Returns <see langword="true"/> when the exact workflow identity already completed for matching intent.</summary>
+    /// <summary>Returns <see langword="true"/> when the source inventory is open and the workflow entry is eligible to converge.</summary>
+    internal async Task<bool> CanConvergeWorkflowAsync(string instanceId, IngestionInput input, CancellationToken cancellationToken)
+    {
+        SourceInventorySnapshot current = await ReadSnapshotAsync(input.TenantId, input.SourceUri, cancellationToken).ConfigureAwait(false);
+        if (current.AdmissionClosed)
+        {
+            return false;
+        }
+
+        SourceInventoryEntry? entry = (current.Entries ?? []).FirstOrDefault(item => item.WorkflowInstanceId == instanceId);
+        return entry is not null
+            && entry.State != "Deleted"
+            && !entry.TerminalVerified;
+    }
+
+    /// <summary>Returns <see langword="true"/> when the inventory is open and the exact workflow identity already completed for matching intent.</summary>
     internal async Task<bool> IsCompletedAdmissionAsync(string instanceId, IngestionInput input, CancellationToken cancellationToken)
     {
         SourceInventorySnapshot current = await ReadSnapshotAsync(input.TenantId, input.SourceUri, cancellationToken).ConfigureAwait(false);
+        if (current.AdmissionClosed)
+        {
+            return false;
+        }
+
         SourceInventoryEntry? prior = (current.Entries ?? []).FirstOrDefault(entry => entry.WorkflowInstanceId == instanceId);
         return prior is not null
             && prior.MemoryUnitId is not null

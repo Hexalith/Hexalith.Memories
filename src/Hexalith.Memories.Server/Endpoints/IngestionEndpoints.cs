@@ -634,6 +634,19 @@ internal static class IngestionEndpoints
                 "Use an http(s) URL with a publicly routable host. Set Ingestion:UrlFetcher:AllowPrivateHosts=true in configuration to allow private hosts (development only).");
         }
 
+        try
+        {
+            IngestionIdentityGuard.Scope(request.TenantId, request.Url);
+            IngestionIdentityGuard.Handle(request.CaseId);
+        }
+        catch (ArgumentException ex)
+        {
+            return new ErrorResponse(
+                "INVALID_INPUT",
+                ex.Message,
+                "Provide tenantId, caseId, and url values within supported bounds and without control characters.");
+        }
+
         string? tokenError = IngestionAcceptanceIdentity.ValidateIdempotencyToken(request.IdempotencyToken);
         if (tokenError is not null)
         {
@@ -712,6 +725,14 @@ internal static class IngestionEndpoints
 
     private static ErrorResponse? ValidateIngestionRequest(IngestionInput input)
     {
+        if (input.FailedRetry is not null)
+        {
+            return new ErrorResponse(
+                "INVALID_INPUT",
+                "FailedRetry is scheduler-owned and cannot be supplied by callers.",
+                "Remove failedRetry or use the failed-unit re-ingest endpoint.");
+        }
+
         string? tokenError = IngestionAcceptanceIdentity.ValidateIdempotencyToken(input.IdempotencyToken);
         if (tokenError is not null)
         {

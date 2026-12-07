@@ -167,8 +167,18 @@ public sealed class AggregateCommandHandlerTests
         @event.MemoryUnitId.ShouldBe("mu-1");
         @event.OperationScope.ShouldBe("ingest-file");
         @event.IdempotencyToken.ShouldBe("tok-1");
+        @event.SourceUri.ShouldBe("file:///doc.txt");
+        @event.SourceType.ShouldBe(SourceType.File);
+        @event.ContentType.ShouldBe("text/plain");
+        @event.IngestedBy.ShouldBe("user-1");
         @event.PayloadSha256.ShouldBe(new string('a', 64));
         @event.PayloadByteLength.ShouldBe(42);
+        @event.CausationId.ShouldBe("cause-1");
+        @event.CorrelationId.ShouldBe("corr-1");
+        @event.MetadataSha256.ShouldBe(new string('e', 64));
+        @event.SourceRevisionNumber.ShouldBeNull();
+        @event.ExpectedMemoryUnitId.ShouldBeNull();
+        @event.ReopenSourceVersion.ShouldBeNull();
     }
 
     [Fact]
@@ -187,21 +197,91 @@ public sealed class AggregateCommandHandlerTests
     }
 
     [Fact]
-    public void AcceptMemoryUnitIngestion_WhenConflictingPayloadReusesIdentity_EmitsRejectionEvent()
+    public void AcceptMemoryUnitIngestion_WhenConflictingFieldReusesIdentity_EmitsRejectionEventForEveryIntentField()
     {
-        AcceptMemoryUnitIngestionCommand firstCommand = CreateAcceptCommand();
+        AcceptMemoryUnitIngestionCommand firstCommand = CreateAcceptCommand() with
+        {
+            OperationScope = "ingest-refresh",
+            SourceRevisionNumber = 2,
+            ExpectedMemoryUnitId = "mu-prev",
+            ReopenSourceVersion = "ver-1",
+        };
         MemoriesDomainResult first = MemoryUnitAggregate.Handle(firstCommand, state: null);
         MemoryUnitAggregateState state = new();
         state.Apply(first.Events.Single().ShouldBeOfType<MemoryUnitIngestionAcceptedEvent>());
 
-        AcceptMemoryUnitIngestionCommand conflicting = firstCommand with { PayloadSha256 = new string('b', 64) };
-        MemoriesDomainResult result = MemoryUnitAggregate.Handle(conflicting, state);
+        AcceptMemoryUnitIngestionCommand[] conflictingVariants =
+        [
+            firstCommand with { PayloadSha256 = new string('b', 64) },
+            firstCommand with { PayloadByteLength = 99 },
+            firstCommand with { SourceUri = "file:///other.txt" },
+            firstCommand with { ContentType = "application/pdf" },
+            firstCommand with { SourceType = SourceType.Event },
+            firstCommand with { OperationScope = "ingest-file" },
+            firstCommand with { IdempotencyToken = "tok-2" },
+            firstCommand with { IngestedBy = "user-2" },
+            firstCommand with { CausationId = "cause-2" },
+            firstCommand with { CorrelationId = "corr-2" },
+            firstCommand with { MetadataSha256 = new string('f', 64) },
+            firstCommand with { SourceRevisionNumber = 3 },
+            firstCommand with { ExpectedMemoryUnitId = "mu-other" },
+            firstCommand with { ReopenSourceVersion = "ver-2" },
+        ];
+
+        foreach (AcceptMemoryUnitIngestionCommand conflicting in conflictingVariants)
+        {
+            MemoriesDomainResult result = MemoryUnitAggregate.Handle(conflicting, state);
+            result.IsRejection.ShouldBeTrue();
+            result.IsSuccess.ShouldBeFalse();
+            MemoryUnitIngestionConflictRejectionEvent rejection =
+                result.Events.ShouldHaveSingleItem().ShouldBeOfType<MemoryUnitIngestionConflictRejectionEvent>();
+            rejection.Reason.ShouldBe("ingestion-identity-conflict");
+
+            // Applying a persisted rejection event must be a safe no-op during replay.
+            state.Apply(rejection);
+        }
+
+        // URL shape (PayloadSha256: null, PayloadByteLength: 0) accepts, repeats as no-op, and rejects changed SourceUri.
+        AcceptMemoryUnitIngestionCommand urlCommand = new(
+            "tenant-1",
+            "case-1",
+            "mu-url-1",
+            "ingest-url",
+            "url-tok-1",
+            "https://example.com/a",
+            SourceType.Url,
+            "application/octet-stream",
+            "user-1",
+            null,
+            0,
+            null,
+            null,
+            null);
+        MemoriesDomainResult urlFirst = MemoryUnitAggregate.Handle(urlCommand, state: null);
+        urlFirst.IsSuccess.ShouldBeTrue();
+        MemoryUnitAggregateState urlState = new();
+        urlState.Apply(urlFirst.Events.Single().ShouldBeOfType<MemoryUnitIngestionAcceptedEvent>());
+        MemoryUnitAggregate.Handle(urlCommand, urlState).IsNoOp.ShouldBeTrue();
+        MemoryUnitAggregate.Handle(urlCommand with { SourceUri = "https://example.com/b" }, urlState)
+            .Events.ShouldHaveSingleItem().ShouldBeOfType<MemoryUnitIngestionConflictRejectionEvent>()
+            .Reason.ShouldBe("ingestion-identity-conflict");
+    }
+
+    [Fact]
+    public void AcceptMemoryUnitIngestion_WhenUnitDeletedAfterAcceptance_DeletionTakesPrecedence()
+    {
+        AcceptMemoryUnitIngestionCommand command = CreateAcceptCommand();
+        MemoryUnitAggregateState state = new();
+        MemoriesDomainResult accepted = MemoryUnitAggregate.Handle(command, state: null);
+        state.Apply(accepted.Events.Single().ShouldBeOfType<MemoryUnitIngestionAcceptedEvent>());
+        state.Apply(new MemoryUnitDeletionRequestedEvent("tenant-1", "case-1", "mu-1", [], FixedNow));
+
+        MemoriesDomainResult result = MemoryUnitAggregate.Handle(command, state);
 
         result.IsRejection.ShouldBeTrue();
-        result.IsSuccess.ShouldBeFalse();
         MemoryUnitIngestionConflictRejectionEvent rejection =
             result.Events.ShouldHaveSingleItem().ShouldBeOfType<MemoryUnitIngestionConflictRejectionEvent>();
-        rejection.Reason.ShouldBe("ingestion-identity-conflict");
+        rejection.Reason.ShouldBe("memory-unit-deleted");
     }
 
     [Fact]
@@ -233,6 +313,41 @@ public sealed class AggregateCommandHandlerTests
         rejection.Reason.ShouldBe("memory-unit-already-annotated");
     }
 
+    [Fact]
+    public void AcceptMemoryUnitIngestion_ValidatesDomainBoundaryInvariants()
+    {
+        AcceptMemoryUnitIngestionCommand valid = CreateAcceptCommand();
+
+        Should.Throw<ArgumentException>(() => MemoryUnitAggregate.Handle(valid with { OperationScope = "unknown-scope" }, null));
+        Should.Throw<ArgumentException>(() => MemoryUnitAggregate.Handle(valid with { IdempotencyToken = "   " }, null));
+        Should.Throw<ArgumentException>(() => MemoryUnitAggregate.Handle(valid with { IdempotencyToken = new string('x', 201) }, null));
+        Should.Throw<ArgumentException>(() => MemoryUnitAggregate.Handle(valid with { IdempotencyToken = "tok\n1" }, null));
+        Should.Throw<ArgumentException>(() => MemoryUnitAggregate.Handle(valid with { PayloadSha256 = null, PayloadByteLength = 10 }, null));
+        Should.Throw<ArgumentException>(() => MemoryUnitAggregate.Handle(valid with { PayloadSha256 = "not-a-sha256" }, null));
+        Should.Throw<ArgumentException>(() => MemoryUnitAggregate.Handle(valid with { MetadataSha256 = "not-a-sha256" }, null));
+        Should.Throw<ArgumentOutOfRangeException>(() => MemoryUnitAggregate.Handle(valid with { PayloadByteLength = -1 }, null));
+        Should.Throw<ArgumentOutOfRangeException>(() => MemoryUnitAggregate.Handle(valid with { SourceRevisionNumber = -1 }, null));
+        Should.Throw<ArgumentException>(() => MemoryUnitAggregate.Handle(
+            valid with { SourceType = SourceType.Url, OperationScope = "ingest-url", PayloadSha256 = new string('a', 64), PayloadByteLength = 10 }, null));
+    }
+
+    [Fact]
+    public void MemoriesDomainResult_RejectsNullElementsAndMixedRejectionLists()
+    {
+        IMemoriesEventPayload accepted = new MemoryUnitIngestionAcceptedEvent(
+            "tenant-1", "case-1", "mu-1", "ingest-file", "tok-1", "file:///a", SourceType.File, "text/plain", "u", new string('a', 64), 1, null, null);
+        IMemoriesEventPayload rejected = new MemoryUnitIngestionConflictRejectionEvent("tenant-1", "case-1", "mu-1", "conflict");
+
+        Should.Throw<ArgumentException>(() => MemoriesDomainResult.Success([null!]));
+        Should.Throw<ArgumentException>(() => MemoriesDomainResult.Success([accepted, rejected]));
+        Should.Throw<ArgumentException>(() => MemoriesDomainResult.Rejection([null!]));
+        Should.Throw<ArgumentException>(() => MemoriesDomainResult.Rejection([accepted, rejected]));
+
+        new MemoriesDomainResult([null!]).IsSuccess.ShouldBeFalse();
+        new MemoriesDomainResult([accepted, rejected]).IsSuccess.ShouldBeFalse();
+        new MemoriesDomainResult([accepted, rejected]).IsRejection.ShouldBeFalse();
+    }
+
     private static AcceptMemoryUnitIngestionCommand CreateAcceptCommand() => new(
         "tenant-1",
         "case-1",
@@ -246,5 +361,6 @@ public sealed class AggregateCommandHandlerTests
         new string('a', 64),
         42,
         "cause-1",
-        "corr-1");
+        "corr-1",
+        new string('e', 64));
 }

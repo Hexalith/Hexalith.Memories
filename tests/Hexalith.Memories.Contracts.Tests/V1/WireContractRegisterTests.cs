@@ -559,9 +559,21 @@ public sealed class WireContractRegisterTests
         UrlIngestionResponse legacyResponse = new("wf-2", "https://example.com/legacy");
         using (JsonDocument legacyDoc = JsonDocument.Parse(JsonSerializer.Serialize(legacyResponse, MemoriesJsonContext.Options)))
         {
+            legacyDoc.RootElement.TryGetProperty("memoryUnitId", out JsonElement unitProp).ShouldBeTrue();
+            unitProp.ValueKind.ShouldBe(JsonValueKind.Null);
             legacyDoc.RootElement.TryGetProperty("operationId", out JsonElement opProp).ShouldBeTrue();
             opProp.ValueKind.ShouldBe(JsonValueKind.Null);
         }
+
+        UrlIngestionResponse? deserializedLegacy = JsonSerializer.Deserialize<UrlIngestionResponse>(
+            """{"instanceId":"wf-legacy","sourceUri":"https://example.com/legacy","sourceType":"url"}""",
+            MemoriesJsonContext.Options);
+        deserializedLegacy.ShouldNotBeNull();
+        deserializedLegacy.InstanceId.ShouldBe("wf-legacy");
+        deserializedLegacy.SourceUri.ShouldBe("https://example.com/legacy");
+        deserializedLegacy.MemoryUnitId.ShouldBeNull();
+        deserializedLegacy.SourceType.ShouldBe("url");
+        deserializedLegacy.OperationId.ShouldBeNull();
 
         IngestionAcceptedResponse accepted = new("mu-1", "mu-1", "ing-0123456789abcdef0123456789abcdef");
         IngestionAcceptedResponse? roundTripped = JsonSerializer.Deserialize<IngestionAcceptedResponse>(

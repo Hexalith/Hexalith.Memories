@@ -50,6 +50,8 @@ public sealed class ErrorCatalogTests
         ["RESTORE_TARGET_BUSY", 1, "active restore"],
         ["RESTORE_TARGET_NOT_CLEAN", 1, "empty tenant"],
         ["TENANT_UPDATE_CONFLICT", 1, "memories tenant list"],
+        ["INGESTION_IDEMPOTENCY_CONFLICT", 1, "idempotency token"],
+        ["INGESTION_COMMAND_REJECTED", 1, "EventStore rejected"],
     ];
 
     public static IEnumerable<object[]> PlumbingCodes =>
@@ -62,6 +64,8 @@ public sealed class ErrorCatalogTests
         ["GRAPH_TIMEOUT", 2],
         ["BATCH_TRACKING_UNAVAILABLE", 2],
         ["BATCH_SCHEDULING_FAILED", 2],
+        ["INGESTION_ACCEPTANCE_UNCERTAIN", 2],
+        ["INGESTION_SCHEDULING_PENDING_RECOVERY", 2],
         ["CONNECTION_REFUSED", 2],
         ["REQUEST_TIMEOUT", 2],
         ["TLS_ERROR", 2],
@@ -98,6 +102,23 @@ public sealed class ErrorCatalogTests
         ErrorTranslation translation = ErrorMessageCatalog.Resolve(code);
         translation.ExitCode.ShouldBe(expectedExitCode);
         translation.CliSuggestion.ShouldNotBeNullOrWhiteSpace();
+    }
+
+    [Fact]
+    public void Catalog_IngestionRecoveryPlumbingCodes_IncludeTokenlessAndHeaderGuidance()
+    {
+        ErrorTranslation uncertain = ErrorMessageCatalog.Resolve("INGESTION_ACCEPTANCE_UNCERTAIN");
+        uncertain.ExitCode.ShouldBe(2);
+        uncertain.CliSuggestion.ShouldNotBeNullOrWhiteSpace();
+        uncertain.CliSuggestion.ShouldContain("Retry-After");
+        uncertain.CliSuggestion.ShouldContain("tokenless");
+
+        ErrorTranslation pendingRecovery = ErrorMessageCatalog.Resolve("INGESTION_SCHEDULING_PENDING_RECOVERY");
+        pendingRecovery.ExitCode.ShouldBe(2);
+        pendingRecovery.CliSuggestion.ShouldNotBeNullOrWhiteSpace();
+        pendingRecovery.CliSuggestion.ShouldContain("X-Memories-Memory-Unit-Id");
+        pendingRecovery.CliSuggestion.ShouldContain("X-Memories-Operation-Id");
+        pendingRecovery.CliSuggestion.ShouldContain("tokenless");
     }
 
     [Fact]

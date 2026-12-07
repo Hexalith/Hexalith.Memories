@@ -217,6 +217,90 @@ public class CheckIdempotencyActivityTests
         refreshResult.IsDuplicate.ShouldBeFalse();
         await db.Received(1).StringGetAsync(urlTokenKey, Arg.Any<CommandFlags>());
         await db.Received(1).StringGetAsync(refreshTokenKey, Arg.Any<CommandFlags>());
+
+        // Symmetric check: urlTokenKey hit matches only ingest-url; refreshTokenKey hit matches only ingest-refresh,
+        // even when sharing the exact same sourceUri.
+        db.StringGetAsync(Arg.Is<RedisKey>(k => k == fileTokenKey), Arg.Any<CommandFlags>()).Returns(RedisValue.Null);
+        db.StringGetAsync(Arg.Is<RedisKey>(k => k == urlTokenKey), Arg.Any<CommandFlags>()).Returns((RedisValue)"mu-url");
+        IdempotencyResult urlHit = await activity.RunAsync(
+            context,
+            new IdempotencyInput(
+                "file:///doc.pdf",
+                "tenant-1",
+                "case-1",
+                DedupKeyBuilder.EncodeScopedToken("ingest-url", "shared-tok")));
+        IdempotencyResult fileMissWhenUrlSet = await activity.RunAsync(
+            context,
+            new IdempotencyInput("file:///doc.pdf", "tenant-1", "case-1", "shared-tok"));
+        urlHit.IsDuplicate.ShouldBeTrue();
+        urlHit.ExistingMemoryUnitId.ShouldBe("mu-url");
+        fileMissWhenUrlSet.IsDuplicate.ShouldBeFalse();
+
+        db.StringGetAsync(Arg.Is<RedisKey>(k => k == urlTokenKey), Arg.Any<CommandFlags>()).Returns(RedisValue.Null);
+        db.StringGetAsync(Arg.Is<RedisKey>(k => k == refreshTokenKey), Arg.Any<CommandFlags>()).Returns((RedisValue)"mu-refresh");
+        IdempotencyResult refreshHit = await activity.RunAsync(
+            context,
+            new IdempotencyInput("file:///doc.pdf", "tenant-1", "case-1", "shared-tok", RefreshExistingSource: true));
+        IdempotencyResult urlMissWhenRefreshSet = await activity.RunAsync(
+            context,
+            new IdempotencyInput(
+                "file:///doc.pdf",
+                "tenant-1",
+                "case-1",
+                DedupKeyBuilder.EncodeScopedToken("ingest-url", "shared-tok")));
+        refreshHit.IsDuplicate.ShouldBeTrue();
+        refreshHit.ExistingMemoryUnitId.ShouldBe("mu-refresh");
+        urlMissWhenRefreshSet.IsDuplicate.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task RunAsync_RefreshExistingSource_DetectsLegacyRefreshTokenOnlyWhenRefreshBindingExists()
+    {
+        (IDatabase db, IConnectionMultiplexer redis) = CreateRedis();
+        string refreshTokenKey = DedupKeyBuilder.BuildTokenKey("tenant-1", "case-1", "ingest-refresh", "legacy-tok");
+        string legacyTokenKey = DedupKeyBuilder.BuildTokenKey("tenant-1", "case-1", "legacy-tok");
+        string bindingKey = "refresh-token-binding:" + legacyTokenKey;
+        string sourceKey = DedupKeyBuilder.BuildKey("tenant-1", "case-1", "file:///doc.pdf");
+        string tombstoneKey = Hexalith.Memories.Server.Ingestion.SourcePublicationVisibility.Tombstone("tenant-1", "mu-legacy-refresh");
+
+        // 1. Plain ingest-file token at legacyTokenKey WITHOUT refresh-token-binding must stay isolated from ingest-refresh.
+        db.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(RedisValue.Null);
+        db.StringGetAsync(Arg.Is<RedisKey>(k => k == legacyTokenKey), Arg.Any<CommandFlags>()).Returns((RedisValue)"mu-plain-file");
+        db.KeyExistsAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(false);
+
+        CheckIdempotencyActivity activity = new(redis);
+        WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
+
+        IdempotencyResult isolatedResult = await activity.RunAsync(
+            context,
+            new IdempotencyInput("file:///doc.pdf", "tenant-1", "case-1", "legacy-tok", RefreshExistingSource: true));
+        isolatedResult.IsDuplicate.ShouldBeFalse();
+        isolatedResult.ExistingMemoryUnitId.ShouldBeNull();
+        await db.Received(1).StringGetAsync(refreshTokenKey, Arg.Any<CommandFlags>());
+        await db.Received(1).KeyExistsAsync(bindingKey, Arg.Any<CommandFlags>());
+        await db.DidNotReceive().StringGetAsync(legacyTokenKey, Arg.Any<CommandFlags>());
+
+        // 2. Pre-upgrade legacy refresh retry WITH refresh-token-binding detects duplicate and honors IsSuperseded.
+        db.StringGetAsync(Arg.Is<RedisKey>(k => k == legacyTokenKey), Arg.Any<CommandFlags>()).Returns((RedisValue)"mu-legacy-refresh");
+        db.StringGetAsync(Arg.Is<RedisKey>(k => k == sourceKey), Arg.Any<CommandFlags>()).Returns((RedisValue)"mu-legacy-refresh");
+        db.KeyExistsAsync(Arg.Is<RedisKey>(k => k == bindingKey), Arg.Any<CommandFlags>()).Returns(true);
+        db.KeyExistsAsync(Arg.Is<RedisKey>(k => k == tombstoneKey), Arg.Any<CommandFlags>()).Returns(false);
+
+        IdempotencyResult activeLegacyRefresh = await activity.RunAsync(
+            context,
+            new IdempotencyInput("file:///doc.pdf", "tenant-1", "case-1", "legacy-tok", RefreshExistingSource: true));
+        activeLegacyRefresh.IsDuplicate.ShouldBeTrue();
+        activeLegacyRefresh.ExistingMemoryUnitId.ShouldBe("mu-legacy-refresh");
+        activeLegacyRefresh.IsSuperseded.ShouldBeFalse();
+
+        // 3. Superseded legacy refresh (current pointer moved on) flags IsSuperseded = true.
+        db.StringGetAsync(Arg.Is<RedisKey>(k => k == sourceKey), Arg.Any<CommandFlags>()).Returns((RedisValue)"mu-newer-refresh");
+        IdempotencyResult supersededLegacyRefresh = await activity.RunAsync(
+            context,
+            new IdempotencyInput("file:///doc.pdf", "tenant-1", "case-1", "legacy-tok", RefreshExistingSource: true));
+        supersededLegacyRefresh.IsDuplicate.ShouldBeTrue();
+        supersededLegacyRefresh.ExistingMemoryUnitId.ShouldBe("mu-legacy-refresh");
+        supersededLegacyRefresh.IsSuperseded.ShouldBeTrue();
     }
 
     private static (IDatabase Db, IConnectionMultiplexer Redis) CreateRedis()

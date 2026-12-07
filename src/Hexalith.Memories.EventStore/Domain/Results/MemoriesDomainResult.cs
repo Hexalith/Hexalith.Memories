@@ -11,8 +11,8 @@ using Hexalith.Memories.EventStore.Domain.Events;
 /// <summary>Represents the events emitted by a pure Memories aggregate command handler.</summary>
 public sealed record MemoriesDomainResult(IReadOnlyList<IMemoriesEventPayload> Events)
 {
-    /// <summary>Gets a value indicating whether the command emitted at least one non-rejection event.</summary>
-    public bool IsSuccess => Events.Count > 0 && !IsRejection;
+    /// <summary>Gets a value indicating whether the command emitted only non-null, non-rejection events.</summary>
+    public bool IsSuccess => Events.Count > 0 && Events.All(static item => item is not null and not IRejectionEvent);
 
     /// <summary>Gets a value indicating whether the command emitted domain rejection events.</summary>
     public bool IsRejection => Events.Count > 0 && Events.All(static item => item is IRejectionEvent);
@@ -29,9 +29,11 @@ public sealed record MemoriesDomainResult(IReadOnlyList<IMemoriesEventPayload> E
 
         return events.Count == 0
             ? throw new ArgumentException("Success result requires at least one event.", nameof(events))
-            : events.Any(static item => item is IRejectionEvent)
-                ? throw new ArgumentException("Success result cannot contain rejection events.", nameof(events))
-                : new MemoriesDomainResult(events);
+            : events.Any(static item => item is null)
+                ? throw new ArgumentException("Success result cannot contain null events.", nameof(events))
+                : events.Any(static item => item is IRejectionEvent)
+                    ? throw new ArgumentException("Success result cannot contain rejection events.", nameof(events))
+                    : new MemoriesDomainResult(events);
     }
 
     /// <summary>Creates a domain rejection result.</summary>
