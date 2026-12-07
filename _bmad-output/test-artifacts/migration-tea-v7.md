@@ -1,6 +1,6 @@
 ---
 type: migration
-status: draft
+status: done
 created: "2026-12-07"
 module: tea
 from: "3 with v6 story keys"
@@ -74,18 +74,18 @@ None. `_bmad-output/test-artifacts/atdd/atdd-checklist-memories--e8-s2.md` does 
 
 | Source | Destination | Disposition | State |
 |---|---|---|---|
-| `_bmad-output/test-artifacts/atdd-checklist-8-2.md` | `_bmad-output/test-artifacts/atdd/atdd-checklist-memories--e8-s2.md` | `adopted` | `pending` |
+| `_bmad-output/test-artifacts/atdd-checklist-8-2.md` | `_bmad-output/test-artifacts/atdd/atdd-checklist-memories--e8-s2.md` | `adopted` | `rewritten` |
 | `_bmad-output/test-artifacts/atdd-checklist-epic-1.md` | *(unchanged)* | `unresolved` | `left` |
 | `_bmad-output/test-artifacts/automation-summary.md` | *(unchanged)* | `unresolved` | `left` |
 
 ## Verification Checklist
 
-- [ ] Approved set at planned path; no file overwritten
-- [ ] Tracked moved file preserves git rename history (`git log --follow`); no commit includes backup
-- [ ] No workflow folder holds two files with one story key; no preserved conflicts needed
-- [ ] Adopted checkpoint `runKey`, `storyKey`, `ticketRef`, `storyId`, `storyFile` match new location and body/status/steps equal backup
-- [ ] Adopted checkpoint check (N/A for in-progress resume — Story 8.2 ATDD checklist is completed at `step-05-validate-and-complete`)
-- [ ] All 12 `inputDocuments` verbatim against backup; every `resolvedSources` row points to an existing path
-- [ ] Preserved files check (0 preserved conflicts)
-- [ ] Re-running detect recognizes completed plan + unresolved list and changes nothing
-- [ ] `.tea-v7-migration-backup-20261207-1724/` holds all 11 original test artifact files
+- [x] Approved set at planned path; old path removed; zero overwrites
+- [x] Tracked moved file preserves git rename history (`git log --follow` shows 4 commits including `73c52acd` 100% rename and prior `c72a1ae2`); backup `.tea-v7-migration-backup-20261207-1724/` is untracked/ignored and in no commit
+- [x] No workflow folder holds two files with one story key (`atdd/` holds 1 file); 0 preserved conflicts
+- [x] Adopted checkpoint `runKey`, `storyKey`, `ticketRef`, `storyId`, `storyFile` match new location; `stepsCompleted`, `lastStep`, `lastSaved`, and markdown body equal backup
+- [x] Adopted in-progress resume check (N/A — Story 8.2 ATDD checklist is completed at `step-05-validate-and-complete`)
+- [x] All 12 `inputDocuments` verbatim against backup; all 12 `resolvedSources` rows marked `resolved` and point to existing paths
+- [x] Preserved files check (N/A — 0 conflict files)
+- [x] Unresolved files (`atdd-checklist-epic-1.md`, `automation-summary.md`) byte-identical to backup; `status: done` plan lists all remaining pre-v7 files so reruns change nothing
+- [x] `.tea-v7-migration-backup-20261207-1724/` holds all 11 original test artifact files

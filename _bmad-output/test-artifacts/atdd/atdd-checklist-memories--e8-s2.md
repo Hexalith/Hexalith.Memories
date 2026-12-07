@@ -2,10 +2,18 @@
 stepsCompleted: ['step-01-preflight-and-context', 'step-02-generation-mode', 'step-03-test-strategy', 'step-04-generate-tests', 'step-05-validate-and-complete']
 lastStep: 'step-05-validate-and-complete'
 lastSaved: '2026-04-19'
-story_id: '8-2'
+storyId: '8.2'
+storyKey: 'memories--e8-s2'
+runKey: 'story-memories--e8-s2'
+ticketRef: '8.2 @ _bmad-output/initiative-memories/tickets/epic-observability-and-system-health'
+storyFile: ''
 story_title: 'Consistency Verification & Repair'
 detected_stack: 'backend'
 mode: 'C'
+migratedFrom:
+  path: '_bmad-output/test-artifacts/atdd-checklist-8-2.md'
+  story_id: '8-2'
+  storyKey: '8-2'
 inputDocuments:
   - _bmad-output/implementation-artifacts/8-2-consistency-verification-and-repair.md
   - _bmad/tea/config.yaml
@@ -19,6 +27,43 @@ inputDocuments:
   - tests/Hexalith.Memories.Cli.Tests/ClientRest/MemoriesClientTests.cs
   - src/Hexalith.Memories.Server/Activities/Indexing/VerifyConsistencyActivity.cs
   - src/Hexalith.Memories.Server/Activities/Indexing/ConsistencyResult.cs
+resolvedSources:
+  - original: '_bmad-output/implementation-artifacts/8-2-consistency-verification-and-repair.md'
+    current: '_bmad-output/initiative-memories/archive-v6/build-records/8-2-consistency-verification-and-repair.md'
+    status: 'resolved'
+  - original: '_bmad/tea/config.yaml'
+    current: '_bmad/config.toml'
+    status: 'resolved'
+  - original: '_bmad/core/config.yaml'
+    current: '_bmad/config.toml'
+    status: 'resolved'
+  - original: '_bmad/tea/testarch/knowledge/test-levels-framework.md'
+    current: '.agents/skills/bmod-tea/knowledge/test-levels-framework.md'
+    status: 'resolved'
+  - original: '_bmad/tea/testarch/knowledge/test-priorities-matrix.md'
+    current: '.agents/skills/bmod-tea/knowledge/test-priorities-matrix.md'
+    status: 'resolved'
+  - original: '_bmad/tea/testarch/knowledge/test-quality.md'
+    current: '.agents/skills/bmod-tea/knowledge/test-quality.md'
+    status: 'resolved'
+  - original: 'tests/Hexalith.Memories.Server.Tests/Workflows/TenantDeletionWorkflowTests.cs'
+    current: 'tests/Hexalith.Memories.Server.Tests/Workflows/TenantDeletionWorkflowTests.cs'
+    status: 'resolved'
+  - original: 'tests/Hexalith.Memories.Server.Tests/Activities/Indexing/VerifyConsistencyActivityTests.cs'
+    current: 'tests/Hexalith.Memories.Server.Tests/Activities/Indexing/VerifyConsistencyActivityTests.cs'
+    status: 'resolved'
+  - original: 'tests/Hexalith.Memories.Server.Tests/Endpoints/TenantConfigurationEndpointTests.cs'
+    current: 'tests/Hexalith.Memories.Server.Tests/Endpoints/TenantConfigurationEndpointTests.cs'
+    status: 'resolved'
+  - original: 'tests/Hexalith.Memories.Cli.Tests/ClientRest/MemoriesClientTests.cs'
+    current: 'tests/Hexalith.Memories.Cli.Tests/ClientRest/MemoriesClientTests.cs'
+    status: 'resolved'
+  - original: 'src/Hexalith.Memories.Server/Activities/Indexing/VerifyConsistencyActivity.cs'
+    current: 'src/Hexalith.Memories.Server/Activities/Indexing/VerifyConsistencyActivity.cs'
+    status: 'resolved'
+  - original: 'src/Hexalith.Memories.Server/Activities/Indexing/ConsistencyResult.cs'
+    current: 'src/Hexalith.Memories.Server/Activities/Indexing/ConsistencyResult.cs'
+    status: 'resolved'
 ---
 
 # ATDD Checklist — Story 8.2: Consistency Verification & Repair
