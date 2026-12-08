@@ -237,9 +237,7 @@ public sealed class OperatorIdentityArtifactPublisher : IOperatorIdentityArtifac
                     out OperatorIdentityArtifact? parsedPrevious,
                     out _,
                     out _)
-                || parsedPrevious is null
-                || !OperatorIdentityArtifactValidator.ValidatePersistedPrevious(parsedPrevious, nowUtc).Succeeded
-                || parsedPrevious.Revision != currentState.CurrentRevision)
+                || parsedPrevious is null)
             {
                 return Refuse(
                     OperatorArtifactDiagnosticCode.ArtifactMalformed,
@@ -249,7 +247,20 @@ public sealed class OperatorIdentityArtifactPublisher : IOperatorIdentityArtifac
                     validated.Revision);
             }
 
-            previousArtifact = parsedPrevious;
+            OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> previousValidation =
+                OperatorIdentityArtifactValidator.ValidatePersistedPrevious(parsedPrevious, nowUtc);
+            if (!previousValidation.Succeeded
+                || previousValidation.Value!.Revision != currentState.CurrentRevision)
+            {
+                return Refuse(
+                    OperatorArtifactDiagnosticCode.ArtifactMalformed,
+                    "Persisted operator identity artifact failed strict validation or revision-header verification.",
+                    callerIdentity,
+                    request.ExpectedCurrentRevision,
+                    validated.Revision);
+            }
+
+            previousArtifact = previousValidation.Value.Source;
         }
 
         OperatorArtifactChangeSummary changeSummary = OperatorArtifactChangeSummary.Compute(

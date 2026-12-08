@@ -518,6 +518,83 @@ public sealed class OperatorIdentityArtifactLookupTests
     }
 
     [Fact]
+    public async Task ResolveHumanOperator_RejectsUnauthenticatedSecondaryIdentitySplicedIdentitiesAndNonOrdinalClaimTypes()
+    {
+        var timeProvider = new FakeTimeProvider(BaselineUtc);
+        DaprClient daprClient = CreateDaprClientReturning(OperatorIdentityArtifactValidationTests.CreateValidArtifact());
+        using DaprOperatorIdentityArtifactReader reader = CreateReader(daprClient, timeProvider);
+        OperatorIdentityArtifactLookupService lookup = CreateLookup(reader);
+
+        // 1. Unauthenticated secondary identity supplying subject (or issuer) must fail closed.
+        var unauthSecondarySub = new ClaimsPrincipal(
+        [
+            new ClaimsIdentity([new Claim("iss", "https://idp.hexalith.example")], "Bearer"),
+            new ClaimsIdentity([new Claim("sub", "ops-alice")]),
+        ]);
+        (await lookup.ResolveHumanOperatorAsync(unauthSecondarySub))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.UnauthenticatedPrincipal);
+
+        var unauthSecondaryIss = new ClaimsPrincipal(
+        [
+            new ClaimsIdentity([new Claim("sub", "ops-alice")], "Bearer"),
+            new ClaimsIdentity([new Claim("iss", "https://idp.hexalith.example")]),
+        ]);
+        (await lookup.ResolveHumanOperatorAsync(unauthSecondaryIss))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.UnauthenticatedPrincipal);
+
+        // 2. Two authenticated identities splicing issuer from one and subject from the other must fail closed.
+        var splicedAuthenticatedIdentities = new ClaimsPrincipal(
+        [
+            new ClaimsIdentity([new Claim("iss", "https://idp.hexalith.example")], "Bearer"),
+            new ClaimsIdentity([new Claim("sub", "ops-alice")], "Mtls"),
+        ]);
+        (await lookup.ResolveHumanOperatorAsync(splicedAuthenticatedIdentities))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.UnauthenticatedPrincipal);
+
+        // 3. Conflicting subject across two authenticated identities must fail closed.
+        var conflictingAcrossAuthenticated = new ClaimsPrincipal(
+        [
+            new ClaimsIdentity(
+                [
+                    new Claim("iss", "https://idp.hexalith.example"),
+                    new Claim("sub", "ops-alice"),
+                ],
+                "Bearer"),
+            new ClaimsIdentity([new Claim("sub", "ops-other")], "Mtls"),
+        ]);
+        (await lookup.ResolveHumanOperatorAsync(conflictingAcrossAuthenticated))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.UnauthenticatedPrincipal);
+
+        // 4. Non-OIDC uppercase ISS / SUB claim types must not be accepted as OIDC iss / sub.
+        var wrongCaseClaimTypes = new ClaimsPrincipal(new ClaimsIdentity(
+            [
+                new Claim("ISS", "https://idp.hexalith.example"),
+                new Claim("SUB", "ops-alice"),
+            ],
+            "Bearer"));
+        (await lookup.ResolveHumanOperatorAsync(wrongCaseClaimTypes))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.UnauthenticatedPrincipal);
+
+        // 5. ServerTenantClaimsTransformation compatibility: authenticated JWT identity + unauthenticated NameIdentifier copy succeeds,
+        //    while an unauthenticated secondary tenant claim still forbids operator authority.
+        var transformedOperator = new ClaimsPrincipal(
+        [
+            new ClaimsIdentity(
+                [
+                    new Claim("iss", "https://idp.hexalith.example"),
+                    new Claim("sub", "ops-alice"),
+                ],
+                "Bearer"),
+            new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "ops-alice")]),
+        ]);
+        (await lookup.ResolveHumanOperatorAsync(transformedOperator)).Succeeded.ShouldBeTrue();
+
+        transformedOperator.AddIdentity(new ClaimsIdentity([new Claim(ServerTenantClaimsTransformation.TenantClaimType, "tenant-a")]));
+        (await lookup.ResolveHumanOperatorAsync(transformedOperator))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.TenantClaimForbiddenForOperator);
+    }
+
+    [Fact]
     public void ServiceCollectionRegistration_ResolvesArtifactServicesWithReadOnlyDefaultStore()
     {
         using var factory = new EventStoreWebAppFactory();

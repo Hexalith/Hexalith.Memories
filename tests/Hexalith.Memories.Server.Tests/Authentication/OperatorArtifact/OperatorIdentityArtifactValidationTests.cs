@@ -5,6 +5,8 @@
 
 namespace Hexalith.Memories.Server.Tests.Authentication.OperatorArtifact;
 
+using System.Collections.Immutable;
+
 using Hexalith.Memories.Server.Authentication.OperatorArtifact;
 
 using Microsoft.Extensions.Options;
@@ -391,6 +393,65 @@ public sealed class OperatorIdentityArtifactValidationTests
                 ArtifactSecretKey = "same-key",
                 WriterIdentitySecretKey = "same-key",
             }).Failed.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void ValidateAndParseAndValidate_DefensivelyCopyCollectionsIntoImmutableSnapshot()
+    {
+        var workloadOps = new List<OperatorLifecycleOperation> { OperatorLifecycleOperation.TenantProvisioning };
+        var humanOps = new List<OperatorLifecycleOperation> { OperatorLifecycleOperation.TenantDeactivation };
+        var workloads = new List<OperatorWorkloadEntry>
+        {
+            new("memories-lifecycle-worker", "system:memories-lifecycle", true, workloadOps),
+        };
+        var humans = new List<OperatorHumanPrincipalEntry>
+        {
+            new("https://idp.hexalith.example", "ops-alice", "system:operator-alice", true, humanOps),
+        };
+        var routes = new List<PubSubChannelRouteEntry>
+        {
+            new("pubsub-events", "memories.events.acme", "eventstore-app", "tenant-acme"),
+        };
+
+        OperatorIdentityArtifact artifact = CreateValidArtifact(
+            workloads: workloads,
+            humanOperators: humans,
+            channelRoutes: routes);
+
+        OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> validated =
+            OperatorIdentityArtifactValidator.Validate(artifact, BaselineUtc);
+        validated.Succeeded.ShouldBeTrue();
+        validated.Value.ShouldNotBeNull();
+
+        // Mutate every caller-owned list after validation.
+        workloadOps.Add(OperatorLifecycleOperation.TenantErasure);
+        humanOps.Add(OperatorLifecycleOperation.TenantDeletion);
+        workloads.Add(new OperatorWorkloadEntry("rogue-*", "system:rogue", true, [OperatorLifecycleOperation.TenantErasure]));
+        humans.Add(new OperatorHumanPrincipalEntry("https://idp.hexalith.example", "ops-rogue", "system:ops-rogue", true, []));
+        routes.Add(new PubSubChannelRouteEntry("pubsub-events", "*", "rogue", "tenant-other"));
+
+        validated.Value.Source.Workloads.ShouldBeOfType<ImmutableArray<OperatorWorkloadEntry>>();
+        validated.Value.Source.HumanOperators.ShouldBeOfType<ImmutableArray<OperatorHumanPrincipalEntry>>();
+        validated.Value.Source.ChannelRoutes.ShouldBeOfType<ImmutableArray<PubSubChannelRouteEntry>>();
+        validated.Value.Source.Workloads.Count.ShouldBe(1);
+        validated.Value.Source.Workloads[0].AllowedLifecycleOperations.ShouldBeOfType<ImmutableArray<OperatorLifecycleOperation>>();
+        validated.Value.Source.Workloads[0].AllowedLifecycleOperations.ShouldBe([OperatorLifecycleOperation.TenantProvisioning]);
+        validated.Value.Source.HumanOperators.Count.ShouldBe(1);
+        validated.Value.Source.HumanOperators[0].AllowedLifecycleOperations.ShouldBeOfType<ImmutableArray<OperatorLifecycleOperation>>();
+        validated.Value.Source.HumanOperators[0].AllowedLifecycleOperations.ShouldBe([OperatorLifecycleOperation.TenantDeactivation]);
+        validated.Value.Source.ChannelRoutes.Count.ShouldBe(1);
+
+        // Deserialized snapshots also materialize immutable arrays rather than mutable List<T>.
+        string json = OperatorIdentityArtifactJson.Serialize(validated.Value.Source);
+        OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> parsed =
+            OperatorIdentityArtifactValidator.ParseAndValidate(json, BaselineUtc);
+        parsed.Succeeded.ShouldBeTrue();
+        parsed.Value.ShouldNotBeNull();
+        parsed.Value.Source.Workloads.ShouldBeOfType<ImmutableArray<OperatorWorkloadEntry>>();
+        parsed.Value.Source.Workloads[0].AllowedLifecycleOperations.ShouldBeOfType<ImmutableArray<OperatorLifecycleOperation>>();
+        parsed.Value.Source.HumanOperators.ShouldBeOfType<ImmutableArray<OperatorHumanPrincipalEntry>>();
+        parsed.Value.Source.HumanOperators[0].AllowedLifecycleOperations.ShouldBeOfType<ImmutableArray<OperatorLifecycleOperation>>();
+        parsed.Value.Source.ChannelRoutes.ShouldBeOfType<ImmutableArray<PubSubChannelRouteEntry>>();
     }
 
     internal static OperatorIdentityArtifact CreateValidArtifact(

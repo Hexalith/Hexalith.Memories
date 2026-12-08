@@ -700,6 +700,72 @@ public sealed class OperatorIdentityArtifactPublisherTests
         reader.DidNotReceive().InvalidateCache();
     }
 
+    [Fact]
+    public async Task PublishAsync_IgnoresCallerListMutationsDuringStoreRead_PreventingToctouBypass()
+    {
+        var timeProvider = new FakeTimeProvider(BaselineUtc);
+        DaprClient daprClient = CreateDaprClientWithWriter(AuthorizedWriter);
+        ClaimsPrincipal writerPrincipal = CreateAuthenticatedPrincipal(AuthorizedWriter.Issuer, AuthorizedWriter.Subject);
+
+        var callerOps = new List<OperatorLifecycleOperation> { OperatorLifecycleOperation.TenantProvisioning };
+        var callerWorkloads = new List<OperatorWorkloadEntry>
+        {
+            new("worker-safe", "system:worker-safe", true, callerOps),
+        };
+        OperatorIdentityArtifact candidateRev1 = OperatorIdentityArtifactValidationTests.CreateValidArtifact(
+            revision: 1,
+            publishedAtUtc: BaselineUtc,
+            expiresAtUtc: BaselineUtc.AddHours(1),
+            publishedBy: AuthorizedWriter,
+            workloads: callerWorkloads,
+            humanOperators: [],
+            channelRoutes: []);
+
+        string? persistedJson = null;
+        IOperatorArtifactPublicationStore store = Substitute.For<IOperatorArtifactPublicationStore>();
+        store.IsReadOnly.Returns(false);
+        store.ReadCurrentAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                // Mutate caller-owned lists mid-publish (between Validate and Serialize/Compute).
+                callerOps.Add(OperatorLifecycleOperation.TenantErasure);
+                callerWorkloads.Add(new OperatorWorkloadEntry("rogue-*", "system:rogue", true, [OperatorLifecycleOperation.TenantErasure]));
+                callerWorkloads.Add(new OperatorWorkloadEntry("worker-safe", "system:worker-dup", false, []));
+                return Task.FromResult(OperatorArtifactStoreReadResult.NotFound());
+            });
+        store.TryWriteAsync(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                0,
+                1,
+                Arg.Do<string>(json => persistedJson = json),
+                Arg.Any<string?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(OperatorArtifactStoreWriteResult.Success()));
+
+        IOperatorIdentityArtifactReader reader = Substitute.For<IOperatorIdentityArtifactReader>();
+        OperatorIdentityArtifactPublisher publisher = CreatePublisher(daprClient, store, reader, timeProvider);
+
+        OperatorArtifactPublishResult result = await publisher.PublishAsync(
+            writerPrincipal,
+            new OperatorArtifactPublishRequest(0, candidateRev1));
+
+        result.Succeeded.ShouldBeTrue();
+        result.Changes.ShouldNotBeNull();
+        result.Changes.AddedWorkloads.ShouldBe(["worker-safe"]);
+        persistedJson.ShouldNotBeNullOrWhiteSpace();
+        persistedJson.ShouldNotContain("rogue-*");
+        persistedJson.ShouldNotContain("TenantErasure");
+
+        OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> reparsed =
+            OperatorIdentityArtifactValidator.ParseAndValidate(persistedJson, BaselineUtc);
+        reparsed.Succeeded.ShouldBeTrue();
+        reparsed.Value.ShouldNotBeNull();
+        reparsed.Value.WorkloadsByAppId.Count.ShouldBe(1);
+        reparsed.Value.TryGetWorkload("worker-safe", out WorkloadIdentityResolution? safeWorkload).ShouldBeTrue();
+        safeWorkload!.AllowedLifecycleOperations.ShouldBe([OperatorLifecycleOperation.TenantProvisioning]);
+    }
+
     private static DaprClient CreateDaprClientWithWriter(OperatorPrincipalIdentity writer)
     {
         DaprClient daprClient = Substitute.For<DaprClient>();

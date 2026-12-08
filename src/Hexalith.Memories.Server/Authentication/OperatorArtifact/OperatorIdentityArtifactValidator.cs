@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Authentication.OperatorArtifact;
 
 using System.Collections.Frozen;
+using System.Collections.Immutable;
 
 /// <summary>
 /// Fail-closed validator for AD-5 operator identity artifacts. Enforces schema version 1,
@@ -141,6 +142,8 @@ public static class OperatorIdentityArtifactValidator
 
         var canonicalPrincipals = new HashSet<string>(StringComparer.Ordinal);
         var workloads = new Dictionary<string, WorkloadIdentityResolution>(artifact.Workloads.Count, StringComparer.Ordinal);
+        ImmutableArray<OperatorWorkloadEntry>.Builder workloadSnapshots =
+            ImmutableArray.CreateBuilder<OperatorWorkloadEntry>(artifact.Workloads.Count);
         foreach (OperatorWorkloadEntry? entry in artifact.Workloads)
         {
             if (entry is null)
@@ -165,19 +168,20 @@ public static class OperatorIdentityArtifactValidator
                 return Fail(OperatorArtifactDiagnosticCode.ArtifactMalformed, "Workload lifecycle operation list must not be null.");
             }
 
-            if (!entry.OperatorScoped && entry.AllowedLifecycleOperations.Count > 0)
+            OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>? opsError = ValidateLifecycleOperations(
+                entry.AllowedLifecycleOperations,
+                out FrozenSet<OperatorLifecycleOperation>? allowedOps,
+                out ImmutableArray<OperatorLifecycleOperation> immutableOps);
+            if (opsError is not null)
+            {
+                return opsError;
+            }
+
+            if (!entry.OperatorScoped && immutableOps.Length > 0)
             {
                 return Fail(
                     OperatorArtifactDiagnosticCode.InvalidArtifact,
                     "Non-operator-scoped workload entries must not declare lifecycle operations.");
-            }
-
-            OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>? opsError = ValidateLifecycleOperations(
-                entry.AllowedLifecycleOperations,
-                out FrozenSet<OperatorLifecycleOperation>? allowedOps);
-            if (opsError is not null)
-            {
-                return opsError;
             }
 
             if (workloads.ContainsKey(entry.AppId))
@@ -205,9 +209,18 @@ public static class OperatorIdentityArtifactValidator
                     artifact.PublishedAtUtc,
                     artifact.ExpiresAtUtc,
                     artifact.RevocationMaxAgeSeconds));
+
+            workloadSnapshots.Add(
+                new OperatorWorkloadEntry(
+                    entry.AppId,
+                    entry.CanonicalPrincipal,
+                    entry.OperatorScoped,
+                    immutableOps));
         }
 
         var humanOperators = new Dictionary<OperatorPrincipalIdentity, HumanOperatorResolution>(artifact.HumanOperators.Count);
+        ImmutableArray<OperatorHumanPrincipalEntry>.Builder humanSnapshots =
+            ImmutableArray.CreateBuilder<OperatorHumanPrincipalEntry>(artifact.HumanOperators.Count);
         foreach (OperatorHumanPrincipalEntry? entry in artifact.HumanOperators)
         {
             if (entry is null)
@@ -244,7 +257,8 @@ public static class OperatorIdentityArtifactValidator
 
             OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>? opsError = ValidateLifecycleOperations(
                 entry.AllowedLifecycleOperations,
-                out FrozenSet<OperatorLifecycleOperation>? allowedOps);
+                out FrozenSet<OperatorLifecycleOperation>? allowedOps,
+                out ImmutableArray<OperatorLifecycleOperation> immutableOps);
             if (opsError is not null)
             {
                 return opsError;
@@ -276,9 +290,19 @@ public static class OperatorIdentityArtifactValidator
                     artifact.PublishedAtUtc,
                     artifact.ExpiresAtUtc,
                     artifact.RevocationMaxAgeSeconds));
+
+            humanSnapshots.Add(
+                new OperatorHumanPrincipalEntry(
+                    entry.Issuer,
+                    entry.Subject,
+                    entry.CanonicalPrincipal,
+                    entry.OperatorScoped,
+                    immutableOps));
         }
 
         var routes = new Dictionary<PubSubChannelRouteKey, PubSubCandidateRouteResolution>(artifact.ChannelRoutes.Count);
+        ImmutableArray<PubSubChannelRouteEntry>.Builder routeSnapshots =
+            ImmutableArray.CreateBuilder<PubSubChannelRouteEntry>(artifact.ChannelRoutes.Count);
         foreach (PubSubChannelRouteEntry? entry in artifact.ChannelRoutes)
         {
             if (entry is null)
@@ -313,10 +337,33 @@ public static class OperatorIdentityArtifactValidator
                     artifact.PublishedAtUtc,
                     artifact.ExpiresAtUtc,
                     artifact.RevocationMaxAgeSeconds));
+
+            routeSnapshots.Add(
+                new PubSubChannelRouteEntry(
+                    entry.SubscribingComponent,
+                    entry.Topic,
+                    entry.AuthenticatedPublisher,
+                    entry.CandidateTenantId));
         }
 
+        var immutableSource = new OperatorIdentityArtifact(
+            artifact.SchemaVersion,
+            artifact.Revision,
+            artifact.RevocationMaxAgeSeconds,
+            artifact.PublishedAtUtc,
+            artifact.ExpiresAtUtc,
+            new OperatorPrincipalIdentity(artifact.PublishedBy.Issuer, artifact.PublishedBy.Subject),
+            new OperatorArtifactReviewRecord(
+                artifact.Review.ChangeId,
+                artifact.Review.ApprovedBy,
+                artifact.Review.ApprovedAtUtc,
+                artifact.Review.Summary),
+            workloadSnapshots.ToImmutable(),
+            humanSnapshots.ToImmutable(),
+            routeSnapshots.ToImmutable());
+
         var validated = new ValidatedOperatorIdentityArtifact(
-            artifact,
+            immutableSource,
             workloads.ToFrozenDictionary(StringComparer.Ordinal),
             humanOperators.ToFrozenDictionary(),
             routes.ToFrozenDictionary());
@@ -394,10 +441,14 @@ public static class OperatorIdentityArtifactValidator
 
     private static OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>? ValidateLifecycleOperations(
         IReadOnlyList<OperatorLifecycleOperation> operations,
-        out FrozenSet<OperatorLifecycleOperation>? validatedSet)
+        out FrozenSet<OperatorLifecycleOperation>? validatedSet,
+        out ImmutableArray<OperatorLifecycleOperation> immutableOperations)
     {
         validatedSet = null;
+        immutableOperations = [];
         var seen = new HashSet<OperatorLifecycleOperation>();
+        ImmutableArray<OperatorLifecycleOperation>.Builder copied =
+            ImmutableArray.CreateBuilder<OperatorLifecycleOperation>(operations.Count);
         foreach (OperatorLifecycleOperation operation in operations)
         {
             if (!Enum.IsDefined(operation))
@@ -413,9 +464,12 @@ public static class OperatorIdentityArtifactValidator
                     OperatorArtifactDiagnosticCode.AmbiguousMapping,
                     "Operator identity artifact contains a duplicate lifecycle operation entry.");
             }
+
+            copied.Add(operation);
         }
 
         validatedSet = seen.ToFrozenSet();
+        immutableOperations = copied.ToImmutable();
         return null;
     }
 
