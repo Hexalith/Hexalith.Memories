@@ -3,7 +3,7 @@ title: 'Accept V1 ingestion at EventStore first'
 type: feature
 ticket: 1
 created: '2026-12-06'
-status: built
+status: done
 baseline_revision: '02360271243c9dd239d8af6b413adc817df84b23'
 route: full
 route_source: auto
