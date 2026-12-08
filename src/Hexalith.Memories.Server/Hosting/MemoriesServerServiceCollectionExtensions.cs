@@ -24,6 +24,7 @@ using Hexalith.Memories.Server.Activities.Restore;
 using Hexalith.Memories.Server.Import;
 using Hexalith.Memories.Server.Actors;
 using Hexalith.Memories.Server.Authentication;
+using Hexalith.Memories.Server.Authentication.OperatorArtifact;
 using Hexalith.Memories.Server.Cases;
 using Hexalith.Memories.Server.Consistency;
 using Hexalith.Memories.Server.Diagnostics;
@@ -93,6 +94,15 @@ internal static class MemoriesServerServiceCollectionExtensions
         builder.Services.AddTransient<Microsoft.AspNetCore.Authentication.IClaimsTransformation, ServerTenantClaimsTransformation>();
         builder.Services.AddHttpContextAccessor();
         builder.Services.AddScoped<IAuthorizedTenantAccessor, AuthorizedTenantAccessor>();
+        builder.Services.AddOptions<OperatorIdentityArtifactOptions>()
+            .BindConfiguration(OperatorIdentityArtifactOptions.SectionName)
+            .ValidateOnStart();
+        builder.Services.AddSingleton<IValidateOptions<OperatorIdentityArtifactOptions>, ValidateOperatorIdentityArtifactOptions>();
+        builder.Services.TryAddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton<IOperatorIdentityArtifactReader, DaprOperatorIdentityArtifactReader>();
+        builder.Services.AddSingleton<IOperatorIdentityArtifactLookup, OperatorIdentityArtifactLookupService>();
+        builder.Services.TryAddSingleton<IOperatorArtifactPublicationStore, ReadOnlyOperatorArtifactPublicationStore>();
+        builder.Services.AddSingleton<IOperatorIdentityArtifactPublisher, OperatorIdentityArtifactPublisher>();
         // Story 21.2: authoritative case/memory-unit/tenant mutations are accepted by the EventStore
         // gateway (Hexalith.EventStore.Client SDK) before projection fan-out. The fast Aspire integration
         // fixture does not compose the EventStore gateway service, so it opts into the in-memory command
