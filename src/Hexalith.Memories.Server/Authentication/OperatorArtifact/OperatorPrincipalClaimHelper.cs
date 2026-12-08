@@ -42,7 +42,7 @@ public static class OperatorPrincipalClaimHelper
     {
         identity = null;
 
-        if (principal is null || principal.Identity is null || !principal.Identity.IsAuthenticated)
+        if (principal is null || !HasAnyAuthenticatedIdentity(principal))
         {
             diagnosticCode = OperatorArtifactDiagnosticCode.UnauthenticatedPrincipal;
             sanitizedMessage = "An authenticated principal is required for operator identity resolution.";
@@ -56,32 +56,115 @@ public static class OperatorPrincipalClaimHelper
             return false;
         }
 
-        if (!TryExtractSingleClaimValue(principal, ["iss"], out string? issuer, out bool issuerHasWildcard))
+        string? attestedIssuer = null;
+        string? attestedSubject = null;
+        string? anyIssuer = null;
+        string? anySubject = null;
+        bool hasCompleteAuthenticatedIdentity = false;
+
+        foreach (ClaimsIdentity claimsIdentity in principal.Identities)
         {
-            diagnosticCode = issuerHasWildcard
-                ? OperatorArtifactDiagnosticCode.WildcardNotAllowed
-                : OperatorArtifactDiagnosticCode.UnauthenticatedPrincipal;
-            sanitizedMessage = issuerHasWildcard
-                ? "Wildcard values are not permitted in operator issuer claims."
-                : "Authenticated principal lacks a valid unambiguous OIDC issuer claim.";
+            if (!claimsIdentity.IsAuthenticated)
+            {
+                continue;
+            }
+
+            if (!TryExtractIdentityClaimValue(
+                    claimsIdentity,
+                    ["iss"],
+                    out bool foundIssuer,
+                    out string? idIssuer,
+                    out bool issuerHasWildcard))
+            {
+                diagnosticCode = issuerHasWildcard
+                    ? OperatorArtifactDiagnosticCode.WildcardNotAllowed
+                    : OperatorArtifactDiagnosticCode.UnauthenticatedPrincipal;
+                sanitizedMessage = issuerHasWildcard
+                    ? "Wildcard values are not permitted in operator issuer claims."
+                    : "Authenticated principal lacks a valid unambiguous OIDC issuer claim.";
+                return false;
+            }
+
+            if (!TryExtractIdentityClaimValue(
+                    claimsIdentity,
+                    ["sub", ClaimTypes.NameIdentifier],
+                    out bool foundSubject,
+                    out string? idSubject,
+                    out bool subjectHasWildcard))
+            {
+                diagnosticCode = subjectHasWildcard
+                    ? OperatorArtifactDiagnosticCode.WildcardNotAllowed
+                    : OperatorArtifactDiagnosticCode.UnauthenticatedPrincipal;
+                sanitizedMessage = subjectHasWildcard
+                    ? "Wildcard values are not permitted in operator subject claims."
+                    : "Authenticated principal lacks a valid unambiguous OIDC subject claim.";
+                return false;
+            }
+
+            if (foundIssuer)
+            {
+                if (anyIssuer is null)
+                {
+                    anyIssuer = idIssuer;
+                }
+                else if (!string.Equals(anyIssuer, idIssuer, StringComparison.Ordinal))
+                {
+                    diagnosticCode = OperatorArtifactDiagnosticCode.UnauthenticatedPrincipal;
+                    sanitizedMessage = "Authenticated principal lacks a valid unambiguous OIDC issuer claim.";
+                    return false;
+                }
+            }
+
+            if (foundSubject)
+            {
+                if (anySubject is null)
+                {
+                    anySubject = idSubject;
+                }
+                else if (!string.Equals(anySubject, idSubject, StringComparison.Ordinal))
+                {
+                    diagnosticCode = OperatorArtifactDiagnosticCode.UnauthenticatedPrincipal;
+                    sanitizedMessage = "Authenticated principal lacks a valid unambiguous OIDC subject claim.";
+                    return false;
+                }
+            }
+
+            if (foundIssuer && foundSubject)
+            {
+                hasCompleteAuthenticatedIdentity = true;
+                attestedIssuer = idIssuer;
+                attestedSubject = idSubject;
+            }
+        }
+
+        if (!hasCompleteAuthenticatedIdentity || attestedIssuer is null || attestedSubject is null)
+        {
+            diagnosticCode = OperatorArtifactDiagnosticCode.UnauthenticatedPrincipal;
+            sanitizedMessage = anyIssuer is null
+                ? "Authenticated principal lacks a valid unambiguous OIDC issuer claim."
+                : anySubject is null
+                    ? "Authenticated principal lacks a valid unambiguous OIDC subject claim."
+                    : "Authenticated principal must attest both OIDC issuer and subject on a single authenticated identity.";
             return false;
         }
 
-        if (!TryExtractSingleClaimValue(principal, ["sub", ClaimTypes.NameIdentifier], out string? subject, out bool subjectHasWildcard))
-        {
-            diagnosticCode = subjectHasWildcard
-                ? OperatorArtifactDiagnosticCode.WildcardNotAllowed
-                : OperatorArtifactDiagnosticCode.UnauthenticatedPrincipal;
-            sanitizedMessage = subjectHasWildcard
-                ? "Wildcard values are not permitted in operator subject claims."
-                : "Authenticated principal lacks a valid unambiguous OIDC subject claim.";
-            return false;
-        }
-
-        identity = new OperatorPrincipalIdentity(issuer!, subject!);
+        identity = new OperatorPrincipalIdentity(attestedIssuer, attestedSubject);
         diagnosticCode = OperatorArtifactDiagnosticCode.None;
         sanitizedMessage = null;
         return true;
+    }
+
+    private static bool HasAnyAuthenticatedIdentity(ClaimsPrincipal principal)
+    {
+        foreach (ClaimsIdentity claimsIdentity in principal.Identities)
+        {
+            if (claimsIdentity.IsAuthenticated)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool HasAnyTenantClaim(ClaimsPrincipal principal, string? configuredTenantClaimName)
@@ -106,22 +189,24 @@ public static class OperatorPrincipalClaimHelper
         return false;
     }
 
-    private static bool TryExtractSingleClaimValue(
-        ClaimsPrincipal principal,
+    private static bool TryExtractIdentityClaimValue(
+        ClaimsIdentity claimsIdentity,
         IReadOnlyList<string> claimTypes,
+        out bool found,
         out string? value,
         out bool hasWildcard)
     {
+        found = false;
         value = null;
         hasWildcard = false;
 
         string? resolved = null;
-        foreach (Claim claim in principal.Claims)
+        foreach (Claim claim in claimsIdentity.Claims)
         {
             bool matchesType = false;
             foreach (string claimType in claimTypes)
             {
-                if (string.Equals(claim.Type, claimType, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(claim.Type, claimType, StringComparison.Ordinal))
                 {
                     matchesType = true;
                     break;
@@ -154,12 +239,12 @@ public static class OperatorPrincipalClaimHelper
             }
         }
 
-        if (resolved is null)
+        if (resolved is not null)
         {
-            return false;
+            found = true;
+            value = resolved;
         }
 
-        value = resolved;
         return true;
     }
 
