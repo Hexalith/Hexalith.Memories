@@ -16,6 +16,7 @@ public static class OperatorPrincipalClaimHelper
     private static readonly string[] BuiltInTenantClaimTypes =
     [
         ServerTenantClaimsTransformation.TenantClaimType,
+        "http://schemas.microsoft.com/identity/claims/tenantid",
         "tenant_id",
         "tenants",
         "tid",
@@ -249,20 +250,7 @@ public static class OperatorPrincipalClaimHelper
     }
 
     private static bool IsValidClaimValue(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value) || value.Length != value.Trim().Length)
-        {
-            return false;
-        }
-
-        foreach (char c in value)
-        {
-            if (char.IsControl(c))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
+        => OperatorIdentityArtifactValidator.IsValidStrictIdentifier(
+            value,
+            OperatorIdentityArtifactValidator.MaxIssuerLength);
 }

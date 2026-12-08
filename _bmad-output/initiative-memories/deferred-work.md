@@ -6502,3 +6502,14 @@ Selection followed recorded severity and then ledger order. The earlier entries 
 ## Deferred from: code review of story-accept-v1-ingestion-at-eventstore-first-plan (2026-12-06)
 
 - Map `RedisException`/`TimeoutException` from fail-closed pre-EventStore `EnsureAdmissionOpenAsync` / `ValidateBeforeAcceptanceAsync` calls in `src/Hexalith.Memories.Server/Endpoints/IngestionEndpoints.cs:116-127,317` to `503 BACKEND_UNAVAILABLE` instead of unhandled HTTP `500` (pre-existing `POST /api/v1/ingest` Redis error-mapping posture extended consistently to URL/refresh admission checks).
+
+## Deferred from: code review of story-version-operator-identity-and-privileges-plan (2026-12-08)
+
+### DW-860: AD-15 `operator-secrets` Dapr component manifest, concrete writable `IOperatorArtifactPublicationStore` adapter, and live Dapr secret-store integration proof
+
+status: open
+owner: Hexalith Platform Operations (`jpiquot`) / Memories Maintainer
+origin: Story 34.8 (`story-version-operator-identity-and-privileges-plan.md`, Chunk 1 F8 Option A / Chunk 2 C2-F1), 2026-12-08
+location: deploy/dapr/components/; deploy/openbao/profile-pins.json; src/Hexalith.Memories.Server/Authentication/OperatorArtifact/IOperatorArtifactPublicationStore.cs; tests/Hexalith.Memories.IntegrationTests/
+summary: Provision the AD-15 `operator-secrets` Dapr `secretstores.hashicorp.vault` component (separate read-only runtime scope vs. single-operator-writer OpenBao ACL), implement a concrete writable `IOperatorArtifactPublicationStore` adapter for operator publication tooling/hosts, and add live Dapr/OpenBao secret-store integration proof. Story 34.8 honored frozen Maintainer Decisions 1–2 (DW-787 `deploy/` freeze; runtime Server stays read-only via `ReadOnlyOperatorArtifactPublicationStore` and reads via `DaprClient.GetSecretAsync`) and supplies unit/mocked-Dapr and DI-composition proof only, with no complete FR44 or qualification credit.
+reopen-trigger: When DW-787 lifts the `deploy/` freeze or before any Epic 34 operator-enforcement story (34.44, 34.41, 34.42, 34.9, 34.10, 34.48) or Production qualification campaign activates live AD-15 operator artifact reads/writes against OpenBao.

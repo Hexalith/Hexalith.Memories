@@ -30,7 +30,14 @@ public sealed record OperatorPrincipalIdentity(string Issuer, string Subject)
         return hash.ToHashCode();
     }
 
-    /// <summary>Formats the principal identity as a redacted, deterministic key string.</summary>
-    /// <returns>The formatted <c>{Issuer}|{Subject}</c> key.</returns>
-    public string ToDisplayKey() => $"{Issuer}|{Subject}";
+    /// <summary>Formats the principal identity as a redacted, deterministic, delimiter-escaped key string.</summary>
+    /// <returns>The formatted <c>{Issuer}|{Subject}</c> key with embedded <c>%</c> and <c>|</c> percent-escaped.</returns>
+    public string ToDisplayKey() => $"{EscapeSegment(Issuer)}|{EscapeSegment(Subject)}";
+
+    private static string EscapeSegment(string? segment)
+        => string.IsNullOrEmpty(segment)
+            ? string.Empty
+            : segment
+                .Replace("%", "%25", StringComparison.Ordinal)
+                .Replace("|", "%7C", StringComparison.Ordinal);
 }

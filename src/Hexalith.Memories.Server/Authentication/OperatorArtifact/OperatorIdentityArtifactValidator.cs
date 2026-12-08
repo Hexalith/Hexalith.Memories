@@ -5,8 +5,13 @@
 
 namespace Hexalith.Memories.Server.Authentication.OperatorArtifact;
 
+using System.Buffers;
 using System.Collections.Frozen;
 using System.Collections.Immutable;
+using System.Globalization;
+using System.Text;
+
+using Hexalith.Memories.Contracts.V1.Identifiers;
 
 /// <summary>
 /// Fail-closed validator for AD-5 operator identity artifacts. Enforces schema version 1,
@@ -15,6 +20,27 @@ using System.Collections.Immutable;
 /// </summary>
 public static class OperatorIdentityArtifactValidator
 {
+    /// <summary>Maximum allowed length for general identifiers (app IDs, principals, topics, subjects).</summary>
+    public const int MaxIdentifierLength = 256;
+
+    /// <summary>Maximum allowed length for OIDC issuer URLs and claim values.</summary>
+    public const int MaxIssuerLength = 512;
+
+    /// <summary>Maximum allowed length for review change identifiers.</summary>
+    public const int MaxChangeIdLength = 128;
+
+    /// <summary>Maximum allowed length for review summary descriptions.</summary>
+    public const int MaxSummaryLength = 1024;
+
+    /// <summary>Maximum allowed workload entries per artifact.</summary>
+    public const int MaxWorkloads = 1024;
+
+    /// <summary>Maximum allowed human operator entries per artifact.</summary>
+    public const int MaxHumanOperators = 1024;
+
+    /// <summary>Maximum allowed pub/sub channel route entries per artifact.</summary>
+    public const int MaxChannelRoutes = 4096;
+
     /// <summary>Parses raw serialized JSON and validates the resulting operator identity artifact against <paramref name="nowUtc"/>.</summary>
     /// <param name="rawJson">The raw JSON payload read from the AD-15 secret store.</param>
     /// <param name="nowUtc">The current UTC timestamp from <see cref="TimeProvider"/>.</param>
@@ -22,6 +48,26 @@ public static class OperatorIdentityArtifactValidator
     public static OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> ParseAndValidate(
         string? rawJson,
         DateTimeOffset nowUtc)
+        => ParseAndValidate(rawJson, nowUtc, nowUtc);
+
+    /// <summary>Validates an <see cref="OperatorIdentityArtifact"/> model against AD-5 invariants and <paramref name="nowUtc"/>.</summary>
+    /// <param name="artifact">The artifact to validate.</param>
+    /// <param name="nowUtc">The current UTC timestamp from <see cref="TimeProvider"/>.</param>
+    /// <returns>A fail-closed lookup result containing the compiled <see cref="ValidatedOperatorIdentityArtifact"/> on success.</returns>
+    public static OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> Validate(
+        OperatorIdentityArtifact? artifact,
+        DateTimeOffset nowUtc)
+        => ValidateCore(artifact, nowUtc, nowUtc, allowExpired: false, allowFuturePublished: false);
+
+    /// <summary>Parses raw serialized JSON and validates the artifact against <paramref name="nowUtc"/> while stamping <paramref name="loadedAtUtc"/> for freshness tracking.</summary>
+    /// <param name="rawJson">The raw JSON payload read from the AD-15 secret store.</param>
+    /// <param name="nowUtc">The current UTC timestamp at validation time.</param>
+    /// <param name="loadedAtUtc">The UTC timestamp when the secret-store fetch started.</param>
+    /// <returns>A fail-closed lookup result containing the compiled <see cref="ValidatedOperatorIdentityArtifact"/> on success.</returns>
+    internal static OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> ParseAndValidate(
+        string? rawJson,
+        DateTimeOffset nowUtc,
+        DateTimeOffset loadedAtUtc)
     {
         if (!OperatorIdentityArtifactJson.TryDeserialize(
                 rawJson,
@@ -34,21 +80,13 @@ public static class OperatorIdentityArtifactValidator
                 message ?? "Operator identity artifact JSON failed strict deserialization.");
         }
 
-        return Validate(parsed, nowUtc);
+        return ValidateCore(parsed, nowUtc, loadedAtUtc, allowExpired: false, allowFuturePublished: false);
     }
-
-    /// <summary>Validates an <see cref="OperatorIdentityArtifact"/> model against AD-5 invariants and <paramref name="nowUtc"/>.</summary>
-    /// <param name="artifact">The artifact to validate.</param>
-    /// <param name="nowUtc">The current UTC timestamp from <see cref="TimeProvider"/>.</param>
-    /// <returns>A fail-closed lookup result containing the compiled <see cref="ValidatedOperatorIdentityArtifact"/> on success.</returns>
-    public static OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> Validate(
-        OperatorIdentityArtifact? artifact,
-        DateTimeOffset nowUtc)
-        => ValidateCore(artifact, nowUtc, allowExpired: false);
 
     /// <summary>
     /// Validates a previously persisted <see cref="OperatorIdentityArtifact"/> structurally while
-    /// permitting an already-expired prior revision so an operator writer can publish a recovery revision.
+    /// permitting an already-expired or clock-skewed future-published prior revision so an operator
+    /// writer can publish a recovery revision.
     /// </summary>
     /// <param name="artifact">The persisted prior artifact to validate.</param>
     /// <param name="nowUtc">The current UTC timestamp from <see cref="TimeProvider"/>.</param>
@@ -56,12 +94,14 @@ public static class OperatorIdentityArtifactValidator
     internal static OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> ValidatePersistedPrevious(
         OperatorIdentityArtifact? artifact,
         DateTimeOffset nowUtc)
-        => ValidateCore(artifact, nowUtc, allowExpired: true);
+        => ValidateCore(artifact, nowUtc, nowUtc, allowExpired: true, allowFuturePublished: true);
 
     private static OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> ValidateCore(
         OperatorIdentityArtifact? artifact,
         DateTimeOffset nowUtc,
-        bool allowExpired)
+        DateTimeOffset loadedAtUtc,
+        bool allowExpired,
+        bool allowFuturePublished)
     {
         if (artifact is null)
         {
@@ -96,7 +136,7 @@ public static class OperatorIdentityArtifactValidator
                 "Operator identity artifact timestamps are missing or invalid.");
         }
 
-        if (artifact.PublishedAtUtc > nowUtc)
+        if (!allowFuturePublished && artifact.PublishedAtUtc > nowUtc)
         {
             return Fail(
                 OperatorArtifactDiagnosticCode.ArtifactNotYetValid,
@@ -126,11 +166,11 @@ public static class OperatorIdentityArtifactValidator
             return publisherError;
         }
 
-        if (!IsValidReviewRecord(artifact.Review))
+        if (!IsValidReviewRecord(artifact.Review, nowUtc, artifact.PublishedAtUtc, enforceTemporalBounds: !allowFuturePublished))
         {
             return Fail(
                 OperatorArtifactDiagnosticCode.MissingReviewRecord,
-                "Operator identity artifact requires a complete review and approval record.");
+                "Operator identity artifact requires a complete, temporally valid review and approval record.");
         }
 
         if (artifact.Workloads is null || artifact.HumanOperators is null || artifact.ChannelRoutes is null)
@@ -138,6 +178,15 @@ public static class OperatorIdentityArtifactValidator
             return Fail(
                 OperatorArtifactDiagnosticCode.ArtifactMalformed,
                 "Operator identity artifact collections must not be null.");
+        }
+
+        if (artifact.Workloads.Count > MaxWorkloads
+            || artifact.HumanOperators.Count > MaxHumanOperators
+            || artifact.ChannelRoutes.Count > MaxChannelRoutes)
+        {
+            return Fail(
+                OperatorArtifactDiagnosticCode.InvalidArtifact,
+                "Operator identity artifact exceeds bounded entry count limits.");
         }
 
         var canonicalPrincipals = new HashSet<string>(StringComparer.Ordinal);
@@ -208,7 +257,8 @@ public static class OperatorIdentityArtifactValidator
                     artifact.Revision,
                     artifact.PublishedAtUtc,
                     artifact.ExpiresAtUtc,
-                    artifact.RevocationMaxAgeSeconds));
+                    artifact.RevocationMaxAgeSeconds,
+                    loadedAtUtc));
 
             workloadSnapshots.Add(
                 new OperatorWorkloadEntry(
@@ -289,7 +339,8 @@ public static class OperatorIdentityArtifactValidator
                     artifact.Revision,
                     artifact.PublishedAtUtc,
                     artifact.ExpiresAtUtc,
-                    artifact.RevocationMaxAgeSeconds));
+                    artifact.RevocationMaxAgeSeconds,
+                    loadedAtUtc));
 
             humanSnapshots.Add(
                 new OperatorHumanPrincipalEntry(
@@ -314,7 +365,7 @@ public static class OperatorIdentityArtifactValidator
                 ValidateIdentifier(entry.SubscribingComponent, "pub/sub subscribing component")
                 ?? ValidateIdentifier(entry.Topic, "pub/sub topic")
                 ?? ValidateIdentifier(entry.AuthenticatedPublisher, "pub/sub authenticated publisher")
-                ?? ValidateIdentifier(entry.CandidateTenantId, "candidate tenant ID");
+                ?? ValidateCandidateTenantId(entry.CandidateTenantId);
             if (routeError is not null)
             {
                 return routeError;
@@ -336,7 +387,8 @@ public static class OperatorIdentityArtifactValidator
                     artifact.Revision,
                     artifact.PublishedAtUtc,
                     artifact.ExpiresAtUtc,
-                    artifact.RevocationMaxAgeSeconds));
+                    artifact.RevocationMaxAgeSeconds,
+                    loadedAtUtc));
 
             routeSnapshots.Add(
                 new PubSubChannelRouteEntry(
@@ -364,6 +416,7 @@ public static class OperatorIdentityArtifactValidator
 
         var validated = new ValidatedOperatorIdentityArtifact(
             immutableSource,
+            loadedAtUtc,
             workloads.ToFrozenDictionary(StringComparer.Ordinal),
             humanOperators.ToFrozenDictionary(),
             routes.ToFrozenDictionary());
@@ -373,13 +426,27 @@ public static class OperatorIdentityArtifactValidator
 
     /// <summary>Validates whether a review record has all required non-empty fields.</summary>
     /// <param name="review">The review record to inspect.</param>
-    /// <returns><see langword="true"/> when complete and free of control characters; otherwise <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/> when complete and free of forbidden characters; otherwise <see langword="false"/>.</returns>
     internal static bool IsValidReviewRecord(OperatorArtifactReviewRecord? review)
         => review is not null
             && review.ApprovedAtUtc != default
-            && IsValidTextField(review.ChangeId)
-            && IsValidTextField(review.ApprovedBy)
-            && IsValidTextField(review.Summary);
+            && IsValidStrictIdentifier(review.ChangeId, MaxChangeIdLength)
+            && IsValidStrictIdentifier(review.ApprovedBy, MaxIdentifierLength)
+            && IsValidSummaryText(review.Summary, MaxSummaryLength);
+
+    /// <summary>Validates a review record including temporal bounds against <paramref name="nowUtc"/> and <paramref name="publishedAtUtc"/>.</summary>
+    /// <param name="review">The review record to inspect.</param>
+    /// <param name="nowUtc">The current UTC timestamp.</param>
+    /// <param name="publishedAtUtc">The artifact publication UTC timestamp.</param>
+    /// <param name="enforceTemporalBounds">Whether to enforce <c>ApprovedAtUtc &lt;= nowUtc</c> and <c>ApprovedAtUtc &lt;= publishedAtUtc</c>.</param>
+    /// <returns><see langword="true"/> when valid; otherwise <see langword="false"/>.</returns>
+    internal static bool IsValidReviewRecord(
+        OperatorArtifactReviewRecord? review,
+        DateTimeOffset nowUtc,
+        DateTimeOffset publishedAtUtc,
+        bool enforceTemporalBounds)
+        => IsValidReviewRecord(review)
+            && (!enforceTemporalBounds || (review!.ApprovedAtUtc <= nowUtc && review.ApprovedAtUtc <= publishedAtUtc));
 
     /// <summary>Validates an operator writer configuration loaded from the AD-15 secret scope.</summary>
     /// <param name="writerConfig">The writer configuration to validate.</param>
@@ -394,12 +461,22 @@ public static class OperatorIdentityArtifactValidator
     internal static bool ContainsWildcard(string? value)
         => value is not null && value.Contains('*', StringComparison.Ordinal);
 
+    /// <summary>
+    /// Validates a strict identifier string: non-empty, trimmed, within <paramref name="maxLength"/>,
+    /// containing zero whitespace, control, Unicode format/BiDi, line/paragraph separator, or unpaired surrogate characters.
+    /// </summary>
+    /// <param name="value">The string to validate.</param>
+    /// <param name="maxLength">The maximum permitted UTF-16 character length.</param>
+    /// <returns><see langword="true"/> when valid; otherwise <see langword="false"/>.</returns>
+    internal static bool IsValidStrictIdentifier(string? value, int maxLength)
+        => IsValidTextCore(value, maxLength, allowInternalAsciiSpaces: false);
+
     private static OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>? ValidateTokenPair(
         string? issuer,
         string? subject,
         string fieldLabel)
-        => ValidateIdentifier(issuer, $"{fieldLabel} issuer")
-            ?? ValidateIdentifier(subject, $"{fieldLabel} subject");
+        => ValidateIdentifier(issuer, $"{fieldLabel} issuer", MaxIssuerLength)
+            ?? ValidateIdentifier(subject, $"{fieldLabel} subject", MaxIdentifierLength);
 
     private static OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>? ValidateCanonicalPrincipal(string? principal)
     {
@@ -420,7 +497,51 @@ public static class OperatorIdentityArtifactValidator
         return null;
     }
 
-    private static OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>? ValidateIdentifier(string? value, string fieldLabel)
+    private static OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>? ValidateCandidateTenantId(string? candidateTenantId)
+    {
+        if (ContainsWildcard(candidateTenantId))
+        {
+            return Fail(
+                OperatorArtifactDiagnosticCode.WildcardNotAllowed,
+                "Wildcard values are not permitted in candidate tenant ID.");
+        }
+
+        if (!IsValidStrictIdentifier(candidateTenantId, MaxIdentifierLength)
+            || !TenantAuthorizationEndpointFilter.IsWellFormedTenantId(candidateTenantId))
+        {
+            return Fail(
+                OperatorArtifactDiagnosticCode.InvalidArtifact,
+                "Operator identity artifact contains an invalid candidate tenant ID.");
+        }
+
+        string tenantId = candidateTenantId!;
+        foreach (string reservedName in TenantIdentifierValidator.ReservedPlatformNames)
+        {
+            if (string.Equals(tenantId, reservedName, StringComparison.Ordinal))
+            {
+                return Fail(
+                    OperatorArtifactDiagnosticCode.InvalidArtifact,
+                    "Candidate tenant ID must not match a reserved platform name.");
+            }
+        }
+
+        foreach (string reservedPrefix in TenantIdentifierValidator.ReservedPlatformPrefixes)
+        {
+            if (tenantId.StartsWith(reservedPrefix, StringComparison.Ordinal))
+            {
+                return Fail(
+                    OperatorArtifactDiagnosticCode.InvalidArtifact,
+                    "Candidate tenant ID must not start with a reserved platform prefix.");
+            }
+        }
+
+        return null;
+    }
+
+    private static OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>? ValidateIdentifier(
+        string? value,
+        string fieldLabel,
+        int maxLength = MaxIdentifierLength)
     {
         if (ContainsWildcard(value))
         {
@@ -429,11 +550,11 @@ public static class OperatorIdentityArtifactValidator
                 $"Wildcard values are not permitted in {fieldLabel}.");
         }
 
-        if (!IsValidTextField(value))
+        if (!IsValidStrictIdentifier(value, maxLength))
         {
             return Fail(
                 OperatorArtifactDiagnosticCode.InvalidArtifact,
-                $"Operator identity artifact contains an empty, untrimmed, or invalid {fieldLabel}.");
+                $"Operator identity artifact contains an empty, oversized, untrimmed, or invalid {fieldLabel}.");
         }
 
         return null;
@@ -473,9 +594,12 @@ public static class OperatorIdentityArtifactValidator
         return null;
     }
 
-    private static bool IsValidTextField(string? value)
+    private static bool IsValidSummaryText(string? value, int maxLength)
+        => IsValidTextCore(value, maxLength, allowInternalAsciiSpaces: true);
+
+    private static bool IsValidTextCore(string? value, int maxLength, bool allowInternalAsciiSpaces)
     {
-        if (string.IsNullOrWhiteSpace(value))
+        if (string.IsNullOrWhiteSpace(value) || value.Length > maxLength)
         {
             return false;
         }
@@ -485,12 +609,39 @@ public static class OperatorIdentityArtifactValidator
             return false;
         }
 
-        foreach (char c in value)
+        ReadOnlySpan<char> remaining = value.AsSpan();
+        while (!remaining.IsEmpty)
         {
-            if (char.IsControl(c))
+            OperationStatus status = Rune.DecodeFromUtf16(remaining, out Rune rune, out int charsConsumed);
+            if (status != OperationStatus.Done)
             {
                 return false;
             }
+
+            if (rune.Value is 0x2028 or 0x2029)
+            {
+                return false;
+            }
+
+            UnicodeCategory category = Rune.GetUnicodeCategory(rune);
+            if (category is UnicodeCategory.Control
+                or UnicodeCategory.Format
+                or UnicodeCategory.LineSeparator
+                or UnicodeCategory.ParagraphSeparator
+                or UnicodeCategory.Surrogate)
+            {
+                return false;
+            }
+
+            if (Rune.IsWhiteSpace(rune))
+            {
+                if (!allowInternalAsciiSpaces || rune.Value != ' ')
+                {
+                    return false;
+                }
+            }
+
+            remaining = remaining[charsConsumed..];
         }
 
         return true;

@@ -7,6 +7,7 @@ namespace Hexalith.Memories.Server.Authentication.OperatorArtifact;
 
 using System.Security.Claims;
 
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 /// <summary>
@@ -17,19 +18,24 @@ public sealed class OperatorIdentityArtifactLookupService : IOperatorIdentityArt
 {
     private readonly IOperatorIdentityArtifactReader _reader;
     private readonly IOptions<MemoriesServerAuthenticationOptions> _authOptions;
+    private readonly ILogger<OperatorIdentityArtifactLookupService> _logger;
 
     /// <summary>Initializes a new instance of the <see cref="OperatorIdentityArtifactLookupService"/> class.</summary>
     /// <param name="reader">The freshness-enforced AD-5 operator artifact reader.</param>
     /// <param name="authOptions">Server authentication options supplying the configured tenant claim name.</param>
+    /// <param name="logger">The structured logger for sanitized lookup denial diagnostics.</param>
     public OperatorIdentityArtifactLookupService(
         IOperatorIdentityArtifactReader reader,
-        IOptions<MemoriesServerAuthenticationOptions> authOptions)
+        IOptions<MemoriesServerAuthenticationOptions> authOptions,
+        ILogger<OperatorIdentityArtifactLookupService> logger)
     {
         ArgumentNullException.ThrowIfNull(reader);
         ArgumentNullException.ThrowIfNull(authOptions);
+        ArgumentNullException.ThrowIfNull(logger);
 
         _reader = reader;
         _authOptions = authOptions;
+        _logger = logger;
     }
 
     /// <inheritdoc />
@@ -39,14 +45,16 @@ public sealed class OperatorIdentityArtifactLookupService : IOperatorIdentityArt
     {
         if (OperatorIdentityArtifactValidator.ContainsWildcard(authenticatedAppId))
         {
-            return OperatorArtifactLookupResult<WorkloadIdentityResolution>.Failure(
+            return Deny<WorkloadIdentityResolution>(
+                nameof(ResolveWorkloadAsync),
                 OperatorArtifactDiagnosticCode.WildcardNotAllowed,
                 "Wildcard workload app IDs are not permitted.");
         }
 
         if (string.IsNullOrWhiteSpace(authenticatedAppId))
         {
-            return OperatorArtifactLookupResult<WorkloadIdentityResolution>.Failure(
+            return Deny<WorkloadIdentityResolution>(
+                nameof(ResolveWorkloadAsync),
                 OperatorArtifactDiagnosticCode.UnknownIdentity,
                 "Authenticated workload app ID is missing.");
         }
@@ -55,14 +63,16 @@ public sealed class OperatorIdentityArtifactLookupService : IOperatorIdentityArt
             await _reader.GetCurrentAsync(cancellationToken).ConfigureAwait(false);
         if (!artifactResult.Succeeded)
         {
-            return OperatorArtifactLookupResult<WorkloadIdentityResolution>.Failure(
+            return Deny<WorkloadIdentityResolution>(
+                nameof(ResolveWorkloadAsync),
                 artifactResult.DiagnosticCode,
                 artifactResult.SanitizedMessage ?? "Operator identity artifact is unavailable.");
         }
 
         if (!artifactResult.Value!.TryGetWorkload(authenticatedAppId, out WorkloadIdentityResolution? resolution))
         {
-            return OperatorArtifactLookupResult<WorkloadIdentityResolution>.Failure(
+            return Deny<WorkloadIdentityResolution>(
+                nameof(ResolveWorkloadAsync),
                 OperatorArtifactDiagnosticCode.UnknownIdentity,
                 "Authenticated workload app ID is not present in the operator identity artifact allowlist.");
         }
@@ -78,7 +88,8 @@ public sealed class OperatorIdentityArtifactLookupService : IOperatorIdentityArt
     {
         if (!Enum.IsDefined(operation))
         {
-            return OperatorArtifactLookupResult<WorkloadIdentityResolution>.Failure(
+            return Deny<WorkloadIdentityResolution>(
+                nameof(AuthorizeWorkloadLifecycleOperationAsync),
                 OperatorArtifactDiagnosticCode.LifecycleOperationNotAllowed,
                 "Requested lifecycle operation is not in the closed AD-5 operation set.");
         }
@@ -92,7 +103,8 @@ public sealed class OperatorIdentityArtifactLookupService : IOperatorIdentityArt
 
         if (!workloadResult.Value!.AllowsLifecycleOperation(operation))
         {
-            return OperatorArtifactLookupResult<WorkloadIdentityResolution>.Failure(
+            return Deny<WorkloadIdentityResolution>(
+                nameof(AuthorizeWorkloadLifecycleOperationAsync),
                 OperatorArtifactDiagnosticCode.LifecycleOperationNotAllowed,
                 "Authenticated workload is not authorized for the requested lifecycle operation.");
         }
@@ -112,7 +124,8 @@ public sealed class OperatorIdentityArtifactLookupService : IOperatorIdentityArt
                 out OperatorArtifactDiagnosticCode claimError,
                 out string? claimMessage))
         {
-            return OperatorArtifactLookupResult<HumanOperatorResolution>.Failure(
+            return Deny<HumanOperatorResolution>(
+                nameof(ResolveHumanOperatorAsync),
                 claimError,
                 claimMessage ?? "Principal failed operator identity validation.");
         }
@@ -121,14 +134,16 @@ public sealed class OperatorIdentityArtifactLookupService : IOperatorIdentityArt
             await _reader.GetCurrentAsync(cancellationToken).ConfigureAwait(false);
         if (!artifactResult.Succeeded)
         {
-            return OperatorArtifactLookupResult<HumanOperatorResolution>.Failure(
+            return Deny<HumanOperatorResolution>(
+                nameof(ResolveHumanOperatorAsync),
                 artifactResult.DiagnosticCode,
                 artifactResult.SanitizedMessage ?? "Operator identity artifact is unavailable.");
         }
 
         if (!artifactResult.Value!.TryGetHumanOperator(identity!, out HumanOperatorResolution? resolution))
         {
-            return OperatorArtifactLookupResult<HumanOperatorResolution>.Failure(
+            return Deny<HumanOperatorResolution>(
+                nameof(ResolveHumanOperatorAsync),
                 OperatorArtifactDiagnosticCode.UnknownIdentity,
                 "Authenticated principal is not listed as an operator in the operator identity artifact.");
         }
@@ -144,7 +159,8 @@ public sealed class OperatorIdentityArtifactLookupService : IOperatorIdentityArt
     {
         if (!Enum.IsDefined(operation))
         {
-            return OperatorArtifactLookupResult<HumanOperatorResolution>.Failure(
+            return Deny<HumanOperatorResolution>(
+                nameof(AuthorizeHumanLifecycleOperationAsync),
                 OperatorArtifactDiagnosticCode.LifecycleOperationNotAllowed,
                 "Requested lifecycle operation is not in the closed AD-5 operation set.");
         }
@@ -158,7 +174,8 @@ public sealed class OperatorIdentityArtifactLookupService : IOperatorIdentityArt
 
         if (!operatorResult.Value!.AllowsLifecycleOperation(operation))
         {
-            return OperatorArtifactLookupResult<HumanOperatorResolution>.Failure(
+            return Deny<HumanOperatorResolution>(
+                nameof(AuthorizeHumanLifecycleOperationAsync),
                 OperatorArtifactDiagnosticCode.LifecycleOperationNotAllowed,
                 "Authenticated human operator is not authorized for the requested lifecycle operation.");
         }
@@ -177,7 +194,8 @@ public sealed class OperatorIdentityArtifactLookupService : IOperatorIdentityArt
             || OperatorIdentityArtifactValidator.ContainsWildcard(topic)
             || OperatorIdentityArtifactValidator.ContainsWildcard(authenticatedPublisher))
         {
-            return OperatorArtifactLookupResult<PubSubCandidateRouteResolution>.Failure(
+            return Deny<PubSubCandidateRouteResolution>(
+                nameof(ResolvePubSubCandidateRouteAsync),
                 OperatorArtifactDiagnosticCode.WildcardNotAllowed,
                 "Wildcard pub/sub channel route components are not permitted.");
         }
@@ -186,7 +204,8 @@ public sealed class OperatorIdentityArtifactLookupService : IOperatorIdentityArt
             || string.IsNullOrWhiteSpace(topic)
             || string.IsNullOrWhiteSpace(authenticatedPublisher))
         {
-            return OperatorArtifactLookupResult<PubSubCandidateRouteResolution>.Failure(
+            return Deny<PubSubCandidateRouteResolution>(
+                nameof(ResolvePubSubCandidateRouteAsync),
                 OperatorArtifactDiagnosticCode.UnknownChannelRoute,
                 "Authenticated pub/sub delivery channel identity is incomplete.");
         }
@@ -195,7 +214,8 @@ public sealed class OperatorIdentityArtifactLookupService : IOperatorIdentityArt
             await _reader.GetCurrentAsync(cancellationToken).ConfigureAwait(false);
         if (!artifactResult.Succeeded)
         {
-            return OperatorArtifactLookupResult<PubSubCandidateRouteResolution>.Failure(
+            return Deny<PubSubCandidateRouteResolution>(
+                nameof(ResolvePubSubCandidateRouteAsync),
                 artifactResult.DiagnosticCode,
                 artifactResult.SanitizedMessage ?? "Operator identity artifact is unavailable.");
         }
@@ -203,11 +223,21 @@ public sealed class OperatorIdentityArtifactLookupService : IOperatorIdentityArt
         var key = new PubSubChannelRouteKey(subscribingComponent, topic, authenticatedPublisher);
         if (!artifactResult.Value!.TryGetChannelRoute(key, out PubSubCandidateRouteResolution? resolution))
         {
-            return OperatorArtifactLookupResult<PubSubCandidateRouteResolution>.Failure(
+            return Deny<PubSubCandidateRouteResolution>(
+                nameof(ResolvePubSubCandidateRouteAsync),
                 OperatorArtifactDiagnosticCode.UnknownChannelRoute,
                 "Authenticated pub/sub delivery channel tuple has no candidate tenant route in the operator identity artifact.");
         }
 
         return OperatorArtifactLookupResult<PubSubCandidateRouteResolution>.Success(resolution!);
+    }
+
+    private OperatorArtifactLookupResult<T> Deny<T>(
+        string lookupOperation,
+        OperatorArtifactDiagnosticCode diagnosticCode,
+        string sanitizedMessage)
+    {
+        OperatorArtifactLogMessages.LookupDenied(_logger, lookupOperation, diagnosticCode);
+        return OperatorArtifactLookupResult<T>.Failure(diagnosticCode, sanitizedMessage);
     }
 }

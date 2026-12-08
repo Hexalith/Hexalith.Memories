@@ -54,9 +54,9 @@ public sealed record OperatorArtifactLookupResult<T>
         OperatorArtifactDiagnosticCode diagnosticCode,
         string sanitizedMessage)
     {
-        if (diagnosticCode == OperatorArtifactDiagnosticCode.None)
+        if (diagnosticCode == OperatorArtifactDiagnosticCode.None || !Enum.IsDefined(diagnosticCode))
         {
-            throw new ArgumentException("A failure result must specify a non-None diagnostic code.", nameof(diagnosticCode));
+            throw new ArgumentException("A failure result must specify a defined non-None diagnostic code.", nameof(diagnosticCode));
         }
 
         ArgumentException.ThrowIfNullOrWhiteSpace(sanitizedMessage);

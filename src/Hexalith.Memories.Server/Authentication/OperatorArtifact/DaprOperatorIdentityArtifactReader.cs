@@ -18,6 +18,8 @@ using Microsoft.Extensions.Options;
 /// </summary>
 public sealed class DaprOperatorIdentityArtifactReader : IOperatorIdentityArtifactReader, IDisposable
 {
+    private const int MaxInvalidationRetries = 3;
+
     private readonly DaprClient _daprClient;
     private readonly IOptions<OperatorIdentityArtifactOptions> _options;
     private readonly TimeProvider _timeProvider;
@@ -28,6 +30,8 @@ public sealed class DaprOperatorIdentityArtifactReader : IOperatorIdentityArtifa
     private ValidatedOperatorIdentityArtifact? _cachedArtifact;
     private DateTimeOffset _cachedLoadedAtUtc;
     private long _cacheGeneration;
+    private bool _disposed;
+    private int _activeLockUsers;
 
     /// <summary>Initializes a new instance of the <see cref="DaprOperatorIdentityArtifactReader"/> class.</summary>
     /// <param name="daprClient">The Dapr client used to read secrets from the AD-15 operator secret store.</param>
@@ -44,6 +48,7 @@ public sealed class DaprOperatorIdentityArtifactReader : IOperatorIdentityArtifa
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(timeProvider);
         ArgumentNullException.ThrowIfNull(logger);
+        ValidateOperatorIdentityArtifactOptions.ValidateOrThrow(options.Value);
 
         _daprClient = daprClient;
         _options = options;
@@ -61,122 +66,177 @@ public sealed class DaprOperatorIdentityArtifactReader : IOperatorIdentityArtifa
             return OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>.Success(fresh!);
         }
 
-        await _refreshLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        lock (_cacheGate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _activeLockUsers++;
+        }
+
+        bool lockAcquired = false;
         try
         {
-            nowUtc = _timeProvider.GetUtcNow();
-            if (TryGetFreshCached(nowUtc, out fresh))
-            {
-                return OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>.Success(fresh!);
-            }
+            await _refreshLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            lockAcquired = true;
 
-            bool hadStaleOrExpiredCache;
-            long capturedGeneration;
-            lock (_cacheGate)
+            for (int attempt = 0; attempt < MaxInvalidationRetries; attempt++)
             {
-                hadStaleOrExpiredCache = _cachedArtifact is not null;
-                capturedGeneration = _cacheGeneration;
-                _cachedArtifact = null;
-                _cachedLoadedAtUtc = default;
-            }
+                nowUtc = _timeProvider.GetUtcNow();
+                if (TryGetFreshCached(nowUtc, out fresh))
+                {
+                    return OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>.Success(fresh!);
+                }
 
-            OperatorIdentityArtifactOptions currentOptions = _options.Value;
-            DateTimeOffset fetchStartedUtc = _timeProvider.GetUtcNow();
-            Dictionary<string, string>? secret;
-            try
-            {
-                secret = await _daprClient
-                    .GetSecretAsync(
+                bool hadStaleOrExpiredCache;
+                long capturedGeneration;
+                lock (_cacheGate)
+                {
+                    ObjectDisposedException.ThrowIf(_disposed, this);
+                    hadStaleOrExpiredCache = _cachedArtifact is not null;
+                    capturedGeneration = _cacheGeneration;
+                    _cachedArtifact = null;
+                    _cachedLoadedAtUtc = default;
+                }
+
+                OperatorIdentityArtifactOptions currentOptions = _options.Value;
+                TimeSpan maxFreshnessWindow = TimeSpan.FromSeconds(OperatorIdentityArtifact.RequiredRevocationMaxAgeSeconds);
+                DateTimeOffset fetchStartedUtc = _timeProvider.GetUtcNow();
+                Dictionary<string, string>? secret;
+                using var fetchTimeoutCts = new CancellationTokenSource(maxFreshnessWindow, _timeProvider);
+                using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, fetchTimeoutCts.Token);
+                try
+                {
+                    secret = await _daprClient
+                        .GetSecretAsync(
+                            currentOptions.SecretStoreName,
+                            currentOptions.ArtifactSecretKey,
+                            cancellationToken: linkedCts.Token)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    bool timedOutByFreshnessCap = fetchTimeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested;
+                    OperatorArtifactDiagnosticCode failureCode = timedOutByFreshnessCap || hadStaleOrExpiredCache
+                        ? OperatorArtifactDiagnosticCode.ArtifactStale
+                        : OperatorArtifactDiagnosticCode.ArtifactUnavailable;
+                    string failureMessage = timedOutByFreshnessCap
+                        ? "Operator identity artifact secret-store fetch exceeded the 60-second revocation freshness bound."
+                        : hadStaleOrExpiredCache
+                            ? "Cached operator identity artifact exceeded freshness bounds and reload from the operator secret store failed."
+                            : "Operator identity artifact could not be read from the operator secret store.";
+                    OperatorArtifactLogMessages.ArtifactReadFailed(
+                        _logger,
                         currentOptions.SecretStoreName,
                         currentOptions.ArtifactSecretKey,
-                        cancellationToken: cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                OperatorArtifactDiagnosticCode failureCode = hadStaleOrExpiredCache
-                    ? OperatorArtifactDiagnosticCode.ArtifactStale
-                    : OperatorArtifactDiagnosticCode.ArtifactUnavailable;
-                string failureMessage = hadStaleOrExpiredCache
-                    ? "Cached operator identity artifact exceeded freshness bounds and reload from the operator secret store failed."
-                    : "Operator identity artifact could not be read from the operator secret store.";
-                OperatorArtifactLogMessages.ArtifactReadFailed(
-                    _logger,
-                    currentOptions.SecretStoreName,
-                    currentOptions.ArtifactSecretKey,
-                    failureCode);
-                return OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>.Failure(failureCode, failureMessage);
-            }
-
-            if (secret is null
-                || !secret.TryGetValue(currentOptions.ArtifactSecretKey, out string? rawJson)
-                || string.IsNullOrWhiteSpace(rawJson))
-            {
-                OperatorArtifactDiagnosticCode failureCode = hadStaleOrExpiredCache
-                    ? OperatorArtifactDiagnosticCode.ArtifactStale
-                    : OperatorArtifactDiagnosticCode.ArtifactUnavailable;
-                string failureMessage = hadStaleOrExpiredCache
-                    ? "Cached operator identity artifact exceeded freshness bounds and reload returned no artifact payload."
-                    : "Operator identity artifact secret key was absent or empty in the operator secret store.";
-                OperatorArtifactLogMessages.ArtifactReadFailed(
-                    _logger,
-                    currentOptions.SecretStoreName,
-                    currentOptions.ArtifactSecretKey,
-                    failureCode);
-                return OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>.Failure(failureCode, failureMessage);
-            }
-
-            DateTimeOffset fetchCompletedUtc = _timeProvider.GetUtcNow();
-            if (fetchCompletedUtc < fetchStartedUtc)
-            {
-                OperatorArtifactLogMessages.ArtifactValidationFailed(
-                    _logger,
-                    currentOptions.SecretStoreName,
-                    currentOptions.ArtifactSecretKey,
-                    OperatorArtifactDiagnosticCode.ArtifactNotYetValid);
-                return OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>.Failure(
-                    OperatorArtifactDiagnosticCode.ArtifactNotYetValid,
-                    "System clock regressed while loading the operator identity artifact.");
-            }
-
-            if (fetchCompletedUtc - fetchStartedUtc >= TimeSpan.FromSeconds(OperatorIdentityArtifact.RequiredRevocationMaxAgeSeconds))
-            {
-                OperatorArtifactLogMessages.ArtifactReadFailed(
-                    _logger,
-                    currentOptions.SecretStoreName,
-                    currentOptions.ArtifactSecretKey,
-                    OperatorArtifactDiagnosticCode.ArtifactStale);
-                return OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>.Failure(
-                    OperatorArtifactDiagnosticCode.ArtifactStale,
-                    "Operator identity artifact secret-store fetch exceeded the 60-second revocation freshness bound.");
-            }
-
-            OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> validationResult =
-                OperatorIdentityArtifactValidator.ParseAndValidate(rawJson, fetchCompletedUtc);
-            if (!validationResult.Succeeded)
-            {
-                OperatorArtifactLogMessages.ArtifactValidationFailed(
-                    _logger,
-                    currentOptions.SecretStoreName,
-                    currentOptions.ArtifactSecretKey,
-                    validationResult.DiagnosticCode);
-                return validationResult;
-            }
-
-            lock (_cacheGate)
-            {
-                if (_cacheGeneration == capturedGeneration)
-                {
-                    _cachedArtifact = validationResult.Value;
-                    _cachedLoadedAtUtc = fetchStartedUtc;
+                        failureCode);
+                    return OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>.Failure(failureCode, failureMessage);
                 }
+
+                if (secret is null
+                    || !secret.TryGetValue(currentOptions.ArtifactSecretKey, out string? rawJson)
+                    || string.IsNullOrWhiteSpace(rawJson))
+                {
+                    OperatorArtifactDiagnosticCode failureCode = hadStaleOrExpiredCache
+                        ? OperatorArtifactDiagnosticCode.ArtifactStale
+                        : OperatorArtifactDiagnosticCode.ArtifactUnavailable;
+                    string failureMessage = hadStaleOrExpiredCache
+                        ? "Cached operator identity artifact exceeded freshness bounds and reload returned no artifact payload."
+                        : "Operator identity artifact secret key was absent or empty in the operator secret store.";
+                    OperatorArtifactLogMessages.ArtifactReadFailed(
+                        _logger,
+                        currentOptions.SecretStoreName,
+                        currentOptions.ArtifactSecretKey,
+                        failureCode);
+                    return OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>.Failure(failureCode, failureMessage);
+                }
+
+                DateTimeOffset fetchCompletedUtc = _timeProvider.GetUtcNow();
+                if (fetchCompletedUtc < fetchStartedUtc)
+                {
+                    OperatorArtifactLogMessages.ArtifactValidationFailed(
+                        _logger,
+                        currentOptions.SecretStoreName,
+                        currentOptions.ArtifactSecretKey,
+                        OperatorArtifactDiagnosticCode.ArtifactNotYetValid);
+                    return OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>.Failure(
+                        OperatorArtifactDiagnosticCode.ArtifactNotYetValid,
+                        "System clock regressed while loading the operator identity artifact.");
+                }
+
+                if (fetchCompletedUtc - fetchStartedUtc >= maxFreshnessWindow)
+                {
+                    OperatorArtifactLogMessages.ArtifactReadFailed(
+                        _logger,
+                        currentOptions.SecretStoreName,
+                        currentOptions.ArtifactSecretKey,
+                        OperatorArtifactDiagnosticCode.ArtifactStale);
+                    return OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>.Failure(
+                        OperatorArtifactDiagnosticCode.ArtifactStale,
+                        "Operator identity artifact secret-store fetch exceeded the 60-second revocation freshness bound.");
+                }
+
+                OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> validationResult =
+                    OperatorIdentityArtifactValidator.ParseAndValidate(rawJson, fetchCompletedUtc, fetchStartedUtc);
+                if (!validationResult.Succeeded)
+                {
+                    OperatorArtifactLogMessages.ArtifactValidationFailed(
+                        _logger,
+                        currentOptions.SecretStoreName,
+                        currentOptions.ArtifactSecretKey,
+                        validationResult.DiagnosticCode);
+                    return validationResult;
+                }
+
+                bool invalidatedDuringFetch;
+                lock (_cacheGate)
+                {
+                    if (_cacheGeneration == capturedGeneration && !_disposed)
+                    {
+                        _cachedArtifact = validationResult.Value;
+                        _cachedLoadedAtUtc = fetchStartedUtc;
+                        invalidatedDuringFetch = false;
+                    }
+                    else
+                    {
+                        invalidatedDuringFetch = true;
+                    }
+                }
+
+                if (!invalidatedDuringFetch)
+                {
+                    return validationResult;
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
             }
 
-            return validationResult;
+            OperatorIdentityArtifactOptions finalOptions = _options.Value;
+            OperatorArtifactLogMessages.ArtifactReadFailed(
+                _logger,
+                finalOptions.SecretStoreName,
+                finalOptions.ArtifactSecretKey,
+                OperatorArtifactDiagnosticCode.ArtifactStale);
+            return OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>.Failure(
+                OperatorArtifactDiagnosticCode.ArtifactStale,
+                "Operator identity artifact was invalidated repeatedly while loading.");
         }
         finally
         {
-            _refreshLock.Release();
+            if (lockAcquired)
+            {
+                _refreshLock.Release();
+            }
+
+            bool shouldDisposeLock;
+            lock (_cacheGate)
+            {
+                _activeLockUsers--;
+                shouldDisposeLock = _disposed && _activeLockUsers == 0;
+            }
+
+            if (shouldDisposeLock)
+            {
+                _refreshLock.Dispose();
+            }
         }
     }
 
@@ -192,12 +252,35 @@ public sealed class DaprOperatorIdentityArtifactReader : IOperatorIdentityArtifa
     }
 
     /// <inheritdoc />
-    public void Dispose() => _refreshLock.Dispose();
+    public void Dispose()
+    {
+        bool shouldDisposeLock;
+        lock (_cacheGate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            _cacheGeneration++;
+            _cachedArtifact = null;
+            _cachedLoadedAtUtc = default;
+            shouldDisposeLock = _activeLockUsers == 0;
+        }
+
+        if (shouldDisposeLock)
+        {
+            _refreshLock.Dispose();
+        }
+    }
 
     private bool TryGetFreshCached(DateTimeOffset nowUtc, out ValidatedOperatorIdentityArtifact? artifact)
     {
         lock (_cacheGate)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
             artifact = _cachedArtifact;
             if (artifact is null)
             {

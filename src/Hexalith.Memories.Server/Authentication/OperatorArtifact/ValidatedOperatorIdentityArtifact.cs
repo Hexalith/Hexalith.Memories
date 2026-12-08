@@ -19,16 +19,19 @@ public sealed class ValidatedOperatorIdentityArtifact
 
     /// <summary>Initializes a new instance of the <see cref="ValidatedOperatorIdentityArtifact"/> class.</summary>
     /// <param name="source">The validated source artifact.</param>
+    /// <param name="loadedAtUtc">The UTC timestamp when the artifact load began.</param>
     /// <param name="workloadsByAppId">Compiled ordinal workload lookup index.</param>
     /// <param name="humanOperatorsByIdentity">Compiled ordinal human operator lookup index.</param>
     /// <param name="routesByChannel">Compiled ordinal pub/sub channel route lookup index.</param>
     internal ValidatedOperatorIdentityArtifact(
         OperatorIdentityArtifact source,
+        DateTimeOffset loadedAtUtc,
         FrozenDictionary<string, WorkloadIdentityResolution> workloadsByAppId,
         FrozenDictionary<OperatorPrincipalIdentity, HumanOperatorResolution> humanOperatorsByIdentity,
         FrozenDictionary<PubSubChannelRouteKey, PubSubCandidateRouteResolution> routesByChannel)
     {
         Source = source;
+        LoadedAtUtc = loadedAtUtc;
         _workloadsByAppId = workloadsByAppId;
         _humanOperatorsByIdentity = humanOperatorsByIdentity;
         _routesByChannel = routesByChannel;
@@ -52,6 +55,22 @@ public sealed class ValidatedOperatorIdentityArtifact
     /// <summary>Gets the UTC expiration timestamp.</summary>
     public DateTimeOffset ExpiresAtUtc => Source.ExpiresAtUtc;
 
+    /// <summary>Gets the UTC timestamp when the artifact load began.</summary>
+    public DateTimeOffset LoadedAtUtc { get; }
+
+    /// <summary>Gets the earliest UTC instant at which this snapshot expires: <c>min(LoadedAtUtc + RevocationMaxAgeSeconds, ExpiresAtUtc)</c>.</summary>
+    public DateTimeOffset FreshUntilUtc
+    {
+        get
+        {
+            TimeSpan window = TimeSpan.FromSeconds(RevocationMaxAgeSeconds);
+            DateTimeOffset windowEnd = LoadedAtUtc <= DateTimeOffset.MaxValue - window
+                ? LoadedAtUtc + window
+                : DateTimeOffset.MaxValue;
+            return windowEnd < ExpiresAtUtc ? windowEnd : ExpiresAtUtc;
+        }
+    }
+
     /// <summary>Gets the operator writer identity that published this revision.</summary>
     public OperatorPrincipalIdentity PublishedBy => Source.PublishedBy;
 
@@ -71,20 +90,44 @@ public sealed class ValidatedOperatorIdentityArtifact
     /// <param name="appId">The authenticated workload app ID.</param>
     /// <param name="resolution">The resolved workload mapping when found.</param>
     /// <returns><see langword="true"/> when found; otherwise <see langword="false"/>.</returns>
-    public bool TryGetWorkload(string appId, out WorkloadIdentityResolution? resolution)
-        => _workloadsByAppId.TryGetValue(appId, out resolution);
+    public bool TryGetWorkload(string? appId, out WorkloadIdentityResolution? resolution)
+    {
+        if (appId is null)
+        {
+            resolution = null;
+            return false;
+        }
+
+        return _workloadsByAppId.TryGetValue(appId, out resolution);
+    }
 
     /// <summary>Attempts to resolve an operator-scoped human principal by exact ordinal <c>(Issuer, Subject)</c>.</summary>
     /// <param name="identity">The authenticated OIDC principal identity.</param>
     /// <param name="resolution">The resolved human operator mapping when found.</param>
     /// <returns><see langword="true"/> when found; otherwise <see langword="false"/>.</returns>
-    public bool TryGetHumanOperator(OperatorPrincipalIdentity identity, out HumanOperatorResolution? resolution)
-        => _humanOperatorsByIdentity.TryGetValue(identity, out resolution);
+    public bool TryGetHumanOperator(OperatorPrincipalIdentity? identity, out HumanOperatorResolution? resolution)
+    {
+        if (identity is null)
+        {
+            resolution = null;
+            return false;
+        }
+
+        return _humanOperatorsByIdentity.TryGetValue(identity, out resolution);
+    }
 
     /// <summary>Attempts to resolve a candidate tenant route by exact ordinal channel tuple.</summary>
     /// <param name="key">The authenticated pub/sub delivery channel tuple.</param>
     /// <param name="resolution">The resolved candidate tenant route when found.</param>
     /// <returns><see langword="true"/> when found; otherwise <see langword="false"/>.</returns>
-    public bool TryGetChannelRoute(PubSubChannelRouteKey key, out PubSubCandidateRouteResolution? resolution)
-        => _routesByChannel.TryGetValue(key, out resolution);
+    public bool TryGetChannelRoute(PubSubChannelRouteKey? key, out PubSubCandidateRouteResolution? resolution)
+    {
+        if (key is null)
+        {
+            resolution = null;
+            return false;
+        }
+
+        return _routesByChannel.TryGetValue(key, out resolution);
+    }
 }

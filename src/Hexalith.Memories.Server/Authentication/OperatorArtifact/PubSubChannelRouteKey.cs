@@ -36,7 +36,15 @@ public sealed record PubSubChannelRouteKey(
         return hash.ToHashCode();
     }
 
-    /// <summary>Formats the route tuple as a redacted, deterministic key string.</summary>
-    /// <returns>The formatted <c>{SubscribingComponent}/{Topic}/{AuthenticatedPublisher}</c> string.</returns>
-    public string ToDisplayKey() => $"{SubscribingComponent}/{Topic}/{AuthenticatedPublisher}";
+    /// <summary>Formats the route tuple as a redacted, deterministic, delimiter-escaped key string.</summary>
+    /// <returns>The formatted <c>{SubscribingComponent}/{Topic}/{AuthenticatedPublisher}</c> string with embedded <c>%</c> and <c>/</c> percent-escaped.</returns>
+    public string ToDisplayKey()
+        => $"{EscapeSegment(SubscribingComponent)}/{EscapeSegment(Topic)}/{EscapeSegment(AuthenticatedPublisher)}";
+
+    private static string EscapeSegment(string? segment)
+        => string.IsNullOrEmpty(segment)
+            ? string.Empty
+            : segment
+                .Replace("%", "%25", StringComparison.Ordinal)
+                .Replace("/", "%2F", StringComparison.Ordinal);
 }
