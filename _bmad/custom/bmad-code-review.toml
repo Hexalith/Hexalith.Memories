@@ -20,59 +20,27 @@ activation_steps_append = [
   "STORY_REVIEW_READINESS_GATE: During full review, re-run `python3 tools/check-story-review-readiness.py --story-key <story-key>` independently rather than accepting the dev-story citation, and record the invocation and its final line in the code-review record. Route an unambiguous File List omission, placeholder ledger cell, status mismatch, or evidence row left `pending` under review or done to `patch`, and ambiguous exclusion ownership to `decision_needed`. Treat a non-zero exit as a fail-closed blocker for `done`. A green exit is a floor, never a ceiling: it does not prove count arithmetic, executed tests, or that a recorded command was truly run, and it skips the cumulative-diff comparison on the default branch.",
 ]
 
-[[workflow.review_layers]]
+[[workflow.thorough_lenses]]
 id = "historical-slice-guard"
 name = "Historical Slice Guard"
 when = 'Only when {review_mode} = "full".'
 instruction = """
-Launch a subagent with no prior conversation context, with this prompt:
+Launch a context-free subagent with this prompt:
 
-> Read `_bmad/custom/story-scope-guard.md`, `{spec_file}`, and the provided
-> diff. Audit whether the story or implementation copied task shape, AC breadth,
-> file breadth, or completion evidence from a historical anti-template; hides
-> independently demonstrable slices in one story; omits the required historical
-> classification/slice-proof record; or closes on internal-only proof where the
-> current artifacts require observable API/CLI/contract/trace/integration or
-> downstream-consumer evidence. Distinguish narrow current-source pattern reuse
-> from whole-story template reuse. Output only actionable Markdown findings.
-> Each finding must cite the violated policy rule, the spec location, the diff
-> evidence, and whether correction is an unambiguous patch or requires a human
-> split decision.
->
-> Diff:
-> {diff_output}
+Read `{project-root}/_bmad/custom/story-scope-guard.md`, `{ticket_file}` (when non-empty), `{plan_file}` (when non-empty), and the unified diff at `{diff_file}`. Audit whether the story or implementation copied task shape, AC breadth, file breadth, or completion evidence from a historical anti-template; hides independently demonstrable slices in one story; omits the required historical classification/slice-proof record; or closes on internal-only proof where the current artifacts require observable API/CLI/contract/trace/integration or downstream-consumer evidence. Distinguish narrow current-source pattern reuse from whole-story template reuse. Output only actionable Markdown findings. Each finding must cite the violated policy rule, the spec location, the diff evidence, and whether correction is an unambiguous patch or requires a human split decision.
+
+Review by inspection only. Do not modify code, run builds or tests, or invoke quality gates. Do not invoke any skill, and do not spawn subagents of your own — you are the reviewer. Return your findings as text in your final message; do not route them through any findings-reporting tool the host may offer.
 """
 
-[[workflow.review_layers]]
+[[workflow.thorough_lenses]]
 id = "story-phase-ledger"
 name = "Story Phase Ledger Auditor"
 when = 'Only when {review_mode} = "full".'
 instruction = """
-Launch a subagent with no prior conversation context, with this prompt:
+Launch a context-free subagent with this prompt:
 
-> Read `_bmad/custom/story-phase-ledger.md`, `{spec_file}`, and the provided
-> reviewed diff. Audit the presence and chronological order of required phase
-> rows; phase and cumulative same-unit count arithmetic; runner-derived totals
-> against available live discovery evidence; reviewed-diff paths against the
-> cumulative story File List; stale count statements in permitted story-record
-> sections; and exact command, blocker, owner, consequence, and reopen trigger
-> whenever discovery could not run. Also audit every evidence, checkpoint, or
-> gate table carrying a `Review status` or `Review state` column: once the story
-> reads `review` or `done`, no row may remain `pending` or dateless, and a
-> blocked row must name owner, consequence, and reopen trigger. A row left
-> `pending` under those statuses asserts that the story's own declared proof was
-> never produced; report it rather than treating it as formatting. The current code-review row is appended by
-> the parent workflow after selected actions, so do not report that row as
-> missing during this pre-triage audit. Route unambiguous ledger and File List
-> repairs to `patch`; route ambiguous scope or exclusion ownership to
-> `decision_needed`. Treat any missing required row, count mismatch, unresolved
-> evidence needed for agreement, stale total, or unaccounted in-scope path as a
-> fail-closed blocker for `done`. Output only actionable Markdown findings with
-> the violated policy rule, spec location, diff evidence, and route.
-> If the review is chunked, also require explicit evidence that every in-scope
-> chunk is complete; an intermediate chunk cannot finalize the ledger or mark
-> the story done.
->
-> Diff:
-> {diff_output}
+Read `{project-root}/_bmad/custom/story-phase-ledger.md`, `{ticket_file}` (when non-empty), `{plan_file}` (when non-empty), and the unified diff at `{diff_file}`. Audit the presence and chronological order of required phase rows; phase and cumulative same-unit count arithmetic; runner-derived totals against available live discovery evidence; reviewed-diff paths against the cumulative story File List; stale count statements in permitted story-record sections; and exact command, blocker, owner, consequence, and reopen trigger whenever discovery could not run. Also audit every evidence, checkpoint, or gate table carrying a `Review status` or `Review state` column: once the story reads `review` or `done`, no row may remain `pending` or dateless, and a blocked row must name owner, consequence, and reopen trigger. A row left `pending` under those statuses asserts that the story's own declared proof was never produced; report it rather than treating it as formatting. The current code-review row is appended by the parent workflow after selected actions, so do not report that row as missing during this pre-triage audit. Route unambiguous ledger and File List repairs to `patch`; route ambiguous scope or exclusion ownership to `decision_needed`. Treat any missing required row, count mismatch, unresolved evidence needed for agreement, stale total, or unaccounted in-scope path as a fail-closed blocker for `done`. Output only actionable Markdown findings with the violated policy rule, spec location, diff evidence, and route.
+If the review is chunked, also require explicit evidence that every in-scope chunk is complete; an intermediate chunk cannot finalize the ledger or mark the story done.
+
+Review by inspection only. Do not modify code, run builds or tests, or invoke quality gates. Do not invoke any skill, and do not spawn subagents of your own — you are the reviewer. Return your findings as text in your final message; do not route them through any findings-reporting tool the host may offer.
 """
