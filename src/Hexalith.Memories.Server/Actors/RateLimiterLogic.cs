@@ -31,9 +31,14 @@ public sealed class RateLimiterLogic
         DateTime now = _timeProvider.GetUtcNow().UtcDateTime;
         RateLimitState state = currentState;
 
-        if (IsElapsed(state, now))
+        if (state.ProviderNotBeforeUtc > now)
         {
-            state = state with { Remaining = state.CeilingPerMinute, WindowStart = now };
+            return (false, state);
+        }
+
+        if (state.ProviderNotBeforeUtc.HasValue || IsElapsed(state, now))
+        {
+            state = state with { Remaining = state.CeilingPerMinute, WindowStart = now, ProviderNotBeforeUtc = null };
         }
 
         if (state.Remaining <= 0)
@@ -84,6 +89,21 @@ public sealed class RateLimiterLogic
             CeilingPerMinute = ceiling,
             Remaining = Math.Min(currentState.Remaining, ceiling),
         };
+    }
+
+    /// <summary>Records an absolute deadline without shortening an existing provider cooldown.</summary>
+    public RateLimitState ReportProviderRateLimited(RateLimitState currentState, DateTimeOffset providerDeadline)
+    {
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        DateTimeOffset deadline = currentState.ProviderNotBeforeUtc is { } prior && prior > providerDeadline
+            ? prior
+            : providerDeadline;
+        if (deadline <= now)
+        {
+            return currentState;
+        }
+
+        return currentState with { ProviderNotBeforeUtc = deadline };
     }
 
     /// <summary>Records a provider 429 by zero-flooring <see cref="RateLimitState.Remaining"/> and moving

@@ -16,7 +16,34 @@ internal static class EmbeddingRateLimitRetryAfter
     /// <summary>The maximum durable wait accepted from a provider Retry-After value.</summary>
     public const int MaxSeconds = 3600;
 
+    private const string DeadlineMarker = "ProviderNotBeforeUtcTicks=";
     private const string Marker = "ProviderRetryAfterSeconds=";
+
+    /// <summary>Formats the effective absolute provider deadline, with no tenant or provider input.</summary>
+    public static string FormatDeadline(DateTimeOffset deadline)
+        => $"Embedding provider cooldown. {DeadlineMarker}{deadline.UtcTicks.ToString(CultureInfo.InvariantCulture)}.";
+
+    /// <summary>Extracts a provider deadline from a recorded workflow task failure.</summary>
+    public static bool TryExtractDeadline(string? message, out DateTimeOffset deadline)
+    {
+        deadline = default;
+        int marker = message?.IndexOf(DeadlineMarker, StringComparison.Ordinal) ?? -1;
+        if (marker < 0)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> tail = message.AsSpan(marker + DeadlineMarker.Length);
+        int end = tail.IndexOf('.');
+        if (end < 0 || !long.TryParse(tail[..end], NumberStyles.None, CultureInfo.InvariantCulture, out long ticks)
+            || ticks > DateTimeOffset.MaxValue.UtcTicks)
+        {
+            return false;
+        }
+
+        deadline = new DateTimeOffset(ticks, TimeSpan.Zero);
+        return true;
+    }
 
     /// <summary>Appends a sanitized provider retry-after marker to an activity exception message.</summary>
     /// <param name="message">The existing sanitized message.</param>

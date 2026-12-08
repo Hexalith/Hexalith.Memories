@@ -835,6 +835,24 @@ public class IngestionWorkflow : Workflow<IngestionInput, IngestionResult>
             {
                 return await context.CallActivityAsync<T>(activityName, input, singleAttemptOptions);
             }
+            catch (WorkflowTaskFailedException ex) when (TryGetProviderRateLimitDeadline(ex, out DateTimeOffset deadline))
+            {
+                providerRateLimitRetryCount++;
+                if (providerRateLimitRetryCount > _embeddingProviderRateLimitMaxDurableRetries)
+                {
+                    throw;
+                }
+
+                ILogger logger = context.CreateReplaySafeLogger<IngestionWorkflow>();
+                long deadlineTicks = deadline.UtcTicks;
+                LogProviderCooldownWaiting(logger, deadlineTicks, providerRateLimitRetryCount);
+                if (deadline.UtcDateTime > context.CurrentUtcDateTime)
+                {
+                    await context.CreateTimer(deadline.UtcDateTime, CancellationToken.None);
+                }
+
+                LogProviderCooldownResumed(logger, deadlineTicks, context.CurrentUtcDateTime.Ticks, providerRateLimitRetryCount);
+            }
             catch (WorkflowTaskFailedException ex) when (TryGetProviderRateLimitDelay(ex, out TimeSpan delay))
             {
                 providerRateLimitRetryCount++;
@@ -864,6 +882,20 @@ public class IngestionWorkflow : Workflow<IngestionInput, IngestionResult>
 
     private static bool ShouldRetryGenericActivityFailure(int failedAttemptNumber, int maxAttempts)
         => failedAttemptNumber < maxAttempts;
+
+    private static bool TryGetProviderRateLimitDeadline(WorkflowTaskFailedException exception, out DateTimeOffset deadline)
+    {
+        deadline = default;
+        WorkflowTaskFailureDetails? details = exception.FailureDetails;
+        return details is not null && details.IsCausedBy<EmbeddingRateLimitException>()
+            && EmbeddingRateLimitRetryAfter.TryExtractDeadline(details.ErrorMessage, out deadline);
+    }
+
+    [LoggerMessage(EventId = 8231, Level = LogLevel.Information, Message = "EmbeddingCooldownWaiting notBeforeUtcTicks={DeadlineTicks} retry={Retry}")]
+    private static partial void LogProviderCooldownWaiting(ILogger logger, long deadlineTicks, int retry);
+
+    [LoggerMessage(EventId = 8232, Level = LogLevel.Information, Message = "EmbeddingCooldownResumed notBeforeUtcTicks={DeadlineTicks} observedUtcTicks={ObservedTicks} retry={Retry}")]
+    private static partial void LogProviderCooldownResumed(ILogger logger, long deadlineTicks, long observedTicks, int retry);
 
     private static bool TryGetProviderRateLimitDelay(WorkflowTaskFailedException exception, out TimeSpan delay)
     {

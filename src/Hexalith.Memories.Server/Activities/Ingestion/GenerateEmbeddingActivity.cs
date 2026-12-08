@@ -137,6 +137,12 @@ public sealed class GenerateEmbeddingActivity : WorkflowTraceLinkedActivity<Embe
         if (!allowed)
         {
             RateLimitingLog.LogRateLimitExceededLocally(_logger, input.TenantId);
+            RateLimitState? state = await rateLimiter.GetStateAsync().ConfigureAwait(false);
+            if (state?.ProviderNotBeforeUtc is { } notBefore && notBefore > TimeProvider.System.GetUtcNow())
+            {
+                throw new EmbeddingRateLimitException(input.TenantId, notBefore);
+            }
+            
             throw new EmbeddingRateLimitException(input.TenantId);
         }
 
@@ -177,6 +183,12 @@ public sealed class GenerateEmbeddingActivity : WorkflowTraceLinkedActivity<Embe
         }
         catch (EmbeddingRateLimitException ex)
         {
+            if (ex.NotBeforeUtc is { } providerDeadline)
+            {
+                DateTimeOffset effective = await rateLimiter.ReportProviderRateLimitedAsync(providerDeadline).ConfigureAwait(false);
+                throw new EmbeddingRateLimitException(input.TenantId, effective);
+            }
+
             int retryAfter = EmbeddingRateLimitRetryAfter.NormalizeSeconds(ex.RetryAfterSeconds);
             RateLimitingLog.LogProviderRateLimitReceived(_logger, input.TenantId, retryAfter);
             await rateLimiter.ReportRateLimitedAsync(retryAfter).ConfigureAwait(false);

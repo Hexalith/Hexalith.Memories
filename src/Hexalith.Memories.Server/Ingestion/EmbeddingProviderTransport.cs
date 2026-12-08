@@ -83,8 +83,11 @@ internal sealed class EmbeddingProviderTransport
 
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
-                int retryAfter = ParseRetryAfterSeconds(response.Headers.RetryAfter);
-                throw new EmbeddingRateLimitException(tenantId) { RetryAfterSeconds = retryAfter };
+                DateTimeOffset now = TimeProvider.System.GetUtcNow();
+                throw new EmbeddingRateLimitException(tenantId, GetRetryDeadline(response.Headers.RetryAfter, now))
+                {
+                    RetryAfterSeconds = ParseRetryAfterSeconds(response.Headers.RetryAfter),
+                };
             }
 
             string responseBody = await ReadResponseBodyAsync(response, provider.DisplayName, tenantId, ct).ConfigureAwait(false);
@@ -152,6 +155,18 @@ internal sealed class EmbeddingProviderTransport
         }
 
         return 0;
+    }
+
+    /// <summary>Resolves the provider deadline without truncating HTTP-date or delta-seconds values.</summary>
+    internal static DateTimeOffset GetRetryDeadline(RetryConditionHeaderValue? header, DateTimeOffset receivedAt)
+    {
+        if (header?.Date is { } date)
+        {
+            return date.ToUniversalTime();
+        }
+
+        TimeSpan delay = header?.Delta ?? TimeSpan.FromSeconds(EmbeddingRateLimitRetryAfter.DefaultSeconds);
+        return delay >= DateTimeOffset.MaxValue - receivedAt ? DateTimeOffset.MaxValue : receivedAt + delay;
     }
 
     private static async Task<HttpResponseMessage> SendAsync(

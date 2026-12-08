@@ -71,7 +71,9 @@ internal sealed class EmbeddingRateLimiterActor : Actor, IEmbeddingRateLimiterAc
     {
         (RateLimitState state, bool persisted) = await ReadSharedStateAsync().ConfigureAwait(false);
         EmbeddingLivePermitWindow live = GetLiveWindow(state, persisted);
-        return new(live.LivePermits, state.CeilingPerMinute, live.ProviderCooldown, live.IsAccountingComplete);
+        return new(live.LivePermits, state.CeilingPerMinute,
+            state.ProviderNotBeforeUtc > TimeProvider.System.GetUtcNow() || live.ProviderCooldown,
+            live.IsAccountingComplete);
     }
 
     /// <inheritdoc/>
@@ -83,6 +85,17 @@ internal sealed class EmbeddingRateLimiterActor : Actor, IEmbeddingRateLimiterAc
         await StateManager.SetStateAsync(StateName, next).ConfigureAwait(false);
         _liveWindow = live with { Quota = next, ProviderCooldown = true };
         RateLimitingLog.LogRateLimitActorUpdated(_logger, Id.GetId(), next.Remaining, next.WindowStart);
+    }
+
+    /// <inheritdoc/>
+    public async Task<DateTimeOffset> ReportProviderRateLimitedAsync(DateTimeOffset notBeforeUtc)
+    {
+        (RateLimitState state, bool persisted) = await ReadSharedStateAsync().ConfigureAwait(false);
+        EmbeddingLivePermitWindow live = GetLiveWindow(state, persisted);
+        RateLimitState next = _logic.ReportProviderRateLimited(state, notBeforeUtc);
+        await StateManager.SetStateAsync(StateName, next).ConfigureAwait(false);
+        _liveWindow = live with { Quota = next };
+        return next.ProviderNotBeforeUtc ?? notBeforeUtc;
     }
 
     private async Task<bool> TryConsumeAsync(int? ceiling, bool? isRetry)

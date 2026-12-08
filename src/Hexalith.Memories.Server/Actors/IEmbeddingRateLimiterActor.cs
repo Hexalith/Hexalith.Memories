@@ -54,4 +54,7 @@ public interface IEmbeddingRateLimiterActor : IActor
     /// </param>
     /// <returns>A task representing the asynchronous operation.</returns>
     Task ReportRateLimitedAsync(int retryAfterSeconds);
+
+    /// <summary>Persists an absolute provider deadline and returns the effective maximum.</summary>
+    Task<DateTimeOffset> ReportProviderRateLimitedAsync(DateTimeOffset notBeforeUtc);
 }

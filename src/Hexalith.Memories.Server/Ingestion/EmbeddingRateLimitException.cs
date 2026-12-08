@@ -28,6 +28,17 @@ public class EmbeddingRateLimitException : Exception
         RetryAfterSeconds = EmbeddingRateLimitRetryAfter.NormalizeSeconds(retryAfterSeconds);
     }
 
+    /// <summary>Creates a sanitized failure containing the effective provider cooldown deadline.</summary>
+    internal EmbeddingRateLimitException(string tenantId, DateTimeOffset notBeforeUtc)
+        : base(EmbeddingRateLimitRetryAfter.FormatDeadline(notBeforeUtc))
+    {
+        TenantId = tenantId;
+        NotBeforeUtc = notBeforeUtc;
+    }
+
+    /// <summary>Gets the unclipped deadline for provider 429s and active cooldowns.</summary>
+    internal DateTimeOffset? NotBeforeUtc { get; }
+
     /// <summary>Initializes a new instance of the <see cref="EmbeddingRateLimitException"/> class.</summary>
     public EmbeddingRateLimitException()
         : base()

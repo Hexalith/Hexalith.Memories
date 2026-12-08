@@ -16,4 +16,10 @@ using System.Text.Json.Serialization;
 public sealed record RateLimitState(
     [property: DataMember(Name = "Remaining"), JsonPropertyName("remaining")] int Remaining,
     [property: DataMember(Name = "WindowStart"), JsonPropertyName("windowStart")] DateTime WindowStart,
-    [property: DataMember(Name = "CeilingPerMinute"), JsonPropertyName("ceilingPerMinute")] int CeilingPerMinute);
+    [property: DataMember(Name = "CeilingPerMinute"), JsonPropertyName("ceilingPerMinute")] int CeilingPerMinute)
+{
+    /// <summary>Gets the persisted provider deadline, independent of the ordinary quota window.</summary>
+    [DataMember(Name = "ProviderNotBeforeUtc", EmitDefaultValue = false)]
+    [JsonPropertyName("providerNotBeforeUtc")]
+    public DateTimeOffset? ProviderNotBeforeUtc { get; init; }
+}
