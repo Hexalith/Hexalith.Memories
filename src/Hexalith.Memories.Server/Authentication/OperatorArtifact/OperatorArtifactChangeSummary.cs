@@ -5,6 +5,8 @@
 
 namespace Hexalith.Memories.Server.Authentication.OperatorArtifact;
 
+using System.Collections.Immutable;
+
 /// <summary>
 /// Redacted, deterministically sorted diff of workload, human operator, and pub/sub channel-route
 /// mappings between two revisions of the AD-5 operator identity artifact. Contains zero secret values.
@@ -39,14 +41,14 @@ public sealed record OperatorArtifactChangeSummary(
     {
         ArgumentNullException.ThrowIfNull(next);
 
-        (IReadOnlyList<string> addedWorkloads, IReadOnlyList<string> removedWorkloads, IReadOnlyList<string> modifiedWorkloads) =
-            DiffWorkloads(previous?.Workloads ?? [], next.Workloads);
+        (ImmutableArray<string> addedWorkloads, ImmutableArray<string> removedWorkloads, ImmutableArray<string> modifiedWorkloads) =
+            DiffWorkloads(previous?.Workloads ?? [], next.Workloads ?? []);
 
-        (IReadOnlyList<string> addedHumans, IReadOnlyList<string> removedHumans, IReadOnlyList<string> modifiedHumans) =
-            DiffHumanOperators(previous?.HumanOperators ?? [], next.HumanOperators);
+        (ImmutableArray<string> addedHumans, ImmutableArray<string> removedHumans, ImmutableArray<string> modifiedHumans) =
+            DiffHumanOperators(previous?.HumanOperators ?? [], next.HumanOperators ?? []);
 
-        (IReadOnlyList<string> addedRoutes, IReadOnlyList<string> removedRoutes, IReadOnlyList<string> modifiedRoutes) =
-            DiffChannelRoutes(previous?.ChannelRoutes ?? [], next.ChannelRoutes);
+        (ImmutableArray<string> addedRoutes, ImmutableArray<string> removedRoutes, ImmutableArray<string> modifiedRoutes) =
+            DiffChannelRoutes(previous?.ChannelRoutes ?? [], next.ChannelRoutes ?? []);
 
         return new OperatorArtifactChangeSummary(
             addedWorkloads,
@@ -60,7 +62,7 @@ public sealed record OperatorArtifactChangeSummary(
             modifiedRoutes);
     }
 
-    private static (IReadOnlyList<string> Added, IReadOnlyList<string> Removed, IReadOnlyList<string> Modified) DiffWorkloads(
+    private static (ImmutableArray<string> Added, ImmutableArray<string> Removed, ImmutableArray<string> Modified) DiffWorkloads(
         IReadOnlyList<OperatorWorkloadEntry> previous,
         IReadOnlyList<OperatorWorkloadEntry> next)
     {
@@ -94,10 +96,10 @@ public sealed record OperatorArtifactChangeSummary(
         added.Sort(StringComparer.Ordinal);
         removed.Sort(StringComparer.Ordinal);
         modified.Sort(StringComparer.Ordinal);
-        return (added, removed, modified);
+        return ([.. added], [.. removed], [.. modified]);
     }
 
-    private static (IReadOnlyList<string> Added, IReadOnlyList<string> Removed, IReadOnlyList<string> Modified) DiffHumanOperators(
+    private static (ImmutableArray<string> Added, ImmutableArray<string> Removed, ImmutableArray<string> Modified) DiffHumanOperators(
         IReadOnlyList<OperatorHumanPrincipalEntry> previous,
         IReadOnlyList<OperatorHumanPrincipalEntry> next)
     {
@@ -131,10 +133,10 @@ public sealed record OperatorArtifactChangeSummary(
         added.Sort(StringComparer.Ordinal);
         removed.Sort(StringComparer.Ordinal);
         modified.Sort(StringComparer.Ordinal);
-        return (added, removed, modified);
+        return ([.. added], [.. removed], [.. modified]);
     }
 
-    private static (IReadOnlyList<string> Added, IReadOnlyList<string> Removed, IReadOnlyList<string> Modified) DiffChannelRoutes(
+    private static (ImmutableArray<string> Added, ImmutableArray<string> Removed, ImmutableArray<string> Modified) DiffChannelRoutes(
         IReadOnlyList<PubSubChannelRouteEntry> previous,
         IReadOnlyList<PubSubChannelRouteEntry> next)
     {
@@ -168,7 +170,7 @@ public sealed record OperatorArtifactChangeSummary(
         added.Sort(StringComparer.Ordinal);
         removed.Sort(StringComparer.Ordinal);
         modified.Sort(StringComparer.Ordinal);
-        return (added, removed, modified);
+        return ([.. added], [.. removed], [.. modified]);
     }
 
     private static bool WorkloadEquals(OperatorWorkloadEntry left, OperatorWorkloadEntry right)
@@ -182,15 +184,17 @@ public sealed record OperatorArtifactChangeSummary(
             && OperationsEqual(left.AllowedLifecycleOperations, right.AllowedLifecycleOperations);
 
     private static bool OperationsEqual(
-        IReadOnlyList<OperatorLifecycleOperation> left,
-        IReadOnlyList<OperatorLifecycleOperation> right)
+        IReadOnlyList<OperatorLifecycleOperation>? left,
+        IReadOnlyList<OperatorLifecycleOperation>? right)
     {
-        if (left.Count != right.Count)
+        IReadOnlyList<OperatorLifecycleOperation> normalizedLeft = left ?? [];
+        IReadOnlyList<OperatorLifecycleOperation> normalizedRight = right ?? [];
+        if (normalizedLeft.Count != normalizedRight.Count)
         {
             return false;
         }
 
-        var leftSet = new HashSet<OperatorLifecycleOperation>(left);
-        return leftSet.SetEquals(right);
+        var leftSet = new HashSet<OperatorLifecycleOperation>(normalizedLeft);
+        return leftSet.SetEquals(normalizedRight);
     }
 }

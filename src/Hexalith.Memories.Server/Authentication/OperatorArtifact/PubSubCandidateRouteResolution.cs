@@ -15,10 +15,26 @@ namespace Hexalith.Memories.Server.Authentication.OperatorArtifact;
 /// <param name="PublishedAtUtc">The UTC publication timestamp of the validated operator artifact.</param>
 /// <param name="ExpiresAtUtc">The UTC expiration timestamp of the validated operator artifact.</param>
 /// <param name="RevocationMaxAgeSeconds">The authoritative AD-5 revocation freshness bound in seconds (60).</param>
+/// <param name="LoadedAtUtc">The UTC timestamp when the artifact load began (used to bound revocation freshness).</param>
 public sealed record PubSubCandidateRouteResolution(
     PubSubChannelRouteKey Channel,
     string CandidateTenantId,
     long ArtifactRevision,
     DateTimeOffset PublishedAtUtc,
     DateTimeOffset ExpiresAtUtc,
-    int RevocationMaxAgeSeconds);
+    int RevocationMaxAgeSeconds,
+    DateTimeOffset LoadedAtUtc)
+{
+    /// <summary>Gets the earliest UTC instant at which this resolution expires: <c>min(LoadedAtUtc + RevocationMaxAgeSeconds, ExpiresAtUtc)</c>.</summary>
+    public DateTimeOffset FreshUntilUtc
+    {
+        get
+        {
+            TimeSpan window = TimeSpan.FromSeconds(RevocationMaxAgeSeconds);
+            DateTimeOffset windowEnd = LoadedAtUtc <= DateTimeOffset.MaxValue - window
+                ? LoadedAtUtc + window
+                : DateTimeOffset.MaxValue;
+            return windowEnd < ExpiresAtUtc ? windowEnd : ExpiresAtUtc;
+        }
+    }
+}

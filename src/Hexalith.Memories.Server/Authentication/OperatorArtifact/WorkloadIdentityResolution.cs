@@ -17,6 +17,7 @@ namespace Hexalith.Memories.Server.Authentication.OperatorArtifact;
 /// <param name="PublishedAtUtc">The UTC publication timestamp of the validated operator artifact.</param>
 /// <param name="ExpiresAtUtc">The UTC expiration timestamp of the validated operator artifact.</param>
 /// <param name="RevocationMaxAgeSeconds">The authoritative AD-5 revocation freshness bound in seconds (60).</param>
+/// <param name="LoadedAtUtc">The UTC timestamp when the artifact load began (used to bound revocation freshness).</param>
 public sealed record WorkloadIdentityResolution(
     string AppId,
     string CanonicalPrincipal,
@@ -25,8 +26,22 @@ public sealed record WorkloadIdentityResolution(
     long ArtifactRevision,
     DateTimeOffset PublishedAtUtc,
     DateTimeOffset ExpiresAtUtc,
-    int RevocationMaxAgeSeconds)
+    int RevocationMaxAgeSeconds,
+    DateTimeOffset LoadedAtUtc)
 {
+    /// <summary>Gets the earliest UTC instant at which this resolution expires: <c>min(LoadedAtUtc + RevocationMaxAgeSeconds, ExpiresAtUtc)</c>.</summary>
+    public DateTimeOffset FreshUntilUtc
+    {
+        get
+        {
+            TimeSpan window = TimeSpan.FromSeconds(RevocationMaxAgeSeconds);
+            DateTimeOffset windowEnd = LoadedAtUtc <= DateTimeOffset.MaxValue - window
+                ? LoadedAtUtc + window
+                : DateTimeOffset.MaxValue;
+            return windowEnd < ExpiresAtUtc ? windowEnd : ExpiresAtUtc;
+        }
+    }
+
     /// <summary>Determines whether this workload is operator-scoped and explicitly allowed to invoke <paramref name="operation"/>.</summary>
     /// <param name="operation">The lifecycle operation to check.</param>
     /// <returns><see langword="true"/> when operator-scoped and explicitly granted; otherwise <see langword="false"/>.</returns>

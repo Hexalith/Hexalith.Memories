@@ -57,6 +57,7 @@ public sealed class OperatorIdentityArtifactPublisher : IOperatorIdentityArtifac
         ArgumentNullException.ThrowIfNull(authOptions);
         ArgumentNullException.ThrowIfNull(timeProvider);
         ArgumentNullException.ThrowIfNull(logger);
+        ValidateOperatorIdentityArtifactOptions.ValidateOrThrow(options.Value);
 
         _daprClient = daprClient;
         _publicationStore = publicationStore;
@@ -116,11 +117,11 @@ public sealed class OperatorIdentityArtifactPublisher : IOperatorIdentityArtifac
                 requestedRevision);
         }
 
-        if (request.ExpectedCurrentRevision < 0)
+        if (request.ExpectedCurrentRevision < 0 || request.ExpectedCurrentRevision == long.MaxValue)
         {
             return Refuse(
                 OperatorArtifactDiagnosticCode.NonMonotonicRevision,
-                "Expected current revision must be non-negative.",
+                "Expected current revision must be non-negative and strictly less than Int64.MaxValue.",
                 callerIdentity,
                 request.ExpectedCurrentRevision,
                 requestedRevision);
@@ -136,11 +137,16 @@ public sealed class OperatorIdentityArtifactPublisher : IOperatorIdentityArtifac
                 requestedRevision);
         }
 
-        if (!OperatorIdentityArtifactValidator.IsValidReviewRecord(request.Artifact.Review))
+        DateTimeOffset nowUtc = _timeProvider.GetUtcNow();
+        if (!OperatorIdentityArtifactValidator.IsValidReviewRecord(
+                request.Artifact.Review,
+                nowUtc,
+                request.Artifact.PublishedAtUtc,
+                enforceTemporalBounds: request.Artifact.PublishedAtUtc != default))
         {
             return Refuse(
                 OperatorArtifactDiagnosticCode.MissingReviewRecord,
-                "Operator identity artifact publication requires a complete review and approval record.",
+                "Operator identity artifact publication requires a complete, temporally valid review and approval record.",
                 callerIdentity,
                 request.ExpectedCurrentRevision,
                 requestedRevision);
@@ -156,7 +162,6 @@ public sealed class OperatorIdentityArtifactPublisher : IOperatorIdentityArtifac
                 requestedRevision);
         }
 
-        DateTimeOffset nowUtc = _timeProvider.GetUtcNow();
         OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> validation =
             OperatorIdentityArtifactValidator.Validate(request.Artifact, nowUtc);
         if (!validation.Succeeded)
@@ -190,18 +195,28 @@ public sealed class OperatorIdentityArtifactPublisher : IOperatorIdentityArtifac
                 validated.Revision);
         }
 
-        OperatorArtifactStoreReadResult currentState;
+        OperatorArtifactStoreReadResult? currentState;
         try
         {
             currentState = await _publicationStore
                 .ReadCurrentAsync(currentOptions.SecretStoreName, currentOptions.ArtifactSecretKey, cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             return Refuse(
                 OperatorArtifactDiagnosticCode.PublicationStoreFailed,
                 "Failed to read current operator identity artifact state from the publication store.",
+                callerIdentity,
+                request.ExpectedCurrentRevision,
+                validated.Revision);
+        }
+
+        if (currentState is null)
+        {
+            return Refuse(
+                OperatorArtifactDiagnosticCode.PublicationStoreFailed,
+                "Publication store returned no current operator identity artifact state.",
                 callerIdentity,
                 request.ExpectedCurrentRevision,
                 validated.Revision);
@@ -213,16 +228,6 @@ public sealed class OperatorIdentityArtifactPublisher : IOperatorIdentityArtifac
             return Refuse(
                 OperatorArtifactDiagnosticCode.RevisionConflict,
                 "Persisted operator identity artifact revision does not match expectedCurrentRevision.",
-                callerIdentity,
-                request.ExpectedCurrentRevision,
-                validated.Revision);
-        }
-
-        if (validated.Revision <= persistedRevision)
-        {
-            return Refuse(
-                OperatorArtifactDiagnosticCode.NonMonotonicRevision,
-                "Candidate operator identity artifact revision must be strictly greater than the persisted revision.",
                 callerIdentity,
                 request.ExpectedCurrentRevision,
                 validated.Revision);
@@ -261,6 +266,26 @@ public sealed class OperatorIdentityArtifactPublisher : IOperatorIdentityArtifac
             }
 
             previousArtifact = previousValidation.Value.Source;
+            if (previousArtifact.PublishedAtUtc <= nowUtc && validated.PublishedAtUtc < previousArtifact.PublishedAtUtc)
+            {
+                return Refuse(
+                    OperatorArtifactDiagnosticCode.InvalidArtifact,
+                    "Candidate operator identity artifact publication timestamp must not precede the persisted revision.",
+                    callerIdentity,
+                    request.ExpectedCurrentRevision,
+                    validated.Revision);
+            }
+        }
+
+        DateTimeOffset preWriteNowUtc = _timeProvider.GetUtcNow();
+        if (validated.ExpiresAtUtc <= preWriteNowUtc)
+        {
+            return Refuse(
+                OperatorArtifactDiagnosticCode.ArtifactExpired,
+                "Candidate operator identity artifact expired before publication commit.",
+                callerIdentity,
+                request.ExpectedCurrentRevision,
+                validated.Revision);
         }
 
         OperatorArtifactChangeSummary changeSummary = OperatorArtifactChangeSummary.Compute(
@@ -268,7 +293,7 @@ public sealed class OperatorIdentityArtifactPublisher : IOperatorIdentityArtifac
             validated.Source);
         string serializedJson = OperatorIdentityArtifactJson.Serialize(validated.Source);
 
-        OperatorArtifactStoreWriteResult writeResult;
+        OperatorArtifactStoreWriteResult? writeResult;
         try
         {
             writeResult = await _publicationStore
@@ -282,8 +307,14 @@ public sealed class OperatorIdentityArtifactPublisher : IOperatorIdentityArtifac
                     cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            _reader.InvalidateCache();
+            throw;
+        }
+        catch (Exception)
+        {
+            _reader.InvalidateCache();
             return Refuse(
                 OperatorArtifactDiagnosticCode.PublicationStoreFailed,
                 "Failed to persist operator identity artifact revision in the publication store.",
@@ -292,8 +323,24 @@ public sealed class OperatorIdentityArtifactPublisher : IOperatorIdentityArtifac
                 validated.Revision);
         }
 
+        if (writeResult is null)
+        {
+            _reader.InvalidateCache();
+            return Refuse(
+                OperatorArtifactDiagnosticCode.PublicationStoreFailed,
+                "Publication store returned no write outcome for operator identity artifact revision.",
+                callerIdentity,
+                request.ExpectedCurrentRevision,
+                validated.Revision);
+        }
+
         if (!writeResult.Succeeded)
         {
+            if (writeResult.DiagnosticCode == OperatorArtifactDiagnosticCode.PublicationStoreFailed)
+            {
+                _reader.InvalidateCache();
+            }
+
             return Refuse(
                 writeResult.DiagnosticCode,
                 writeResult.SanitizedMessage ?? "Operator identity artifact publication did not commit.",
@@ -308,6 +355,8 @@ public sealed class OperatorIdentityArtifactPublisher : IOperatorIdentityArtifac
             _logger,
             persistedRevision,
             validated.Revision,
+            validated.PublishedAtUtc,
+            validated.ExpiresAtUtc,
             callerIdentity.Issuer,
             callerIdentity.Subject,
             validated.Review.ChangeId,
@@ -346,7 +395,7 @@ public sealed class OperatorIdentityArtifactPublisher : IOperatorIdentityArtifac
                     cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             OperatorArtifactLogMessages.ArtifactReadFailed(
                 _logger,

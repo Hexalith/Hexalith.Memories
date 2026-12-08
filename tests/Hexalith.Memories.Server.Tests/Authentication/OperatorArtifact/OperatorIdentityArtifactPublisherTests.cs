@@ -14,6 +14,7 @@ using Hexalith.Memories.Server.Authentication.OperatorArtifact;
 using Hexalith.Memories.Server.Tests.Telemetry.Infrastructure;
 
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 
@@ -140,7 +141,10 @@ public sealed class OperatorIdentityArtifactPublisherTests
             Options.Create(new OperatorIdentityArtifactOptions()),
             timeProvider,
             loggerFactory.CreateLogger<DaprOperatorIdentityArtifactReader>());
-        var lookup = new OperatorIdentityArtifactLookupService(reader, Options.Create(new MemoriesServerAuthenticationOptions()));
+        var lookup = new OperatorIdentityArtifactLookupService(
+            reader,
+            Options.Create(new MemoriesServerAuthenticationOptions()),
+            NullLogger<OperatorIdentityArtifactLookupService>.Instance);
         var publisher = new OperatorIdentityArtifactPublisher(
             daprClient,
             store,
@@ -187,7 +191,7 @@ public sealed class OperatorIdentityArtifactPublisherTests
         addedLookup.Succeeded.ShouldBeTrue();
         addedLookup.Value!.ArtifactRevision.ShouldBe(2);
 
-        // Verify structured redacted audit log metadata.
+        // Verify structured redacted audit log metadata (F27 + C2-F17).
         AuditLogCapture auditLog = logProvider.Captures
             .Where(c => c.EventId == 34804)
             .ShouldHaveSingleItem();
@@ -195,16 +199,29 @@ public sealed class OperatorIdentityArtifactPublisherTests
         auditLog.Exception.ShouldBeNull();
         auditLog.Message.ShouldContain("previousRevision=1");
         auditLog.Message.ShouldContain("newRevision=2");
+        auditLog.Message.ShouldContain($"publishedAtUtc={rev2.PublishedAtUtc:O}");
+        auditLog.Message.ShouldContain($"expiresAtUtc={rev2.ExpiresAtUtc:O}");
         auditLog.Message.ShouldContain(AuthorizedWriter.Issuer);
         auditLog.Message.ShouldContain(AuthorizedWriter.Subject);
         auditLog.Message.ShouldContain("CHG-3482");
         auditLog.Message.ShouldContain("security-lead-2");
+        auditLog.Message.ShouldContain($"approvedAtUtc={rev2.Review.ApprovedAtUtc:O}");
+        auditLog.Message.ShouldContain("Rotate worker and route mappings");
         auditLog.Message.ShouldContain("worker-added");
         auditLog.Message.ShouldContain("worker-remove");
         auditLog.Message.ShouldContain("worker-modify");
+        auditLog.Message.ShouldContain("https://idp.hexalith.example|ops-added");
+        auditLog.Message.ShouldContain("https://idp.hexalith.example|ops-remove");
+        auditLog.Message.ShouldContain("https://idp.hexalith.example|ops-modify");
         auditLog.Message.ShouldContain("pubsub/topic-added/eventstore");
+        auditLog.Message.ShouldContain("pubsub/topic-remove/eventstore");
+        auditLog.Message.ShouldContain("pubsub/topic-modify/eventstore");
         auditLog.Message.ShouldNotContain("schemaVersion");
         auditLog.Message.ShouldNotContain("revocationMaxAgeSeconds");
+        auditLog.Message.ShouldNotContain("tenant-new");
+        auditLog.Message.ShouldNotContain("tenant-old");
+        auditLog.Message.ShouldNotContain("system:worker-added");
+        auditLog.Message.ShouldNotContain("GrantAmendment");
     }
 
     [Fact]
@@ -214,7 +231,16 @@ public sealed class OperatorIdentityArtifactPublisherTests
         DaprClient daprClient = CreateDaprClientWithWriter(AuthorizedWriter);
         IOperatorArtifactPublicationStore store = Substitute.For<IOperatorArtifactPublicationStore>();
         IOperatorIdentityArtifactReader reader = Substitute.For<IOperatorIdentityArtifactReader>();
-        OperatorIdentityArtifactPublisher publisher = CreatePublisher(daprClient, store, reader, timeProvider);
+        using var logProvider = new CapturingAuditLoggerProvider();
+        using ILoggerFactory loggerFactory = LoggerFactory.Create(b => b.AddProvider(logProvider));
+        var publisher = new OperatorIdentityArtifactPublisher(
+            daprClient,
+            store,
+            reader,
+            Options.Create(new OperatorIdentityArtifactOptions()),
+            Options.Create(new MemoriesServerAuthenticationOptions()),
+            timeProvider,
+            loggerFactory.CreateLogger<OperatorIdentityArtifactPublisher>());
         OperatorIdentityArtifact candidate = OperatorIdentityArtifactValidationTests.CreateValidArtifact(
             revision: 1,
             publishedAtUtc: BaselineUtc,
@@ -245,13 +271,31 @@ public sealed class OperatorIdentityArtifactPublisherTests
         forbiddenResult.Succeeded.ShouldBeFalse();
         forbiddenResult.DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.OperatorWriterForbidden);
 
-        // Zero store calls for both refused attempts.
+        // F15 / C2-F7: Matching writer Subject under a different issuer or different issuer casing must be refused.
+        ClaimsPrincipal wrongIssuerSameSubject = CreateAuthenticatedPrincipal("https://evil.idp.example", AuthorizedWriter.Subject);
+        (await publisher.PublishAsync(wrongIssuerSameSubject, new OperatorArtifactPublishRequest(0, candidate)))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.OperatorWriterForbidden);
+        ClaimsPrincipal wrongCaseIssuerSameSubject = CreateAuthenticatedPrincipal("https://IDP.HEXALITH.EXAMPLE", AuthorizedWriter.Subject);
+        (await publisher.PublishAsync(wrongCaseIssuerSameSubject, new OperatorArtifactPublishRequest(0, candidate)))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.OperatorWriterForbidden);
+
+        // C2-F16: Verify EventId 34803 PublishRefused warning logs and (unavailable) identity marker.
+        List<AuditLogCapture> refusalLogs = logProvider.Captures.Where(c => c.EventId == 34803).ToList();
+        refusalLogs.Count.ShouldBe(4);
+        refusalLogs.ShouldAllBe(c => c.Level == LogLevel.Warning && c.Exception == null);
+        refusalLogs[0].Message.ShouldContain("UnauthenticatedPrincipal");
+        refusalLogs[0].Message.ShouldContain("callerIssuer=(unavailable)");
+        refusalLogs[0].Message.ShouldContain("callerSubject=(unavailable)");
+        refusalLogs[1].Message.ShouldContain("OperatorWriterForbidden");
+
+        // Zero store calls for all refused attempts.
         store.ReceivedCalls().ShouldBeEmpty();
         reader.DidNotReceive().InvalidateCache();
     }
 
     [Theory]
     [InlineData("memories:tenant", "tenant-acme")]
+    [InlineData("http://schemas.microsoft.com/identity/claims/tenantid", "tenant-acme")]
     [InlineData("tenant_id", "tenant-acme")]
     [InlineData("tenants", "[\"tenant-acme\"]")]
     [InlineData("tid", "tenant-acme")]
@@ -303,31 +347,89 @@ public sealed class OperatorIdentityArtifactPublisherTests
         OperatorIdentityArtifactPublisher publisher = CreatePublisher(daprClient, store, reader, timeProvider);
         ClaimsPrincipal writerPrincipal = CreateAuthenticatedPrincipal(AuthorizedWriter.Issuer, AuthorizedWriter.Subject);
 
-        OperatorIdentityArtifact wrongPublisher = OperatorIdentityArtifactValidationTests.CreateValidArtifact(
-            revision: 1,
-            publishedAtUtc: BaselineUtc,
-            expiresAtUtc: BaselineUtc.AddHours(1),
-            publishedBy: new OperatorPrincipalIdentity(AuthorizedWriter.Issuer, "someone-else"));
-        (await publisher.PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(0, wrongPublisher)))
-            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.WriterMismatch);
+        await Should.ThrowAsync<ArgumentNullException>(() => publisher.PublishAsync(writerPrincipal, null!));
 
-        OperatorIdentityArtifact missingReview = OperatorIdentityArtifactValidationTests.CreateValidArtifact(
-            revision: 1,
-            publishedAtUtc: BaselineUtc,
-            expiresAtUtc: BaselineUtc.AddHours(1),
-            publishedBy: AuthorizedWriter) with
-        {
-            Review = null!,
-        };
-        (await publisher.PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(0, missingReview)))
-            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.MissingReviewRecord);
+        // F12: Publisher constructor validates options.
+        Should.Throw<OptionsValidationException>(() => new OperatorIdentityArtifactPublisher(
+            daprClient,
+            store,
+            reader,
+            Options.Create(new OperatorIdentityArtifactOptions { ArtifactSecretKey = "Same", WriterIdentitySecretKey = "same" }),
+            Options.Create(new MemoriesServerAuthenticationOptions()),
+            timeProvider,
+            NullLogger<OperatorIdentityArtifactPublisher>.Instance));
 
-        OperatorIdentityArtifact skippedRevision = OperatorIdentityArtifactValidationTests.CreateValidArtifact(
-            revision: 3,
+        OperatorIdentityArtifact validBase = OperatorIdentityArtifactValidationTests.CreateValidArtifact(
+            revision: 1,
             publishedAtUtc: BaselineUtc,
             expiresAtUtc: BaselineUtc.AddHours(1),
             publishedBy: AuthorizedWriter);
+
+        (await publisher.PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(-1, validBase)))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.NonMonotonicRevision);
+        (await publisher.PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(long.MaxValue, validBase)))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.NonMonotonicRevision);
+        (await publisher.PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(0, null!)))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.ArtifactMalformed);
+
+        OperatorIdentityArtifact nullPublisher = validBase with { PublishedBy = null! };
+        (await publisher.PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(0, nullPublisher)))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.WriterMismatch);
+
+        OperatorIdentityArtifact wrongPublisherSubject = validBase with
+        {
+            PublishedBy = new OperatorPrincipalIdentity(AuthorizedWriter.Issuer, "someone-else"),
+        };
+        (await publisher.PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(0, wrongPublisherSubject)))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.WriterMismatch);
+
+        // F15 / C2-F7: PublishedBy with same subject under different issuer fails WriterMismatch.
+        OperatorIdentityArtifact wrongPublisherIssuer = validBase with
+        {
+            PublishedBy = new OperatorPrincipalIdentity("https://other.idp.example", AuthorizedWriter.Subject),
+        };
+        (await publisher.PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(0, wrongPublisherIssuer)))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.WriterMismatch);
+
+        OperatorIdentityArtifact missingReview = validBase with { Review = null! };
+        (await publisher.PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(0, missingReview)))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.MissingReviewRecord);
+
+        // F6: Review.ApprovedAtUtc > PublishedAtUtc or > nowUtc fails closed.
+        OperatorIdentityArtifact futureReview = validBase with
+        {
+            Review = new OperatorArtifactReviewRecord("CHG-FUTURE", "reviewer-1", BaselineUtc.AddSeconds(1), "Future approval"),
+        };
+        (await publisher.PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(0, futureReview)))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.MissingReviewRecord);
+
+        // F21 / C2-F18: Expired, invalid-revocation-bound, and wildcard candidate artifacts fail closed with zero store calls.
+        OperatorIdentityArtifact expiredCandidate = OperatorIdentityArtifactValidationTests.CreateValidArtifact(
+            revision: 1,
+            publishedAtUtc: BaselineUtc.AddMinutes(-5),
+            expiresAtUtc: BaselineUtc,
+            publishedBy: AuthorizedWriter);
+        (await publisher.PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(0, expiredCandidate)))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.ArtifactExpired);
+
+        OperatorIdentityArtifact badRevocationCandidate = validBase with { RevocationMaxAgeSeconds = 120 };
+        (await publisher.PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(0, badRevocationCandidate)))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.InvalidRevocationBound);
+
+        OperatorIdentityArtifact wildcardCandidate = OperatorIdentityArtifactValidationTests.CreateValidArtifact(
+            revision: 1,
+            publishedAtUtc: BaselineUtc,
+            expiresAtUtc: BaselineUtc.AddHours(1),
+            publishedBy: AuthorizedWriter,
+            workloads: [new OperatorWorkloadEntry("worker-*", "system:worker", false, [])]);
+        (await publisher.PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(0, wildcardCandidate)))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.WildcardNotAllowed);
+
+        OperatorIdentityArtifact skippedRevision = validBase with { Revision = 3 };
         (await publisher.PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(1, skippedRevision)))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.NonMonotonicRevision);
+        OperatorIdentityArtifact nonAdvancingRevision = validBase with { Revision = 1 };
+        (await publisher.PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(1, nonAdvancingRevision)))
             .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.NonMonotonicRevision);
 
         store.ReceivedCalls().ShouldBeEmpty();
@@ -452,11 +554,54 @@ public sealed class OperatorIdentityArtifactPublisherTests
         storeErrorResult.DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.PublicationStoreFailed);
         storeErrorResult.SanitizedMessage.ShouldNotBeNull();
         storeErrorResult.SanitizedMessage.ShouldNotContain(storeSecretSentinel);
+        reader.DidNotReceive().InvalidateCache();
 
+        // 4. F7 / C2-F20: TryWriteAsync throwing an exception with a secret sentinel stays redacted AND invalidates cache.
+        const string writeSecretSentinel = "WRITE_STORE_SECRET_91827";
+        IOperatorArtifactPublicationStore writeThrowingStore = Substitute.For<IOperatorArtifactPublicationStore>();
+        writeThrowingStore.IsReadOnly.Returns(false);
+        writeThrowingStore.ReadCurrentAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(OperatorArtifactStoreReadResult.Found(
+                1,
+                OperatorIdentityArtifactJson.Serialize(OperatorIdentityArtifactValidationTests.CreateValidArtifact(revision: 1, publishedBy: AuthorizedWriter)),
+                "etag-1")));
+        writeThrowingStore.TryWriteAsync(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                1,
+                2,
+                Arg.Any<string>(),
+                "etag-1",
+                Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException<OperatorArtifactStoreWriteResult>(
+                new InvalidOperationException($"Write backend token={writeSecretSentinel}")));
+        IOperatorIdentityArtifactReader writeThrowReader = Substitute.For<IOperatorIdentityArtifactReader>();
+        var writeThrowingPublisher = new OperatorIdentityArtifactPublisher(
+            validDapr,
+            writeThrowingStore,
+            writeThrowReader,
+            Options.Create(new OperatorIdentityArtifactOptions()),
+            Options.Create(new MemoriesServerAuthenticationOptions()),
+            timeProvider,
+            loggerFactory.CreateLogger<OperatorIdentityArtifactPublisher>());
+
+        OperatorArtifactPublishResult writeErrorResult = await writeThrowingPublisher.PublishAsync(
+            writerPrincipal,
+            new OperatorArtifactPublishRequest(1, candidate));
+        writeErrorResult.Succeeded.ShouldBeFalse();
+        writeErrorResult.DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.PublicationStoreFailed);
+        writeErrorResult.SanitizedMessage.ShouldNotBeNull();
+        writeErrorResult.SanitizedMessage.ShouldNotContain(writeSecretSentinel);
+        writeThrowReader.Received(1).InvalidateCache();
+
+        // C2-F16: Assert captures are non-empty, include EventId 34803 warnings, and never leak secret sentinels.
+        logProvider.Captures.ShouldNotBeEmpty();
+        logProvider.Captures.Where(c => c.EventId == 34803).Count().ShouldBe(4);
         foreach (AuditLogCapture capture in logProvider.Captures)
         {
             capture.Message.ShouldNotContain(writerSecretSentinel);
             capture.Message.ShouldNotContain(storeSecretSentinel);
+            capture.Message.ShouldNotContain(writeSecretSentinel);
             capture.Exception.ShouldBeNull();
         }
     }
@@ -712,14 +857,23 @@ public sealed class OperatorIdentityArtifactPublisherTests
         {
             new("worker-safe", "system:worker-safe", true, callerOps),
         };
+        var callerHumanOps = new List<OperatorLifecycleOperation> { OperatorLifecycleOperation.TenantVerification };
+        var callerHumans = new List<OperatorHumanPrincipalEntry>
+        {
+            new("https://idp.hexalith.example", "ops-safe", "system:ops-safe", true, callerHumanOps),
+        };
+        var callerRoutes = new List<PubSubChannelRouteEntry>
+        {
+            new("pubsub-events", "memories.events.safe", "eventstore-app", "tenant-safe"),
+        };
         OperatorIdentityArtifact candidateRev1 = OperatorIdentityArtifactValidationTests.CreateValidArtifact(
             revision: 1,
             publishedAtUtc: BaselineUtc,
             expiresAtUtc: BaselineUtc.AddHours(1),
             publishedBy: AuthorizedWriter,
             workloads: callerWorkloads,
-            humanOperators: [],
-            channelRoutes: []);
+            humanOperators: callerHumans,
+            channelRoutes: callerRoutes);
 
         string? persistedJson = null;
         IOperatorArtifactPublicationStore store = Substitute.For<IOperatorArtifactPublicationStore>();
@@ -727,10 +881,13 @@ public sealed class OperatorIdentityArtifactPublisherTests
         store.ReadCurrentAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(_ =>
             {
-                // Mutate caller-owned lists mid-publish (between Validate and Serialize/Compute).
+                // Mutate all caller-owned lists mid-publish (between Validate and Serialize/Compute).
                 callerOps.Add(OperatorLifecycleOperation.TenantErasure);
                 callerWorkloads.Add(new OperatorWorkloadEntry("rogue-*", "system:rogue", true, [OperatorLifecycleOperation.TenantErasure]));
                 callerWorkloads.Add(new OperatorWorkloadEntry("worker-safe", "system:worker-dup", false, []));
+                callerHumanOps.Add(OperatorLifecycleOperation.TenantDeletion);
+                callerHumans.Add(new OperatorHumanPrincipalEntry("https://idp.hexalith.example", "ops-rogue", "system:ops-rogue", true, []));
+                callerRoutes.Add(new PubSubChannelRouteEntry("pubsub-events", "*", "rogue", "tenant-rogue"));
                 return Task.FromResult(OperatorArtifactStoreReadResult.NotFound());
             });
         store.TryWriteAsync(
@@ -753,17 +910,219 @@ public sealed class OperatorIdentityArtifactPublisherTests
         result.Succeeded.ShouldBeTrue();
         result.Changes.ShouldNotBeNull();
         result.Changes.AddedWorkloads.ShouldBe(["worker-safe"]);
+        result.Changes.AddedHumanOperators.ShouldBe(["https://idp.hexalith.example|ops-safe"]);
+        result.Changes.AddedChannelRoutes.ShouldBe(["pubsub-events/memories.events.safe/eventstore-app"]);
         persistedJson.ShouldNotBeNullOrWhiteSpace();
         persistedJson.ShouldNotContain("rogue-*");
+        persistedJson.ShouldNotContain("ops-rogue");
+        persistedJson.ShouldNotContain("tenant-rogue");
         persistedJson.ShouldNotContain("TenantErasure");
+        persistedJson.ShouldNotContain("TenantDeletion");
 
         OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> reparsed =
             OperatorIdentityArtifactValidator.ParseAndValidate(persistedJson, BaselineUtc);
         reparsed.Succeeded.ShouldBeTrue();
         reparsed.Value.ShouldNotBeNull();
         reparsed.Value.WorkloadsByAppId.Count.ShouldBe(1);
+        reparsed.Value.HumanOperatorsByIdentity.Count.ShouldBe(1);
+        reparsed.Value.RoutesByChannel.Count.ShouldBe(1);
         reparsed.Value.TryGetWorkload("worker-safe", out WorkloadIdentityResolution? safeWorkload).ShouldBeTrue();
         safeWorkload!.AllowedLifecycleOperations.ShouldBe([OperatorLifecycleOperation.TenantProvisioning]);
+        reparsed.Value.TryGetHumanOperator(new OperatorPrincipalIdentity("https://idp.hexalith.example", "ops-safe"), out HumanOperatorResolution? safeHuman).ShouldBeTrue();
+        safeHuman!.AllowedLifecycleOperations.ShouldBe([OperatorLifecycleOperation.TenantVerification]);
+    }
+
+    [Fact]
+    public async Task PublishAsync_EnforcesWriterConfigErrorsClockSkewRecoveryTemporalOrderingTimeoutsAndNullStoreGuards()
+    {
+        var timeProvider = new FakeTimeProvider(BaselineUtc);
+        ClaimsPrincipal writerPrincipal = CreateAuthenticatedPrincipal(AuthorizedWriter.Issuer, AuthorizedWriter.Subject);
+        OperatorIdentityArtifact candidateRev2 = OperatorIdentityArtifactValidationTests.CreateValidArtifact(
+            revision: 2,
+            publishedAtUtc: BaselineUtc,
+            expiresAtUtc: BaselineUtc.AddHours(1),
+            publishedBy: AuthorizedWriter);
+
+        // 1. F22 / C2-F19: Missing key, malformed JSON, unmapped JSON, and wildcard writer config fail closed as OperatorWriterUnavailable.
+        Dictionary<string, string>?[] invalidWriterSecrets =
+        [
+            null,
+            [],
+            new Dictionary<string, string> { [OperatorIdentityArtifactOptions.DefaultWriterIdentitySecretKey] = "{not-json" },
+            new Dictionary<string, string>
+            {
+                [OperatorIdentityArtifactOptions.DefaultWriterIdentitySecretKey] =
+                    "{\"issuer\":\"https://idp.hexalith.example\",\"subject\":\"platform-writer-1\",\"extra\":\"x\"}",
+            },
+            new Dictionary<string, string>
+            {
+                [OperatorIdentityArtifactOptions.DefaultWriterIdentitySecretKey] =
+                    OperatorIdentityArtifactJson.SerializeWriterConfig(new OperatorArtifactWriterConfig("https://idp.*", "platform-writer-1")),
+            },
+        ];
+        foreach (Dictionary<string, string>? writerSecret in invalidWriterSecrets)
+        {
+            DaprClient badWriterDapr = Substitute.For<DaprClient>();
+            badWriterDapr
+                .GetSecretAsync(
+                    OperatorIdentityArtifactOptions.DefaultSecretStoreName,
+                    OperatorIdentityArtifactOptions.DefaultWriterIdentitySecretKey,
+                    Arg.Any<IReadOnlyDictionary<string, string>>(),
+                    Arg.Any<CancellationToken>())
+                .Returns(_ => Task.FromResult(writerSecret!));
+            IOperatorArtifactPublicationStore unusedStore = Substitute.For<IOperatorArtifactPublicationStore>();
+            IOperatorIdentityArtifactReader unusedReader = Substitute.For<IOperatorIdentityArtifactReader>();
+            OperatorIdentityArtifactPublisher badWriterPublisher = CreatePublisher(badWriterDapr, unusedStore, unusedReader, timeProvider);
+            OperatorArtifactPublishResult result = await badWriterPublisher.PublishAsync(
+                writerPrincipal,
+                new OperatorArtifactPublishRequest(1, candidateRev2));
+            result.Succeeded.ShouldBeFalse();
+            result.DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.OperatorWriterUnavailable);
+            unusedStore.ReceivedCalls().ShouldBeEmpty();
+        }
+
+        // 2. F6: Recovery publication succeeds over a clock-skewed future-published persisted prior revision.
+        DaprClient validDapr = CreateDaprClientWithWriter(AuthorizedWriter);
+        OperatorIdentityArtifact futureSkewedPrior = OperatorIdentityArtifactValidationTests.CreateValidArtifact(
+            revision: 1,
+            publishedAtUtc: BaselineUtc.AddMinutes(10),
+            expiresAtUtc: BaselineUtc.AddHours(1),
+            publishedBy: AuthorizedWriter);
+        IOperatorArtifactPublicationStore skewStore = Substitute.For<IOperatorArtifactPublicationStore>();
+        skewStore.IsReadOnly.Returns(false);
+        skewStore.ReadCurrentAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(OperatorArtifactStoreReadResult.Found(
+                1,
+                OperatorIdentityArtifactJson.Serialize(futureSkewedPrior),
+                "etag-skew")));
+        skewStore.TryWriteAsync(Arg.Any<string>(), Arg.Any<string>(), 1, 2, Arg.Any<string>(), "etag-skew", Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(OperatorArtifactStoreWriteResult.Success()));
+        IOperatorIdentityArtifactReader skewReader = Substitute.For<IOperatorIdentityArtifactReader>();
+        OperatorArtifactPublishResult skewResult = await CreatePublisher(validDapr, skewStore, skewReader, timeProvider)
+            .PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(1, candidateRev2));
+        skewResult.Succeeded.ShouldBeTrue();
+        skewReader.Received(1).InvalidateCache();
+
+        // 3. F6: Candidate PublishedAtUtc < non-future-skewed prior PublishedAtUtc is refused before write.
+        OperatorIdentityArtifact normalPrior = OperatorIdentityArtifactValidationTests.CreateValidArtifact(
+            revision: 1,
+            publishedAtUtc: BaselineUtc.AddMinutes(-2),
+            expiresAtUtc: BaselineUtc.AddHours(1),
+            publishedBy: AuthorizedWriter);
+        OperatorIdentityArtifact olderCandidate = OperatorIdentityArtifactValidationTests.CreateValidArtifact(
+            revision: 2,
+            publishedAtUtc: BaselineUtc.AddMinutes(-5),
+            expiresAtUtc: BaselineUtc.AddHours(1),
+            publishedBy: AuthorizedWriter);
+        IOperatorArtifactPublicationStore orderStore = Substitute.For<IOperatorArtifactPublicationStore>();
+        orderStore.IsReadOnly.Returns(false);
+        orderStore.ReadCurrentAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(OperatorArtifactStoreReadResult.Found(1, OperatorIdentityArtifactJson.Serialize(normalPrior), "etag-1")));
+        OperatorArtifactPublishResult olderResult = await CreatePublisher(validDapr, orderStore, Substitute.For<IOperatorIdentityArtifactReader>(), timeProvider)
+            .PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(1, olderCandidate));
+        olderResult.Succeeded.ShouldBeFalse();
+        olderResult.DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.InvalidArtifact);
+        await orderStore.DidNotReceive().TryWriteAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<long>(), Arg.Any<long>(), Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
+
+        // 4. F6: Candidate expiring during ReadCurrentAsync is rejected before TryWriteAsync.
+        var expiringTime = new FakeTimeProvider(BaselineUtc);
+        OperatorIdentityArtifact shortCandidate = OperatorIdentityArtifactValidationTests.CreateValidArtifact(
+            revision: 1,
+            publishedAtUtc: BaselineUtc,
+            expiresAtUtc: BaselineUtc.AddSeconds(10),
+            publishedBy: AuthorizedWriter);
+        IOperatorArtifactPublicationStore slowReadStore = Substitute.For<IOperatorArtifactPublicationStore>();
+        slowReadStore.IsReadOnly.Returns(false);
+        slowReadStore.ReadCurrentAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                expiringTime.Advance(TimeSpan.FromSeconds(10));
+                return Task.FromResult(OperatorArtifactStoreReadResult.NotFound());
+            });
+        OperatorArtifactPublishResult expiredBeforeWrite = await CreatePublisher(validDapr, slowReadStore, Substitute.For<IOperatorIdentityArtifactReader>(), expiringTime)
+            .PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(0, shortCandidate));
+        expiredBeforeWrite.Succeeded.ShouldBeFalse();
+        expiredBeforeWrite.DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.ArtifactExpired);
+        await slowReadStore.DidNotReceive().TryWriteAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<long>(), Arg.Any<long>(), Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
+
+        // 5. F7 / C2-F21: Null store read/write results, NotFound with ExpectedCurrentRevision > 0, and Exists with blank JSON.
+        IOperatorArtifactPublicationStore nullReadStore = Substitute.For<IOperatorArtifactPublicationStore>();
+        nullReadStore.IsReadOnly.Returns(false);
+        nullReadStore.ReadCurrentAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<OperatorArtifactStoreReadResult>(null!));
+        (await CreatePublisher(validDapr, nullReadStore, Substitute.For<IOperatorIdentityArtifactReader>(), timeProvider)
+            .PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(1, candidateRev2)))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.PublicationStoreFailed);
+
+        IOperatorArtifactPublicationStore notFoundStore = Substitute.For<IOperatorArtifactPublicationStore>();
+        notFoundStore.IsReadOnly.Returns(false);
+        notFoundStore.ReadCurrentAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(OperatorArtifactStoreReadResult.NotFound()));
+        (await CreatePublisher(validDapr, notFoundStore, Substitute.For<IOperatorIdentityArtifactReader>(), timeProvider)
+            .PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(1, candidateRev2)))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.RevisionConflict);
+
+        Should.Throw<ArgumentException>(() => OperatorArtifactStoreReadResult.Found(1, "   ", "etag-blank"));
+        IOperatorArtifactPublicationStore blankExistingStore = Substitute.For<IOperatorArtifactPublicationStore>();
+        blankExistingStore.IsReadOnly.Returns(false);
+        blankExistingStore.ReadCurrentAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(OperatorArtifactStoreReadResult.Found(1, "null", "etag-null")));
+        (await CreatePublisher(validDapr, blankExistingStore, Substitute.For<IOperatorIdentityArtifactReader>(), timeProvider)
+            .PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(1, candidateRev2)))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.ArtifactMalformed);
+
+        IOperatorArtifactPublicationStore nullWriteStore = Substitute.For<IOperatorArtifactPublicationStore>();
+        nullWriteStore.IsReadOnly.Returns(false);
+        nullWriteStore.ReadCurrentAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(OperatorArtifactStoreReadResult.NotFound()));
+        nullWriteStore.TryWriteAsync(Arg.Any<string>(), Arg.Any<string>(), 0, 1, Arg.Any<string>(), Arg.Is<string?>(static t => t == null), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<OperatorArtifactStoreWriteResult>(null!));
+        IOperatorIdentityArtifactReader nullWriteReader = Substitute.For<IOperatorIdentityArtifactReader>();
+        OperatorIdentityArtifact rev1 = OperatorIdentityArtifactValidationTests.CreateValidArtifact(revision: 1, publishedAtUtc: BaselineUtc, expiresAtUtc: BaselineUtc.AddHours(1), publishedBy: AuthorizedWriter);
+        (await CreatePublisher(validDapr, nullWriteStore, nullWriteReader, timeProvider)
+            .PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(0, rev1)))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.PublicationStoreFailed);
+        nullWriteReader.Received(1).InvalidateCache();
+
+        // 6. F3 / F7 / C2-F14: Internal TaskCanceledException fails closed; caller cancellation propagates (and invalidates cache on TryWriteAsync).
+        DaprClient timeoutWriterDapr = Substitute.For<DaprClient>();
+        timeoutWriterDapr
+            .GetSecretAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException<Dictionary<string, string>>(new TaskCanceledException("Dapr timeout")));
+        (await CreatePublisher(timeoutWriterDapr, Substitute.For<IOperatorArtifactPublicationStore>(), Substitute.For<IOperatorIdentityArtifactReader>(), timeProvider)
+            .PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(0, rev1)))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.OperatorWriterUnavailable);
+
+        using var canceledCts = new CancellationTokenSource();
+        canceledCts.Cancel();
+        await Should.ThrowAsync<OperationCanceledException>(() =>
+            CreatePublisher(timeoutWriterDapr, Substitute.For<IOperatorArtifactPublicationStore>(), Substitute.For<IOperatorIdentityArtifactReader>(), timeProvider)
+                .PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(0, rev1), canceledCts.Token));
+
+        IOperatorArtifactPublicationStore timeoutReadStore = Substitute.For<IOperatorArtifactPublicationStore>();
+        timeoutReadStore.IsReadOnly.Returns(false);
+        timeoutReadStore.ReadCurrentAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException<OperatorArtifactStoreReadResult>(new TaskCanceledException("Store read timeout")));
+        (await CreatePublisher(validDapr, timeoutReadStore, Substitute.For<IOperatorIdentityArtifactReader>(), timeProvider)
+            .PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(0, rev1)))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.PublicationStoreFailed);
+
+        using var midWriteCts = new CancellationTokenSource();
+        IOperatorArtifactPublicationStore cancelWriteStore = Substitute.For<IOperatorArtifactPublicationStore>();
+        cancelWriteStore.IsReadOnly.Returns(false);
+        cancelWriteStore.ReadCurrentAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(OperatorArtifactStoreReadResult.NotFound()));
+        cancelWriteStore.TryWriteAsync(Arg.Any<string>(), Arg.Any<string>(), 0, 1, Arg.Any<string>(), Arg.Is<string?>(static t => t == null), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                midWriteCts.Cancel();
+                return Task.FromException<OperatorArtifactStoreWriteResult>(new OperationCanceledException(midWriteCts.Token));
+            });
+        IOperatorIdentityArtifactReader cancelWriteReader = Substitute.For<IOperatorIdentityArtifactReader>();
+        await Should.ThrowAsync<OperationCanceledException>(() =>
+            CreatePublisher(validDapr, cancelWriteStore, cancelWriteReader, timeProvider)
+                .PublishAsync(writerPrincipal, new OperatorArtifactPublishRequest(0, rev1), midWriteCts.Token));
+        cancelWriteReader.Received(1).InvalidateCache();
     }
 
     private static DaprClient CreateDaprClientWithWriter(OperatorPrincipalIdentity writer)
@@ -800,7 +1159,7 @@ public sealed class OperatorIdentityArtifactPublisherTests
                 TenantClaimName = configuredTenantClaimName,
             }),
             timeProvider,
-            LoggerFactory.Create(static _ => { }).CreateLogger<OperatorIdentityArtifactPublisher>());
+            NullLogger<OperatorIdentityArtifactPublisher>.Instance);
 
     private static ClaimsPrincipal CreateAuthenticatedPrincipal(
         string issuer,

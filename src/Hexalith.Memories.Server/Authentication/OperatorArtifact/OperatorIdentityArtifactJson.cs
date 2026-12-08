@@ -14,6 +14,12 @@ using System.Text.Json.Serialization;
 /// </summary>
 public static class OperatorIdentityArtifactJson
 {
+    /// <summary>Maximum allowed serialized operator artifact JSON payload length in characters (512 KiB UTF-16 bound).</summary>
+    public const int MaxArtifactJsonLength = 524_288;
+
+    /// <summary>Maximum allowed serialized operator writer configuration JSON payload length in characters.</summary>
+    public const int MaxWriterConfigJsonLength = 4_096;
+
     /// <summary>Gets the strict <see cref="JsonSerializerOptions"/> enforcing camelCase, closed string enums, no unmapped fields, and no duplicate properties.</summary>
     public static JsonSerializerOptions SerializerOptions { get; } = CreateStrictOptions();
 
@@ -51,10 +57,10 @@ public static class OperatorIdentityArtifactJson
         out string? sanitizedMessage)
     {
         artifact = null;
-        if (string.IsNullOrWhiteSpace(rawJson))
+        if (string.IsNullOrWhiteSpace(rawJson) || rawJson.Length > MaxArtifactJsonLength)
         {
             diagnosticCode = OperatorArtifactDiagnosticCode.ArtifactMalformed;
-            sanitizedMessage = "Operator identity artifact payload is empty or malformed.";
+            sanitizedMessage = "Operator identity artifact payload is empty, oversized, or malformed.";
             return false;
         }
 
@@ -96,7 +102,7 @@ public static class OperatorIdentityArtifactJson
     public static bool TryDeserializeWriterConfig(string? rawJson, out OperatorArtifactWriterConfig? writerConfig)
     {
         writerConfig = null;
-        if (string.IsNullOrWhiteSpace(rawJson))
+        if (string.IsNullOrWhiteSpace(rawJson) || rawJson.Length > MaxWriterConfigJsonLength)
         {
             return false;
         }

@@ -12,35 +12,35 @@ namespace Hexalith.Memories.Server.Authentication.OperatorArtifact;
 public enum OperatorLifecycleOperation
 {
     /// <summary>Tenant provisioning and tenant-resource creation.</summary>
-    TenantProvisioning = 0,
+    TenantProvisioning = 1,
 
     /// <summary>Tenant resource verification.</summary>
-    TenantVerification = 1,
+    TenantVerification = 2,
 
     /// <summary>Tenant lifecycle repair.</summary>
-    LifecycleRepair = 2,
+    LifecycleRepair = 3,
 
     /// <summary>Per-tenant grant amendment.</summary>
-    GrantAmendment = 3,
+    GrantAmendment = 4,
 
     /// <summary>Per-tenant backend credential rotation.</summary>
-    CredentialRotation = 4,
+    CredentialRotation = 5,
 
     /// <summary>Tenant-resource migration setup and retirement.</summary>
-    TenantMigration = 5,
+    TenantMigration = 6,
 
     /// <summary>Access-telemetry partition provisioning and ordinary-access revocation at erasure handoff.</summary>
-    AccessTelemetryPartitionLifecycle = 6,
+    AccessTelemetryPartitionLifecycle = 7,
 
     /// <summary>Tenant deactivation.</summary>
-    TenantDeactivation = 7,
+    TenantDeactivation = 8,
 
     /// <summary>Tenant deletion initiation.</summary>
-    TenantDeletion = 8,
+    TenantDeletion = 9,
 
     /// <summary>AD-16 tenant erasure including tenant-content-store erasure and generation-bound completion.</summary>
-    TenantErasure = 9,
+    TenantErasure = 10,
 
     /// <summary>AD-17 retention accounting, handoff acknowledgement, expiry cleanup, and purge receipt recording.</summary>
-    RetentionAccounting = 10,
+    RetentionAccounting = 11,
 }

@@ -66,6 +66,8 @@ internal static partial class OperatorArtifactLogMessages
     /// <param name="logger">The logger instance.</param>
     /// <param name="previousRevision">The prior revision number (0 for initial publication).</param>
     /// <param name="newRevision">The newly published revision number.</param>
+    /// <param name="publishedAtUtc">The UTC publication timestamp of the newly published revision.</param>
+    /// <param name="expiresAtUtc">The UTC expiration timestamp of the newly published revision.</param>
     /// <param name="writerIssuer">The authenticated single operator writer's OIDC issuer.</param>
     /// <param name="writerSubject">The authenticated single operator writer's OIDC subject.</param>
     /// <param name="changeId">The review record change identifier.</param>
@@ -84,11 +86,13 @@ internal static partial class OperatorArtifactLogMessages
     [LoggerMessage(
         EventId = 34804,
         Level = LogLevel.Information,
-        Message = "AD-5 operator artifact revision published: previousRevision={PreviousRevision}, newRevision={NewRevision}, writerIssuer={WriterIssuer}, writerSubject={WriterSubject}, changeId={ChangeId}, approvedBy={ApprovedBy}, approvedAtUtc={ApprovedAtUtc:O}, reviewSummary={ReviewSummary}, addedWorkloads={AddedWorkloads}, removedWorkloads={RemovedWorkloads}, modifiedWorkloads={ModifiedWorkloads}, addedHumanOperators={AddedHumanOperators}, removedHumanOperators={RemovedHumanOperators}, modifiedHumanOperators={ModifiedHumanOperators}, addedChannelRoutes={AddedChannelRoutes}, removedChannelRoutes={RemovedChannelRoutes}, modifiedChannelRoutes={ModifiedChannelRoutes}.")]
+        Message = "AD-5 operator artifact revision published: previousRevision={PreviousRevision}, newRevision={NewRevision}, publishedAtUtc={PublishedAtUtc:O}, expiresAtUtc={ExpiresAtUtc:O}, writerIssuer={WriterIssuer}, writerSubject={WriterSubject}, changeId={ChangeId}, approvedBy={ApprovedBy}, approvedAtUtc={ApprovedAtUtc:O}, reviewSummary={ReviewSummary}, addedWorkloads={AddedWorkloads}, removedWorkloads={RemovedWorkloads}, modifiedWorkloads={ModifiedWorkloads}, addedHumanOperators={AddedHumanOperators}, removedHumanOperators={RemovedHumanOperators}, modifiedHumanOperators={ModifiedHumanOperators}, addedChannelRoutes={AddedChannelRoutes}, removedChannelRoutes={RemovedChannelRoutes}, modifiedChannelRoutes={ModifiedChannelRoutes}.")]
     public static partial void RevisionPublished(
         ILogger logger,
         long previousRevision,
         long newRevision,
+        DateTimeOffset publishedAtUtc,
+        DateTimeOffset expiresAtUtc,
         string writerIssuer,
         string writerSubject,
         string changeId,
@@ -104,4 +108,17 @@ internal static partial class OperatorArtifactLogMessages
         IReadOnlyList<string> addedChannelRoutes,
         IReadOnlyList<string> removedChannelRoutes,
         IReadOnlyList<string> modifiedChannelRoutes);
+
+    /// <summary>Logs a sanitized warning when an AD-5 operator artifact lookup or authorization check fails closed.</summary>
+    /// <param name="logger">The logger instance.</param>
+    /// <param name="lookupOperation">The closed lookup operation name.</param>
+    /// <param name="diagnosticCode">The closed denial diagnostic code.</param>
+    [LoggerMessage(
+        EventId = 34805,
+        Level = LogLevel.Warning,
+        Message = "AD-5 operator artifact lookup '{LookupOperation}' denied with diagnostic {DiagnosticCode}.")]
+    public static partial void LookupDenied(
+        ILogger logger,
+        string lookupOperation,
+        OperatorArtifactDiagnosticCode diagnosticCode);
 }

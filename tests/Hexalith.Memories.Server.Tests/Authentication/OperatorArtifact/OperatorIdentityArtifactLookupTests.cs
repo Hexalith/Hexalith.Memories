@@ -17,6 +17,7 @@ using Hexalith.Memories.Server.Tests.Telemetry.Infrastructure;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 
@@ -54,6 +55,8 @@ public sealed class OperatorIdentityArtifactLookupTests
         workload.Value.ArtifactRevision.ShouldBe(7);
         workload.Value.PublishedAtUtc.ShouldBe(artifact.PublishedAtUtc);
         workload.Value.RevocationMaxAgeSeconds.ShouldBe(60);
+        workload.Value.LoadedAtUtc.ShouldBe(BaselineUtc);
+        workload.Value.FreshUntilUtc.ShouldBe(BaselineUtc.AddSeconds(60));
 
         OperatorArtifactLookupResult<WorkloadIdentityResolution> authorizedOp =
             await lookup.AuthorizeWorkloadLifecycleOperationAsync(
@@ -67,6 +70,20 @@ public sealed class OperatorIdentityArtifactLookupTests
                 OperatorLifecycleOperation.TenantErasure);
         deniedOp.Succeeded.ShouldBeFalse();
         deniedOp.DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.LifecycleOperationNotAllowed);
+
+        OperatorArtifactLookupResult<WorkloadIdentityResolution> undefinedWorkloadOp =
+            await lookup.AuthorizeWorkloadLifecycleOperationAsync(
+                "memories-lifecycle-worker",
+                (OperatorLifecycleOperation)999);
+        undefinedWorkloadOp.Succeeded.ShouldBeFalse();
+        undefinedWorkloadOp.DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.LifecycleOperationNotAllowed);
+
+        OperatorArtifactLookupResult<WorkloadIdentityResolution> defaultWorkloadOp =
+            await lookup.AuthorizeWorkloadLifecycleOperationAsync(
+                "memories-lifecycle-worker",
+                default);
+        defaultWorkloadOp.Succeeded.ShouldBeFalse();
+        defaultWorkloadOp.DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.LifecycleOperationNotAllowed);
 
         OperatorArtifactLookupResult<WorkloadIdentityResolution> nonOperatorWorkloadOp =
             await lookup.AuthorizeWorkloadLifecycleOperationAsync(
@@ -84,6 +101,24 @@ public sealed class OperatorIdentityArtifactLookupTests
         humanResult.Value.OperatorScoped.ShouldBeTrue();
         humanResult.Value.ArtifactRevision.ShouldBe(7);
         humanResult.Value.RevocationMaxAgeSeconds.ShouldBe(60);
+        humanResult.Value.LoadedAtUtc.ShouldBe(BaselineUtc);
+        humanResult.Value.FreshUntilUtc.ShouldBe(BaselineUtc.AddSeconds(60));
+
+        // F16 / C2-F8: Allowlisted human operator denied an ungranted or undefined lifecycle operation.
+        OperatorArtifactLookupResult<HumanOperatorResolution> deniedHumanOp =
+            await lookup.AuthorizeHumanLifecycleOperationAsync(humanBySub, OperatorLifecycleOperation.TenantErasure);
+        deniedHumanOp.Succeeded.ShouldBeFalse();
+        deniedHumanOp.DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.LifecycleOperationNotAllowed);
+
+        OperatorArtifactLookupResult<HumanOperatorResolution> undefinedHumanOp =
+            await lookup.AuthorizeHumanLifecycleOperationAsync(humanBySub, (OperatorLifecycleOperation)999);
+        undefinedHumanOp.Succeeded.ShouldBeFalse();
+        undefinedHumanOp.DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.LifecycleOperationNotAllowed);
+
+        OperatorArtifactLookupResult<HumanOperatorResolution> defaultHumanOp =
+            await lookup.AuthorizeHumanLifecycleOperationAsync(humanBySub, default);
+        defaultHumanOp.Succeeded.ShouldBeFalse();
+        defaultHumanOp.DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.LifecycleOperationNotAllowed);
 
         ClaimsPrincipal humanByNameId = new(new ClaimsIdentity(
             [
@@ -100,33 +135,106 @@ public sealed class OperatorIdentityArtifactLookupTests
         route.Value.CandidateTenantId.ShouldBe("tenant-acme");
         route.Value.ArtifactRevision.ShouldBe(7);
         route.Value.RevocationMaxAgeSeconds.ShouldBe(60);
+        route.Value.LoadedAtUtc.ShouldBe(BaselineUtc);
+        route.Value.FreshUntilUtc.ShouldBe(BaselineUtc.AddSeconds(60));
     }
 
     [Fact]
     public async Task Lookup_EnforcesExactOrdinalMatchingAndRejectsUnknownOrWildcardInputs()
     {
         var timeProvider = new FakeTimeProvider(BaselineUtc);
-        DaprClient daprClient = CreateDaprClientReturning(OperatorIdentityArtifactValidationTests.CreateValidArtifact());
+        OperatorIdentityArtifact artifact = OperatorIdentityArtifactValidationTests.CreateValidArtifact(
+            humanOperators:
+            [
+                new OperatorHumanPrincipalEntry("https://idp.hexalith.example", "ops-alice", "system:operator-alice", true, [OperatorLifecycleOperation.TenantProvisioning]),
+                new OperatorHumanPrincipalEntry("https://idp-secondary.hexalith.example", "ops-alice", "system:operator-alice-secondary", true, [OperatorLifecycleOperation.TenantVerification]),
+            ],
+            channelRoutes:
+            [
+                new PubSubChannelRouteEntry("pubsub-events", "memories.events.acme", "eventstore-app", "tenant-acme"),
+                new PubSubChannelRouteEntry("pubsub-events-secondary", "memories.events.acme", "eventstore-app", "tenant-secondary"),
+            ]);
+        DaprClient daprClient = CreateDaprClientReturning(artifact);
+        using var logProvider = new CapturingAuditLoggerProvider();
+        using ILoggerFactory loggerFactory = LoggerFactory.Create(b => b.AddProvider(logProvider));
         using DaprOperatorIdentityArtifactReader reader = CreateReader(daprClient, timeProvider);
-        OperatorIdentityArtifactLookupService lookup = CreateLookup(reader);
+        var lookup = new OperatorIdentityArtifactLookupService(
+            reader,
+            Options.Create(new MemoriesServerAuthenticationOptions()),
+            loggerFactory.CreateLogger<OperatorIdentityArtifactLookupService>());
 
         (await lookup.ResolveWorkloadAsync("Memories-Lifecycle-Worker"))
             .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.UnknownIdentity);
         (await lookup.ResolveWorkloadAsync("unlisted-app"))
             .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.UnknownIdentity);
+        (await lookup.ResolveWorkloadAsync("   "))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.UnknownIdentity);
+        (await lookup.ResolveWorkloadAsync(null!))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.UnknownIdentity);
         (await lookup.ResolveWorkloadAsync("memories-*"))
             .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.WildcardNotAllowed);
 
+        // F15 / C2-F7: Same subject at distinct issuers resolves to distinct actors; wrong or wrong-case issuer fails closed.
+        OperatorArtifactLookupResult<HumanOperatorResolution> issuerA = await lookup.ResolveHumanOperatorAsync(
+            CreateAuthenticatedPrincipal("https://idp.hexalith.example", "ops-alice"));
+        OperatorArtifactLookupResult<HumanOperatorResolution> issuerB = await lookup.ResolveHumanOperatorAsync(
+            CreateAuthenticatedPrincipal("https://idp-secondary.hexalith.example", "ops-alice"));
+        issuerA.Succeeded.ShouldBeTrue();
+        issuerB.Succeeded.ShouldBeTrue();
+        issuerA.Value!.CanonicalPrincipal.ShouldBe("system:operator-alice");
+        issuerB.Value!.CanonicalPrincipal.ShouldBe("system:operator-alice-secondary");
+
+        ClaimsPrincipal wrongIssuerHuman = CreateAuthenticatedPrincipal("https://untrusted.idp.example", "ops-alice");
+        (await lookup.ResolveHumanOperatorAsync(wrongIssuerHuman))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.UnknownIdentity);
+        ClaimsPrincipal wrongCaseIssuerHuman = CreateAuthenticatedPrincipal("https://IDP.HEXALITH.EXAMPLE", "ops-alice");
+        (await lookup.ResolveHumanOperatorAsync(wrongCaseIssuerHuman))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.UnknownIdentity);
         ClaimsPrincipal wrongCaseHuman = CreateAuthenticatedPrincipal("https://idp.hexalith.example", "Ops-Alice");
         (await lookup.ResolveHumanOperatorAsync(wrongCaseHuman))
             .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.UnknownIdentity);
+        ClaimsPrincipal wildcardIssuerHuman = CreateAuthenticatedPrincipal("https://idp.*", "ops-alice");
+        (await lookup.ResolveHumanOperatorAsync(wildcardIssuerHuman))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.WildcardNotAllowed);
+        ClaimsPrincipal wildcardSubjectHuman = CreateAuthenticatedPrincipal("https://idp.hexalith.example", "ops-*");
+        (await lookup.ResolveHumanOperatorAsync(wildcardSubjectHuman))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.WildcardNotAllowed);
+        ClaimsPrincipal bidiSubjectHuman = CreateAuthenticatedPrincipal("https://idp.hexalith.example", "ops-\u202Ealice");
+        (await lookup.ResolveHumanOperatorAsync(bidiSubjectHuman))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.UnauthenticatedPrincipal);
 
+        // F17 / C2-F9: SubscribingComponent discrimination, distinct-component coexistence, wildcards, and blank inputs.
+        (await lookup.ResolvePubSubCandidateRouteAsync("pubsub-events", "memories.events.acme", "eventstore-app"))
+            .Value!.CandidateTenantId.ShouldBe("tenant-acme");
+        (await lookup.ResolvePubSubCandidateRouteAsync("pubsub-events-secondary", "memories.events.acme", "eventstore-app"))
+            .Value!.CandidateTenantId.ShouldBe("tenant-secondary");
+        (await lookup.ResolvePubSubCandidateRouteAsync("PubSub-Events", "memories.events.acme", "eventstore-app"))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.UnknownChannelRoute);
+        (await lookup.ResolvePubSubCandidateRouteAsync("other-pubsub", "memories.events.acme", "eventstore-app"))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.UnknownChannelRoute);
         (await lookup.ResolvePubSubCandidateRouteAsync("pubsub-events", "Memories.Events.Acme", "eventstore-app"))
             .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.UnknownChannelRoute);
         (await lookup.ResolvePubSubCandidateRouteAsync("pubsub-events", "memories.events.acme", "other-publisher"))
             .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.UnknownChannelRoute);
+        (await lookup.ResolvePubSubCandidateRouteAsync(" ", "memories.events.acme", "eventstore-app"))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.UnknownChannelRoute);
+        (await lookup.ResolvePubSubCandidateRouteAsync("*", "memories.events.acme", "eventstore-app"))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.WildcardNotAllowed);
         (await lookup.ResolvePubSubCandidateRouteAsync("pubsub-events", "*", "eventstore-app"))
             .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.WildcardNotAllowed);
+        (await lookup.ResolvePubSubCandidateRouteAsync("pubsub-events", "memories.events.acme", "eventstore-*"))
+            .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.WildcardNotAllowed);
+
+        // F27: Structured warning logs emitted on lookup denials without exposing raw caller strings.
+        List<AuditLogCapture> denialLogs = logProvider.Captures.Where(c => c.EventId == 34805).ToList();
+        denialLogs.ShouldNotBeEmpty();
+        foreach (AuditLogCapture denial in denialLogs)
+        {
+            denial.Level.ShouldBe(LogLevel.Warning);
+            denial.Exception.ShouldBeNull();
+            denial.Message.ShouldNotContain("unlisted-app");
+            denial.Message.ShouldNotContain("untrusted.idp.example");
+        }
     }
 
     [Fact]
@@ -291,18 +399,78 @@ public sealed class OperatorIdentityArtifactLookupTests
         expired.Succeeded.ShouldBeFalse();
         expired.DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.ArtifactExpired);
 
-        // Clock regression before publishedAtUtc must also fail closed.
-        DateTimeOffset currentTime = BaselineUtc.AddSeconds(10);
-        TimeProvider regressedTimeProvider = Substitute.For<TimeProvider>();
-        regressedTimeProvider.GetUtcNow().Returns(_ => currentTime);
-        using DaprOperatorIdentityArtifactReader regressedReader = CreateReader(daprClient, regressedTimeProvider);
+        // (a) Clock regression before publishedAtUtc fails closed via ArtifactNotYetValid.
+        DateTimeOffset regressedNow = BaselineUtc.AddSeconds(10);
+        TimeProvider regressedBeforePublishTime = CreateMutableTimeProvider(() => regressedNow);
+        using DaprOperatorIdentityArtifactReader regressedReader = CreateReader(daprClient, regressedBeforePublishTime);
         (await regressedReader.GetCurrentAsync()).Succeeded.ShouldBeTrue();
 
-        currentTime = BaselineUtc.AddSeconds(-5);
+        regressedNow = BaselineUtc.AddSeconds(-5);
         OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> notYetValid =
             await regressedReader.GetCurrentAsync();
         notYetValid.Succeeded.ShouldBeFalse();
         notYetValid.DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.ArtifactNotYetValid);
+
+        // (b) F20: Cached clock regression (_cachedLoadedAtUtc > nowUtc while nowUtc >= PublishedAtUtc) bypasses cache and reloads.
+        DateTimeOffset cachedRegressionNow = BaselineUtc.AddSeconds(20);
+        TimeProvider cachedRegressionTime = CreateMutableTimeProvider(() => cachedRegressionNow);
+        OperatorIdentityArtifact rev1 = OperatorIdentityArtifactValidationTests.CreateValidArtifact(
+            revision: 1,
+            publishedAtUtc: BaselineUtc,
+            expiresAtUtc: BaselineUtc.AddHours(1));
+        OperatorIdentityArtifact rev2 = OperatorIdentityArtifactValidationTests.CreateValidArtifact(
+            revision: 2,
+            publishedAtUtc: BaselineUtc,
+            expiresAtUtc: BaselineUtc.AddHours(1));
+        DaprClient cacheBypassDapr = Substitute.For<DaprClient>();
+        cacheBypassDapr
+            .GetSecretAsync(
+                OperatorIdentityArtifactOptions.DefaultSecretStoreName,
+                OperatorIdentityArtifactOptions.DefaultArtifactSecretKey,
+                Arg.Any<IReadOnlyDictionary<string, string>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(
+                Task.FromResult(new Dictionary<string, string> { [OperatorIdentityArtifactOptions.DefaultArtifactSecretKey] = OperatorIdentityArtifactJson.Serialize(rev1) }),
+                Task.FromResult(new Dictionary<string, string> { [OperatorIdentityArtifactOptions.DefaultArtifactSecretKey] = OperatorIdentityArtifactJson.Serialize(rev2) }));
+
+        using DaprOperatorIdentityArtifactReader cacheBypassReader = CreateReader(cacheBypassDapr, cachedRegressionTime);
+        (await cacheBypassReader.GetCurrentAsync()).Value!.Revision.ShouldBe(1);
+
+        // Regress clock into [PublishedAtUtc, _cachedLoadedAtUtc): must bypass cache and reload rev2.
+        cachedRegressionNow = BaselineUtc.AddSeconds(10);
+        OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> reloadedAfterRegression =
+            await cacheBypassReader.GetCurrentAsync();
+        reloadedAfterRegression.Succeeded.ShouldBeTrue();
+        reloadedAfterRegression.Value!.Revision.ShouldBe(2);
+        reloadedAfterRegression.Value.LoadedAtUtc.ShouldBe(BaselineUtc.AddSeconds(10));
+        await cacheBypassDapr.Received(2).GetSecretAsync(
+            OperatorIdentityArtifactOptions.DefaultSecretStoreName,
+            OperatorIdentityArtifactOptions.DefaultArtifactSecretKey,
+            Arg.Any<IReadOnlyDictionary<string, string>>(),
+            Arg.Any<CancellationToken>());
+
+        // (c) F20: Isolated mid-fetch clock regression (fetchCompletedUtc < fetchStartedUtc while >= PublishedAtUtc) fails closed.
+        DateTimeOffset midFetchNow = BaselineUtc.AddSeconds(20);
+        TimeProvider midFetchTime = CreateMutableTimeProvider(() => midFetchNow);
+        DaprClient midFetchDapr = Substitute.For<DaprClient>();
+        midFetchDapr
+            .GetSecretAsync(
+                OperatorIdentityArtifactOptions.DefaultSecretStoreName,
+                OperatorIdentityArtifactOptions.DefaultArtifactSecretKey,
+                Arg.Any<IReadOnlyDictionary<string, string>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                midFetchNow = BaselineUtc.AddSeconds(15);
+                return Task.FromResult(new Dictionary<string, string>
+                {
+                    [OperatorIdentityArtifactOptions.DefaultArtifactSecretKey] = OperatorIdentityArtifactJson.Serialize(rev1),
+                });
+            });
+        using DaprOperatorIdentityArtifactReader midFetchReader = CreateReader(midFetchDapr, midFetchTime);
+        OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> midFetchResult = await midFetchReader.GetCurrentAsync();
+        midFetchResult.Succeeded.ShouldBeFalse();
+        midFetchResult.DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.ArtifactNotYetValid);
     }
 
     [Fact]
@@ -350,6 +518,8 @@ public sealed class OperatorIdentityArtifactLookupTests
         OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> initial = await delayedReader.GetCurrentAsync();
         initial.Succeeded.ShouldBeTrue();
         initial.Value!.Revision.ShouldBe(1);
+        initial.Value.LoadedAtUtc.ShouldBe(BaselineUtc);
+        initial.Value.FreshUntilUtc.ShouldBe(BaselineUtc.AddSeconds(60));
 
         // At t=59s (34s after completion, 59s after fetch start), cache is still valid.
         timeProvider.Advance(TimeSpan.FromSeconds(34));
@@ -412,6 +582,7 @@ public sealed class OperatorIdentityArtifactLookupTests
 
     [Theory]
     [InlineData("memories:tenant", "tenant-acme")]
+    [InlineData("http://schemas.microsoft.com/identity/claims/tenantid", "tenant-acme")]
     [InlineData("tenant_id", "tenant-acme")]
     [InlineData("TENANT_ID", "tenant-acme")]
     [InlineData("tenants", "[\"tenant-acme\"]")]
@@ -465,11 +636,25 @@ public sealed class OperatorIdentityArtifactLookupTests
             daprClient,
             Options.Create(boundOptions),
             timeProvider,
-            LoggerFactory.Create(static _ => { }).CreateLogger<DaprOperatorIdentityArtifactReader>());
+            NullLogger<DaprOperatorIdentityArtifactReader>.Instance);
         OperatorIdentityArtifactLookupService lookup = CreateLookup(reader);
 
         (await lookup.ResolveWorkloadAsync("rogue-app"))
             .DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.UnknownIdentity);
+
+        // C2-F13: Ordinary-config RevocationMaxAgeSeconds=86400 cannot weaken the 60-second bound.
+        OperatorArtifactLookupResult<WorkloadIdentityResolution> boundCheck =
+            await lookup.ResolveWorkloadAsync("memories-lifecycle-worker");
+        boundCheck.Succeeded.ShouldBeTrue();
+        boundCheck.Value!.RevocationMaxAgeSeconds.ShouldBe(60);
+        boundCheck.Value.FreshUntilUtc.ShouldBe(BaselineUtc.AddSeconds(60));
+        timeProvider.Advance(TimeSpan.FromSeconds(60));
+        (await lookup.ResolveWorkloadAsync("memories-lifecycle-worker")).Succeeded.ShouldBeTrue();
+        await daprClient.Received(2).GetSecretAsync(
+            OperatorIdentityArtifactOptions.DefaultSecretStoreName,
+            OperatorIdentityArtifactOptions.DefaultArtifactSecretKey,
+            Arg.Any<IReadOnlyDictionary<string, string>>(),
+            Arg.Any<CancellationToken>());
 
         var unauthenticated = new ClaimsPrincipal(new ClaimsIdentity(
             [
@@ -595,12 +780,220 @@ public sealed class OperatorIdentityArtifactLookupTests
     }
 
     [Fact]
-    public void ServiceCollectionRegistration_ResolvesArtifactServicesWithReadOnlyDefaultStore()
+    public async Task Reader_HandlesConcurrencyInFlightInvalidationTimeoutDisposeMissingPayloadsAndCancellation()
+    {
+        var timeProvider = new FakeTimeProvider(BaselineUtc);
+        OperatorIdentityArtifact rev1 = OperatorIdentityArtifactValidationTests.CreateValidArtifact(
+            revision: 1,
+            publishedAtUtc: BaselineUtc.AddMinutes(-1),
+            expiresAtUtc: BaselineUtc.AddHours(1));
+        OperatorIdentityArtifact rev2 = OperatorIdentityArtifactValidationTests.CreateValidArtifact(
+            revision: 2,
+            publishedAtUtc: BaselineUtc,
+            expiresAtUtc: BaselineUtc.AddHours(1));
+
+        // 1. Concurrent cold loads coalesce to a single Dapr GetSecretAsync call.
+        var coalesceGate = new TaskCompletionSource<Dictionary<string, string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        DaprClient coalesceDapr = Substitute.For<DaprClient>();
+        coalesceDapr
+            .GetSecretAsync(
+                OperatorIdentityArtifactOptions.DefaultSecretStoreName,
+                OperatorIdentityArtifactOptions.DefaultArtifactSecretKey,
+                Arg.Any<IReadOnlyDictionary<string, string>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ => coalesceGate.Task);
+
+        using DaprOperatorIdentityArtifactReader coalesceReader = CreateReader(coalesceDapr, timeProvider);
+        Task<OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>> firstCall = coalesceReader.GetCurrentAsync();
+        Task<OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>> secondCall = coalesceReader.GetCurrentAsync();
+        coalesceGate.SetResult(new Dictionary<string, string>
+        {
+            [OperatorIdentityArtifactOptions.DefaultArtifactSecretKey] = OperatorIdentityArtifactJson.Serialize(rev1),
+        });
+        OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>[] coalesced = await Task.WhenAll(firstCall, secondCall);
+        coalesced[0].Succeeded.ShouldBeTrue();
+        coalesced[1].Succeeded.ShouldBeTrue();
+        coalesced[0].Value!.Revision.ShouldBe(1);
+        coalesced[1].Value!.Revision.ShouldBe(1);
+        await coalesceDapr.Received(1).GetSecretAsync(
+            OperatorIdentityArtifactOptions.DefaultSecretStoreName,
+            OperatorIdentityArtifactOptions.DefaultArtifactSecretKey,
+            Arg.Any<IReadOnlyDictionary<string, string>>(),
+            Arg.Any<CancellationToken>());
+
+        // 2. F1 / F18 / C2-F10: InvalidateCache() during an in-flight GetSecretAsync discards rev1 and reloads rev2.
+        var inFlightGate = new TaskCompletionSource<Dictionary<string, string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int raceCalls = 0;
+        DaprClient raceDapr = Substitute.For<DaprClient>();
+        raceDapr
+            .GetSecretAsync(
+                OperatorIdentityArtifactOptions.DefaultSecretStoreName,
+                OperatorIdentityArtifactOptions.DefaultArtifactSecretKey,
+                Arg.Any<IReadOnlyDictionary<string, string>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                raceCalls++;
+                if (raceCalls == 1)
+                {
+                    return inFlightGate.Task;
+                }
+
+                return Task.FromResult(new Dictionary<string, string>
+                {
+                    [OperatorIdentityArtifactOptions.DefaultArtifactSecretKey] = OperatorIdentityArtifactJson.Serialize(rev2),
+                });
+            });
+
+        using DaprOperatorIdentityArtifactReader raceReader = CreateReader(raceDapr, timeProvider);
+        Task<OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>> racingCall = raceReader.GetCurrentAsync();
+        raceReader.InvalidateCache();
+        inFlightGate.SetResult(new Dictionary<string, string>
+        {
+            [OperatorIdentityArtifactOptions.DefaultArtifactSecretKey] = OperatorIdentityArtifactJson.Serialize(rev1),
+        });
+        OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> raceResult = await racingCall;
+        raceResult.Succeeded.ShouldBeTrue();
+        raceResult.Value!.Revision.ShouldBe(2);
+        raceCalls.ShouldBe(2);
+
+        // 3. F1: Hanging GetSecretAsync is canceled by the 60s TimeProvider fetch cap and fails closed as ArtifactStale.
+        var capTimeProvider = new FakeTimeProvider(BaselineUtc);
+        DaprClient hangingDapr = Substitute.For<DaprClient>();
+        hangingDapr
+            .GetSecretAsync(
+                OperatorIdentityArtifactOptions.DefaultSecretStoreName,
+                OperatorIdentityArtifactOptions.DefaultArtifactSecretKey,
+                Arg.Any<IReadOnlyDictionary<string, string>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(callInfo =>
+            {
+                CancellationToken ct = callInfo.ArgAt<CancellationToken>(3);
+                var tcs = new TaskCompletionSource<Dictionary<string, string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+                ct.Register(() => tcs.TrySetCanceled(ct));
+                return tcs.Task;
+            });
+        using DaprOperatorIdentityArtifactReader cappedReader = CreateReader(hangingDapr, capTimeProvider);
+        Task<OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>> cappedTask = cappedReader.GetCurrentAsync();
+        capTimeProvider.Advance(TimeSpan.FromSeconds(60));
+        OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> cappedResult = await cappedTask;
+        cappedResult.Succeeded.ShouldBeFalse();
+        cappedResult.DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.ArtifactStale);
+
+        // 4. F1: Dispose() during in-flight GetSecretAsync does not throw ObjectDisposedException on lock release.
+        var disposeGate = new TaskCompletionSource<Dictionary<string, string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        DaprClient disposeDapr = Substitute.For<DaprClient>();
+        disposeDapr
+            .GetSecretAsync(
+                OperatorIdentityArtifactOptions.DefaultSecretStoreName,
+                OperatorIdentityArtifactOptions.DefaultArtifactSecretKey,
+                Arg.Any<IReadOnlyDictionary<string, string>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ => disposeGate.Task);
+        var disposingReader = CreateReader(disposeDapr, timeProvider);
+        Task<OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>> inFlightDuringDispose = disposingReader.GetCurrentAsync();
+        disposingReader.Dispose();
+        disposeGate.SetResult(new Dictionary<string, string>
+        {
+            [OperatorIdentityArtifactOptions.DefaultArtifactSecretKey] = OperatorIdentityArtifactJson.Serialize(rev1),
+        });
+        await Should.ThrowAsync<ObjectDisposedException>(() => inFlightDuringDispose);
+        await Should.ThrowAsync<ObjectDisposedException>(() => disposingReader.GetCurrentAsync());
+
+        // 5. F3 / C2-F14: Caller cancellation propagates OperationCanceledException, while internal TaskCanceledException fails closed.
+        using var callerCts = new CancellationTokenSource();
+        callerCts.Cancel();
+        DaprClient cancelDapr = Substitute.For<DaprClient>();
+        cancelDapr
+            .GetSecretAsync(
+                OperatorIdentityArtifactOptions.DefaultSecretStoreName,
+                OperatorIdentityArtifactOptions.DefaultArtifactSecretKey,
+                Arg.Any<IReadOnlyDictionary<string, string>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException<Dictionary<string, string>>(new TaskCanceledException("internal timeout")));
+        using DaprOperatorIdentityArtifactReader cancelReader = CreateReader(cancelDapr, timeProvider);
+        await Should.ThrowAsync<OperationCanceledException>(() => cancelReader.GetCurrentAsync(callerCts.Token));
+        OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> internalTimeoutResult = await cancelReader.GetCurrentAsync();
+        internalTimeoutResult.Succeeded.ShouldBeFalse();
+        internalTimeoutResult.DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.ArtifactUnavailable);
+
+        // 6. F19 / C2-F12: Null dict, missing key, empty/whitespace payloads on cold load and post-60s reload, plus malformed post-60s reload.
+        Dictionary<string, string>?[] emptyPayloads =
+        [
+            null,
+            [],
+            new Dictionary<string, string> { ["other-key"] = OperatorIdentityArtifactJson.Serialize(rev1) },
+            new Dictionary<string, string> { [OperatorIdentityArtifactOptions.DefaultArtifactSecretKey] = string.Empty },
+            new Dictionary<string, string> { [OperatorIdentityArtifactOptions.DefaultArtifactSecretKey] = "   " },
+        ];
+        foreach (Dictionary<string, string>? payload in emptyPayloads)
+        {
+            DaprClient coldEmptyDapr = Substitute.For<DaprClient>();
+            coldEmptyDapr
+                .GetSecretAsync(
+                    OperatorIdentityArtifactOptions.DefaultSecretStoreName,
+                    OperatorIdentityArtifactOptions.DefaultArtifactSecretKey,
+                    Arg.Any<IReadOnlyDictionary<string, string>>(),
+                    Arg.Any<CancellationToken>())
+                .Returns(_ => Task.FromResult(payload!));
+            using DaprOperatorIdentityArtifactReader coldEmptyReader = CreateReader(coldEmptyDapr, timeProvider);
+            OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> coldResult = await coldEmptyReader.GetCurrentAsync();
+            coldResult.Succeeded.ShouldBeFalse();
+            coldResult.DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.ArtifactUnavailable);
+        }
+
+        var staleReloadTime = new FakeTimeProvider(BaselineUtc);
+        int reloadStep = 0;
+        DaprClient staleReloadDapr = Substitute.For<DaprClient>();
+        staleReloadDapr
+            .GetSecretAsync(
+                OperatorIdentityArtifactOptions.DefaultSecretStoreName,
+                OperatorIdentityArtifactOptions.DefaultArtifactSecretKey,
+                Arg.Any<IReadOnlyDictionary<string, string>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                reloadStep++;
+                return reloadStep switch
+                {
+                    1 => Task.FromResult(new Dictionary<string, string> { [OperatorIdentityArtifactOptions.DefaultArtifactSecretKey] = OperatorIdentityArtifactJson.Serialize(rev1) }),
+                    2 => Task.FromResult(new Dictionary<string, string>()),
+                    3 => Task.FromResult(new Dictionary<string, string> { [OperatorIdentityArtifactOptions.DefaultArtifactSecretKey] = OperatorIdentityArtifactJson.Serialize(rev1) }),
+                    _ => Task.FromResult(new Dictionary<string, string> { [OperatorIdentityArtifactOptions.DefaultArtifactSecretKey] = "{corrupt" }),
+                };
+            });
+        using var reloadLogProvider = new CapturingAuditLoggerProvider();
+        using ILoggerFactory reloadLoggerFactory = LoggerFactory.Create(b => b.AddProvider(reloadLogProvider));
+        using var staleReloadReader = new DaprOperatorIdentityArtifactReader(
+            staleReloadDapr,
+            Options.Create(new OperatorIdentityArtifactOptions()),
+            staleReloadTime,
+            reloadLoggerFactory.CreateLogger<DaprOperatorIdentityArtifactReader>());
+
+        (await staleReloadReader.GetCurrentAsync()).Succeeded.ShouldBeTrue();
+        staleReloadTime.Advance(TimeSpan.FromSeconds(60));
+        (await staleReloadReader.GetCurrentAsync()).DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.ArtifactStale);
+
+        // Warm again, then post-60s reload returns malformed JSON -> ArtifactMalformed + EventId 34802 + cache evicted.
+        (await staleReloadReader.GetCurrentAsync()).Succeeded.ShouldBeTrue();
+        staleReloadTime.Advance(TimeSpan.FromSeconds(60));
+        OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> malformedReload = await staleReloadReader.GetCurrentAsync();
+        malformedReload.Succeeded.ShouldBeFalse();
+        malformedReload.DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.ArtifactMalformed);
+        reloadLogProvider.Captures.ShouldContain(c => c.EventId == 34802 && c.Level == LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task ServiceCollectionRegistration_ResolvesArtifactServicesWithReadOnlyDefaultStore()
     {
         using var factory = new EventStoreWebAppFactory();
 
-        factory.Services.GetRequiredService<IOptions<OperatorIdentityArtifactOptions>>().Value.SecretStoreName
-            .ShouldBe(OperatorIdentityArtifactOptions.DefaultSecretStoreName);
+        OperatorIdentityArtifactOptions options =
+            factory.Services.GetRequiredService<IOptions<OperatorIdentityArtifactOptions>>().Value;
+        options.SecretStoreName.ShouldBe(OperatorIdentityArtifactOptions.DefaultSecretStoreName);
+        options.ArtifactSecretKey.ShouldBe(OperatorIdentityArtifactOptions.DefaultArtifactSecretKey);
+        options.WriterIdentitySecretKey.ShouldBe(OperatorIdentityArtifactOptions.DefaultWriterIdentitySecretKey);
+
         factory.Services.GetRequiredService<IOperatorIdentityArtifactReader>()
             .ShouldBeOfType<DaprOperatorIdentityArtifactReader>();
         factory.Services.GetRequiredService<IOperatorIdentityArtifactLookup>()
@@ -610,6 +1003,31 @@ public sealed class OperatorIdentityArtifactLookupTests
         store.IsReadOnly.ShouldBeTrue();
         factory.Services.GetRequiredService<IOperatorIdentityArtifactPublisher>()
             .ShouldBeOfType<OperatorIdentityArtifactPublisher>();
+
+        // C2-F15: Directly exercise ReadOnlyOperatorArtifactPublicationStore methods.
+        await Should.ThrowAsync<NotSupportedException>(() =>
+            store.ReadCurrentAsync(options.SecretStoreName, options.ArtifactSecretKey));
+        OperatorArtifactStoreWriteResult directWrite = await store.TryWriteAsync(
+            options.SecretStoreName,
+            options.ArtifactSecretKey,
+            0,
+            1,
+            "{}",
+            null);
+        directWrite.Succeeded.ShouldBeFalse();
+        directWrite.DiagnosticCode.ShouldBe(OperatorArtifactDiagnosticCode.PublicationStoreReadOnly);
+
+        // F12: Reader constructor rejects invalid options directly.
+        Should.Throw<OptionsValidationException>(() => new DaprOperatorIdentityArtifactReader(
+            Substitute.For<DaprClient>(),
+            Options.Create(new OperatorIdentityArtifactOptions { SecretStoreName = "bad/store" }),
+            TimeProvider.System,
+            NullLogger<DaprOperatorIdentityArtifactReader>.Instance));
+
+        // C2-F15: Host ValidateOnStart() rejects invalid Authentication:OperatorArtifact configuration.
+        using var invalidFactory = new EventStoreWebAppFactory();
+        invalidFactory.ConfigurationOverrides[$"{OperatorIdentityArtifactOptions.SectionName}:SecretStoreName"] = "bad/store";
+        Should.Throw<OptionsValidationException>(() => _ = invalidFactory.Services);
     }
 
     private static DaprClient CreateDaprClientReturning(OperatorIdentityArtifact artifact)
@@ -636,7 +1054,7 @@ public sealed class OperatorIdentityArtifactLookupTests
             daprClient,
             Options.Create(new OperatorIdentityArtifactOptions()),
             timeProvider,
-            LoggerFactory.Create(static _ => { }).CreateLogger<DaprOperatorIdentityArtifactReader>());
+            NullLogger<DaprOperatorIdentityArtifactReader>.Instance);
 
     private static OperatorIdentityArtifactLookupService CreateLookup(
         IOperatorIdentityArtifactReader reader,
@@ -646,7 +1064,8 @@ public sealed class OperatorIdentityArtifactLookupTests
             Options.Create(new MemoriesServerAuthenticationOptions
             {
                 TenantClaimName = configuredTenantClaimName,
-            }));
+            }),
+            NullLogger<OperatorIdentityArtifactLookupService>.Instance);
 
     private static ClaimsPrincipal CreateAuthenticatedPrincipal(
         string issuer,
@@ -664,5 +1083,14 @@ public sealed class OperatorIdentityArtifactLookupTests
         }
 
         return new ClaimsPrincipal(new ClaimsIdentity(claims, "Bearer"));
+    }
+
+    private static TimeProvider CreateMutableTimeProvider(Func<DateTimeOffset> getUtcNow)
+    {
+        TimeProvider provider = Substitute.For<TimeProvider>();
+        provider.GetUtcNow().Returns(_ => getUtcNow());
+        provider.CreateTimer(Arg.Any<TimerCallback>(), Arg.Any<object?>(), Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>())
+            .Returns(_ => Substitute.For<ITimer>());
+        return provider;
     }
 }
