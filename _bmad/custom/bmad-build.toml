@@ -45,22 +45,17 @@ activation_steps_append = [
     comparable discovery before and after implementation, append the dev-story row,
     and reconcile the cumulative File List and evidence states.""",
 
-    """For ledger-governed work, validate the active artifact at in-review before
-    entering review and on direct review resumes. For a prospective state,
-    use a private copy, changing only the proposed status and preserving the
-    artifact path and Git history
-    where the checker supports them. After review patches and the final code-review
-    row, check the final artifact at in-review again for C1 and at done for the
-    final phase and evidence rows. Publish only after the applicable checks pass.
-    Run `python3 tools/check-story-review-readiness.py --story-key <artifact-key> --changed-files0-file <cumulative-nul-paths>`.
-    For a v7 plan use its recorded v6 key, or spec-<slug> for a ticket without one.
-    Keep the plan joined to its ticket and use its status as authoritative.
-    Supply explicit artifact root and sprint file only for a legacy layout.
-    Supply the actual cumulative in-scope set from the ledger baseline, including
-    both rename endpoints. Verify the selected artifact and declared status in
-    the output. Record the exact command and result and pause or block on failure,
-    no-op, or a different artifact. Independently verify count arithmetic and
-    execution evidence.""",
+    """For ledger-governed work, apply the Local Review Readiness Audit in
+    story-phase-ledger.md at in-review before entering review and on direct review
+    resumes. Evaluate a prospective status without publishing it, using the actual
+    artifact identity, ticket or sprint join, and checkpoint history. After review
+    patches and the final code-review row, recheck the final in-review File List
+    (C1) and audit the proposed done state before publishing it. Reconcile the
+    exact cumulative in-scope Git paths from the original ledger baseline,
+    including both rename endpoints. Record the audited artifact, actual and
+    proposed status, evidence commands and results, and each required check's
+    disposition. Pause or block if a required check is missing, unresolved, or
+    refers to the wrong artifact.""",
 
     """For a legacy canonical sprint-bound story, resolve its exact sprint key and verify
     the actual row and required transition separately when pinning a spec key.
@@ -72,16 +67,14 @@ activation_steps_append = [
     status, record the rationale and evidence using the sprint status history
     convention in CONTRIBUTING.md. Build Auto keeps sprint sync with
     its owning phase. Report any required transition still owed by that phase
-    and block if the required transition failed at its owning phase. An exact
-    spec-key pass cannot establish sprint agreement. Run canonical story-specific
-    checks using the canonical key and verify the selected artifact.
+    and block if the required transition failed at its owning phase. An audit of
+    a standalone spec cannot establish sprint agreement. Apply canonical
+    story-specific checks to the actual story resolved by its canonical key.
 
-    If an explicitly governed colocated artifact cannot be selected by key and
-    root, copy its content under a valid spec key in scratch and check the two
-    candidate states there. Verify checkpoint retention using the actual
-    artifact's history if the scratch alias or path prevents the checker from
-    finding it. This projection applies only to explicitly governed work, never
-    by virtue of Loop dispatch alone.""",
+    For an explicitly governed colocated artifact, record its exact path, the
+    source that establishes governance and ownership, and its own checkpoint
+    history. Do not copy it under another key to claim a canonical story pass.
+    Colocation alone, including Loop dispatch, does not confer governance.""",
 
     """During development, recheck contradicted planning claims and re-derive
     remediation applicability from the actual diff. During review, independently

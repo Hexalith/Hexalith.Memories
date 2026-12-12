@@ -10,6 +10,7 @@ using Dapr.Workflow;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Consistency;
+using Hexalith.Memories.Server.Admission;
 
 using Microsoft.Extensions.Logging;
 
@@ -46,6 +47,8 @@ public sealed partial class ConsistencyRepairWorkflow
         DateTimeOffset startedAt = context.CurrentUtcDateTime;
 
         int batchSize = ClampBatchSize(input.BatchSize);
+        bool boundWork = context.IsPatched("memories-consistency-repair-admission-v1");
+        bool boundWorkBatch = boundWork && context.IsPatched("memories-consistency-repair-admission-batch-v1");
 
         WorkflowTaskOptions retryOptions = new(new WorkflowRetryPolicy(
             maxNumberOfAttempts: 5,
@@ -145,23 +148,45 @@ public sealed partial class ConsistencyRepairWorkflow
             {
                 int end = Math.Min(offset + batchSize, discrepancies.Count);
                 Task<RepairActionRecord>[] batchTasks = new Task<RepairActionRecord>[end - offset];
-
-                for (int i = offset; i < end; i++)
+                if (boundWorkBatch)
                 {
-                    (string unitId, ConsistencyRepairRecommendation recommendation) = discrepancies[i];
-                    batchTasks[i - offset] = context.CallActivityAsync<RepairActionRecord>(
-                        nameof(RepairUnitActivity),
-                        new RepairUnitInput(input.TenantId, unitId, recommendation, input.IncludeUnrepairable),
-                        retryOptions);
+                    try
+                    {
+                        await ExecuteRepairBatchWithAdmissionAsync(
+                            context,
+                            input.TenantId,
+                            discrepancies,
+                            offset,
+                            end,
+                            input.IncludeUnrepairable,
+                            pass,
+                            retryOptions,
+                            batchTasks);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        stopAfterCurrentBatch = true;
+                    }
                 }
+                else
+                {
+                    for (int i = offset; i < end; i++)
+                    {
+                        (string unitId, ConsistencyRepairRecommendation recommendation) = discrepancies[i];
+                        RepairUnitInput unit = new(input.TenantId, unitId, recommendation, input.IncludeUnrepairable);
+                        batchTasks[i - offset] = boundWork
+                            ? RepairWithAdmissionAsync(context, unit, pass, retryOptions)
+                            : context.CallActivityAsync<RepairActionRecord>(nameof(RepairUnitActivity), unit, retryOptions);
+                    }
 
-                try
-                {
-                    _ = await Task.WhenAll(batchTasks).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    stopAfterCurrentBatch = true;
+                    try
+                    {
+                        _ = await Task.WhenAll(batchTasks).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        stopAfterCurrentBatch = true;
+                    }
                 }
 
                 for (int i = 0; i < batchTasks.Length; i++)
@@ -272,6 +297,159 @@ public sealed partial class ConsistencyRepairWorkflow
             CompletedAt: completedAt,
             Duration: completedAt - startedAt);
     }
+
+    private static async Task ExecuteRepairBatchWithAdmissionAsync(
+        WorkflowContext context,
+        string tenantId,
+        List<(string UnitId, ConsistencyRepairRecommendation Recommendation)> discrepancies,
+        int offset,
+        int end,
+        bool includeUnrepairable,
+        int pass,
+        WorkflowTaskOptions retry,
+        Task<RepairActionRecord>[] batchTasks)
+    {
+        int count = end - offset;
+        WorkReservation?[] existing = new WorkReservation?[count];
+        WorkReservation?[] admitted = new WorkReservation?[count];
+        bool[] released = new bool[count];
+        List<int> waiting = [.. Enumerable.Range(0, count)];
+
+        try
+        {
+            while (waiting.Count > 0)
+            {
+                await ReleaseAdmittedRepairUnitsAsync(context, tenantId, batchTasks, admitted, released, completedOnly: true);
+
+                WorkAdmissionInput[] pollInputs = new WorkAdmissionInput[waiting.Count];
+                for (int k = 0; k < waiting.Count; k++)
+                {
+                    int idx = waiting[k];
+                    string workId = $"{context.InstanceId}:repair:{pass}:{discrepancies[offset + idx].UnitId}";
+                    pollInputs[k] = new(tenantId, workId, WorkKind.Repair, existing[idx]);
+                }
+
+                WorkReservation?[] reservations = await WorkflowWorkAdmission.StartBatchAsync(context, pollInputs);
+                if (reservations is null || reservations.Length != pollInputs.Length)
+                {
+                    throw new InvalidOperationException("work-admission-batch-count-mismatch");
+                }
+
+                List<int> stillWaiting = [];
+                for (int k = 0; k < waiting.Count; k++)
+                {
+                    int idx = waiting[k];
+                    (string unitId, ConsistencyRepairRecommendation recommendation) = discrepancies[offset + idx];
+                    WorkReservation? work = reservations[k];
+                    if (work?.Running == true)
+                    {
+                        admitted[idx] = work;
+                        batchTasks[idx] = context.CallActivityAsync<RepairActionRecord>(
+                            nameof(RepairUnitActivity),
+                            new RepairUnitInput(tenantId, unitId, recommendation, includeUnrepairable),
+                            retry);
+                    }
+                    else if (work is null && existing[idx] is null)
+                    {
+                        batchTasks[idx] = Task.FromResult(CreateBusyRepairRecord(unitId));
+                    }
+                    else
+                    {
+                        existing[idx] = work;
+                        stillWaiting.Add(idx);
+                    }
+                }
+
+                waiting = stillWaiting;
+                if (waiting.Count > 0)
+                {
+                    await context.CreateTimer(TimeSpan.FromSeconds(1), CancellationToken.None);
+                }
+            }
+
+            _ = await Task.WhenAll(batchTasks);
+        }
+        finally
+        {
+            await ReleaseAdmittedRepairUnitsAsync(context, tenantId, batchTasks, admitted, released, completedOnly: false);
+        }
+    }
+
+    private static async Task ReleaseAdmittedRepairUnitsAsync(
+        WorkflowContext context,
+        string tenantId,
+        Task<RepairActionRecord>[] batchTasks,
+        WorkReservation?[] admitted,
+        bool[] released,
+        bool completedOnly)
+    {
+        List<InteractiveWorkRelease>? pendingReleases = null;
+        List<int>? releasedIndices = null;
+        for (int idx = 0; idx < admitted.Length; idx++)
+        {
+            if (released[idx] || admitted[idx] is not { } work)
+            {
+                continue;
+            }
+
+            if (completedOnly && batchTasks[idx]?.IsCompleted != true)
+            {
+                continue;
+            }
+
+            pendingReleases ??= [];
+            releasedIndices ??= [];
+            pendingReleases.Add(new(work.WorkId, work.Fence));
+            releasedIndices.Add(idx);
+        }
+
+        if (pendingReleases is not { Count: > 0 })
+        {
+            return;
+        }
+
+        _ = await WorkflowWorkAdmission.ReleaseBatchAsync(context, tenantId, [.. pendingReleases]);
+        foreach (int idx in releasedIndices!)
+        {
+            released[idx] = true;
+        }
+    }
+
+    private static async Task<RepairActionRecord> RepairWithAdmissionAsync(
+        WorkflowContext context, RepairUnitInput input, int pass, WorkflowTaskOptions retry)
+    {
+        string workId = $"{context.InstanceId}:repair:{pass}:{input.MemoryUnitId}";
+        WorkReservation? work = await WorkflowWorkAdmission.WaitAsync(context, new(input.TenantId, workId, WorkKind.Repair),
+            retryInitialRefusal: false);
+        if (work is null)
+        {
+            return CreateBusyRepairRecord(input.MemoryUnitId);
+        }
+
+        return await ExecuteAdmittedRepairAsync(context, input, work, retry);
+    }
+
+    private static async Task<RepairActionRecord> ExecuteAdmittedRepairAsync(
+        WorkflowContext context, RepairUnitInput input, WorkReservation work, WorkflowTaskOptions retry)
+    {
+        try
+        {
+            return await context.CallActivityAsync<RepairActionRecord>(nameof(RepairUnitActivity), input, retry);
+        }
+        finally
+        {
+            _ = await WorkflowWorkAdmission.ReleaseAsync(context, input.TenantId, work);
+        }
+    }
+
+    private static RepairActionRecord CreateBusyRepairRecord(string memoryUnitId)
+        => new(
+            memoryUnitId,
+            ConsistencyRepairRecommendation.NoOp,
+            false,
+            "WORK_ADMISSION_BUSY: tenant or deployment capacity is busy; rerun repair for remaining units.",
+            new Dictionary<string, string>(StringComparer.Ordinal),
+            new Dictionary<string, string>(StringComparer.Ordinal));
 
     private static int ClampBatchSize(int requested)
     {

@@ -7,6 +7,8 @@ namespace Hexalith.Memories.Server.Ingestion;
 
 using Dapr.Workflow;
 
+using Hexalith.Memories.Server.Admission;
+
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Workflows;
@@ -17,6 +19,7 @@ using Microsoft.Extensions.Logging;
 internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflowScheduler
 {
     private readonly SourceInventoryStore? _sourceInventory;
+    private readonly WorkAdmission? _admission;
     private readonly RefreshPublicationStore? _refreshPublication;
     private readonly IDaprWorkflowClient _workflowClient;
     private readonly IWorkflowPayloadStore _payloadStore;
@@ -35,7 +38,8 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
         TimeProvider timeProvider,
         ILogger<DaprIngestionWorkflowScheduler> logger,
         SourceInventoryStore? sourceInventory = null,
-        RefreshPublicationStore? refreshPublication = null)
+        RefreshPublicationStore? refreshPublication = null,
+        WorkAdmission? admission = null)
     {
         ArgumentNullException.ThrowIfNull(workflowClient);
         ArgumentNullException.ThrowIfNull(payloadStore);
@@ -45,6 +49,7 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
         ArgumentNullException.ThrowIfNull(timeProvider);
         ArgumentNullException.ThrowIfNull(logger);
         _sourceInventory = sourceInventory;
+        _admission = admission;
         _refreshPublication = refreshPublication;
         _workflowClient = workflowClient;
         _payloadStore = payloadStore;
@@ -94,7 +99,20 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
         { FailedRetry = new(previousWorkflow, record.MemoryUnitId) }, previous, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<string> ScheduleCoreAsync(string instanceId, IngestionInput input, SourceInventoryEntry? previous, CancellationToken cancellationToken)
+    /// <summary>Schedules a unit whose original caller already completed the quota handshake.</summary>
+    internal Task<string> ScheduleAdmittedAsync(string instanceId, IngestionInput input, WorkReservation work, CancellationToken cancellationToken)
+    {
+        if (work.WorkId != instanceId || work.WorkflowId != instanceId || work.Kind is not (WorkKind.Ingestion or WorkKind.Batch)
+            || work.Releasing || input.FailedRetry is not null)
+        {
+            throw new InvalidOperationException("work-admission-handoff-mismatch");
+        }
+
+        return ScheduleCoreAsync(instanceId, input, null, cancellationToken, alreadyAdmitted: true);
+    }
+
+    private async Task<string> ScheduleCoreAsync(string instanceId, IngestionInput input, SourceInventoryEntry? previous,
+        CancellationToken cancellationToken, bool alreadyAdmitted = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(instanceId);
         ArgumentNullException.ThrowIfNull(input);
@@ -113,6 +131,12 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
                 requireExistingAdmission = true;
             }
         }
+        if (!requireExistingAdmission && !alreadyAdmitted && _admission is not null
+            && await _admission.ReserveAsync(input.TenantId, instanceId, WorkKind.Ingestion, instanceId, cancellationToken).ConfigureAwait(false) is null)
+        {
+            throw new WorkAdmissionRefusedException();
+        }
+
         input = await IngestionPayloadClaimCheck.NormalizeSourceAsync(_payloadStore, input, cancellationToken).ConfigureAwait(false);
         if (input.RefreshExistingSource)
         {

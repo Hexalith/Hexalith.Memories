@@ -227,7 +227,7 @@ public sealed class EmbeddingProviderFailureIntegrationTests : IAsyncLifetime
             RateLimitState converged = await limiter.GetStateAsync();
 
             paused.CeilingPerMinute.ShouldBe(6000);
-            DateTime retryWindowOpensAt = paused.WindowStart.AddMinutes(1);
+            DateTime retryWindowOpensAt = paused.ProviderNotBeforeUtc.ShouldNotBeNull().UtcDateTime;
             retryWindowOpensAt.ShouldBeGreaterThanOrEqualTo(requestStartedAt.AddSeconds(2));
             retryWindowOpensAt.ShouldBeLessThan(requestStartedAt.AddSeconds(15));
             converged.CeilingPerMinute.ShouldBe(6000);
@@ -241,6 +241,45 @@ public sealed class EmbeddingProviderFailureIntegrationTests : IAsyncLifetime
         {
             fake.ClearEmbedFaultPlan();
         }
+    }
+
+    [Fact]
+    public async Task ProviderHttpDateSurvivesWorkerRestartWithoutAnEarlyProviderCall()
+    {
+        AspireIngestionPipelineFixture fixture = _fixture!;
+        OllamaOidcFakeServer fake = _fakeServer!;
+        IngestionIntegrationTestDriver driver = new(fixture);
+        CancellationToken token = TestContext.Current.CancellationToken;
+        string unique = Guid.NewGuid().ToString("N")[..10];
+        string tenant = $"tenant-deadline-{unique}";
+        string control = $"tenant-deadline-control-{unique}";
+        string caseId = await driver.CreateTenantAndCaseAsync(tenant, OllamaOidcFakeServer.OllamaDimensions);
+        string controlCase = await driver.CreateTenantAndCaseAsync(control, OllamaOidcFakeServer.OllamaDimensions);
+        await ConfigureOllamaTenantAsync(fixture, fake, tenant);
+        await ConfigureOllamaTenantAsync(fixture, fake, control);
+        const string probe = "Cooldown restart canary.";
+        DateTimeOffset notBefore = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 40);
+        fake.SetEmbedFaultPlan(new EmbeddingProviderFaultPlan(HttpStatusCode.TooManyRequests, 1, requiredInput: probe, retryAt: notBefore));
+        string id = await driver.PostInlineIngestionAsync(tenant, caseId, $"file:///deadline-{unique}.txt", probe, token);
+        IEmbeddingRateLimiterActor limiter = fixture.CreateEmbeddingRateLimiterActorProxy(tenant);
+        _ = await WaitForRateLimiterStateAsync(limiter, state => state.ProviderNotBeforeUtc == notBefore);
+        (await limiter.ReportProviderRateLimitedAsync(DateTimeOffset.UtcNow.AddSeconds(2))).ShouldBe(notBefore);
+        await using var pressure = new TenantAdmissionPressure(fixture.CreateWorkQuotaActorProxy(tenant));
+        await pressure.SaturateWhileRunningAsync(id, token);
+        string other = await driver.PostInlineIngestionAsync(control, controlCase, $"file:///ollama-control-{unique}.txt",
+            "Control tenant proceeds.", token);
+
+        await fixture.RestartMemoriesWorkerAsync(token);
+        DateTimeOffset readyAt = DateTimeOffset.UtcNow;
+        readyAt.ShouldBeLessThan(notBefore, "the worker must finish restarting inside the provider wait");
+        _ = await driver.WaitForWorkflowRuntimeStatusAsync(control, other, "Completed", cancellationToken: token);
+        _ = await driver.WaitForWorkflowRuntimeStatusAsync(tenant, id, "Completed", cancellationToken: token);
+        DateTimeOffset[] attempts = fake.GetEmbedAttemptTimes(probe);
+        TestContext.Current.TestOutputHelper?.WriteLine($"provider=ollama notBefore={notBefore:O} workerReady={readyAt:O} observedRetries={string.Join(",", attempts.Select(static time => time.ToString("O")))} outcome=completed");
+        attempts.Length.ShouldBeGreaterThanOrEqualTo(2);
+        attempts[0].ShouldBeLessThan(notBefore);
+        attempts[1].ShouldBeGreaterThanOrEqualTo(notBefore);
+        attempts[1].ShouldBeLessThanOrEqualTo(notBefore.AddSeconds(5));
     }
 
     [Fact]

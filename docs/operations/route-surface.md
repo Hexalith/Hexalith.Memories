@@ -96,7 +96,20 @@ The filter accepts whitespace, Unicode, and punctuation. For every search axis, 
 HTTP 400 with `INVALID_INPUT` for NUL, other non-whitespace control characters, or values over the byte limit.
 The web server and proxies can apply their own size limits to the encoded URL before it reaches the endpoint.
 
-### Graph isolation evidence boundary
+#### Work admission responses
+
+- Search may return `429 WORK_ADMISSION_BUSY` with `Retry-After` before any
+  retrieval fan-out. Admission does not change successful query semantics.
+- Inline, URL and directory ingestion may return `429 WORK_ADMISSION_BUSY`
+  with `Retry-After`. A directory batch can retain some scheduled files.
+  Inspect the batch ID before retrying.
+- Inline and URL ingest may return `503 WORK_ADMISSION_UNAVAILABLE` when
+  deployment capacity cannot be proved. The authorized `tenantId` query hint
+  on ingestion status enables an exact ownership check when workflow state is
+  missing. A retained reservation then yields `503 INGESTION_HANDOFF_UNCONFIRMED`.
+  It does not independently confirm EventStore acceptance.
+
+## Graph isolation evidence boundary
 
 The `GraphIsolation` result returned by `POST /api/v1/tenants/{tenantId}/verify` is
 structural database-existence evidence only. It uses `GRAPH.LIST` to confirm that the tenant-named

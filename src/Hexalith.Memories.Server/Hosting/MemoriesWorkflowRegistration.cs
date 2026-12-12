@@ -13,6 +13,7 @@ using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Activities.Restore;
 using Hexalith.Memories.Server.Activities.Tenants;
 using Hexalith.Memories.Server.DerivedStores;
+using Hexalith.Memories.Server.Admission;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.NaturalLanguage;
 using Hexalith.Memories.Server.Workflows;
@@ -27,6 +28,10 @@ internal static class MemoriesWorkflowRegistration
     {
         services.AddDaprWorkflow(options =>
         {
+            options.RegisterActivity<StartAdmittedWorkActivity>();
+            options.RegisterActivity<StartAdmittedWorkBatchActivity>();
+            options.RegisterActivity<CompleteAdmittedWorkActivity>();
+            options.RegisterActivity<CompleteAdmittedWorkBatchActivity>();
             options.RegisterActivity<ExtractContentActivity>();
             options.RegisterActivity<GenerateEmbeddingActivity>();
             options.RegisterActivity<GenerateChunkEmbeddingsActivity>();

@@ -1,5 +1,129 @@
 # Rate Limiting — Per-Tenant and Shared Provider Quotas
 
+## Tenant work admission (Story 34.28)
+
+The work budget counts units, not HTTP batch requests. It is separate from inbound
+request quotas, extraction concurrency, embedding-provider quotas and lifecycle
+permits. Authorize the tenant before reserving work. The tenant Dapr actor owns
+operation references and fences. A separate deployment actor sees only opaque
+partition and reservation handles, capacity class, and queue order. EventStore
+remains the authority on ingestion acceptance. Dapr Workflow owns execution and
+retry. The admission store does not hold document bytes, source URLs, queries,
+credentials, or embeddings.
+
+| Setting under `WorkAdmission` | Default |
+| --- | ---: |
+| `TenantPending` | 1,000 |
+| `DeploymentPending` | 10,000 |
+| `TenantRunning` | 32 |
+| `DeploymentRunning` | 128 |
+| `TenantInteractiveHeadroom` | 10 |
+| `DeploymentInteractiveHeadroom` | 32 |
+| `TenantIngestionHeadroom` | 4 |
+| `DeploymentIngestionHeadroom` | 16 |
+| `RetryAfterSeconds` | 1 |
+
+Pending limits count all durable units, including single ingestion. Background
+work cannot consume the reserved single-ingest or query slots. Single ingestion
+can use its own reserved slots but cannot consume query-only headroom.
+Interactive search refuses when running capacity is unavailable. It never waits in a durable queue, persists the
+query, or changes the requested search axes or candidate depth. Eligible durable
+work rotates by least-recently-served tenant, with FIFO ordering inside a turn.
+A released slot can be granted to a waiting tenant before its next workflow poll.
+When a search completes while other searches for the same tenant are waiting,
+the worker can send their release and reserve requests in one actor call. Each
+completed request waits for its own release confirmation. Each new search keeps
+its original admission deadline. The deployment owner considers eligible queued
+work at each release before granting slots to those new searches.
+Dapr owns the retry timer. These defaults are not a measured SLO.
+
+- `WORK_ADMISSION_BUSY` is a retryable capacity refusal before fan-out or
+  irreversible acceptance. HTTP returns 429 with `Retry-After`. A directory
+  response can be a partial refusal. Follow its `Location` to inspect previously scheduled
+  files before resubmitting. A restore activity uses the existing workflow retry policy.
+- If the admission state cannot be proved, do not assume there is room. For an
+  uncertain ingestion handoff, keep the original operation and exact idempotency
+  token. With the original tenant claim, use
+  `GET /api/v1/ingest/{instanceId}?tenantId={tenantId}`. If the owned reference
+  exists but workflow state is not confirmed, it returns
+  `INGESTION_HANDOFF_UNCONFIRMED`. This is not proof of EventStore acceptance.
+- A missing workflow or interrupted response is not proof the work was never
+  dispatched. Do not clear capacity on a guess or substitute a new ID. Reconcile
+  the EventStore operation and the original workflow. Fenced cleanup removes
+  only the confirmed owned reservation. Termination alone does not establish that
+  in-flight external work has stopped.
+- Admit one file at a time for directory batches, one action per consistency
+  repair unit, one restore re-index unit, and one live migration vector write
+  at a time. Migration dry-run and rollback marker semantics are unchanged.
+  Annotation ingestion's direct and child starts still execute the patched
+  admission step before ingestion activities.
+
+### Repeatable evidence
+
+The real Dapr smoke tests drive the normal HTTP and workflow paths and check
+projection completion, fenced capacity release, and control-tenant progress.
+The deployment-opening canary fills all 80 default background running slots,
+queues one real directory workflow in each of two tenants with local slots
+available, and checks that interactive search still progresses. It then
+releases two owned slots and measures the time until each queued workflow's
+first persisted case-counter transition is observed. Both must start within five seconds
+and reach indexed status. The `DeploymentOpening` output records only the
+queue ordinal, class, effective ceiling, elapsed time, and terminal outcome.
+This controlled opening verifies that the granted workflows reached their first persisted
+product transition. The reference profile measures the quota transition bound throughout
+its full mixed window.
+
+Run from the repository root with the usual test Docker/Dapr prerequisites.
+The artifact build must retain the fixture's repository-relative output layout.
+
+```bash
+mkdir -p artifacts
+TMPDIR="$PWD/artifacts" run-with-temp bash -o pipefail -c '
+  lane=Hexalith.Memories.IntegrationTests
+  dotnet build "tests/$lane/$lane.csproj" --configuration Release --artifacts-path "$TMPDIR" -m:1 --nologo -v minimal &&
+  DiffEngine_Disabled=true dotnet exec "$TMPDIR/bin/$lane/release/$lane.dll" \
+    -class Hexalith.Memories.IntegrationTests.Ingestion.TenantWorkAdmissionIntegrationTests \
+    -parallelMode none -noLogo -showLiveOutput
+'
+```
+
+For the NFR13 reference profile, set `MEMORIES_ADMISSION_PACKET_PATH` to an
+absolute path outside the disposable job and `MEMORIES_ADMISSION_SOURCE_REVISION`
+to the tested revision (record any working-tree delta). Substitute the class
+`Hexalith.Memories.IntegrationTests.Ingestion.TenantWorkAdmissionMixedProfileTests`.
+Allow at least twenty minutes plus seeding and startup. The profile uses a
+10,000-unit deterministic derived corpus, ten clients, 120 B requests/minute,
+300 C repair candidates and a separate 120-file C directory batch. The fixture
+uses 100,000 inbound HTTP permits per tenant per 60 seconds so query clients and
+B status polling do not measure the ordinary ingress throttle. This does not
+change production settings. Set `MEMORIES_ADMISSION_CALIBRATE=true` to smoke-test
+setup with a 30-second solo window and a 90-second mixed window before the full run.
+Calibration is never reference-load evidence. Both windows keep the normal telemetry
+path and omit the integration-only processor that serializes every traced operation
+to the test console. This does not disable the fixture's existing access-telemetry workload.
+
+The packet identifies the fixed query sequence by `Corpus.QuerySequenceSha256`.
+To reproduce the uppercase hexadecimal SHA-256 digest, join the fixture's `_queries`
+entries in declaration order with one LF between entries, then hash the UTF-8 bytes.
+[Reference profile fixture](../../tests/Hexalith.Memories.IntegrationTests/Ingestion/TenantWorkAdmissionMixedProfileTests.cs)
+
+The reference trace observes every committed deployment quota transition and
+confirmation from the tenant owner on the fixture's single worker. It uses a
+monotonic clock and the same tenant, deployment and priority limits as dispatch.
+Timing starts as soon as a reserved unit has capacity, even before its first
+workflow poll. If capacity closes before the unit receives a grant, that interval
+ends and a later opening starts a new interval. After the grant, the clock keeps
+running until the tenant owner commits the start. The packet includes intervals
+still open or awaiting confirmation at cutoff. Total queue wait is reported
+separately because it can include time when the unit had no capacity.
+
+The packet separates latency, refusals, outcomes, and peak pending and running
+occupancy by workload and class. It exports no tenant identifiers, reservation
+fences, URLs, credentials or query content from the trace. The trace is enabled
+only in the disposable Development profile and cannot establish multi-worker
+continuity or substitute for the separate restart tests. None of these runs
+qualifies Epic 35.
+
 ## Inbound HTTP request quotas (Story 20.5)
 
 The Memories Server registers ASP.NET Core inbound request limiting with the
@@ -91,34 +215,28 @@ A former Phase 3 sketch for a cross-tenant `SharedEmbeddingRateLimiterActor` is 
 an approved current delivery commitment. Treat shared-key coordination as deferred
 product work; do not expect that actor in the current tree.
 
-## Provider 429 handling (Stories 6.2, 23.3)
+## Provider 429 handling (Stories 6.2, 23.3, and 34.28)
 
-On a provider HTTP 429 response, the embedding transport parses `Retry-After`
-(seconds or HTTP-date per RFC 9110 §10.2.3). `GenerateEmbeddingActivity` and
-`GenerateChunkEmbeddingsActivity` keep provider feedback activity-owned by invoking
-`IEmbeddingRateLimiterActor.ReportRateLimitedAsync(retryAfterSeconds)`, then re-throw a
-sanitized `EmbeddingRateLimitException` that carries only the effective retry-after
-seconds. They report feedback only for an exception raised while a provider call is in
-progress. A local admission denial happens before the provider call and does **not**
-report a provider 429.
+The embedding transport resolves a provider HTTP 429's delta or HTTP-date to
+an absolute UTC deadline. It does not truncate a date to whole remaining seconds
+or clamp valid long waits to an hour. A missing or malformed header defaults to
+30 seconds. The embedding activities persist the effective deadline with the
+tenant's rate limiter actor. The shared HTTP transport checks the tenant's
+persisted cooldown before issuing any provider request, including requests from
+search, restore and live migration. A later shorter response cannot move an active
+cooldown earlier. During the cooldown the actor denies a new embedding permit.
 
-`IngestionWorkflow` handles provider 429s with a DAPR durable timer. It waits for the
-effective Retry-After duration through `WorkflowContext.CreateTimer(...)`, then calls the
-embedding activity again. This path applies to raw chunk embedding and event
-natural-language embedding. Non-provider failures and local actor-budget denials continue
-through the normal failure/retry/compensation paths.
+`IngestionWorkflow` uses that absolute value to wait on a Dapr durable timer,
+including through worker restart. It preserves the legacy relative-seconds branch
+for recorded activity failures from earlier workflow histories. Both raw chunk
+embedding and natural-language embedding follow this rule. Local quota exhaustion
+does not generate provider feedback. The workflow retains its existing bound of
+five provider waits, separate from ordinary activity retries and compensation.
 
-The rate-limiter actor zero-floors the tenant budget and positions `WindowStart` so
-the next consume refills at the intended provider retry-open instant, not one extra
-minute later. During the closed window, `TryConsumeWithCeilingAsync` returns `false`
-immediately, so no provider calls happen.
-
-- Missing / malformed `Retry-After` → activity defaults to **30 s**.
-- `Retry-After` values are clamped to `[1, 3600]` seconds at the HTTP boundary.
-- The workflow permits at most **five** provider-rate-limit durable waits; a later 429
-  fails through the existing failed-unit path. This counter is independent of the
-  captured generic activity retry budget, so ordinary failures retain their configured
-  retry/failure path.
+Use `EmbeddingCooldownWaiting` and `EmbeddingCooldownResumed` from the worker's
+operational logs to compare deadline and observed resume UTC ticks. These new events
+carry no input, tenant, credential, or provider response body. Restart exercises
+must also observe the actual provider attempt time and reconcile the workflow outcome.
 
 ## Per-tenant CPU gate (Story 6.2)
 

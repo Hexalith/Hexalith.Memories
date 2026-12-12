@@ -9,6 +9,8 @@ using Dapr.Client;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Ingestion;
+using Hexalith.Memories.Server.Admission;
+using Hexalith.Memories.Server.Tests.Admission;
 
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -20,6 +22,33 @@ using Shouldly;
 
 public class DirectoryIngestionServiceTests
 {
+    [Fact]
+    public async Task IngestAsync_RefusedCandidateIsNotDispatchedAndBatchRemainsInspectable()
+    {
+        (WorkAdmission admission, ITenantWorkQuotaActor owner) = WorkAdmissionActorSubstitute.Refusing(WorkKind.Batch);
+        string root = CreateTempDirectory();
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(root, "first.txt"), "Canary", TestContext.Current.CancellationToken);
+            IIngestionWorkflowScheduler scheduler = Substitute.For<IIngestionWorkflowScheduler>();
+            List<DirectoryBatchState> snapshots = [];
+            DirectoryIngestionService service = new(Options.Create(new IngestionSettings { AllowedDirectoryRoots = [root] }),
+                scheduler, CreateSavingDaprClient(snapshots), NullLogger<DirectoryIngestionService>.Instance, admission: admission);
+
+            DirectoryIngestionResult result = await service.IngestAsync(CreateRequest(root), TestContext.Current.CancellationToken);
+            result.ErrorCode.ShouldBe(WorkAdmissionHttp.BusyCode);
+            result.BatchId.ShouldNotBeNullOrWhiteSpace();
+            snapshots[^1].BatchId.ShouldBe(result.BatchId);
+            snapshots[^1].Files.ShouldBeEmpty();
+            await owner.Received(1).ReserveAsync(Arg.Any<string>(), WorkKind.Batch, Arg.Any<string>());
+            await scheduler.DidNotReceive().ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>());
+        }
+        finally
+        {
+            DeleteTempDirectory(root);
+        }
+    }
+
     [Fact]
     public async Task IngestAsync_UnreadableCandidate_ShouldPersistNoScheduledFilesAndUlidBatchId()
     {

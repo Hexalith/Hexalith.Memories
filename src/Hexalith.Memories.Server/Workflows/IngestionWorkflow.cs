@@ -12,6 +12,7 @@ using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Activities.Cases;
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.DerivedStores;
+using Hexalith.Memories.Server.Admission;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.NaturalLanguage;
 
@@ -21,7 +22,7 @@ using Microsoft.Extensions.Logging;
 /// Orchestrates the full ingestion pipeline: validate → extract → embed → fan-out index → verify → dedup.
 /// Uses DAPR Durable Task Framework for durability and automatic replay on sidecar restart.
 /// </summary>
-public class IngestionWorkflow : Workflow<IngestionInput, IngestionResult>
+public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResult>
 {
     private const int _compensationRetryAttempts = 3;
     private const int _embeddingProviderRateLimitMaxDurableRetries = 5;
@@ -73,6 +74,12 @@ public class IngestionWorkflow : Workflow<IngestionInput, IngestionResult>
                 "Ingestion started in tenant {TenantId} for unit {MemoryUnitId}",
                 input.TenantId,
                 memoryUnitId);
+
+            if (context.IsPatched("memories-ingestion-work-admission-v1"))
+            {
+                _ = await WorkflowWorkAdmission.WaitAsync(context, new(input.TenantId, context.InstanceId, WorkKind.Ingestion),
+                    retryInitialRefusal: true);
+            }
 
             if (input.SourceInventoryTracked)
             {
@@ -887,7 +894,11 @@ public class IngestionWorkflow : Workflow<IngestionInput, IngestionResult>
     {
         deadline = default;
         WorkflowTaskFailureDetails? details = exception.FailureDetails;
-        return details is not null && details.IsCausedBy<EmbeddingRateLimitException>()
+        // The worker writes the namespace-qualified wire name, not an assembly-qualified name.
+        // Dapr's reflection-based IsCausedBy alone cannot resolve an application exception from that name.
+        return details is not null
+            && (string.Equals(details.ErrorType, typeof(EmbeddingRateLimitException).FullName, StringComparison.Ordinal)
+                || details.IsCausedBy<EmbeddingRateLimitException>())
             && EmbeddingRateLimitRetryAfter.TryExtractDeadline(details.ErrorMessage, out deadline);
     }
 

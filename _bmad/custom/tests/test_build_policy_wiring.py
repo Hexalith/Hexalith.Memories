@@ -10,8 +10,13 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[3]
 CUSTOM = Path("_bmad/custom")
-HOSTS = (".agents", ".claude", ".agent")
+HOSTS = (".agents", ".claude")
 ROUTES = ("bmad-build", "bmad-build-auto")
+REVIEW = "bmad-code-review"
+STORY_LESSONS = Path("_bmad-output/process-notes/story-creation-lessons.md")
+LEDGER = "file:{project-root}/_bmad/custom/story-phase-ledger.md"
+AUDIT = "Local Review Readiness Audit"
+RETIRED_CHECKER = "check-story-review-readiness.py"
 POLICIES = (
     "story-scope-guard.md",
     "story-phase-ledger.md",
@@ -29,7 +34,7 @@ class BuildPolicyWiringTests(unittest.TestCase):
         shutil.copytree(REPO / "_bmad/scripts", self.project / "_bmad/scripts")
         shutil.copy2(REPO / "_bmad/config.toml", self.project / "_bmad/config.toml")
         (self.project / CUSTOM).mkdir()
-        for name in ("config.toml", *POLICIES, *(f"{route}.toml" for route in ROUTES)):
+        for name in ("config.toml", *POLICIES, *(f"{route}.toml" for route in (*ROUTES, REVIEW))):
             source = REPO / CUSTOM / name
             if source.is_file():
                 shutil.copy2(source, self.project / CUSTOM / name)
@@ -45,17 +50,17 @@ class BuildPolicyWiringTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout
 
-    def assert_policy_wiring(self, host, route):
+    def resolve_and_render(self, host, route):
         skill = self.project / host / "skills" / route
         if not skill.exists():
             shutil.copytree(REPO / host / "skills" / route, skill)
+        self.run_script("resolve_customization.py", skill, "--check")
         resolved = json.loads(self.run_script("resolve_customization.py", skill, "--key", "workflow"))["workflow"]
-        result = self.run_script("render_skill.py", skill)
-        prefix = "read and follow "
-        self.assertTrue(result.startswith(prefix), result)
-        entry = Path(result.rstrip().removeprefix(prefix))
-        self.assertTrue(entry.is_relative_to(self.project))
-        rendered = entry.read_text(encoding="utf-8")
+        rendered = self.run_script("render_skill.py", skill, "--require-version", "2")
+        return resolved, rendered
+
+    def assert_policy_wiring(self, host, route):
+        resolved, rendered = self.resolve_and_render(host, route)
 
         self.assertEqual(resolved["persistent_facts"], FACTS, f"{route} team policy facts did not resolve")
         for fact, policy in zip(FACTS, POLICIES, strict=True):
@@ -64,11 +69,19 @@ class BuildPolicyWiringTests(unittest.TestCase):
         for directive in (
             "Carry these phase checks through routing, including direct-resume exits.",
             "delegated, add the four policy paths above to its frontmatter `context:`",
-            "--changed-files0-file <cumulative-nul-paths>",
+            AUDIT,
+            "recheck the final in-review File List",
+            "audit the proposed done state before publishing it",
         ):
             self.assertTrue(any(directive in step for step in resolved["activation_steps_append"]))
             self.assertIn(directive, rendered)
-        handoff = (entry.parent / "step-03-implement.md").read_text(encoding="utf-8")
+        self.assertNotIn(RETIRED_CHECKER, rendered)
+        (handoff_path,) = (
+            path
+            for path in (self.project / "_bmad/render" / route).rglob("step-03-implement.md")
+            if path.with_name("step-01-clarify-and-route.md").as_posix() in rendered
+        )
+        handoff = handoff_path.read_text(encoding="utf-8")
         self.assertIn("Load every file listed in its frontmatter `context:`", handoff)
 
     def test_installed_routes_load_team_policy(self):
@@ -88,6 +101,20 @@ class BuildPolicyWiringTests(unittest.TestCase):
                         self.assert_policy_wiring(".agents", route)
                 finally:
                     hidden.rename(override)
+
+    def test_code_review_uses_the_same_ledger_audit(self):
+        destination = self.project / STORY_LESSONS
+        destination.parent.mkdir(parents=True)
+        shutil.copy2(REPO / STORY_LESSONS, destination)
+        resolved, rendered = self.resolve_and_render(".agents", REVIEW)
+        self.assertIn(LEDGER, resolved["persistent_facts"])
+        self.assertIn(f"- {LEDGER}", rendered)
+        self.assertIn(AUDIT, rendered)
+        self.assertIn("An unresolved required check blocks completion.", rendered)
+        self.assertNotIn(RETIRED_CHECKER, rendered)
+        ledger = (self.project / CUSTOM / "story-phase-ledger.md").read_text(encoding="utf-8")
+        self.assertIn(f"## {AUDIT}", ledger)
+        self.assertNotIn(RETIRED_CHECKER, ledger)
 
 
 if __name__ == "__main__":

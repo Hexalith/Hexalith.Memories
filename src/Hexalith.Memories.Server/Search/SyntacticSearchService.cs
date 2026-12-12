@@ -42,8 +42,6 @@ public sealed partial class SyntacticSearchService
         "why",
     };
 
-    private static readonly string[] _requiredFields = ["content", "sourceUri", "sourceType"];
-
     private readonly IConnectionMultiplexer _redis;
     private readonly ILogger<SyntacticSearchService> _logger;
 
@@ -176,7 +174,13 @@ public sealed partial class SyntacticSearchService
                     throw new RedisConnectionException(ConnectionFailureType.ProtocolFailure, CommandFlags.None, "Incomplete RediSearch ordered window hydration; retry against an unchanged index.");
                 }
 
-                Dictionary<string, ScoredResult> byId = hydratedResults.ToDictionary(result => result.MemoryUnitId, StringComparer.Ordinal);
+                Dictionary<string, ScoredResult> byId = new(hydratedResults.Count, StringComparer.Ordinal);
+                foreach (ScoredResult item in hydratedResults)
+                {
+                    byId[item.MemoryUnitId] = item;
+                }
+
+                results = new List<ScoredResult>(orderedKeys.Length);
                 foreach (RedisKey key in orderedKeys)
                 {
                     string memoryUnitId = IndexSchemaDefinitions.TryParseSyntacticMemoryUnitId(query.TenantId, key, out string parsedId)
@@ -460,17 +464,26 @@ public sealed partial class SyntacticSearchService
 
         if (long.TryParse(values[0].ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long total))
         {
-            return (total, values.Skip(1).Select(value => (RedisKey)ParseFieldMap(value)["__key"].ToString()).ToArray());
+            RedisKey[] keys = new RedisKey[values.Length - 1];
+            for (int i = 1; i < values.Length; i++)
+            {
+                keys[i - 1] = (RedisKey)ReadRequiredField(values[i], "__key");
+            }
+
+            return (total, keys);
         }
 
         Dictionary<string, RedisResult> map = BuildResultMap(values);
         total = long.Parse(map["total_results"].ToString(), CultureInfo.InvariantCulture);
         RedisResult[] rows = (RedisResult[]?)map["results"] ?? [];
-        return (total, rows.Select(row =>
+        RedisKey[] resp3Keys = new RedisKey[rows.Length];
+        for (int i = 0; i < rows.Length; i++)
         {
-            Dictionary<string, RedisResult> fields = BuildResultMap((RedisResult[]?)row ?? []);
-            return (RedisKey)ParseFieldMap(fields["extra_attributes"])["__key"].ToString();
-        }).ToArray());
+            Dictionary<string, RedisResult> fields = BuildResultMap((RedisResult[]?)rows[i] ?? []);
+            resp3Keys[i] = (RedisKey)ReadRequiredField(fields["extra_attributes"], "__key");
+        }
+
+        return (total, resp3Keys);
     }
 
     internal static string BuildAttributeTag(string key, string value)
@@ -493,13 +506,13 @@ public sealed partial class SyntacticSearchService
         int offset,
         int maxResults)
     {
-        List<object> args =
-        [
+        List<object> args = new(graphScopeKeys.Count + 28)
+        {
             indexName,
             queryString,
             "INKEYS",
             graphScopeKeys.Count,
-        ];
+        };
 
         foreach (RedisKey key in graphScopeKeys)
         {
@@ -524,14 +537,11 @@ public sealed partial class SyntacticSearchService
         args.Add("SEPARATOR");
         args.Add(" ... ");
         args.Add("RETURN");
-        args.Add(7);
+        args.Add(4);
         args.Add("content");
         args.Add("sourceUri");
         args.Add("sourceType");
         args.Add("caseId");
-        args.Add("metadataJson");
-        args.Add("ingestedBy");
-        args.Add("ingestedAt");
         args.Add("LIMIT");
         args.Add(offset);
         args.Add(maxResults);
@@ -572,37 +582,50 @@ public sealed partial class SyntacticSearchService
             : long.Parse(BuildResultMap(values)["total_results"].ToString(), CultureInfo.InvariantCulture) > 0);
     }
 
-    private static bool HasRequiredFields(IReadOnlyDictionary<string, RedisValue> fields)
+    private static bool TryMapHydratedDocument(
+        RedisKey documentId,
+        double score,
+        RedisResult? fieldResult,
+        string tenantId,
+        out ScoredResult? result)
     {
-        foreach (string field in _requiredFields)
+        RedisResult[] rawFields = (RedisResult[]?)fieldResult ?? [];
+        string? content = null;
+        string? sourceUri = null;
+        string? sourceTypeValue = null;
+        string? caseIdValue = null;
+        for (int i = 0; i < rawFields.Length - 1; i += 2)
         {
-            if (!fields.TryGetValue(field, out RedisValue value) || value.IsNullOrEmpty)
+            switch (rawFields[i].ToString())
             {
-                return false;
+                case "content":
+                    content = rawFields[i + 1].ToString();
+                    break;
+                case "sourceUri":
+                    sourceUri = rawFields[i + 1].ToString();
+                    break;
+                case "sourceType":
+                    sourceTypeValue = rawFields[i + 1].ToString();
+                    break;
+                case "caseId":
+                    caseIdValue = rawFields[i + 1].ToString();
+                    break;
             }
         }
 
-        return true;
-    }
+        if (string.IsNullOrEmpty(content) || string.IsNullOrEmpty(sourceUri) || string.IsNullOrEmpty(sourceTypeValue))
+        {
+            result = null;
+            return false;
+        }
 
-    private static ScoredResult MapRawFieldsToScoredResult(
-        RedisKey documentId,
-        double score,
-        IReadOnlyDictionary<string, RedisValue> fields,
-        string tenantId)
-    {
         string memoryUnitId = IndexSchemaDefinitions.TryParseSyntacticMemoryUnitId(tenantId, documentId, out string parsedMemoryUnitId)
             ? parsedMemoryUnitId
             : documentId.ToString();
 
-        string content = fields["content"].ToString();
-        string sourceUri = fields["sourceUri"].ToString();
-        string sourceTypeValue = fields["sourceType"].ToString();
-        fields.TryGetValue("caseId", out RedisValue caseIdField);
-
         _ = Enum.TryParse(sourceTypeValue, ignoreCase: true, out SourceType sourceType);
 
-        return new ScoredResult
+        result = new ScoredResult
         {
             MemoryUnitId = memoryUnitId,
             Score = score,
@@ -610,35 +633,43 @@ public sealed partial class SyntacticSearchService
             SourceUri = sourceUri,
             SourceType = sourceType,
             Axis = "syntactic",
-            CaseId = string.IsNullOrWhiteSpace(caseIdField.ToString()) ? null : caseIdField.ToString(),
+            CaseId = string.IsNullOrWhiteSpace(caseIdValue) ? null : caseIdValue,
         };
+        return true;
     }
 
     private static void ValidateHydratedKeys(RedisResult rawResult, IReadOnlyCollection<RedisKey> selectedKeys)
     {
         RedisResult[] values = (RedisResult[]?)rawResult ?? [];
-        RedisKey[] returnedKeys;
+        int returnedCount = 0;
+        HashSet<RedisKey> returnedSet = new(selectedKeys.Count);
         if (values.Length > 0 && long.TryParse(values[0].ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
         {
             // WITHSCORES returns one (id, score, fields) triple for every raw position.
-            returnedKeys = (values.Length - 1) % 3 == 0
-                ? Enumerable.Range(0, (values.Length - 1) / 3).Select(i => (RedisKey)values[1 + i * 3].ToString()).ToArray()
-                : [];
+            if ((values.Length - 1) % 3 == 0)
+            {
+                returnedCount = (values.Length - 1) / 3;
+                for (int i = 0; i < returnedCount; i++)
+                {
+                    _ = returnedSet.Add((RedisKey)values[1 + (i * 3)].ToString());
+                }
+            }
         }
         else
         {
             Dictionary<string, RedisResult> map = BuildResultMap(values);
             RedisResult[] documents = map.TryGetValue("results", out RedisResult? rows) ? (RedisResult[]?)rows ?? [] : [];
-            returnedKeys = documents.Select(document =>
+            returnedCount = documents.Length;
+            for (int i = 0; i < documents.Length; i++)
             {
-                Dictionary<string, RedisResult> fields = BuildResultMap((RedisResult[]?)document ?? []);
-                return fields.TryGetValue("id", out RedisResult? id) ? (RedisKey)id.ToString() : (RedisKey)string.Empty;
-            }).ToArray();
+                Dictionary<string, RedisResult> fields = BuildResultMap((RedisResult[]?)documents[i] ?? []);
+                _ = returnedSet.Add(fields.TryGetValue("id", out RedisResult? id) ? (RedisKey)id.ToString() : (RedisKey)string.Empty);
+            }
         }
 
         // Check raw identities before required-field filtering. Missing fields may consume a
         // position, but a missing, duplicated or substituted selected key cannot be accepted.
-        if (returnedKeys.Length != selectedKeys.Count || !selectedKeys.ToHashSet().SetEquals(returnedKeys))
+        if (returnedCount != selectedKeys.Count || returnedSet.Count != selectedKeys.Count || !returnedSet.IsSubsetOf(selectedKeys))
         {
             throw new RedisConnectionException(ConnectionFailureType.ProtocolFailure, CommandFlags.None,
                 "Incomplete RediSearch ordered window hydration; returned identities do not match the selected raw positions.");
@@ -663,7 +694,7 @@ public sealed partial class SyntacticSearchService
         long totalResults,
         string tenantId)
     {
-        List<ScoredResult> results = [];
+        List<ScoredResult> results = new(Math.Max(0, (values.Length - 1) / 3));
 
         for (int i = 1; i < values.Length;)
         {
@@ -679,14 +710,13 @@ public sealed partial class SyntacticSearchService
                 break;
             }
 
-            Dictionary<string, RedisValue> fields = ParseFieldMap(values[i++]);
-            if (!HasRequiredFields(fields))
+            if (!TryMapHydratedDocument(documentId, score, values[i++], tenantId, out ScoredResult? mapped))
             {
                 LogStaleEntry(_logger, documentId.ToString(), tenantId);
                 continue;
             }
 
-            results.Add(MapRawFieldsToScoredResult(documentId, score, fields, tenantId));
+            results.Add(mapped!);
         }
 
         return (totalResults, results);
@@ -705,13 +735,13 @@ public sealed partial class SyntacticSearchService
             totalResults = parsedTotal;
         }
 
-        List<ScoredResult> results = [];
         if (!map.TryGetValue("results", out RedisResult? resultsValue))
         {
-            return (totalResults, results);
+            return (totalResults, []);
         }
 
         RedisResult[] docs = (RedisResult[]?)resultsValue ?? [];
+        List<ScoredResult> results = new(docs.Length);
         foreach (RedisResult docResult in docs)
         {
             RedisResult[]? docEntries = (RedisResult[]?)docResult;
@@ -726,17 +756,14 @@ public sealed partial class SyntacticSearchService
                 && double.TryParse(scoreValue.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedScore)
                     ? parsedScore
                     : 0.0;
-            Dictionary<string, RedisValue> fields = doc.TryGetValue("extra_attributes", out RedisResult? attributes)
-                ? ParseFieldMap(attributes)
-                : [];
-
-            if (!HasRequiredFields(fields))
+            doc.TryGetValue("extra_attributes", out RedisResult? attributes);
+            if (!TryMapHydratedDocument(documentId, score, attributes, tenantId, out ScoredResult? mapped))
             {
                 LogStaleEntry(_logger, documentId.ToString(), tenantId);
                 continue;
             }
 
-            results.Add(MapRawFieldsToScoredResult(documentId, score, fields, tenantId));
+            results.Add(mapped!);
         }
 
         return (totalResults, results);
@@ -744,7 +771,7 @@ public sealed partial class SyntacticSearchService
 
     private static Dictionary<string, RedisResult> BuildResultMap(RedisResult[] entries)
     {
-        Dictionary<string, RedisResult> map = new(StringComparer.Ordinal);
+        Dictionary<string, RedisResult> map = new(entries.Length / 2, StringComparer.Ordinal);
         for (int i = 0; i + 1 < entries.Length; i += 2)
         {
             string? key = entries[i].ToString();
@@ -757,22 +784,18 @@ public sealed partial class SyntacticSearchService
         return map;
     }
 
-    private static Dictionary<string, RedisValue> ParseFieldMap(RedisResult fieldResult)
+    private static string ReadRequiredField(RedisResult fieldResult, string targetName)
     {
         RedisResult[] rawFields = (RedisResult[]?)fieldResult ?? [];
-        Dictionary<string, RedisValue> fields = new(StringComparer.Ordinal);
         for (int i = 0; i < rawFields.Length - 1; i += 2)
         {
-            string? fieldName = rawFields[i].ToString();
-            if (string.IsNullOrEmpty(fieldName))
+            if (string.Equals(rawFields[i].ToString(), targetName, StringComparison.Ordinal))
             {
-                continue;
+                return rawFields[i + 1].ToString();
             }
-
-            fields[fieldName] = rawFields[i + 1].ToString();
         }
 
-        return fields;
+        throw new KeyNotFoundException($"Field '{targetName}' was not present in RediSearch response.");
     }
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "RediSearch index {IndexName} not found for tenant {TenantId} — returning empty results")]

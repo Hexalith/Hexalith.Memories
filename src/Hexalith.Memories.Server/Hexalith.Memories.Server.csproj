@@ -57,6 +57,7 @@
     <PackageReference Include="Hexalith.EventStore.DomainService" Condition="'$(HexalithEventStoreFromSource)' != 'true' or '$(MemoriesPublishedHostedTestProfile)' == 'true'" />
     <PackageReference Include="Kreuzberg" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <PackageReference Include="Microsoft.Extensions.Http.Resilience" />
     <PackageReference Include="NFalkorDB" />
     <PackageReference Include="NRedisStack" />

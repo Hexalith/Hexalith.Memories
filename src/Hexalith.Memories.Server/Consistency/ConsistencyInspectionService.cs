@@ -111,7 +111,7 @@ public partial class ConsistencyInspectionService : IConsistencyInspectionServic
 
         string syntacticKey = IndexSchemaDefinitions.BuildSyntacticKey(tenantId, memoryUnitId);
         string vectorKey = IndexSchemaDefinitions.BuildSemanticKey(tenantId, memoryUnitId);
-        string? chunkVectorKey = await FindFirstSemanticChunkKeyAsync(tenantId, memoryUnitId, ct).ConfigureAwait(false);
+        string? chunkVectorKey = await FindFirstSemanticChunkKeyAsync(redisDb, tenantId, memoryUnitId, ct).ConfigureAwait(false);
         string naturalLanguageVectorKey = IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(tenantId, memoryUnitId);
 
         Task<HashEntry[]> syntacticTask = redisDb.HashGetAllAsync(syntacticKey);
@@ -291,15 +291,21 @@ public partial class ConsistencyInspectionService : IConsistencyInspectionServic
         return (true, new ConsistencyGraphDetail(outgoing, incoming, caseEdges));
     }
 
-    private async Task<string?> FindFirstSemanticChunkKeyAsync(string tenantId, string memoryUnitId, CancellationToken ct)
+    private async Task<string?> FindFirstSemanticChunkKeyAsync(IDatabase redisDb, string tenantId, string memoryUnitId, CancellationToken ct)
     {
+        string chunkZeroKey = IndexSchemaDefinitions.BuildSemanticChunkKey(tenantId, memoryUnitId, 0);
+        if (await redisDb.KeyExistsAsync(chunkZeroKey).WaitAsync(ct).ConfigureAwait(false))
+        {
+            return chunkZeroKey;
+        }
+
         IServer? server = GetAnyServer(_redis);
         if (server is null)
         {
             return null;
         }
 
-        await foreach (RedisKey key in server.KeysAsync(pattern: IndexSchemaDefinitions.BuildSemanticChunkKeyPattern(tenantId, memoryUnitId), pageSize: 100).WithCancellation(ct))
+        await foreach (RedisKey key in server.KeysAsync(pattern: IndexSchemaDefinitions.BuildSemanticChunkKeyPattern(tenantId, memoryUnitId), pageSize: 1000).WithCancellation(ct))
         {
             if (IndexSchemaDefinitions.TryParseSemanticChunkKey(tenantId, key, out string parsedId, out _)
                 && string.Equals(parsedId, memoryUnitId, StringComparison.Ordinal))

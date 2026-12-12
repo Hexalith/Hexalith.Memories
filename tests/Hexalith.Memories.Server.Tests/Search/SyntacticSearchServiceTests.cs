@@ -195,6 +195,24 @@ public class SyntacticSearchServiceTests
     }
 
     [Fact]
+    public void BuildGraphScopedSearchArguments_ShouldReturnOnlyHydratedProjectionFields()
+    {
+        List<object> args = SyntacticSearchService.BuildGraphScopedSearchArguments(
+            "idx",
+            "terms",
+            [(RedisKey)"tenant1:mu:mu-001"],
+            0,
+            10);
+
+        int returnIndex = IndexOf(args, "RETURN");
+        returnIndex.ShouldBeGreaterThan(0);
+        args[returnIndex + 1].ShouldBe(4);
+        args.ShouldNotContain("metadataJson");
+        args.ShouldNotContain("ingestedBy");
+        args.ShouldNotContain("ingestedAt");
+    }
+
+    [Fact]
     public void BuildQueryString_WithAdversarialSourceType_ShouldEscapeTagOperators()
     {
         string result = SyntacticSearchService.BuildQueryString(

@@ -10,6 +10,7 @@ using BaUlid = ByteAether.Ulid.Ulid;
 using Dapr.Client;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Server.Admission;
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Workflows;
 
@@ -39,6 +40,7 @@ internal sealed partial class DirectoryIngestionService
     private readonly SourceInventoryStore? _sourceInventory;
     private readonly ILogger<DirectoryIngestionService> _logger;
     private readonly TimeProvider _timeProvider;
+    private readonly WorkAdmission? _admission;
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to settle owned directory producer {WorkflowInstanceId} in batch {BatchId}; its durable admission remains retained.")]
     private static partial void LogDirectorySettlementFailed(ILogger logger, Exception exception, string batchId, string workflowInstanceId);
@@ -50,7 +52,8 @@ internal sealed partial class DirectoryIngestionService
         ILogger<DirectoryIngestionService> logger,
         IWorkflowPayloadStore? payloadStore = null,
         TimeProvider? timeProvider = null,
-        SourceInventoryStore? sourceInventory = null)
+        SourceInventoryStore? sourceInventory = null,
+        WorkAdmission? admission = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(workflowScheduler);
@@ -62,6 +65,7 @@ internal sealed partial class DirectoryIngestionService
         _daprClient = daprClient;
         _payloadStore = payloadStore;
         _sourceInventory = sourceInventory;
+        _admission = admission;
         _logger = logger;
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
@@ -268,9 +272,41 @@ internal sealed partial class DirectoryIngestionService
                 CorrelationId = batchId,
             };
             WorkflowPayloadReference? createdPayloadReference = null;
-            bool ownsAdmission = false, schedulingAccepted = false;
+            bool ownsAdmission = false, schedulingAccepted = false, schedulingStarted = false;
+            WorkReservation? budget = null;
+
+            async Task SettlePayloadAsync()
+            {
+                if (!schedulingStarted || _admission is null)
+                {
+                    await DeleteCreatedPayloadAsync(createdPayloadReference, CancellationToken.None).ConfigureAwait(false);
+                }
+                else if (!schedulingAccepted)
+                {
+                    // A missing schedule response is not a proof of absence. Preserve the
+                    // claim-check and the exact instance reference in the durable batch snapshot.
+                    lock (progressGate)
+                    {
+                        instanceIds.Add(requestedInstanceId);
+                        scheduledFiles.Add(new BatchFileRef(requestedInstanceId, candidatePath));
+                    }
+                }
+            }
+
             try
             {
+                if (_admission is not null)
+                {
+                    budget = await _admission.ReserveAsync(request.TenantId, requestedInstanceId, WorkKind.Batch, requestedInstanceId, schedulingCancellationToken)
+                        .ConfigureAwait(false);
+                    if (budget is null)
+                    {
+                        _ = Interlocked.CompareExchange(ref failureCode, WorkAdmissionHttp.BusyCode, null);
+                        await failureCancellation.CancelAsync().ConfigureAwait(false);
+                        return;
+                    }
+                }
+
                 if (_sourceInventory is not null && _settings.Value.OwnershipGeneration is not null)
                 {
                     ownsAdmission = (await _sourceInventory.AdmitWithOwnershipAsync(requestedInstanceId, input, schedulingCancellationToken).ConfigureAwait(false)).OwnsAdmission;
@@ -283,9 +319,10 @@ internal sealed partial class DirectoryIngestionService
                     createdPayloadReference = input.PayloadReference;
                 }
 
-                string instanceId = await _workflowScheduler
-                    .ScheduleAsync(requestedInstanceId, input, schedulingCancellationToken)
-                    .ConfigureAwait(false);
+                schedulingStarted = true;
+                string instanceId = await (budget is not null && _workflowScheduler is DaprIngestionWorkflowScheduler shared
+                    ? shared.ScheduleAdmittedAsync(requestedInstanceId, input, budget, schedulingCancellationToken)
+                    : _workflowScheduler.ScheduleAsync(requestedInstanceId, input, schedulingCancellationToken)).ConfigureAwait(false);
                 schedulingAccepted = true;
                 if (string.IsNullOrWhiteSpace(instanceId))
                 {
@@ -308,8 +345,8 @@ internal sealed partial class DirectoryIngestionService
             }
             catch (Dapr.DaprException ex)
             {
-                await DeleteCreatedPayloadAsync(createdPayloadReference, CancellationToken.None).ConfigureAwait(false);
-                failureCode = "DAPR_UNAVAILABLE";
+                await SettlePayloadAsync().ConfigureAwait(false);
+                _ = Interlocked.CompareExchange(ref failureCode, "DAPR_UNAVAILABLE", null);
                 await failureCancellation.CancelAsync().ConfigureAwait(false);
                 _logger.LogWarning(
                     ex,
@@ -319,8 +356,8 @@ internal sealed partial class DirectoryIngestionService
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                await DeleteCreatedPayloadAsync(createdPayloadReference, CancellationToken.None).ConfigureAwait(false);
-                failureCode = "BATCH_SCHEDULING_FAILED";
+                await SettlePayloadAsync().ConfigureAwait(false);
+                _ = Interlocked.CompareExchange(ref failureCode, "BATCH_SCHEDULING_FAILED", null);
                 await failureCancellation.CancelAsync().ConfigureAwait(false);
                 _logger.LogWarning(
                     ex,
@@ -330,11 +367,17 @@ internal sealed partial class DirectoryIngestionService
             }
             catch (OperationCanceledException)
             {
-                await DeleteCreatedPayloadAsync(createdPayloadReference, CancellationToken.None).ConfigureAwait(false);
+                await SettlePayloadAsync().ConfigureAwait(false);
                 throw;
             }
             finally
             {
+                if (budget is not null && !schedulingStarted)
+                {
+                    await _admission!.Tenant(WorkAdmission.Partition(request.TenantId)).ReleaseAsync(budget.WorkId, budget.Fence)
+                        .ConfigureAwait(false);
+                }
+
                 if (ownsAdmission && !schedulingAccepted && _sourceInventory is not null)
                 {
                     using var proofBudget = new CancellationTokenSource(TimeSpan.FromSeconds(5));

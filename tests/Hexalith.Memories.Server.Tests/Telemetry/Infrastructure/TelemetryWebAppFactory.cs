@@ -9,6 +9,7 @@ using System.Net.Http.Headers;
 
 using Dapr.Client;
 
+using Hexalith.Memories.Server.Tests.Admission;
 using Hexalith.Memories.Server.Tests.Authentication;
 using Hexalith.Memories.Server.Tests.Infrastructure;
 using Hexalith.Memories.ServiceDefaults.Security;
@@ -118,6 +119,7 @@ internal sealed class TelemetryWebAppFactory : WebApplicationFactory<Program>
                 (_, _) => FalkorDbMultiplexer);
 
             services.RemoveAll<Dapr.Actors.Client.IActorProxyFactory>();
+            WorkAdmissionActorSubstitute.Install(ActorProxyFactory);
             services.AddSingleton(ActorProxyFactory);
 
             // 2. Replace DaprClient with the shared fake so DI resolution and health-probe wiring does not

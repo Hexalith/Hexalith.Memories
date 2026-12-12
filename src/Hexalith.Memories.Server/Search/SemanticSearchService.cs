@@ -27,6 +27,8 @@ using RedisSearchResult = NRedisStack.Search.SearchResult;
 public sealed partial class SemanticSearchService
 {
     private static readonly string[] _requiredEnrichmentFields = ["content", "sourceUri", "sourceType"];
+    private static readonly RedisValue[] _enrichmentFields = ["content", "sourceUri", "sourceType", "caseId"];
+    private static readonly RedisValue[] _enrichmentFieldsWithMetadata = ["content", "sourceUri", "sourceType", "caseId", "metadataText"];
 
     private readonly IConnectionMultiplexer _redis;
     private readonly EmbeddingClient _embeddingClient;
@@ -760,11 +762,18 @@ SearchSucceeded:
         string? metadataQuery = null)
     {
         // Pipeline batch: fetch content/sourceUri/sourceType/caseId from syntactic hashes
+        RedisValue[] requestedFields = string.IsNullOrWhiteSpace(metadataQuery)
+            ? _enrichmentFields
+            : _enrichmentFieldsWithMetadata;
         IBatch batch = db.CreateBatch();
-        Task<RedisValue[]>[] tasks = knnResults.Select(r =>
-            batch.HashGetAsync(
-                IndexSchemaDefinitions.BuildSyntacticKey(tenantId, r.MemoryUnitId),
-                [new RedisValue("content"), new RedisValue("sourceUri"), new RedisValue("sourceType"), new RedisValue("caseId"), new RedisValue("metadataText")])).ToArray();
+        Task<RedisValue[]>[] tasks = new Task<RedisValue[]>[knnResults.Count];
+        for (int i = 0; i < knnResults.Count; i++)
+        {
+            tasks[i] = batch.HashGetAsync(
+                IndexSchemaDefinitions.BuildSyntacticKey(tenantId, knnResults[i].MemoryUnitId),
+                requestedFields);
+        }
+
         batch.Execute();
         RedisValue[][] hashResults = await Task.WhenAll(tasks).ConfigureAwait(false);
 

@@ -14,10 +14,10 @@ lenses_ran: []
 review_loop_iteration: 0
 context:
   - AGENTS.md
-  - _bmad/custom/story-scope-guard.md
-  - _bmad/custom/story-phase-ledger.md
-  - _bmad/custom/epic-ac-verification.md
-  - _bmad/custom/remediation-runtime-checklist.md
+  - '{project-root}/_bmad/custom/story-scope-guard.md'
+  - '{project-root}/_bmad/custom/story-phase-ledger.md'
+  - '{project-root}/_bmad/custom/epic-ac-verification.md'
+  - '{project-root}/_bmad/custom/remediation-runtime-checklist.md'
   - _bmad-output/initiative-memories/architecture-memories-2026-09-09/architecture-memories-2026-09-09.md
   - docs/dev/ingestion-workflow-determinism.md
 ---
@@ -73,11 +73,354 @@ context:
 
 ## Implementation Notes
 
+### December 11 development pass — interactive release batching
+
+The user approved the fix in the December 11 diagnosis. This pass is limited to batching completed interactive search releases for the same trusted tenant partition. Dispatch the first immediately and coalesce releases already waiting, with no delay timer. Persist exact-fence release intents together, use the existing deployment release and its fairness decision for each fence, then persist confirmed tenant removals together. Keep each disposal awaited, fail closed on mismatches, and preserve idempotent partial-failure recovery. Bound each actor message and discard idle per-tenant batching state. Cover coalescing, partition separation, stale or foreign fences, and recovery with focused tests. Keep all other work classes, authorization, thresholds, and search behavior as they are.
+
+The coordinating session owns the before/after discovery, real Dapr canary, short calibration, two ten-minute reference windows and ledger writeback. The implementer owns product changes and focused regression tests. Use the existing diagnostic package patch only in disposable validation workspaces if NU1903 blocks the reference package graph. Leave the story in progress for this pass.
+
+
+- Separate Dapr tenant and deployment quota owners persist reference-only work.
+  Query admission acquires running capacity directly before retrieval fan-out.
+  Durable single ingestion still counts against pending limits and has dedicated
+  headroom below the query-only reserve. Directory, consistency repair, restore
+  re-index, and live migration acquire capacity per unit.
+- The V1 coordinator reserves before EventStore command acceptance and passes its
+  original fenced work reference through the shared scheduler. Ambiguous workflow
+  handoffs retain the reference and can be inspected with the original tenant
+  claim. The worker only settles exact owned references with terminal evidence.
+- A Dapr activity records the provider's absolute deadline and its effective
+  maximum is tenant-scoped. The real activity failure wire name is namespace-only.
+  The workflow matches that name explicitly for exact timers and retains its
+  legacy relative-timer path for earlier history.
+- The first full-duration run failed the harness because the repair start body
+  exposes `workflowInstanceId`, not `instanceId`. It is fixture-diagnostic only.
+  The corrected fixture uses 100,000 inbound HTTP permits per tenant per minute,
+  with production limits unchanged, and distinguishes action records from
+  readback of the original 300 graph orphans.
+- The optimized 30-second/90-second calibration recorded 177 indexed of 180 B
+  offers, all 300 original C repairs confirmed by graph readback, and all 120
+  directory files indexed. It is not the NFR13 reference packet. Sampling a
+  total queued wait does not prove a continuous five-second eligibility bound.
+- The full rerun records its exact worktree source digest alongside the packet.
+  The disposable fixture uses real Server, Dapr and index resources, with its
+  existing in-memory command-store substitution. The separate connected gateway
+  test checks the EventStore authority contract. This is not a production or
+  Epic 35 qualification.
+
+### Measured reference run
+
+The corrected full run used 10 measured minutes in each window, a 10,000-unit
+corpus, and the same ten clients and axis sequence. The exact worktree source
+identity is `7db60a4f80eaa2d0b6b70568ab9fa8300d8d6234+d88ef5d99278b186a150c5c6fc595faf8baf74167e1e9932834dcdc25ef1a280`.
+
+| Axis | Solo p95 (ms) | Mixed p95 (ms) | Mixed / solo | Absolute target (ms) | Ratio target |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Syntactic | 416.9 | 472.4 | 1.133 | <200 | ≤1.10 |
+| Semantic | 379.5 | 423.1 | 1.115 | <500 | ≤1.10 |
+| Hybrid | 464.8 | 526.7 | 1.133 | <1,000 | ≤1.10 |
+
+A had zero refusals and zero errors in both windows. B indexed 1,195 of 1,200
+offered ingestions with five explicitly outstanding. Graph readback confirmed
+all 300 original C repairs and all 120 separately offered files indexed. The
+parent repair workflow reported 301 actions that looked like repairs because
+its scan overlapped other work. That count is diagnostic and excluded from the
+original-backlog denominator.
+
+The latency test failed its PRD target assertion after writing the packet. Mixed
+syntactic p95 missed its absolute target, and all three mixed/solo ratios missed
+1.10. Semantic and hybrid met their absolute limits. These findings do not
+qualify Epic 35. The longest observed queued wait was about 303 ms for B,
+4,486 ms for C repair, and 21,012 ms for C batch. A sampled total queue wait
+does not determine continuous eligibility. Default pending-cap-plus-one is
+covered by deterministic policy tests, and the real Dapr canary checks an
+eligible batch start after a known owner releases capacity. Deployment-wide
+continuous eligibility and failover under every interruption are not proven.
+
+Local artifacts are `artifacts/story-3428-mixed-profile.json`,
+`artifacts/story-3428-full-profile.log`, and the tested source manifest and
+hardware sample under `artifacts/story-3428-profile-final-source/`. Reproduce
+from the rate-limiting runbook. The operator must reconcile an ambiguous
+handoff before clearing the held reference. Termination and lost client
+connections alone are not proof that external work stopped.
+
+### Runtime and gate disposition
+
+The final focused Release runner passed 352 of 352 cases. The optimized
+product canary passed seven cases and retained one pre-existing skip in the
+directory class. Three final-source provider cases passed. In the restart
+cases the worker was ready before the persisted deadline, and the first
+retry after that deadline arrived 51.8 ms later for Ollama and 33.7 ms later
+for Google. Both control-tenant ingests completed. The worker restart leaves
+the sidecar and durable state store in place. The safe timing packet is
+`artifacts/story-3428-provider-timing.json`.
+
+A lost request-bound process or an unconfirmed tokenless handoff can leave
+capacity needing operator reconciliation. The policy does not infer a safe
+release from an absent or terminated workflow. Tests cover ownership fencing,
+retryable interruptions, and the known-capacity-opening canary, not every
+distributed failure or a production failover.
+
+`python3 tools/check-story-review-readiness.py --story-key 34-28-bound-tenant-work-admission-and-fairness`
+returned exit 2 because the checker is absent. The referenced tenant evidence
+checker was also absent. The source and runtime evidence do not replace the
+missing review gate. Status remains `in-progress`.
+
+Independent implementation audit matched all 66 paths and the exact v7 join.
+The configured command was retried with the cumulative NUL-path input:
+`python3 tools/check-story-review-readiness.py --story-key 34-28-bound-tenant-work-admission-and-fairness --changed-files0-file "$TMPDIR/cumulative-nul-paths"`.
+It again exited 2 with `[Errno 2] No such file or directory`. No manual audit
+was treated as a replacement gate. The default-cap test exercised persisted
+snapshots at 1,000 tenant and 10,000 deployment pending units without changing
+the product source used for the live packet. The focused Release guard rerun
+passed all 104 cases. The guard requires a repository-relative disposable
+output root so it can resolve source, as shown below.
+
+### 2026-12-08 resumed implementation
+
+The start activity now requires the current owned fence, even if its durable
+input says the work had started. A replaced, releasing, or mismatched
+reservation cannot authorize dispatch. The live tenant owner tells the
+activity whether the exact work is pending or running. The stale-fence
+regression proves the older result cannot start or alter a replacement.
+
+The deployment-opening canary filled all 80 default background slots, left
+tenant-local room in both waiting tenants, and confirmed the original directory
+workflows had not reached their first post-admission transition. Interactive
+search succeeded under that pressure. After two controlled, fenced releases,
+the original workflows' durable case journals showed that they had started
+within 1,091.9 ms and 1,045.2 ms, measured from before the release calls. Both
+original files subsequently indexed. The scoped evidence is
+`artifacts/story-3428-deployment-opening.json`. This directly measures
+controlled deployment-wide capacity openings, not continuous eligibility
+during the ten-minute reference profile.
+
+Final Release verification passed 369 targeted Server cases and 11 real Dapr
+integration cases with no failures. One pre-existing directory performance
+case was skipped. The three provider cases included Ollama and Google worker
+restarts. The first retries were 877.4 ms and 87.8 ms after their respective
+persisted deadlines, and both original workflows completed. The expanded
+selections and results are in `artifacts/story-3428-followup-final.log` and
+`artifacts/story-3428-followup-runtime.log`. Exact commands, run from the
+repository root:
+
+```bash
+env TMPDIR="$PWD/artifacts" run-with-temp bash "$PWD/artifacts/story-3428-followup-unit.sh"
+env TMPDIR="$PWD/artifacts" run-with-temp bash "$PWD/artifacts/story-3428-followup-runtime.sh"
+```
+
+The latency table above is from the prior reference run. That run misses the
+syntactic absolute target and all three relative targets. Neither that result
+nor the controlled canary establishes the mixed-run five-second bound. Keep
+the profile thresholds and the frozen intent unchanged. Review advancement
+requires direct eligibility evidence under the reference workload and a
+passing reference verification. The local audit below supersedes reliance on
+the retired checker, not these outstanding requirements.
+
+### 2026-12-08 continuous admission measurement
+
+The reference fixture now measures committed deployment transitions and tenant-owner
+start acknowledgements on a single monotonic clock. The Development-only trace
+includes intervals still open at cutoff, excludes periods without capacity, and
+keeps the previous candidate depth, workload and qualification thresholds. The
+fixture omits the integration-only per-operation console exporter in both windows.
+The normal telemetry path and existing lifecycle workload remain enabled in the fixture.
+
+The full `10 + 10` minute run used source manifest identity
+`7db60a4f80eaa2d0b6b70568ab9fa8300d8d6234+ef74dd05c6e6fe2e01e8b6e77b6df50067341a0b9a6d6ec6718bb6b10d352d11`.
+The longest continuous eligible-to-confirmed-start intervals were **598 ms**
+for B ingestion, **1,020 ms** for C batch, and **2,368 ms** for C repair.
+All three met the five-second bound in the reference fixture. C batch's longest
+*total* queue time was 19.55 seconds, including time without a slot.
+B indexed 1,191 of 1,200 ingestions with nine outstanding at cutoff. Graph
+readback confirmed all 300 original C repairs and all 120 batch files indexed.
+A recorded no refusals or errors in either window.
+
+| Axis | Solo p95 (ms) | Mixed p95 (ms) | Mixed / solo | Absolute target (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Syntactic | 310.8 | 426.5 | 1.372 | <200 |
+| Semantic | 278.7 | 408.3 | 1.465 | <500 |
+| Hybrid | 356.0 | 485.0 | 1.363 | <1,000 |
+
+The reference runner exited **1** after saving the packet. Syntactic missed its
+absolute target and all three ratios exceeded 1.10. Syntactic already missed
+200 ms in the solo window, so cross-tenant contention does not explain the
+entire miss. The story stays `in-progress`. The single-worker timing receipt
+does not qualify Epic 35 or establish multi-worker continuity.
+
+Full command and artifacts from the repository root:
+
+```bash
+env TMPDIR="$PWD/artifacts" run-with-temp bash "$PWD/artifacts/story-3428-transition-reference/run.sh"
+```
+
+The packet, source manifest, tested revision, hardware sample, runner exit and
+filtered run log are in `artifacts/story-3428-transition-reference/`. The focused
+transition calibration also passed. Its packet is in
+`artifacts/story-3428-transition-calibration/` and is not qualification evidence.
+
+Final Release discovery and focused regression checks ran with:
+
+```bash
+env TMPDIR="$PWD/artifacts" run-with-temp bash "$PWD/artifacts/story-3428-followup-unit.sh"
+env TMPDIR="$PWD/artifacts" run-with-temp bash "$PWD/artifacts/story-3428-followup-runtime.sh"
+```
+
+The Server selection passed 371/371. The real Dapr selection passed 11 cases
+with one pre-existing directory performance skip. The two controlled deployment
+openings reached the persisted case transition in 991.7 and 993.2 ms and both
+indexed. The Ollama and Google restart canaries retried 44.0 and 58.6 ms after
+their persisted deadlines, respectively, and both completed. Regression receipts
+are in `artifacts/story-3428-transition-final-unit.log` and
+`artifacts/story-3428-transition-final-runtime.log`. The reference manifest's
+2,302 file digests matched the final product and test worktree.
+
+
+### December 11 release batching verification
+
+The full reference fixture used the same corpus, ten clients, three axes, admission budgets and thresholds as the December 8 packet. It sampled 600 seconds solo and 600 seconds mixed. The separate timing-probe calibration used 30 and 90 seconds respectively. The full run used the product source without timing probes. Both runs used Microsoft.Bcl.Cryptography 10.0.16 and System.Text.Json 11.0.1 in the disposable build because the exact checkout failed NuGet audit (NU1903). Source fingerprints, dependency changes and runner receipts are in `artifacts/story-3428-release-fix/`.
+
+| Axis | Solo p95 ms | Mixed p95 ms | Mixed/solo | Target ms | Ratio target |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| syntactic | 286.0 | 324.7 | 1.135 | 200 | 1.10 |
+| semantic | 278.7 | 318.1 | 1.141 | 500 | 1.10 |
+| hybrid | 329.0 | 374.8 | 1.139 | 1000 | 1.10 |
+
+The longest eligible mixed wait was 1480.6 ms. B completed 1194 of 1200 offers during the window. Graph readback confirmed 300 distinct repairs, and C indexed 120 batch items. The full runner exit was 1. The story remains `in-progress`.
+
+The pass added four deterministic release tests. The 21 admission cases, 52 search contract cases, four real-Dapr admission canaries and Google cooldown/restart test passed. The post-change Release runner also passed the 92-case combined admission, authorization and workflow guard selection. The reference is rerunnable using `run-with-temp bash artifacts/story-3428-release-fix/job.sh after` with that directory's source manifest and restore script.
+
+### December 11 tenant quota turn profile
+
+Earlier tenant A reserve calls held the actor for most of a syntactic search's wait to enter its own reserve method. In the 30-second solo and 90-second mixed calibration, all 5,030 successful searches matched a reserve turn on the single worker's monotonic clock. The following overlaps are means over the same syntactic requests in each column. Release batch measurements include all three axes.
+
+| Measurement | Solo | Mixed |
+| --- | ---: | ---: |
+| Successful syntactic requests | 493 | 1,185 |
+| Reserve call to method entry, p95 (ms) | 153.6 | 187.0 |
+| Reserve call to method entry, mean (ms) | 74.7 | 92.1 |
+| Overlap with earlier reserves, mean (ms) | 57.7 | 68.1 |
+| Of that, tenant intent and running-state saves, mean (ms) | 35.4 | 36.0 |
+| Overlap with earlier batched releases, mean (ms) | 12.9 | 19.5 |
+| Time outside observed tenant method bodies, mean (ms) | 4.0 | 4.4 |
+| Complete release batches | 403 | 1,004 |
+| Fences per batch, mean / p95 | 3.66 / 9 | 3.53 / 9 |
+| Release intent save / removal save, mean ms per batch | 5.5 / 2.2 | 6.5 / 2.2 |
+| Awaiting deployment releases, mean ms per batch | 11.8 | 18.2 |
+
+The residual includes actor dispatch, scheduling and unobserved runtime work. Overlap gives a lower bound on observed actor occupancy and does not isolate transport latency. The selected fix to trial is coalescing already-waiting interactive reserves for one authenticated tenant, with immediate first dispatch, bounded batches, shared tenant intent and result writes, and individual deployment decisions, deadlines and fence-specific cleanup. The following verification records the implementation and both post-fix windows. The story stays `in-progress`.
+
+The diagnostic used the same 2,306 source inputs and disposable audited dependency pins as the release-batching run. Syntactic end-to-end p95 was 265.8 ms solo and 366.5 ms mixed. No search was refused or errored. The calibration runner passed. The full benchmark targets still apply. [Calibration packet](../../../../../artifacts/story-3428-quota-turns-20261211T135338Z/calibration/packet.json) · [Request overlap and release batch statistics](../../../../../artifacts/story-3428-quota-turns-20261211T135338Z/calibration/summary.json) · [Diagnosis and rerun command](../../../../../artifacts/story-3428-quota-turns-20261211T135338Z/diagnosis.md)
+
+### December 11 interactive reserve batching verification
+
+The first search dispatches its reserve immediately. When more searches are waiting on the same worker for the same authenticated tenant, up to 32 share one tenant intent commit and one outcome commit. Each deployment decision, deadline and cleanup remains specific to its work ID and fence. The seven added regression methods cover queue bounds per turn, independent cancellation and timeout, replay, partial saves, lost or malformed responses, and foreign ownership.
+
+The uninstrumented Release fixture measured 600 seconds solo and 600 seconds mixed. The workload, hardware, corpus, query sequence, budgets and thresholds matched the prior release-batching packet. [Post-fix packet](../../../../../artifacts/story-3428-reserve-fix/reference.json) · [Before/after comparison](../../../../../artifacts/story-3428-reserve-fix/comparison.txt)
+
+| Axis | Previous solo → new solo p95 (ms) | Previous mixed → new mixed p95 (ms) | New mixed/solo | Absolute / ratio result |
+| --- | ---: | ---: | ---: | --- |
+| Syntactic | 286.0 → 274.7 | 324.7 → 303.5 | 1.105 | miss / miss |
+| Semantic | 278.7 → 264.6 | 318.1 → 296.0 | 1.119 | pass / miss |
+| Hybrid | 329.0 → 305.4 | 374.8 → 334.2 | 1.094 | pass / pass |
+
+All 31,111 solo searches and 27,903 mixed searches succeeded, with zero refusals or errors. B indexed 1,190 of 1,200 ingests by cutoff. C completed all 300 distinct repairs and indexed all 120 batch items. The longest eligible wait was 1,746.4 ms against the 5,000 ms bound. The runner exited 1 on the three latency misses above. The story remains `in-progress`. [Runner assertions](../../../../../artifacts/story-3428-reserve-fix/reference.log)
+
+Both Release builds passed. The combined admission, search, authorization and workflow guard selection passed 181/181, the live admission canaries passed 4/4 and the Google restart test passed 1/1. Verification used the same disposable Microsoft.Bcl.Cryptography 10.0.16 and System.Text.Json 11.0.1 pins as the previous packet. The untouched dependency graph still fails NuGet audit with NU1903 when running `run-with-temp bash artifacts/story-3428-reserve-fix/exact-restore.sh`. [Unit checks](../../../../../artifacts/story-3428-reserve-fix/unit.log) · [Canaries](../../../../../artifacts/story-3428-reserve-fix/canary.log) · [Restart](../../../../../artifacts/story-3428-reserve-fix/provider.log) · [Restore log](../../../../../artifacts/story-3428-reserve-fix/exact-restore.log)
+
+To reproduce the reference run on these source inputs, from the repository root:
+
+```bash
+bundle=artifacts/story-3428-reserve-fix
+run-with-temp bash "$bundle/job.sh" after "$bundle/rerun-$(date -u +%Y%m%dT%H%M%SZ)"
+```
+
+### December 11 checkpoint — reserve-batch profiling
+
+One pinned 30-second solo / 90-second mixed calibration joined all 5,603 successful requests. Syntactic p95 was **256.8 ms solo / 344.0 ms mixed**. The slowest 5% of syntactic requests averaged the following times, with the same requests used throughout each column. [Benchmark packet](../../../../../artifacts/story-3428-reserve-profile/calibration/packet.json) · [Per-request solo tail](../../../../../artifacts/story-3428-reserve-profile/calibration/solo-syntactic-tail.csv) · [Per-request mixed tail](../../../../../artifacts/story-3428-reserve-profile/calibration/mixed-syntactic-tail.csv)
+
+| Mean duration (ms) | Solo, 27 requests | Mixed, 67 requests |
+| --- | ---: | ---: |
+| Enqueue to batch dispatch | 7.1 | 14.3 |
+| Dispatch to tenant method entry | 28.4 | 19.4 |
+| Inside tenant reserve method | 26.0 | 45.1 |
+| Of that turn, tenant intent / outcome saves | 6.5 / 1.9 | 10.4 / 1.5 |
+| Of that turn, all sequential deployment calls | 17.6 | 33.1 |
+| Own grant return to last deployment reply | 5.8 | 9.6 |
+| Own grant return to search-service start | 8.6 | 12.0 |
+| Awaiting the syntactic search service | 127.1 | 136.1 |
+
+Across multi-request batches with successful first and last members, the first grant waited **13.7 / 19.4 ms** for search to start, versus **1.7 / 2.3 ms** for the last. Searches in the same batch started within 0.11 ms of each other on average. For batch sizes 1–4, syntactic service time averaged 24.7 / 29.8 ms. For sizes 8–9 it averaged 94.0 / 104.7 ms. The latter accounted for 20 of the 27 solo tail requests and 58 of the 67 mixed tail requests.
+
+**Selected next fix to trial** — cap each worker dispatch at four already-waiting interactive reserves per authenticated tenant. Keep first dispatch immediate, the actor message bound at 32, FIFO ordering and each request's durable outcome, deadline and fence. This tests the observed clustering with one local change. The profile cannot predict the cost of the additional turns. Story 34.28 stays **in-progress**. Both uninstrumented ten-minute verification windows are reserved until after that change. The latest full results remain syntactic 274.7 / 303.5 ms, with hybrid passing both gates. [Diagnosis, batch sizes, positions and reproduction](../../../../../artifacts/story-3428-reserve-profile/diagnosis.md)
+
+### December 11 four-reserve dispatch trial
+
+The worker dispatches the first reserve immediately and takes up to four waiting offers from that tenant's FIFO queue on subsequent dispatches. The actor accepts messages of up to 32 offers. The regression observed dispatch sizes of 1, 4, 4 and 2, checked the exact offer sequence including fences and deadlines, and observed an independent tenant complete while the first tenant's initial call was held. [Worker and test diff](../../../../../artifacts/story-3428-cap-four/trial.diff)
+
+The uninstrumented Release fixture ran once with a 600-second solo window and a 600-second mixed window. All 2,309 pre-trial build, product, documentation and test inputs matched the prior reference manifest. Only the worker batcher and its regression test differed for the trial. The comparison verified the hardware, corpus, query sequence, client count, quota settings, windows and thresholds against the prior packet. [Prior packet](../../../../../artifacts/story-3428-reserve-fix/reference.json) · [Trial packet](../../../../../artifacts/story-3428-cap-four/reference.json) · [Comparison](../../../../../artifacts/story-3428-cap-four/comparison.txt)
+
+| Axis | Solo p95, prior → trial (ms) | Mixed p95, prior → trial (ms) | Mixed/solo, prior → trial | Trial mixed p95 target | Trial ratio ≤1.10 |
+| --- | ---: | ---: | ---: | --- | --- |
+| Syntactic | 274.7 → 269.2 | 303.5 → 300.0 | 1.105 → 1.114 | Miss (<200 ms) | Miss |
+| Semantic | 264.6 → 249.6 | 296.0 → 284.8 | 1.119 → 1.141 | Pass (<500 ms) | Miss |
+| Hybrid | 305.4 → 285.5 | 334.2 → 322.6 | 1.094 → 1.130 | Pass (<1,000 ms) | Miss |
+
+Syntactic p95 improved by 5.5 ms solo and 3.5 ms mixed. It remained 69.2 and 100.0 ms above target, respectively. Solo p95 fell more than mixed p95 on every axis. All three ratios missed, including the previously passing hybrid ratio. The reference test exited 1 on mixed syntactic p95 and the three ratio assertions. The cap remains a working-tree trial and story 34.28 remains **in-progress**. [Runner assertions](../../../../../artifacts/story-3428-cap-four/reference.log)
+
+Tenant A recorded 30,302 successful solo searches and 27,225 successful mixed searches, with zero refusals or errors in either window. By cutoff, B had indexed 1,191 of 1,200 offered ingests, with nine outstanding. C verified all 300 distinct repairs and indexed all 120 batch items. The longest interval from eligibility to tenant start was 1,581.4 ms for C repair, within the 5,000 ms bound. [Trial packet](../../../../../artifacts/story-3428-cap-four/reference.json)
+
+Before the windows, 195 server checks, four live admission and isolation cases, one provider deadline restart case and one provider 429 retry case passed. The two Release test projects built with zero warnings and errors using the previous reference's disposable Microsoft.Bcl.Cryptography 10.0.16 and System.Text.Json 11.0.1 pins. The exact repository restore, `run-with-temp bash artifacts/story-3428-cap-four/exact-restore.sh`, exited 1 with NU1903. [Server checks](../../../../../artifacts/story-3428-cap-four/unit.log) · [Admission and isolation](../../../../../artifacts/story-3428-cap-four/canary.log) · [Restart](../../../../../artifacts/story-3428-cap-four/provider.log) · [Provider 429](../../../../../artifacts/story-3428-cap-four/provider429.log) · [Exact restore](../../../../../artifacts/story-3428-cap-four/exact-restore.log)
+
+To reproduce the trial from the repository root with a fresh results directory, run `run-with-temp bash artifacts/story-3428-cap-four/job.sh after "artifacts/story-3428-cap-four/rerun-$(date -u +%Y%m%dT%H%M%SZ)"`. The job verifies the trial source fingerprint before it builds.
+
+### December 11 deployment quota batching
+
+An interactive batch for one authenticated tenant now crosses the deployment actor boundary once for acquisition and once for release. Each offer carries its own fence and original deadline. The deployment actor checks both running ceilings before each grant and applies the existing fairness decision to each released slot. Through the deadline it remembers the exact partition and released fence, so a delayed duplicate cannot reacquire the slot after restart. A pending record from an older tenant actor receives its deadline on first batched dispatch.
+
+The Release verification used the actual working-tree dependencies. Before development, discovery found 2,781 server and 565 integration test methods. After development it found 2,784 and 565 respectively. The 415 focused server cases passed. The Dapr admission, directory and consistency selection passed eight cases and retained one existing directory skip. Three provider cases passed. Two eligible queues advanced about 1.05 seconds after capacity opened. The first Google and Ollama retry attempts arrived 36.8 ms and 34.1 ms after the persisted deadlines following worker restart. [Server checks](../../../../../artifacts/story-3428-admission-resume/verification/server-tests.log) · [Dapr canaries](../../../../../artifacts/story-3428-admission-resume/verification/canary.log) · [Provider timings](../../../../../artifacts/story-3428-admission-resume/verification/provider.log)
+
+The reference packet identifies the fixed query sequence by SHA-256 over UTF-8 bytes with LF separators. The corpus, inputs and thresholds are the same as the four-reserve trial. The local bundle verifies the working-tree input hashes before building. Run the regression suites with `run-with-temp bash artifacts/story-3428-admission-resume/run.sh check <new-results-directory>` and the matched windows with the same command using `reference`. The [operator runbook](../../../../../docs/operations/rate-limiting.md) also gives the fixture entry point.
+
+The full reference run used source `7db60a4f80eaa2d0b6b70568ab9fa8300d8d6234+c73834d26a879b563f41e14d4274521118593de8b9ce5af0170c2cd5ab5a7381`. Its two 600-second windows matched the previous trial’s hardware, 10,000-unit corpus, ten clients, query sequence, budgets and thresholds. Tenant A completed 35,818 solo and 30,414 mixed searches with zero refusals or errors. Tenant B indexed 1,183 of 1,200 ingests with 17 outstanding at cutoff. Tenant C completed all 300 original repairs and indexed all 120 batch items. The longest eligible wait was 1,630.3 ms for C repair, within the five-second bound. [Reference packet](../../../../../artifacts/story-3428-admission-resume/reference/packet.json) · [Matched comparison](../../../../../artifacts/story-3428-admission-resume/reference/comparison.txt)
+
+| Axis | Solo p95 (ms) | Mixed p95 (ms) | Absolute target (ms) | Mixed/solo | Ratio target |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Syntactic | 229.0 | 288.8 | <200 | 1.261 | ≤1.10 |
+| Semantic | 216.3 | 270.6 | <500 | 1.251 | ≤1.10 |
+| Hybrid | 265.9 | 334.8 | <1,000 | 1.259 | ≤1.10 |
+
+The reference runner exited 1 on mixed syntactic p95 and all three latency ratios. Relative to the four-reserve trial, mixed syntactic and semantic p95 fell by 11.2 and 14.2 ms. Mixed hybrid p95 rose by 12.2 ms. All three ratios worsened. Status stays `in-progress`. [Runner assertions](../../../../../artifacts/story-3428-admission-resume/reference/reference.log)
+
+Two short, instrumented calibrations compared worker dispatch limits of four and 32 while keeping the final deployment protocol, workload and time windows fixed. At four, the slowest 5% of mixed syntactic requests averaged 99.1 ms before handler entry, of which 99.0 ms overlapped the preceding response’s awaited release on that connection. They then averaged 124.2 ms acquiring their own quota, 52.6 ms waiting for ordered keys and 17.1 ms fetching those keys’ result fields. At 32, acquisition fell to 71.1 ms but ordered-key selection and hydration rose to 105.8 and 34.9 ms. Mixed syntactic p95 went from 307.3 to 320.3 ms. The 32-offer setting ran only in a disposable copy. The working tree keeps four. The figures come from matched per-request monotonic timestamps in the short windows; the ten-minute packet above owns the reference result. [Four-offer timing summary](../../../../../artifacts/story-3428-admission-resume/stages/summary.json) · [32-offer timing summary](../../../../../artifacts/story-3428-admission-resume/stages-cap32/summary.json)
+
+### December 12 combined interactive release and reservation
+
+The worker sends waiting releases and offers for one authenticated tenant in one actor call. The tenant saves both sets of intents together. The deployment owner gives eligible queued work its existing turn at each release, then evaluates new offers against the remaining capacity. A search still waits for its own fence confirmation. A lost reply leaves enough durable state to reconcile that fence after restart.
+
+On the final Release build, 418 server cases and 12 Dapr cases passed. One pre-existing directory performance case was skipped. The new live exchange test reads both tenant actors after attempting a foreign release. The deployment-opening test now waits for all 80 of its pressure reservations to start before measuring the two controlled releases. An earlier run failed while filling those slots. On the final run both queues started in 1.046 seconds. Google and Ollama made their first retry 29.6 and 30.1 ms after the stored deadline following worker restart. [Executed matrix cases](../../../../../artifacts/story-3428-dec12/final-check/matrix.txt) · [Dapr case results](../../../../../artifacts/story-3428-dec12/final-check/canary-cases.txt) · [Provider timings](../../../../../artifacts/story-3428-dec12/final-check/provider-timing.json)
+
+The two 600-second reference windows used build identity `7db60a4f80eaa2d0b6b70568ab9fa8300d8d6234+1564bdb14f3d008c0fa9c9a83a0565166218eaba8f5a70a9c71c51b54ba8a25c`. Hardware, corpus, query sequence, budgets and thresholds matched the prior packet. Tenant A completed 39,680 solo and 34,540 mixed searches with zero refusals or errors. Tenant B indexed 1,184 of 1,200 offered ingests with 16 outstanding at cutoff. Tenant C completed all 300 original repairs and all 120 batch files. The longest eligible wait was 2.003 seconds for C repair. [Full packet](../../../../../artifacts/story-3428-dec12/reference/packet.json) · [Control and outcome comparison](../../../../../artifacts/story-3428-dec12/reference/comparison.txt)
+
+| Axis | Solo p95 (ms) | Mixed p95 (ms) | Previous mixed p95 (ms) | Mixed / solo | Absolute target (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Syntactic | 211.0 | 254.6 | 288.8 | 1.207 | <200 |
+| Semantic | 199.3 | 235.2 | 270.6 | 1.180 | <500 |
+| Hybrid | 246.1 | 291.1 | 334.8 | 1.183 | <1,000 |
+
+The reference runner exited 1 on mixed syntactic p95 and the 1.10 mixed/solo limit for each axis. Ticket 34.28 stays `in-progress`. Reproduce the final-source checks and windows with `run-with-temp bash artifacts/story-3428-dec12/run.sh check <new-check-directory>` and the same command with `reference <new-reference-directory>`. The [runbook](../../../../../docs/operations/rate-limiting.md) gives the fixture entry point. [Runner assertions](../../../../../artifacts/story-3428-dec12/reference/reference.log)
+
+In a separate short run, 1,183 of 2,710 mixed actor calls carried both releases and reservations. Among the slowest 5% of mixed syntactic searches, the mean time before handler entry was 61.6 ms, including 61.5 ms overlapping the preceding response’s release on that connection. The requests then averaged 88.9 ms acquiring capacity, 50.3 ms ordering keys and 16.0 ms hydrating them. These are means for the same 83 requests. [Per-request timing](../../../../../artifacts/story-3428-dec12/stages/summary.json) · [Actor calls by batch composition](../../../../../artifacts/story-3428-dec12/stages/turns.txt)
+
+The four-offer dispatch setting remains in the working tree. In the short disposable trials, two offers gave 289.8 ms mixed syntactic p95, compared with 263.3 ms at four. The eight-offer run overlapped a separate build, missed its batch-progress check, and is excluded from the performance comparison. A separate-state-store experiment also overlapped another Aspire fixture and supplies no topology comparison. The final reference and Dapr checks above ran separately from those diagnostics. [Two-offer packet](../../../../../artifacts/story-3428-dec12/two-offer-trial/packet.json) · [Four-offer calibration](../../../../../artifacts/story-3428-dec12/calibration/packet.json) · [Eight-offer runner](../../../../../artifacts/story-3428-dec12/eight-offer-trial/calibrate.log)
+
 ## Plan Change Log
 
 - 2026-12-08 — no plan → draft. Ticket 34.28 resolved to v7 entry 28; source and discovery evidence below. The v6 tracker remains read-only.
 - 2026-12-08 — draft → ready-for-dev. Maintainer approved and requested implementation in the active session; scope is frozen above, with the create-story baseline below.
 - 2026-12-08 — ready-for-dev → in-progress. Starting approved implementation against the same source revision and Release discovery baseline; the joined plan is the only pre-existing delta.
+- 2026-12-08 — in-progress retained. Hardened the owned handoff and proved a controlled deployment capacity opening for two live queues. Mixed-run proof remains open.
+- 2026-12-08 — in-progress retained. The committed-transition reference run met the five-second capacity bound and throughput targets. Query p95 verification failed and blocks review advancement.
 
 ## Review Triage Log
 
@@ -89,7 +432,40 @@ Count pending units, not HTTP batch requests. Keep live queries request-bound an
 
 - Rebuild and discover both lanes with the exact command below. Run focused classes with native xUnit via `dotnet exec <assembly> -class <full-class-name> -parallel none -noLogo`. Include existing workflow determinism, provider 429, endpoint authorization, and route contract suites. Run the new live fixture explicitly and retain its packet with source revision and settings.
 - Prove cross-tenant denial before dependency access and concurrent progress by an unaffected tenant. For changed workflow/queue boundaries, prove real dispatch, awaited child results if applicable, and idempotent owner-fenced cleanup and recovery. No new migration marker/staging behavior is in scope.
-- Review gate preflight: `python3 tools/check-story-review-readiness.py --story-key 34-28-bound-tenant-work-admission-and-fairness` exited 2 (`[Errno 2] No such file or directory`). `3ab602bb51eb637c601dd1467bcb13a004fd89fd` removed it. Story 34.8 used manual ledger review after removal, but the current build customization still names this command. Resolve the governing review gate before advancing to review; no checker pass claimed.
+- Before review, apply the [Local Review Readiness Audit](../../../../../_bmad/custom/story-phase-ledger.md#local-review-readiness-audit) to this joined plan. The missing-script failures above are historical; no review-readiness pass or status change is claimed. Keep the separately scoped workflow repair out of this product story’s File List and close the continuous five-second eligibility evidence gap before advancing.
+
+### Local review readiness audit — 2026-12-08
+
+Audited this joined v7 plan for ticket 34.28 (epic entry `28`). Actual
+status is `in-progress`; `in-review` was evaluated prospectively and not
+published. The archived v6 tracker was not changed.
+
+| Check | Disposition and observed evidence |
+| --- | --- |
+| C1 — File List | Matched 66/66 paths. `git diff --name-status --no-renames -z 526b54ff354b7f06c961f32464a84759c1fc0220 --` and `git ls-files --others --exclude-standard -z` found 73 paths, seven of which are explicitly excluded below as pre-existing work outside this story. No rename endpoints. |
+| C2 — Ledger | One creation row, then the development rows. The resumed pre-phase Release discovery is 2,767 Server.Tests and 564 IntegrationTests methods. Post-phase discovery is 2,768 and 565 respectively, matching the same-unit arithmetic below. No QA or review phase has run in this resumption. |
+| C3 — Status | The live `in-progress` status and the prospective `in-review` status are valid v7 states. No status advanced because reference verification remains open. |
+| C4 — Artifact ownership | `uv run _bmad/method/scripts/tickets.py --project-root "$PWD" find 34.28` returned this exact plan and the `in-progress` state. The epic's `tickets.toml` contains exactly one matching entry `28`, matching the plan frontmatter. |
+| C6 — Checkpoints | No checkpoint-status table exists in the live or committed plan. The still-unmet acceptance verification is stated explicitly above and remains open. |
+
+### Local review readiness recheck — continuous admission
+
+Audited this joined plan (`story-bound-tenant-work-admission-and-fairness-plan.md`)
+for v7 ticket `34.28`, entry `28`. Actual status stays `in-progress`.
+The evaluated `in-review` state is prospective only. This recheck does not
+publish a transition or reopen the archived v6 tracker.
+
+| Check | Disposition and observed evidence |
+| --- | --- |
+| C1 — File List | `git diff --name-status --no-renames -z 526b54ff354b7f06c961f32464a84759c1fc0220 --` and `git ls-files --others --exclude-standard -z` found 75 paths. Seven named exclusions leave exactly the 68 listed paths, with no renames. The unified comparison is retained in `artifacts/story-3428-transition-cumulative.diff`. |
+| C2 — Ledger | One `create-story` row precedes all `dev-story` rows. The pre/post Release discovery command above found Server.Tests 2,768 → 2,770 and IntegrationTests 565 → 565 test methods, matching the latest phase delta below. No QA or review phase was performed. |
+| C3 — Status | The actual `in-progress` state and prospective `in-review` use the v7 vocabulary. Advancement is not ready because the unchanged full reference runner exited 1 on the required absolute syntactic p95 and all three relative p95 gates. |
+| C4 — Artifact ownership | `uv run _bmad/method/scripts/tickets.py --project-root "$PWD" find 34.28` resolved entry `28` to this exact plan with status `in-progress`. The plan frontmatter matches the single entry in `epic-keep-tenant-memory-durable-and-isolated`. |
+| C6 — Checkpoints | No published checkpoint table with a review-state column is present. The completed timing evidence and unresolved latency requirement are recorded separately above. |
+
+Before re-evaluating review, profile the missed query latency on the pinned corpus,
+then rerun both ten-minute windows without changing the acceptance thresholds.
+The plan remains the status owner and the required reference pass is still open.
 
 ## Dev Notes
 
@@ -122,14 +498,163 @@ Applies to activity registration and dispatch, observed children if changed, and
 
 ### File List
 
-- `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-bound-tenant-work-admission-and-fairness-plan.md` — added plan.
+- `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-bound-tenant-work-admission-and-fairness-plan.md` — A, joined plan and implementation evidence.
+- `docs/dev/ingestion-workflow-determinism.md` — M, record deterministic admission and absolute-deadline compatibility.
+- `docs/operations/rate-limiting.md` — M, document controls, refusal, reconciliation, and reproducible evidence.
+- `docs/operations/route-surface.md` — M, document the existing HTTP routes’ admission responses.
+- `src/Hexalith.Memories.Server/Activities/Indexing/VerifyConsistencyActivity.cs` — M, probe exact chunk-zero semantic key before keyspace scan so concurrent ingestion verification does not saturate shared Redis under mixed admission load.
+- `src/Hexalith.Memories.Server/Activities/Ingestion/GenerateChunkEmbeddingsActivity.cs` — M, preserve or enforce tenant-scoped absolute provider cooldown.
+- `src/Hexalith.Memories.Server/Activities/Ingestion/GenerateEmbeddingActivity.cs` — M, preserve or enforce tenant-scoped absolute provider cooldown.
+- `src/Hexalith.Memories.Server/Activities/Restore/RestoreReindexBatchActivity.cs` — M, connect a reviewed product boundary to scoped work admission.
+- `src/Hexalith.Memories.Server/Actors/EmbeddingRateLimiterActor.cs` — M, preserve or enforce tenant-scoped absolute provider cooldown.
+- `src/Hexalith.Memories.Server/Actors/IEmbeddingRateLimiterActor.cs` — M, preserve or enforce tenant-scoped absolute provider cooldown.
+- `src/Hexalith.Memories.Server/Actors/RateLimitState.cs` — M, connect a reviewed product boundary to scoped work admission.
+- `src/Hexalith.Memories.Server/Actors/RateLimiterLogic.cs` — M, connect a reviewed product boundary to scoped work admission.
+- `src/Hexalith.Memories.Server/Admission/CompleteAdmittedWorkActivity.cs` — A, working-capacity owners, fenced coordination, workflow admission or HTTP mapping.
+- `src/Hexalith.Memories.Server/Admission/CompleteWorkAdmissionInput.cs` — A, working-capacity owners, fenced coordination, workflow admission or HTTP mapping.
+- `src/Hexalith.Memories.Server/Admission/CompleteAdmittedWorkBatchActivity.cs` — A, release a completed batch of owned workflow reservations in one fenced actor turn.
+- `src/Hexalith.Memories.Server/Admission/CompleteWorkAdmissionBatchInput.cs` — A, carry trusted tenant identity and exact work/fence releases for a batched workflow completion turn.
+- `src/Hexalith.Memories.Server/Admission/DeploymentDurableDecisions.cs` — A, per-fence reservation and running-capacity results for a batched durable deployment turn.
+- `src/Hexalith.Memories.Server/Admission/DeploymentDurableOffer.cs` — A, carries an opaque durable fence and readiness across the deployment actor boundary.
+- `src/Hexalith.Memories.Server/Admission/DeploymentInteractiveOffer.cs` — A, carries a single opaque fence and its original deadline across the deployment actor boundary.
+- `src/Hexalith.Memories.Server/Admission/DeploymentReservation.cs` — A, working-capacity owners, fenced coordination, workflow admission or HTTP mapping.
+- `src/Hexalith.Memories.Server/Admission/DeploymentWorkQuotaActor.cs` — A, working-capacity owners, fenced coordination, workflow admission or HTTP mapping.
+- `src/Hexalith.Memories.Server/Admission/IDeploymentWorkQuotaActor.cs` — A, working-capacity owners, fenced coordination, workflow admission or HTTP mapping.
+- `src/Hexalith.Memories.Server/Admission/ITenantWorkQuotaActor.cs` — A, working-capacity owners, fenced coordination, workflow admission or HTTP mapping.
+- `src/Hexalith.Memories.Server/Admission/StartAdmittedWorkActivity.cs` — A, working-capacity owners, fenced coordination, workflow admission or HTTP mapping.
+- `src/Hexalith.Memories.Server/Admission/StartAdmittedWorkBatchActivity.cs` — A, coalesce per-batch workflow admission checks into one activity turn to prevent parent workflow history amplification.
+- `src/Hexalith.Memories.Server/Admission/TenantWorkQuotaActor.cs` — A, working-capacity owners, fenced coordination, workflow admission or HTTP mapping.
+- `src/Hexalith.Memories.Server/Admission/WorkAdmission.cs` — A, working-capacity owners, fenced coordination, workflow admission or HTTP mapping.
+- `src/Hexalith.Memories.Server/Admission/WorkAdmissionHttp.cs` — A, working-capacity owners, fenced coordination, workflow admission or HTTP mapping.
+- `src/Hexalith.Memories.Server/Admission/WorkAdmissionInput.cs` — A, working-capacity owners, fenced coordination, workflow admission or HTTP mapping.
+- `src/Hexalith.Memories.Server/Admission/WorkAdmissionLease.cs` — A, working-capacity owners, fenced coordination, workflow admission or HTTP mapping.
+- `src/Hexalith.Memories.Server/Admission/WorkAdmissionOptions.cs` — A, working-capacity owners, fenced coordination, workflow admission or HTTP mapping.
+- `src/Hexalith.Memories.Server/Admission/WorkAdmissionReconciler.cs` — A, working-capacity owners, fenced coordination, workflow admission or HTTP mapping.
+- `src/Hexalith.Memories.Server/Admission/WorkAdmissionReferenceMeasurement.cs` — A, content-free class-level timing and occupancy receipt.
+- `src/Hexalith.Memories.Server/Admission/WorkAdmissionReferenceTrace.cs` — A, disposable single-worker observation of committed admission transitions.
+- `src/Hexalith.Memories.Server/Admission/WorkAdmissionRefusedException.cs` — A, working-capacity owners, fenced coordination, workflow admission or HTTP mapping.
+- `src/Hexalith.Memories.Server/Admission/WorkKind.cs` — A, working-capacity owners, fenced coordination, workflow admission or HTTP mapping.
+- `src/Hexalith.Memories.Server/Admission/WorkReservation.cs` — A, working-capacity owners, fenced coordination, workflow admission or HTTP mapping.
+- `src/Hexalith.Memories.Server/Admission/WorkflowWorkAdmission.cs` — A, working-capacity owners, fenced coordination, workflow admission or HTTP mapping.
+- `src/Hexalith.Memories.Server/Consistency/ConsistencyInspectionService.cs` — M, probe exact chunk-zero semantic key and 1,000-key scan pages during repair inspection to prevent shared Redis scan amplification under mixed load.
+- `src/Hexalith.Memories.Server/Endpoints/IngestionEndpoints.cs` — M, connect a reviewed product boundary to scoped work admission.
+- `src/Hexalith.Memories.Server/Endpoints/SearchEndpoints.cs` — M, connect a reviewed product boundary to scoped work admission.
+- `src/Hexalith.Memories.Server/Hosting/MemoriesServerServiceCollectionExtensions.cs` — M, connect a reviewed product boundary to scoped work admission.
+- `src/Hexalith.Memories.Server/Hosting/MemoriesWorkflowRegistration.cs` — M, connect a reviewed product boundary to scoped work admission.
+- `src/Hexalith.Memories.Server/Ingestion/DaprIngestionWorkflowScheduler.cs` — M, connect a reviewed product boundary to scoped work admission.
+- `src/Hexalith.Memories.Server/Ingestion/DirectoryIngestionService.cs` — M, connect a reviewed product boundary to scoped work admission.
+- `src/Hexalith.Memories.Server/Ingestion/EmbeddingClient.cs` — M, preserve or enforce tenant-scoped absolute provider cooldown.
+- `src/Hexalith.Memories.Server/Ingestion/EmbeddingProviderTransport.cs` — M, preserve or enforce tenant-scoped absolute provider cooldown.
+- `src/Hexalith.Memories.Server/Ingestion/EmbeddingRateLimitException.cs` — M, preserve or enforce tenant-scoped absolute provider cooldown.
+- `src/Hexalith.Memories.Server/Ingestion/EmbeddingRateLimitRetryAfter.cs` — M, preserve or enforce tenant-scoped absolute provider cooldown.
+- `src/Hexalith.Memories.Server/Ingestion/V1IngestionAcceptanceCoordinator.cs` — M, connect a reviewed product boundary to scoped work admission.
+- `src/Hexalith.Memories.Server/Migration/EmbeddingVectorMigrationService.cs` — M, connect a reviewed product boundary to scoped work admission.
+- `src/Hexalith.Memories.Server/Search/SemanticSearchService.cs` — M, avoid per-candidate field-array allocations and omit unused metadataText hash reads when no metadataQuery post-filter is requested during admitted search hydration.
+- `src/Hexalith.Memories.Server/Search/SyntacticSearchService.cs` — M, restrict ordered-window hydration RETURN projection to the four fields consumed by ScoredResult and eliminate per-row dictionary allocations without narrowing candidate depth.
+- `src/Hexalith.Memories.Server/Workflows/ConsistencyRepairWorkflow.cs` — M, connect a reviewed product boundary to scoped work admission.
+- `src/Hexalith.Memories.Server/Workflows/IngestionWorkflow.cs` — M, connect a reviewed product boundary to scoped work admission.
+- `src/Hexalith.Memories.Server/appsettings.json` — M, connect a reviewed product boundary to scoped work admission.
+- `tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixture.cs` — M, admission, compatibility, runtime, or measurement evidence.
+- `tests/Hexalith.Memories.IntegrationTests/Fixtures/EmbeddingProviderFaultPlan.cs` — M, admission, compatibility, runtime, or measurement evidence.
+- `tests/Hexalith.Memories.IntegrationTests/Fixtures/EmbeddingProviderTestMode.cs` — M, admission, compatibility, runtime, or measurement evidence.
+- `tests/Hexalith.Memories.IntegrationTests/Fixtures/OllamaOidcFakeServer.cs` — M, admission, compatibility, runtime, or measurement evidence.
+- `tests/Hexalith.Memories.IntegrationTests/Fixtures/TenantAdmissionPressure.cs` — A, admission, compatibility, runtime, or measurement evidence.
+- `tests/Hexalith.Memories.IntegrationTests/Ingestion/EmbeddingProviderFailureIntegrationTests.cs` — M, admission, compatibility, runtime, or measurement evidence.
+- `tests/Hexalith.Memories.IntegrationTests/Ingestion/GoogleAdmissionDeadlineIntegrationTests.cs` — A, admission, compatibility, runtime, or measurement evidence.
+- `tests/Hexalith.Memories.IntegrationTests/Ingestion/TenantWorkAdmissionIntegrationTests.cs` — A, admission, compatibility, runtime, or measurement evidence.
+- `tests/Hexalith.Memories.IntegrationTests/Ingestion/TenantWorkAdmissionMixedProfileTests.cs` — A, admission, compatibility, runtime, or measurement evidence.
+- `tests/Hexalith.Memories.Server.Tests/Activities/Indexing/VerifyConsistencyActivityTests.cs` — M, admission, compatibility, runtime, or measurement evidence.
+- `tests/Hexalith.Memories.Server.Tests/Activities/Restore/RestoreReindexBatchActivityTests.cs` — M, admission, compatibility, runtime, or measurement evidence.
+- `tests/Hexalith.Memories.Server.Tests/Admission/ProviderDeadlineTests.cs` — A, admission, compatibility, runtime, or measurement evidence.
+- `tests/Hexalith.Memories.Server.Tests/Admission/SynchronousAdmissionBudgetTests.cs` — A, admission, compatibility, runtime, or measurement evidence.
+- `tests/Hexalith.Memories.Server.Tests/Admission/WorkAdmissionActorSubstitute.cs` — A, admission, compatibility, runtime, or measurement evidence.
+- `tests/Hexalith.Memories.Server.Tests/Admission/WorkAdmissionQuotaTests.cs` — A, admission, compatibility, runtime, or measurement evidence.
+- `tests/Hexalith.Memories.Server.Tests/Architecture/IngestionWorkflowDeterminismGuardTests.cs` — M, admission, compatibility, runtime, or measurement evidence.
+- `tests/Hexalith.Memories.Server.Tests/Consistency/ConsistencyInspectionServiceTests.cs` — M, admission, compatibility, runtime, or measurement evidence.
+- `tests/Hexalith.Memories.Server.Tests/EventStoreIntegration/EventStoreWebAppFactory.cs` — M, admission, compatibility, runtime, or measurement evidence.
+- `tests/Hexalith.Memories.Server.Tests/Ingestion/DirectoryIngestionServiceTests.cs` — M, admission, compatibility, runtime, or measurement evidence.
+- `tests/Hexalith.Memories.Server.Tests/Migration/EmbeddingVectorMigrationServiceTests.cs` — M, admission, compatibility, runtime, or measurement evidence.
+- `tests/Hexalith.Memories.Server.Tests/Search/SyntacticSearchServiceTests.cs` — M, verify ordered-window hydration RETURN projection preserves required fields without unused hash attributes.
+- `tests/Hexalith.Memories.Server.Tests/Telemetry/Infrastructure/TelemetryWebAppFactory.cs` — M, admission, compatibility, runtime, or measurement evidence.
+- `tests/Hexalith.Memories.Server.Tests/Workflows/ConsistencyRepairWorkflowTests.cs` — M, admission, compatibility, runtime, or measurement evidence.
+- `tests/Hexalith.Memories.Server.Tests/Workflows/IngestionWorkflowTests.cs` — M, admission, compatibility, runtime, or measurement evidence.
+- `tools/MigrateEmbeddingVectors/Program.cs` — M, connect the local operator tool to deployment admission and provider cooldown.
+- `src/Hexalith.Memories.Server/Admission/InteractiveWorkRelease.cs` — A, carry the tenant-local work ID and exact deployment fence.
+- `tests/Hexalith.Memories.Server.Tests/Admission/InteractiveReleaseBatcherTests.cs` — A, exercise bounded batches, partition separation and awaited failure handling.
+- `src/Hexalith.Memories.Server/Admission/InteractiveWorkReserve.cs` — A, carry an individual work identity, exact fence and deadline across the tenant actor boundary.
+- `tests/Hexalith.Memories.Server.Tests/Admission/InteractiveReserveBatcherTests.cs` — A, verify bounded dispatch, independent deadlines, tenant separation and exact cleanup.
+- `src/Hexalith.Memories.Server/Admission/DeploymentInteractiveDecisions.cs` — A, per-fence release and acquisition results from the deployment quota owner.
+- `src/Hexalith.Memories.Server/Admission/InteractiveWorkBatcher.cs` — A, dispatch waiting reservations and releases together for the same tenant.
+- `src/Hexalith.Memories.Server/Admission/InteractiveWorkDecisions.cs` — A, carry ordered tenant acknowledgements for a combined exchange.
+- `src/Hexalith.Memories.Server/Admission/InteractiveWorkQueue.cs` — A, hold the bounded dispatch batches for one active partition.
+
+### File List Exclusions
+
+- `Directory.Packages.props` — owner: workspace maintainer; dependency audit changes already present at the start of this resumption, separate from the admission implementation.
+- `src/Hexalith.Memories.AppHost/Hexalith.Memories.AppHost.csproj` — owner: workspace maintainer; dependency audit changes already present at the start of this resumption, separate from the admission implementation.
+- `src/Hexalith.Memories.DomainService/Hexalith.Memories.DomainService.csproj` — owner: workspace maintainer; dependency audit changes already present at the start of this resumption, separate from the admission implementation.
+- `src/Hexalith.Memories.EventStoreExtensions/Hexalith.Memories.EventStoreExtensions.csproj` — owner: workspace maintainer; dependency audit changes already present at the start of this resumption, separate from the admission implementation.
+- `src/Hexalith.Memories.Mcp/Hexalith.Memories.Mcp.csproj` — owner: workspace maintainer; dependency audit changes already present at the start of this resumption, separate from the admission implementation.
+- `src/Hexalith.Memories.Server/Hexalith.Memories.Server.csproj` — owner: workspace maintainer; dependency audit changes already present at the start of this resumption, separate from the admission implementation.
+- `src/Hexalith.Memories.Web/Hexalith.Memories.Web.csproj` — owner: workspace maintainer; dependency audit changes already present at the start of this resumption, separate from the admission implementation.
+- `skills-lock.json` — owner: workspace maintainer; unrelated lockfile modification observed separately.
+- `CONTRIBUTING.md` — owner: workspace maintainer; pre-existing local review-readiness policy repair, outside the admission story.
+- `_bmad/custom/bmad-build-auto.toml` — owner: workspace maintainer; pre-existing local review-readiness policy repair, outside the admission story.
+- `_bmad/custom/bmad-build.toml` — owner: workspace maintainer; pre-existing local review-readiness policy repair, outside the admission story.
+- `_bmad/custom/bmad-code-review.toml` — owner: workspace maintainer; pre-existing local review-readiness policy repair, outside the admission story.
+- `_bmad/custom/story-phase-ledger.md` — owner: workspace maintainer; pre-existing local review-readiness policy repair, outside the admission story.
+- `_bmad/custom/tests/test_build_policy_wiring.py` — owner: workspace maintainer; pre-existing local review-readiness policy repair, outside the admission story.
+
+## Cross-Tenant Negative Evidence
+
+**Surfaces:** Authorized search admission, isolated tenant ownership and exact
+fenced terminal release.
+
+**Tests:** `TenantWorkAdmissionIntegrationTests.SaturatedTenantRefusesSearchWhileAuthorizedControlTenantContinues`,
+`WorkAdmissionQuotaTests.TenantPendingCapKeepsTheOriginalFenceForRetriesAndRejectsForeignCleanup`.
+
+**Command:** Release build in a repository-relative disposable artifact root,
+then `DiffEngine_Disabled=true dotnet exec "$TMPDIR/bin/Hexalith.Memories.IntegrationTests/release/Hexalith.Memories.IntegrationTests.dll" -class Hexalith.Memories.IntegrationTests.Ingestion.TenantWorkAdmissionIntegrationTests -parallel none -noLogo`.
+The admission quota unit class runs in the corresponding Server.Tests runner.
+
+**Result:** Cross-tenant search and the attempted foreign fence release were
+denied, a saturated tenant received retry guidance in less than one second,
+and an authorized control tenant continued. The actual authorization branch and
+owned fence test ran successfully against Dapr in the optimized canary.
+The same case selections passed in the final Release unit and runtime receipts
+recorded under continuous admission measurement.
 
 ## Change Log
 
 | Date | Phase | Change | Test count | File List reconciliation |
 | :--- | :---- | :----- | :--------- | :----------------------- |
 | 2026-12-08 | create-story | Established v7 plan and comparison baseline for ticket 34.28. | Fresh Release xUnit `Test method:` discovery records: Server.Tests 2,751 → 2,751, IntegrationTests 558 → 558. Phase +0 and cumulative +0 in each lane. See command below. | matched 1/1 against `526b54ff354b7f06c961f32464a84759c1fc0220` via `git diff --name-status --no-renames HEAD` and `git ls-files --others --exclude-standard`; joined plan only. |
+| 2026-12-08 | dev-story | Implemented separate fenced quota owners, product admission paths, absolute provider deadlines, and the corrected mixed-load fixture. Final focused results and target misses are recorded above. | Server.Tests 2,751 → 2,766 test methods (phase +15, cumulative +15). IntegrationTests 558 → 564 test methods (phase +6, cumulative +6). Exact discovery command below. | matched 66/66 against `526b54ff354b7f06c961f32464a84759c1fc0220` with `git diff --name-status --no-renames 526b54ff354b7f06c961f32464a84759c1fc0220` and `git ls-files --others --exclude-standard`, excluding only the declared unrelated lockfile. |
+| 2026-12-08 | dev-story | Independently audited the implementation and added a test that preloads both default pending ceilings and checks cap-plus-one without changing product code. | Server.Tests 2,766 → 2,767 test methods (phase +1, cumulative +16), 104 focused cases passed. IntegrationTests 564 → 564 test methods (phase +0, cumulative +6), sources unchanged; discovery reconfirmed before the Server-only test addition. | matched 66/66 against `526b54ff354b7f06c961f32464a84759c1fc0220` using the cumulative NUL-path set excluding only `skills-lock.json`. The added test is in an already-listed file. |
+| 2026-12-08 | dev-story | Fenced the live workflow start against replaced ownership and added a two-tenant real deployment-opening canary with durable start observations. | Server.Tests 2,767 → 2,768 methods (phase +1, cumulative +17); IntegrationTests 564 → 565 methods (phase +1, cumulative +7). Same post-development Release discovery below, with receipts in the resumed evidence logs. | matched 66/66 against `526b54ff354b7f06c961f32464a84759c1fc0220` using the local audit's NUL-path commands and seven named exclusions. Modified product and test files were already listed. |
+| 2026-12-08 | dev-story | Added disposable committed-transition timing and two focused trace tests. The full reference run met continuous eligibility and throughput targets but did not meet search latency. | Server.Tests 2,768 → 2,770 test methods (phase +2, cumulative +19). IntegrationTests 565 → 565 test methods (phase +0, cumulative +7). Same `run-with-temp` Release discovery command below, in the reopen-baseline and transition-final-unit receipts. | matched 68/68 against `526b54ff354b7f06c961f32464a84759c1fc0220` using the local recheck’s NUL-path commands and seven named exclusions. |
+| 2026-12-11 | dev-story | Batched waiting interactive releases by tenant, checked per-fence confirmation and recovery, and reran the calibration and both reference windows. See December 11 verification. | Release xUnit method discovery via `run-with-temp bash artifacts/story-3428-release-fix/job.sh before` and `after`: Server.Tests 2,770 → 2,774 (+4 phase, +23 cumulative). IntegrationTests 565 → 565 (+0 phase, +7 cumulative). Both lanes used the same audited disposable dependency patch. | Matched 71/71 paths against the original baseline using the NUL-delimited name-status and untracked commands in the continuous admission audit, with seven declared exclusions. Receipt in `artifacts/story-3428-release-fix/reconciliation.txt`. |
+| 2026-12-11 | dev-story | Batched interactive reserve intents and results within one authenticated tenant. Added deadline, cancellation, ownership, replay and partial-commit regression coverage. | Release xUnit discovery using `run-with-temp bash artifacts/story-3428-reserve-fix/job.sh before` and `after` recorded Server.Tests 2,774 → 2,781 (+7 phase, +30 cumulative) and IntegrationTests 565 → 565 (+0 phase, +7 cumulative). Both lanes used the prior audited disposable dependency pins. | Matched 74/74 paths against the original baseline with seven declared exclusions. Receipt in `artifacts/story-3428-reserve-fix/reconciliation.txt`. |
+| 2026-12-11 | dev-story | Profiled the reserve-batched build in one short calibration and selected a four-offer dispatch cap for the next trial. The in-progress checkpoint above records the per-request joins. | Release xUnit methods before/after via `run-with-temp bash artifacts/story-3428-reserve-fix/job.sh before artifacts/story-3428-reserve-profile/discovery/start` and the same command with `discovery/end`. Server.Tests 2,781 → 2,781 (+0 phase, +30 cumulative), IntegrationTests 565 → 565 (+0 phase, +7 cumulative). | Matched 74/74 paths at the original baseline with seven declared exclusions via `python3 artifacts/story-3428-reserve-fix/reconcile.py`. The joined plan is the only tracked file edited in this pass. Disposable probes and benchmark outputs are local diagnostic evidence under `artifacts/story-3428-reserve-profile/`. |
+| 2026-12-11 | dev-story | Capped waiting interactive reserves at four per tenant per worker dispatch and strengthened the FIFO and ownership regression. The matched ten-minute windows missed mixed syntactic p95 and all three ratios. Story remains in progress. | Release xUnit test methods via `run-with-temp bash artifacts/story-3428-cap-four/job.sh before` and `run-with-temp bash artifacts/story-3428-cap-four/job.sh after`: Server.Tests 2,781 → 2,781 (phase +0, cumulative +30), IntegrationTests 565 → 565 (phase +0, cumulative +7). The reference execution failure occurred after discovery. | Matched 74/74 paths at `526b54ff354b7f06c961f32464a84759c1fc0220` with seven declared exclusions via `python3 artifacts/story-3428-cap-four/reconcile.py`. The worker, regression and joined plan were already listed. |
+| 2026-12-11 | dev-story | Batched interactive deployment decisions and releases, retained per-fence expiry and replay protection, and published the query-sequence digest. The full reference missed the four latency assertions above. | Release xUnit methods before/after, each using `dotnet exec "$dll" -list full -noLogo` and counting `^    Test method:`: Server.Tests 2,781 → 2,784 (phase +3, cumulative +33); IntegrationTests 565 → 565 (phase +0, cumulative +7). The pre-phase build and discovery command is reproduced in `artifacts/story-3428-admission-resume/discovery.sh`; post-phase verification ran `run-with-temp bash artifacts/story-3428-admission-resume/run.sh check artifacts/story-3428-admission-resume/verification`. Both used the same repo dependency graph. | Matched 75/75 against `526b54ff354b7f06c961f32464a84759c1fc0220` using the cumulative NUL-delimited diff and untracked paths in `python3 artifacts/story-3428-cap-four/reconcile.py`. Fourteen declared exclusions include seven pre-existing dependency changes. No rename. |
+| 2026-12-12 | dev-story | Combined waiting releases and offers in one fenced actor exchange. Proved cross-tenant refusal, promotion and interrupted handoffs. The two ten-minute windows missed the four latency assertions above. | Release xUnit methods before via `run-with-temp bash artifacts/story-3428-admission-resume/discovery.sh artifacts/story-3428-dec12/before` and after via `run-with-temp bash artifacts/story-3428-dec12/run.sh check artifacts/story-3428-dec12/final-check`, both using the same full method discovery. Server.Tests 2,784 → 2,787 (+3 phase, +36 cumulative). IntegrationTests 565 → 566 (+1 phase, +8 cumulative). | Matched 77/77 paths against `526b54ff354b7f06c961f32464a84759c1fc0220` with 14 declared exclusions using the cumulative NUL-delimited diff and untracked paths in `python3 artifacts/story-3428-cap-four/reconcile.py`. The two former untracked per-direction workers leave the cumulative set. |
 
 ```bash
 run-with-temp bash -o pipefail -c 'for lane in Hexalith.Memories.Server.Tests Hexalith.Memories.IntegrationTests; do dotnet build "tests/$lane/$lane.csproj" --configuration Release --artifacts-path "$TMPDIR/story-3428-baseline" -m:1 --nologo -v minimal || exit; DiffEngine_Disabled=true dotnet exec "$TMPDIR/story-3428-baseline/bin/$lane/release/$lane.dll" -list full -noLogo | rg -c "^    Test method:" || exit; done'
+```
+
+
+The post-development discovery used this command, with the same Release runner
+and all test methods as the create-story baseline. The repository-relative
+artifact root is needed by the live fixture, not a discovery-scope change.
+
+```bash
+TMPDIR="$PWD/artifacts" run-with-temp bash -o pipefail -c 'for lane in Hexalith.Memories.Server.Tests Hexalith.Memories.IntegrationTests; do dotnet build "tests/$lane/$lane.csproj" --configuration Release --artifacts-path "$TMPDIR" -m:1 --nologo -v minimal || exit; DiffEngine_Disabled=true dotnet exec "$TMPDIR/bin/$lane/release/$lane.dll" -list full -noLogo | rg -c "^    Test method:" || exit; done'
+```
+
+The independent focused rerun command was:
+
+```bash
+env TMPDIR="$PWD/artifacts" run-with-temp bash -o pipefail -c 'lane=Hexalith.Memories.Server.Tests; dotnet build "tests/$lane/$lane.csproj" --configuration Release --artifacts-path "$TMPDIR" -m:1 --nologo -v minimal || exit; DiffEngine_Disabled=true dotnet exec "$TMPDIR/bin/$lane/release/$lane.dll" -list full -noLogo | rg -c "^    Test method:" || exit; DiffEngine_Disabled=true dotnet exec "$TMPDIR/bin/$lane/release/$lane.dll" -class "Hexalith.Memories.Server.Tests.Admission.*" -class Hexalith.Memories.Server.Tests.Architecture.IngestionWorkflowDeterminismGuardTests -class Hexalith.Memories.Server.Tests.Workflows.IngestionWorkflowTests -parallelMode none -noLogo'
 ```

@@ -153,28 +153,47 @@ A row left at `pending` under a story that reads `review` or `done` is a false
 record, not a formatting lapse: it asserts that the story's own declared proof
 was never produced. Repair the row, or restate the story status.
 
-## Executable Gate
+## Local Review Readiness Audit
 
-`tools/check-story-review-readiness.py` enforces the mechanically checkable
-subset of this policy: File List completeness against the story's diff, required
-ledger rows with non-placeholder cells, a recognised status, the v7 plan-to-ticket
-join or legacy sprint-status agreement, and evidence-row status. It does NOT verify count arithmetic,
-discovery evidence, or whether a recorded command was truly run — those remain
-with the code-review ledger auditor. **A green gate is a floor, never a
-ceiling.**
+This audit is a local BMad workflow responsibility. It does not depend on a
+commit hook, a CI job, or the retired readiness script. Before publishing
+`in-review` (`review` in a legacy story), evaluate that state prospectively.
+Recheck it on a direct review resume. After patches and the final `code-review`
+row, recheck C1 against the final diff and audit the prospective `done` state.
+Keep the actual artifact and tracker unchanged until their transition is due.
 
-Two limits are deliberate and must not be read as coverage. The gate skips its
-cumulative-diff check on the default branch, where `baseline_commit..HEAD`
-returns unrelated work; that check is enforced in CI against the pull-request
-range. And an empty changed set on a governed story fails closed rather than
-passing, inverting the vacuous no-op of `tools/check-story-file-scope.py`.
+| Check | Required evidence |
+| :---- | :---------------- |
+| C1 — File List | Reconcile the exact non-empty cumulative story diff against the File List in both directions. Use the original ledger baseline, include both rename endpoints and untracked in-scope paths, and apply only documented, owned exclusions. Do this on any branch, including `main`. Count a rename once for reconciliation but check both literal paths. |
+| C2 — Ledger | `create-story` comes first, development precedes QA or review, and `done` requires a final `code-review` after all in-scope work. Audit every performed phase and its cells for non-placeholder reconciliation, comparable discovery commands, same-unit arithmetic, and actual execution or a complete blocker. Recording a blocker does not establish missing count agreement. |
+| C3 — Status | Confirm the actual status uses the applicable plan or story vocabulary and the requested transition is valid. Label every unpublished status as prospective. |
+| C4 — Artifact ownership | Resolve the exact v7 ticket and plan with the ticket finder, or identify the canonical legacy story and its exact active sprint row. The v7 plan owns status and must join exactly one live ticket. Where an active legacy row is required, validate the current row and the transition with its owning phase. An explicitly governed standalone spec has no inferred ticket or sprint join. Archived trackers are not a second board. |
+| C6 — Checkpoints | Inspect every table with a `Review status` or `Review state` column and compare published checkpoint labels against the actual artifact's history. Require a known, unambiguous state, a real completion date for completed or transferred evidence, and owner, consequence, and reopen trigger for blocked evidence. At `done` blocked dispositions must also be dated. Pending, contradictory, dropped, or unresolved required evidence fails the audit. |
+
+For C1, record the comparison revision and exact commands. For a live worktree,
+collect `git diff --name-status --no-renames -z "$baseline" --` and
+`git ls-files --others --exclude-standard -z`. For a committed snapshot,
+use the exact baseline and reviewed commit instead of the worktree and do not
+include untracked files. When a rename is declared, verify the pairing with a
+separate rename-aware name-status diff while retaining both literal paths in
+C1. For filenames containing a
+backslash or newline, a top-level `* Git path:` File List or exclusion bullet
+can carry the exact path as a JSON string inside the code span. A path excluded
+from comparison cannot also be credited in the File List. An empty set, unknown
+baseline, or ambiguous file ownership cannot yield a passing audit.
+
+Use the actual artifact path and ticket or story key in the audit record. Log
+its actual and evaluated status, commands and observed results, and a disposition
+for each check. Reuse existing ledger and evidence records rather than silently
+reconstructing absent evidence. A reviewer's independent discovery and execution
+checks cannot be replaced by a previously recorded pass. Honor story-specific
+receipts, including Story 27.3's C0 receipt for its eight independently discovered
+and executed tests from the same Release assembly, when that story is reviewed.
+A passing ledger audit does not replace acceptance tests or runtime evidence.
 
 There is deliberately no `File List` / `File Scope` set-agreement check. `File
 Scope` is a forward-looking allow-list and `File List` a backward-looking
-record, so "allowed but unchanged" is normal, and a `Scope-Override:` commit
-trailer can legitimately place a changed path outside the declared scope.
-`tools/check-story-file-scope.py` already enforces that relation at commit time,
-with override support.
+record, so allowed but unchanged paths are normal.
 
 ## Fail-Closed Status Gates
 
@@ -182,10 +201,9 @@ with override support.
   and reconciled `create-story` row exist.
 - Do not set `review` unless the required create and development rows, discovery
   evidence or precise blocker record, same-unit arithmetic, cumulative File
-  List, and evidence-table row states all reconcile, and
-  `python3 tools/check-story-review-readiness.py --story-key <key>` exits `0`.
-  Record the exact invocation and its final line. A run reporting no resolvable
-  story is a no-op, not evidence.
+  List, and evidence-table row states all reconcile and the Local Review
+  Readiness Audit passes for the exact artifact. An unresolved artifact, a
+  missing check, or a no-op is not evidence.
 - Do not set `done` unless every performed phase has an ordered row, the final
   review row reflects post-patch evidence, live counts agree, every in-scope
   changed path is reconciled, and no evidence-table row remains `pending`.

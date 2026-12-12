@@ -179,6 +179,38 @@ public class VerifyConsistencyActivityTests
         result.ConsistencyNote.ShouldContain("semantic-nl");
     }
 
+    [Fact]
+    public async Task RunAsync_ChunkZeroSemanticKeyPresent_SkipsKeyspaceScanAndReturnsSemanticExistsTrue()
+    {
+        IDatabase redisDb = Substitute.For<IDatabase>();
+        redisDb.KeyExistsAsync(Arg.Is<RedisKey>(k => IsTenantOneSyntacticKey(k)), Arg.Any<CommandFlags>()).Returns(true);
+        redisDb.KeyExistsAsync(Arg.Is<RedisKey>(k => IsTenantOneSemanticKey(k)), Arg.Any<CommandFlags>()).Returns(false);
+        redisDb.KeyExistsAsync(
+            (RedisKey)IndexSchemaDefinitions.BuildSemanticChunkKey("tenant-1", "mu-001", 0),
+            Arg.Any<CommandFlags>()).Returns(true);
+        redisDb.HashGetAsync(Arg.Any<RedisKey>(), "metadataJson", Arg.Any<CommandFlags>()).Returns("{}");
+
+        IServer server = Substitute.For<IServer>();
+        server.IsConnected.Returns(true);
+        IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
+        redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(redisDb);
+        System.Net.IPEndPoint endpoint = new(System.Net.IPAddress.Loopback, 6379);
+        redis.GetEndPoints(Arg.Any<bool>()).Returns([endpoint]);
+        redis.GetServer(endpoint, Arg.Any<object>()).Returns(server);
+
+        (IConnectionMultiplexer falkorMux, _) = CreateMockFalkorDb(true);
+        VerifyConsistencyActivity activity = new(
+            redis, falkorMux, CreateMockBuilder(), Substitute.For<ILogger<VerifyConsistencyActivity>>());
+
+        ConsistencyResult result = await activity.RunAsync(
+            Substitute.For<WorkflowActivityContext>(),
+            new ConsistencyInput("mu-001", "tenant-1"));
+
+        result.SemanticExists.ShouldBeTrue();
+        _ = server.DidNotReceive().KeysAsync(
+            Arg.Any<int>(), Arg.Any<RedisValue>(), Arg.Any<int>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CommandFlags>());
+    }
+
     private static (VerifyConsistencyActivity Activity, IDatabase RedisDb, IGraphQueryBuilder Builder) CreateActivity(
         bool syntacticExists,
         bool semanticExists,

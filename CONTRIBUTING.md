@@ -221,144 +221,17 @@ as a second board.
 
 ## Story Review Readiness
 
-Enforced by `.githooks/commit-msg` and by the `story-file-scope` CI job, using
-`tools/check-story-review-readiness.py`. The gate resolves a story from
-`--story-key`, a `Story:`/`Story-Key:` trailer, or the branch name. If no story
-resolves the check is a documented no-op, so `correct-course` commits are
-unaffected.
+Before publishing review or done for a governed story, run the
+[local review readiness audit](_bmad/custom/story-phase-ledger.md#local-review-readiness-audit).
+Build, Build Auto, and Code Review use the same policy. It is not a CI or
+commit-hook check. Record the exact artifact, the current or prospective status,
+the evidence commands and their results, and the disposition of each check.
 
-Five checks run against the resolved artifact:
-
-| Check | Fails when |
-| :---- | :--------- |
-| C1 | a governed active artifact has no non-empty `### File List`, or that list differs from the in-scope changed set (exact paths in both directions; no wildcard matching) |
-| C2 | a governed review/done artifact lacks its ledger or status-required creation/development/review rows; canonical phases violate lifecycle dependencies; a Date, Change, Test count or File List reconciliation cell is a placeholder; or the newest row lacks `matched N/N` or a complete labelled blocked-evidence record |
-| C3 | the artifact declares no status or uses a value outside the applicable v7 plan or legacy sprint status vocabulary |
-| C4 | a v7 plan does not join exactly one live ticket, or a legacy story disagrees with its `development_status` row (legacy standalone specs do not require a row) |
-| C6 | a row in any table with a `Review status`/`Review state` column has an unknown or pending state, lacks a required completion date, or records a blocked disposition without accountability metadata at `review` or `done` |
-
-The v7 plan owns status. For migrated stories use the recorded v6 key; for a
-new story without one use `spec-<slug>`. C1 applies to `in-progress` and the
-review lane, including v7 `built`. A legacy `in-review` spec still agrees with
-`review` in the legacy sprint tracker.
-The line-oriented changed-file and File List interfaces represent a rename by
-listing both its old and new paths separately. Hook, CI and checker Git collectors
-use `--no-renames` so rename detection cannot hide the source path, with
-`core.quotepath=false` so Unicode paths remain literal UTF-8. This is a
-path inventory; the human phase ledger can still describe one rename operation.
-
-C6 accepts completed states `complete`, `completed`, `reviewed`, `verified`,
-`passed`, and `applied` (case-insensitive, with optional explanatory suffixes).
-Each needs a real ISO calendar date (`YYYY-MM-DD`) in the `Completion date`
-column or the review-status text; dates elsewhere in the row do not qualify.
-Unknown states, typos and pending states fail closed. Completed states with
-explicit pending/blocked clauses also fail. Templates and scheduled dates do
-not establish completion, and duplicate review-status columns are ambiguous.
-
-Blocked dispositions start with `blocked`, `waived`, `deferred`, `accepted`,
-`not applicable`, or `n/a` and require non-placeholder `owner:`, `consequence:`,
-and `reopen trigger:` values, once each, in the row's cells. An `Owner` or
-`Accountable owner` column can supply the owner. A named column owner must
-agree with an explicit owner label; duplicate owner columns are ambiguous.
-For example:
-
-```text
-blocked; owner: Developer; consequence: proof remains open; reopen trigger: runner restored
-```
-
-At `review`, that accountable record may remain undated. At `done`, it must
-also carry a date in the completion-date column or review-status text. A dated
-blocked record documents a disposition, not successful execution of its proof.
-C6 remains inactive below review; newly exposed historical violations must be
-reported honestly rather than treated as completed evidence.
-
-Story 27.3 also requires its current C0 handoff row to be independently reviewed
-and complete at `review` and `done`. Its `C0 Independent Review Receipt` table
-records the reviewer's successful clean, Release build, discovery of eight unique
-methods, and canonical execution of all eight. Discovery and execution must use
-the same Release assembly. The checker validates the recorded receipt in the
-selected story snapshot. The reviewer owns the execution and acceptance.
-
-C2 requires `create-story` first and development before QA or review. Repeated
-phases, including development after review and later `correct-course` rows,
-remain valid; `done` requires a final `code-review` row after that work. Date,
-Change and blocker fields must not contain explicit template markers such as
-`<name>` or `...`. An affirmative reconciliation starts with `matched N/N` or
-`Cumulative matched N/N`; matched text inside a command is not a result.
-A blocked reconciliation uses semicolon-separated labels with one
-non-placeholder value each, for example:
-
-```text
-command: python3 tools/discover.py; blocker: runner unavailable; owner: Developer; consequence: count agreement remains open; reopen trigger: runner restored
-```
-
-Use Markdown code spans around commands containing semicolons followed by
-metadata-like labels; those labels then remain part of the command. A bare
-`blocked` or `not run` is insufficient. Recording a blocker does not
-prove count agreement or that the command ran. Ungoverned prose remains a
-no-op; missing-ledger enforcement starts at review/done.
-
-Exclusions must be machine-readable. Free prose in the File List records intent
-for a human reader but does not exempt a path:
-
-```markdown
-### File List Exclusions
-
-- `path/to/file` — owner: Another Story; concurrent work, not credited here
-```
-
-Every bullet needs a backticked path, a named owner, and a reason. Whitespace
-alone is not an owner. Excluded paths are removed from the changed set before
-comparison and must not also be credited in the File List.
-
-When the changed set comes from Git's hosted C-quoted or local NUL-delimited paths, use a
-top-level `* Git path:` bullet to represent exact filenames containing literal backslashes or
-newlines. Both sections accept this form alongside conventional bullets.
-
-```markdown
-### File List
-
-* Git path: `"docs/with\\backslash.md"`
-
-### File List Exclusions
-
-* Git path: `"docs/with\nnewline.md"` — owner: Another Story; concurrent work
-```
-
-Put a canonical JSON string, including its double quotes, in the code span.
-Use `\\` for a literal backslash and `\n` for a newline. Generate the canonical
-spelling with ``json.dumps(path, ensure_ascii=True).replace("`", r"\u0060")``.
-Use the exact repository-relative Git path. Empty components, `.`, and `..`
-are invalid. Comparison preserves every decoded character, including whitespace.
-
-Run it yourself before moving a story to review:
-
-```bash
-python3 tools/check-story-review-readiness.py --story-key <your-story-key> --derive-cumulative
-python3 tools/check-story-review-readiness.py --branch-name feature/<your-story-key> --changed-files-file changed-files.txt --commit-message-file commit-message.txt
-```
-
-Use `--derive-cumulative` locally: the staged set is one commit's files, not the
-story's cumulative diff, so without it C1 misreads a multi-commit story. CI
-passes the pull-request range directly and deliberately omits the flag.
-
-Genuine exceptions use a commit trailer with a non-empty reason:
-
-```
-Story-Review-Readiness-Bypass: platform outage blocks discovery, tracked as DW-123
-```
-
-**Two limits, so a green run is not over-read.** The gate skips C1 on `main`,
-where `baseline_commit..HEAD` returns unrelated work — that check first bites in
-CI against the PR range. And a green exit proves none of: count arithmetic,
-that recorded tests were executed, or that a cited command was truly run. Those
-remain the code-review ledger auditor's job.
-
-There is deliberately no `File List` / `File Scope` agreement check. `File
-Scope` is a forward-looking allow-list and `File List` a backward-looking
-record, so "allowed but unchanged" is normal, and a `Scope-Override:` trailer
-can legitimately place a changed path outside the declared scope. That relation
-is already enforced at commit time by `tools/check-story-file-scope.py`.
+The audit checks the cumulative File List, phase ledger and test counts,
+status, ticket or sprint agreement where applicable, and checkpoint evidence.
+Use the original ledger baseline and reconcile the full in-scope changed set,
+not just the staged files. Review independently repeats the applicable checks
+and does not advance status while any required evidence is unresolved.
 
 ## Epic 14 Story Close-out Rules
 

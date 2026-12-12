@@ -13,4 +13,7 @@ public enum EmbeddingProviderTestMode
 
     /// <summary>Disable fake embeddings so tests can exercise Ollama OIDC dispatch through local fakes.</summary>
     OllamaOidcFake,
+
+    /// <summary>Exercise the Google HTTP strategy against a local scripted endpoint.</summary>
+    GoogleHttpFake,
 }

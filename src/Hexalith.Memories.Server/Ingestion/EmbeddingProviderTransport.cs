@@ -8,7 +8,11 @@ namespace Hexalith.Memories.Server.Ingestion;
 using System.Net;
 using System.Net.Http.Headers;
 
+using Dapr.Actors;
+using Dapr.Actors.Client;
+
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Server.Actors;
 
 /// <summary>Shared HTTP transport, auth-retry, rate-limit, and redaction pipeline used by every embedding provider
 /// strategy. Providers build requests and parse responses; this type owns the send/read wrapping, the single 401/403
@@ -20,15 +24,20 @@ internal sealed class EmbeddingProviderTransport
 
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly EmbeddingOidcUnauthorizedCircuit _oidcUnauthorizedCircuit;
+    private readonly TimeProvider _clock;
+    private readonly IActorProxyFactory? _actorProxyFactory;
 
     /// <summary>Initializes a new instance of the <see cref="EmbeddingProviderTransport"/> class.</summary>
     /// <param name="httpClientFactory">The HTTP client factory for creating the named embedding HTTP client.</param>
     /// <param name="timeProvider">The clock for measuring the OIDC authentication cooldown.</param>
-    public EmbeddingProviderTransport(IHttpClientFactory httpClientFactory, TimeProvider? timeProvider = null)
+    /// <param name="actorProxyFactory">The configured Dapr provider cooldown owner.</param>
+    public EmbeddingProviderTransport(IHttpClientFactory httpClientFactory, TimeProvider? timeProvider = null, IActorProxyFactory? actorProxyFactory = null)
     {
         ArgumentNullException.ThrowIfNull(httpClientFactory);
         _httpClientFactory = httpClientFactory;
-        _oidcUnauthorizedCircuit = new(timeProvider ?? TimeProvider.System);
+        _clock = timeProvider ?? TimeProvider.System;
+        _oidcUnauthorizedCircuit = new(_clock);
+        _actorProxyFactory = actorProxyFactory;
     }
 
     /// <summary>Executes a single or batch embedding exchange for the supplied provider: authenticate, send, retry once on
@@ -49,6 +58,8 @@ internal sealed class EmbeddingProviderTransport
         bool batch,
         CancellationToken ct)
     {
+        IEmbeddingRateLimiterActor? cooldown = _actorProxyFactory?.CreateActorProxy<IEmbeddingRateLimiterActor>(
+            new ActorId(tenantId), nameof(EmbeddingRateLimiterActor));
         (string Scope, long Generation, bool IsProbe)? attempt = null;
         if (provider is OllamaEmbeddingProvider
             && string.Equals(config.AuthMode, EmbeddingProviderDefaults.OidcClientCredentialsAuthMode, StringComparison.OrdinalIgnoreCase))
@@ -69,6 +80,7 @@ internal sealed class EmbeddingProviderTransport
             sensitiveValues.AddRange(credentials.SensitiveValues);
 
             HttpClient httpClient = _httpClientFactory.CreateClient(HttpClientName);
+            await EnsureProviderAvailableAsync(cooldown, tenantId, ct).ConfigureAwait(false);
             response = await SendAsync(httpClient, provider, texts, config, credentials, batch, tenantId, ct).ConfigureAwait(false);
             HttpStatusCode initialStatus = response.StatusCode;
             if (initialStatus is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
@@ -76,6 +88,7 @@ internal sealed class EmbeddingProviderTransport
                 response.Dispose();
                 credentials = await provider.RefreshCredentialsAsync(tenantId, config, ct).ConfigureAwait(false);
                 sensitiveValues.AddRange(credentials.SensitiveValues);
+                await EnsureProviderAvailableAsync(cooldown, tenantId, ct).ConfigureAwait(false);
                 response = await SendAsync(httpClient, provider, texts, config, credentials, batch, tenantId, ct).ConfigureAwait(false);
             }
 
@@ -83,10 +96,17 @@ internal sealed class EmbeddingProviderTransport
 
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
-                DateTimeOffset now = TimeProvider.System.GetUtcNow();
-                throw new EmbeddingRateLimitException(tenantId, GetRetryDeadline(response.Headers.RetryAfter, now))
+                DateTimeOffset deadline = GetRetryDeadline(response.Headers.RetryAfter, _clock.GetUtcNow());
+                if (cooldown is not null)
+                {
+                    // Once the provider responds, record its deadline even if the initiating HTTP request is cancelled.
+                    deadline = await cooldown.ReportProviderRateLimitedAsync(deadline).ConfigureAwait(false);
+                }
+
+                throw new EmbeddingRateLimitException(tenantId, deadline)
                 {
                     RetryAfterSeconds = ParseRetryAfterSeconds(response.Headers.RetryAfter),
+                    CooldownObservedByActor = cooldown is not null,
                 };
             }
 
@@ -124,6 +144,18 @@ internal sealed class EmbeddingProviderTransport
                 {
                     _oidcUnauthorizedCircuit.Finish(admission.Scope, admission.Generation, admission.IsProbe, authenticationRejected, parsed);
                 }
+            }
+        }
+    }
+
+    private async Task EnsureProviderAvailableAsync(IEmbeddingRateLimiterActor? cooldown, string tenantId, CancellationToken token)
+    {
+        if (cooldown is not null)
+        {
+            RateLimitState? state = await cooldown.GetStateAsync().WaitAsync(token).ConfigureAwait(false);
+            if (state?.ProviderNotBeforeUtc is { } deadline && deadline > _clock.GetUtcNow())
+            {
+                throw new EmbeddingRateLimitException(tenantId, deadline) { CooldownObservedByActor = true };
             }
         }
     }

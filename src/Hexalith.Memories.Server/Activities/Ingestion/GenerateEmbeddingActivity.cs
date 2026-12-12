@@ -133,6 +133,17 @@ public sealed class GenerateEmbeddingActivity : WorkflowTraceLinkedActivity<Embe
                 new ActorId(input.TenantId),
                 nameof(EmbeddingRateLimiterActor));
 
+        // Retry jitter must occur before taking a provider permit; a permit acquired before a wait
+        // does not allow starting a call during a newly recorded cooldown.
+        if (ShouldApplyRetryJitter(context))
+        {
+            int jitterMs = _jitterSource.NextMilliseconds(JitterMaxExclusiveMilliseconds);
+            if (jitterMs > 0)
+            {
+                await Task.Delay(jitterMs, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+
         bool allowed = await ConsumePermitAsync(rateLimiter, config.RateLimitPerMinute, isRetry).ConfigureAwait(false);
         if (!allowed)
         {
@@ -142,20 +153,8 @@ public sealed class GenerateEmbeddingActivity : WorkflowTraceLinkedActivity<Embe
             {
                 throw new EmbeddingRateLimitException(input.TenantId, notBefore);
             }
-            
-            throw new EmbeddingRateLimitException(input.TenantId);
-        }
 
-        // Dapr.Workflow 1.17.6 exposes InstanceId/TaskExecutionKey but no retry-attempt counter on
-        // WorkflowActivityContext. This workflow invokes GenerateEmbeddingActivity at most once per
-        // workflow instance, so repeated executions for the same instance are retry attempts.
-        if (ShouldApplyRetryJitter(context))
-        {
-            int jitterMs = _jitterSource.NextMilliseconds(JitterMaxExclusiveMilliseconds);
-            if (jitterMs > 0)
-            {
-                await Task.Delay(jitterMs, CancellationToken.None).ConfigureAwait(false);
-            }
+            throw new EmbeddingRateLimitException(input.TenantId);
         }
 
         // Story 9.2 Task 3.3 / Risk #6: partition embedding API volume by content kind so operators can
@@ -183,6 +182,11 @@ public sealed class GenerateEmbeddingActivity : WorkflowTraceLinkedActivity<Embe
         }
         catch (EmbeddingRateLimitException ex)
         {
+            if (ex.CooldownObservedByActor)
+            {
+                throw;
+            }
+
             if (ex.NotBeforeUtc is { } providerDeadline)
             {
                 DateTimeOffset effective = await rateLimiter.ReportProviderRateLimitedAsync(providerDeadline).ConfigureAwait(false);

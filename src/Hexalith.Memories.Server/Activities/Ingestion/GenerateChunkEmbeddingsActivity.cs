@@ -164,7 +164,7 @@ public sealed class GenerateChunkEmbeddingsActivity : WorkflowTraceLinkedActivit
                     {
                         throw new EmbeddingRateLimitException(input.TenantId, notBefore);
                     }
-                    
+
                     throw new EmbeddingRateLimitException(input.TenantId);
                 }
 
@@ -256,6 +256,11 @@ public sealed class GenerateChunkEmbeddingsActivity : WorkflowTraceLinkedActivit
         }
         catch (EmbeddingRateLimitException ex) when (providerCallInProgress)
         {
+            if (ex.CooldownObservedByActor)
+            {
+                throw;
+            }
+
             if (ex.NotBeforeUtc is { } providerDeadline)
             {
                 DateTimeOffset effective = await rateLimiter.ReportProviderRateLimitedAsync(providerDeadline).ConfigureAwait(false);

@@ -13,7 +13,7 @@ internal static class EmbeddingRateLimitRetryAfter
     /// <summary>The fallback delay when a provider 429 has no usable Retry-After value.</summary>
     public const int DefaultSeconds = 30;
 
-    /// <summary>The maximum durable wait accepted from a provider Retry-After value.</summary>
+    /// <summary>The upper bound for relative-seconds markers already recorded in legacy workflow history.</summary>
     public const int MaxSeconds = 3600;
 
     private const string DeadlineMarker = "ProviderNotBeforeUtcTicks=";

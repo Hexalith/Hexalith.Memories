@@ -7,6 +7,7 @@ namespace Hexalith.Memories.Server.Tests.EventStoreIntegration;
 
 using Dapr.Client;
 
+using Hexalith.Memories.Server.Tests.Admission;
 using Hexalith.Memories.EventStore;
 using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Ingestion;
@@ -117,6 +118,7 @@ internal sealed class EventStoreWebAppFactory : WebApplicationFactory<Program>
             services.AddKeyedSingleton<IConnectionMultiplexer>("falkordb", (_, _) => FalkorDbMultiplexer);
 
             services.RemoveAll<Dapr.Actors.Client.IActorProxyFactory>();
+            WorkAdmissionActorSubstitute.Install(ActorProxyFactory);
             services.AddSingleton(ActorProxyFactory);
 
             services.RemoveAll<DaprClient>();

@@ -39,6 +39,7 @@
   <ItemGroup>
     <PackageReference Include="ModelContextProtocol.AspNetCore" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <PackageReference Include="Dapr.AspNetCore" />
     <PackageReference Include="Dapr.Client" />
   </ItemGroup>

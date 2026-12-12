@@ -11,6 +11,7 @@ using Dapr.Client;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Ingestion;
+using Hexalith.Memories.Server.Admission;
 using Hexalith.Memories.Server.Migration;
 using Hexalith.Memories.Server.Tenants;
 
@@ -164,8 +165,11 @@ internal sealed class ToolResources : IAsyncDisposable
             _daprClient,
             configuration,
             new ToolHostEnvironment(),
-            tokenProvider);
-        return new EmbeddingVectorMigrationService(store, new EmbeddingClientMigrationVectorGenerator(embeddingClient));
+            tokenProvider,
+            TimeProvider.System,
+            _actorProxyFactory);
+        return new EmbeddingVectorMigrationService(store, new EmbeddingClientMigrationVectorGenerator(embeddingClient),
+            new WorkAdmission(_actorProxyFactory));
     }
 
     public async ValueTask DisposeAsync()

@@ -18,11 +18,13 @@ public sealed class EmbeddingProviderFaultPlan
     /// <param name="failureCount">Number of failures to emit before normal success resumes.</param>
     /// <param name="retryAfter">Optional Retry-After delay included with HTTP 429.</param>
     /// <param name="requiredInput">Optional exact input for a single-input request.</param>
+    /// <param name="retryAt">Optional absolute HTTP-date used instead of the delta.</param>
     public EmbeddingProviderFaultPlan(
         HttpStatusCode statusCode,
         int failureCount,
         TimeSpan? retryAfter = null,
-        string? requiredInput = null)
+        string? requiredInput = null,
+        DateTimeOffset? retryAt = null)
     {
         if (statusCode != HttpStatusCode.TooManyRequests && (int)statusCode is < 500 or > 599)
         {
@@ -46,6 +48,7 @@ public sealed class EmbeddingProviderFaultPlan
         StatusCode = statusCode;
         InitialFailureCount = failureCount;
         RetryAfter = retryAfter;
+        RetryAt = retryAt;
         _requiredInput = requiredInput;
         _remainingFailureCount = failureCount;
     }
@@ -58,6 +61,9 @@ public sealed class EmbeddingProviderFaultPlan
 
     /// <summary>Gets the optional Retry-After delay.</summary>
     public TimeSpan? RetryAfter { get; }
+
+    /// <summary>Gets the optional absolute HTTP-date.</summary>
+    public DateTimeOffset? RetryAt { get; }
 
     /// <summary>Gets the number of failures that have not yet been consumed.</summary>
     public int RemainingFailureCount => Math.Max(0, Volatile.Read(ref _remainingFailureCount));

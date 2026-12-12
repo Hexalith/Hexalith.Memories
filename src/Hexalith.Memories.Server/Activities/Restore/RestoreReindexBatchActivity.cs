@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.Activities.Restore;
 using Dapr.Workflow;
 
 using Hexalith.Memories.Server.Import;
+using Hexalith.Memories.Server.Admission;
 
 /// <summary>Re-indexes one bounded page while keeping its identifier list outside workflow history.</summary>
 internal sealed class RestoreReindexBatchActivity
@@ -15,14 +16,17 @@ internal sealed class RestoreReindexBatchActivity
 {
     private readonly IRestoreReindexUnitProcessor _reindexUnit;
     private readonly IImportStagingStore _stagingStore;
+    private readonly WorkAdmission? _admission;
 
     /// <summary>Initializes a new instance of the <see cref="RestoreReindexBatchActivity"/> class.</summary>
     public RestoreReindexBatchActivity(
         IImportStagingStore stagingStore,
-        IRestoreReindexUnitProcessor reindexUnit)
+        IRestoreReindexUnitProcessor reindexUnit,
+        WorkAdmission? admission = null)
     {
         _stagingStore = stagingStore;
         _reindexUnit = reindexUnit;
+        _admission = admission;
     }
 
     /// <inheritdoc/>
@@ -56,6 +60,10 @@ internal sealed class RestoreReindexBatchActivity
         int chunks = 0;
         foreach (string memoryUnitId in ids)
         {
+            await using WorkAdmissionLease? lease = _admission is null
+                ? null
+                : await _admission.TryAcquireAsync(input.TenantId, WorkKind.Recovery, CancellationToken.None).ConfigureAwait(false)
+                    ?? throw new WorkAdmissionRefusedException();
             RestoreReindexResult result = await _reindexUnit
                 .ReindexOneAsync(new RestoreReindexInput(input.TenantId, memoryUnitId))
                 .ConfigureAwait(false);

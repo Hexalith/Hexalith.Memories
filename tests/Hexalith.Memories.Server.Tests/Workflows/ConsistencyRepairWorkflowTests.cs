@@ -10,6 +10,7 @@ using Dapr.Workflow;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Workflows;
+using Hexalith.Memories.Server.Admission;
 
 using Microsoft.Extensions.Logging;
 
@@ -25,6 +26,139 @@ using Shouldly;
 public class ConsistencyRepairWorkflowTests
 {
     private const string TestTenantId = "tenant-1";
+
+    [Fact]
+    public async Task RunAsync_CapacityRefusalIsVisibleWithoutDispatchingTheRepairUnit()
+    {
+        WorkflowContext context = CreateContext();
+        context.IsPatched("memories-consistency-repair-admission-v1").Returns(true);
+        SetEnumeration(context, ["unit"]);
+        SetProbe(context, "unit", new ConsistencyResult(false, false, true));
+        context.CallActivityAsync<WorkReservation?>(nameof(StartAdmittedWorkActivity),
+                Arg.Is<WorkAdmissionInput>(input => input!.TenantId == TestTenantId && input.Kind == WorkKind.Repair),
+                Arg.Any<WorkflowTaskOptions>())
+            .Returns(Task.FromResult<WorkReservation?>(null));
+
+        ConsistencyRepairResult result = await new ConsistencyRepairWorkflow().RunAsync(context, new ConsistencyRepairInput(TestTenantId));
+        result.RepairedCount.ShouldBe(0);
+        result.Actions.ShouldNotBeEmpty();
+        result.Actions.ShouldAllBe(action => !action.Succeeded && action.FailureReason!.Contains(WorkAdmissionHttp.BusyCode, StringComparison.Ordinal));
+        await context.DidNotReceive().CallActivityAsync<RepairActionRecord>(
+            nameof(RepairUnitActivity), Arg.Any<RepairUnitInput>(), Arg.Any<WorkflowTaskOptions>());
+    }
+
+    [Fact]
+    public async Task RunAsync_BatchedAdmissionCoalescesWaitingUnitsAcrossSharedTimerAndReleasesExactFences()
+    {
+        WorkflowContext context = CreateContext();
+        context.IsPatched("memories-consistency-repair-admission-v1").Returns(true);
+        context.IsPatched("memories-consistency-repair-admission-batch-v1").Returns(true);
+        SetEnumeration(context, ["u1", "u2", "u3"]);
+        SetProbe(context, "u1", new ConsistencyResult(false, false, true));
+        SetProbe(context, "u2", new ConsistencyResult(false, false, true));
+        SetProbe(context, "u3", new ConsistencyResult(false, false, true));
+        context.CallActivityAsync<EnumerateMemoryUnitIdsResult>(
+                nameof(EnumerateMemoryUnitIdsActivity),
+                Arg.Any<EnumerateMemoryUnitIdsInput>(),
+                Arg.Any<WorkflowTaskOptions>())
+            .Returns(
+                new EnumerateMemoryUnitIdsResult(["u1", "u2", "u3"], 3, Truncated: false),
+                new EnumerateMemoryUnitIdsResult([], 0, Truncated: false));
+
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        WorkReservation r1 = new($"{context.InstanceId}:repair:0:u1", "f1", WorkKind.Repair, context.InstanceId, now, Running: true, StartedAt: now);
+        WorkReservation r2Queued = new($"{context.InstanceId}:repair:0:u2", "f2", WorkKind.Repair, context.InstanceId, now, Running: false);
+        WorkReservation r2Running = r2Queued with { Running = true, StartedAt = now };
+        context.CallActivityAsync<WorkReservation?[]>(
+                nameof(StartAdmittedWorkBatchActivity),
+                Arg.Any<WorkAdmissionInput[]>(),
+                Arg.Any<WorkflowTaskOptions>())
+            .Returns(
+                [r1, r2Queued, null],
+                [r2Running]);
+        context.CallActivityAsync<RepairActionRecord>(
+                nameof(RepairUnitActivity),
+                Arg.Any<RepairUnitInput>(),
+                Arg.Any<WorkflowTaskOptions>())
+            .Returns(call =>
+            {
+                RepairUnitInput ri = call.ArgAt<RepairUnitInput>(1);
+                return new RepairActionRecord(ri.MemoryUnitId, ConsistencyRepairRecommendation.RemoveOrphanedGraph, true, null,
+                    new Dictionary<string, string>(), new Dictionary<string, string>());
+            });
+        List<InteractiveWorkRelease[]> releasedBatches = [];
+        context.CallActivityAsync<bool[]>(
+                nameof(CompleteAdmittedWorkBatchActivity),
+                Arg.Any<CompleteWorkAdmissionBatchInput>(),
+                Arg.Any<WorkflowTaskOptions>())
+            .Returns(call =>
+            {
+                CompleteWorkAdmissionBatchInput batch = call.ArgAt<CompleteWorkAdmissionBatchInput>(1);
+                releasedBatches.Add(batch.Releases);
+                return Array.ConvertAll(batch.Releases, static _ => true);
+            });
+
+        ConsistencyRepairResult result = await new ConsistencyRepairWorkflow().RunAsync(context, new ConsistencyRepairInput(TestTenantId));
+        result.Actions.Count.ShouldBe(3);
+        result.Actions.Count(a => a.Succeeded).ShouldBe(2);
+        result.Actions.Single(a => !a.Succeeded).MemoryUnitId.ShouldBe("u3");
+        await context.Received(1).CreateTimer(TimeSpan.FromSeconds(1), CancellationToken.None);
+        await context.DidNotReceive().CallActivityAsync<bool>(
+            nameof(CompleteAdmittedWorkActivity),
+            Arg.Any<CompleteWorkAdmissionInput>(),
+            Arg.Any<WorkflowTaskOptions>());
+        releasedBatches.Count.ShouldBe(2);
+        releasedBatches[0].ShouldBe([new InteractiveWorkRelease(r1.WorkId, "f1")]);
+        releasedBatches[1].ShouldBe([new InteractiveWorkRelease(r2Running.WorkId, "f2")]);
+    }
+
+    [Fact]
+    public async Task RunAsync_BatchedAdmissionReleasesStartedFencesInFinallyWhenRepairUnitFaults()
+    {
+        WorkflowContext context = CreateContext();
+        context.IsPatched("memories-consistency-repair-admission-v1").Returns(true);
+        context.IsPatched("memories-consistency-repair-admission-batch-v1").Returns(true);
+        SetEnumeration(context, ["u1", "u2"]);
+        SetProbe(context, "u1", new ConsistencyResult(false, false, true));
+        SetProbe(context, "u2", new ConsistencyResult(false, false, true));
+
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        WorkReservation r1 = new($"{context.InstanceId}:repair:0:u1", "f1", WorkKind.Repair, context.InstanceId, now, Running: true, StartedAt: now);
+        WorkReservation r2 = new($"{context.InstanceId}:repair:0:u2", "f2", WorkKind.Repair, context.InstanceId, now, Running: true, StartedAt: now);
+        context.CallActivityAsync<WorkReservation?[]>(
+                nameof(StartAdmittedWorkBatchActivity),
+                Arg.Any<WorkAdmissionInput[]>(),
+                Arg.Any<WorkflowTaskOptions>())
+            .Returns([r1, r2]);
+        context.CallActivityAsync<RepairActionRecord>(
+                nameof(RepairUnitActivity),
+                Arg.Is<RepairUnitInput>(ri => ri!.MemoryUnitId == "u1"),
+                Arg.Any<WorkflowTaskOptions>())
+            .Returns(Task.FromException<RepairActionRecord>(new InvalidOperationException("repair-boom")));
+        context.CallActivityAsync<RepairActionRecord>(
+                nameof(RepairUnitActivity),
+                Arg.Is<RepairUnitInput>(ri => ri!.MemoryUnitId == "u2"),
+                Arg.Any<WorkflowTaskOptions>())
+            .Returns(new RepairActionRecord("u2", ConsistencyRepairRecommendation.RemoveOrphanedGraph, true, null,
+                new Dictionary<string, string>(), new Dictionary<string, string>()));
+
+        List<InteractiveWorkRelease> released = [];
+        context.CallActivityAsync<bool[]>(
+                nameof(CompleteAdmittedWorkBatchActivity),
+                Arg.Any<CompleteWorkAdmissionBatchInput>(),
+                Arg.Any<WorkflowTaskOptions>())
+            .Returns(call =>
+            {
+                CompleteWorkAdmissionBatchInput batch = call.ArgAt<CompleteWorkAdmissionBatchInput>(1);
+                released.AddRange(batch.Releases);
+                return Array.ConvertAll(batch.Releases, static _ => true);
+            });
+
+        InvalidOperationException ex = await Should.ThrowAsync<InvalidOperationException>(
+            () => new ConsistencyRepairWorkflow().RunAsync(context, new ConsistencyRepairInput(TestTenantId)));
+        ex.Message.ShouldBe("repair-boom");
+        released.ShouldBe([new InteractiveWorkRelease(r1.WorkId, "f1"), new InteractiveWorkRelease(r2.WorkId, "f2")]);
+    }
 
     [Fact]
     public async Task RunAsync_ReVerifyDiffers_NoMutation()

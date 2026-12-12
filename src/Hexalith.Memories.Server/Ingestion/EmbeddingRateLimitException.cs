@@ -39,6 +39,9 @@ public class EmbeddingRateLimitException : Exception
     /// <summary>Gets the unclipped deadline for provider 429s and active cooldowns.</summary>
     internal DateTimeOffset? NotBeforeUtc { get; }
 
+    /// <summary>Gets whether the shared actor has already recorded or confirmed the deadline.</summary>
+    internal bool CooldownObservedByActor { get; init; }
+
     /// <summary>Initializes a new instance of the <see cref="EmbeddingRateLimitException"/> class.</summary>
     public EmbeddingRateLimitException()
         : base()
@@ -58,9 +61,7 @@ public class EmbeddingRateLimitException : Exception
     /// <summary>Gets the tenant identifier that hit the rate limit.</summary>
     public string TenantId { get; }
 
-    /// <summary>Gets the value parsed from the provider's <c>Retry-After</c> response header (Story 6.2).
-    /// <c>0</c> means the header was absent, unparseable, or referred to a past HTTP-date — in which case
-    /// the activity defaults to a 30 s pause. Positive values are already clamped to <c>[1, 3600]</c> at
-    /// the HTTP boundary.</summary>
+    /// <summary>Gets the legacy relative value. New provider cooldown decisions use the absolute deadline,
+    /// not this historically bounded diagnostic value.</summary>
     public int RetryAfterSeconds { get; init; }
 }

@@ -19,6 +19,8 @@ internal sealed class EmbeddingRateLimiterActor : Actor, IEmbeddingRateLimiterAc
     private readonly RateLimiterLogic _logic;
     private readonly ILogger<EmbeddingRateLimiterActor> _logger;
     private EmbeddingLivePermitWindow? _liveWindow;
+    private RateLimitState? _cachedPersistedState;
+    private bool _stateLoaded;
 
     /// <summary>Initializes a new instance of the <see cref="EmbeddingRateLimiterActor"/> class.</summary>
     /// <param name="host">The actor host provided by the DAPR runtime.</param>
@@ -32,6 +34,15 @@ internal sealed class EmbeddingRateLimiterActor : Actor, IEmbeddingRateLimiterAc
     }
 
     /// <inheritdoc/>
+    protected override Task OnDeactivateAsync()
+    {
+        _stateLoaded = false;
+        _cachedPersistedState = null;
+        _liveWindow = null;
+        return base.OnDeactivateAsync();
+    }
+
+    /// <inheritdoc/>
     public async Task<RateLimitState> GetStateAsync()
         => (await ReadSharedStateAsync().ConfigureAwait(false)).State;
 
@@ -40,7 +51,7 @@ internal sealed class EmbeddingRateLimiterActor : Actor, IEmbeddingRateLimiterAc
     {
         (RateLimitState state, _) = await ReadSharedStateAsync().ConfigureAwait(false);
         RateLimitState next = _logic.Reset(state);
-        await StateManager.SetStateAsync(StateName, next).ConfigureAwait(false);
+        await WriteSharedStateAsync(next).ConfigureAwait(false);
         _liveWindow = new(next, 0, false, true);
     }
 
@@ -50,7 +61,7 @@ internal sealed class EmbeddingRateLimiterActor : Actor, IEmbeddingRateLimiterAc
         (RateLimitState state, bool persisted) = await ReadSharedStateAsync().ConfigureAwait(false);
         RateLimitState next = RateLimiterLogic.SetCeiling(state, ceiling);
         EmbeddingLivePermitWindow live = GetLiveWindow(state, persisted);
-        await StateManager.SetStateAsync(StateName, next).ConfigureAwait(false);
+        await WriteSharedStateAsync(next).ConfigureAwait(false);
         _liveWindow = live with { Quota = next };
     }
 
@@ -82,7 +93,7 @@ internal sealed class EmbeddingRateLimiterActor : Actor, IEmbeddingRateLimiterAc
         (RateLimitState state, bool persisted) = await ReadSharedStateAsync().ConfigureAwait(false);
         EmbeddingLivePermitWindow live = GetLiveWindow(state, persisted);
         RateLimitState next = _logic.ReportRateLimited(state, retryAfterSeconds);
-        await StateManager.SetStateAsync(StateName, next).ConfigureAwait(false);
+        await WriteSharedStateAsync(next).ConfigureAwait(false);
         _liveWindow = live with { Quota = next, ProviderCooldown = true };
         RateLimitingLog.LogRateLimitActorUpdated(_logger, Id.GetId(), next.Remaining, next.WindowStart);
     }
@@ -93,7 +104,7 @@ internal sealed class EmbeddingRateLimiterActor : Actor, IEmbeddingRateLimiterAc
         (RateLimitState state, bool persisted) = await ReadSharedStateAsync().ConfigureAwait(false);
         EmbeddingLivePermitWindow live = GetLiveWindow(state, persisted);
         RateLimitState next = _logic.ReportProviderRateLimited(state, notBeforeUtc);
-        await StateManager.SetStateAsync(StateName, next).ConfigureAwait(false);
+        await WriteSharedStateAsync(next).ConfigureAwait(false);
         _liveWindow = live with { Quota = next };
         return next.ProviderNotBeforeUtc ?? notBeforeUtc;
     }
@@ -105,7 +116,7 @@ internal sealed class EmbeddingRateLimiterActor : Actor, IEmbeddingRateLimiterAc
         EmbeddingLivePermitWindow live = next.WindowStart == state.WindowStart
             ? GetLiveWindow(state, persisted)
             : new(next, 0, false, true);
-        await StateManager.SetStateAsync(StateName, next).ConfigureAwait(false);
+        await WriteSharedStateAsync(next).ConfigureAwait(false);
         _liveWindow = live with
         {
             Quota = next,
@@ -128,8 +139,32 @@ internal sealed class EmbeddingRateLimiterActor : Actor, IEmbeddingRateLimiterAc
 
     private async Task<(RateLimitState State, bool Persisted)> ReadSharedStateAsync()
     {
-        ConditionalValue<RateLimitState> result = await StateManager
-            .TryGetStateAsync<RateLimitState>(StateName).ConfigureAwait(false);
-        return result.HasValue ? (result.Value, true) : (_logic.CreateDefaultState(), false);
+        if (!_stateLoaded)
+        {
+            ConditionalValue<RateLimitState> result = await StateManager
+                .TryGetStateAsync<RateLimitState>(StateName).ConfigureAwait(false);
+            _cachedPersistedState = result.HasValue ? result.Value : null;
+            _stateLoaded = true;
+        }
+
+        return _cachedPersistedState is { } persisted
+            ? (persisted, true)
+            : (_logic.CreateDefaultState(), false);
+    }
+
+    private async Task WriteSharedStateAsync(RateLimitState next)
+    {
+        try
+        {
+            await StateManager.SetStateAsync(StateName, next).ConfigureAwait(false);
+            _cachedPersistedState = next;
+            _stateLoaded = true;
+        }
+        catch
+        {
+            _stateLoaded = false;
+            _cachedPersistedState = null;
+            throw;
+        }
     }
 }

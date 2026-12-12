@@ -371,6 +371,41 @@ public class ConsistencyInspectionServiceTests
             () => service.InspectAsync(TestTenantId, ValidUlid, cts.Token));
     }
 
+    [Fact]
+    public async Task InspectAsync_ChunkZeroSemanticKeyPresent_ReadsChunkHashWithoutKeyspaceScan()
+    {
+        string chunkZeroKey = IndexSchemaDefinitions.BuildSemanticChunkKey(TestTenantId, ValidUlid, 0);
+        IDatabase redisDb = Substitute.For<IDatabase>();
+        redisDb.KeyExistsAsync((RedisKey)chunkZeroKey, Arg.Any<CommandFlags>()).Returns(true);
+        redisDb.HashGetAllAsync((RedisKey)IndexSchemaDefinitions.BuildSyntacticKey(TestTenantId, ValidUlid), Arg.Any<CommandFlags>())
+            .Returns(CreateSyntacticEntries());
+        redisDb.HashGetAllAsync((RedisKey)chunkZeroKey, Arg.Any<CommandFlags>())
+            .Returns(CreateSemanticEntries());
+        redisDb.HashGetAllAsync((RedisKey)IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(TestTenantId, ValidUlid), Arg.Any<CommandFlags>())
+            .Returns([]);
+
+        IServer server = Substitute.For<IServer>();
+        server.IsConnected.Returns(true);
+        IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
+        redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(redisDb);
+        System.Net.IPEndPoint endpoint = new(System.Net.IPAddress.Loopback, 6379);
+        redis.GetEndPoints(Arg.Any<bool>()).Returns([endpoint]);
+        redis.GetServer(endpoint, Arg.Any<object>()).Returns(server);
+
+        ConsistencyInspectionService service = new(
+            redis,
+            CreateFalkorMultiplexer(nodeExists: true),
+            CreateMockBuilder(),
+            Substitute.For<ILogger<ConsistencyInspectionService>>());
+
+        ConsistencyInspectionResult result = await service.InspectAsync(TestTenantId, ValidUlid, CancellationToken.None);
+
+        result.SemanticPresent.ShouldBeTrue();
+        result.Recommendation.ShouldBe(ConsistencyRepairRecommendation.NoOp);
+        _ = server.DidNotReceive().KeysAsync(
+            Arg.Any<int>(), Arg.Any<RedisValue>(), Arg.Any<int>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CommandFlags>());
+    }
+
     private static ConsistencyInspectionService CreateService(
         bool syntacticPresent = false,
         bool semanticPresent = false,

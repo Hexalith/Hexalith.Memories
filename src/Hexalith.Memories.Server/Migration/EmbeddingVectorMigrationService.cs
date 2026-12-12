@@ -10,13 +10,16 @@ using System.Net.Http;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Ingestion;
+using Hexalith.Memories.Server.Admission;
 
 /// <summary>Coordinates dry-run, live, resume, and guarded rollback for Path A embedding vector migration.</summary>
 /// <param name="store">The migration storage boundary.</param>
 /// <param name="vectorGenerator">The provider-aware embedding generator.</param>
+/// <param name="admission">The deployment admission service for live unit writes.</param>
 public sealed class EmbeddingVectorMigrationService(
     IEmbeddingMigrationStore store,
-    IEmbeddingMigrationVectorGenerator vectorGenerator)
+    IEmbeddingMigrationVectorGenerator vectorGenerator,
+    WorkAdmission? admission = null)
 {
     private const string RawContentKind = "payload";
     private const string NaturalLanguageContentKind = "naturalLanguageDescription";
@@ -459,6 +462,10 @@ public sealed class EmbeddingVectorMigrationService(
                 }
                 else
                 {
+                    await using WorkAdmissionLease? unitBudget = admission is null
+                        ? null
+                        : await admission.TryAcquireAsync(tenantId, WorkKind.Migration, ct).ConfigureAwait(false)
+                            ?? throw new WorkAdmissionRefusedException();
                     float[] vector = await vectorGenerator.GenerateAsync(unit.Content, tenantId, targetConfig, ct).ConfigureAwait(false);
                     EnsureVectorDimensions(vector, targetConfig, unit.MemoryUnitId);
                     await store.WriteRawSemanticAsync(
@@ -525,6 +532,10 @@ public sealed class EmbeddingVectorMigrationService(
                 }
                 else
                 {
+                    await using WorkAdmissionLease? unitBudget = admission is null
+                        ? null
+                        : await admission.TryAcquireAsync(tenantId, WorkKind.Migration, ct).ConfigureAwait(false)
+                            ?? throw new WorkAdmissionRefusedException();
                     float[] vector = await vectorGenerator.GenerateAsync(nl.NaturalLanguageDescription, tenantId, targetConfig, ct).ConfigureAwait(false);
                     EnsureVectorDimensions(vector, targetConfig, unit.MemoryUnitId);
                     await store.WriteNaturalLanguageSemanticAsync(

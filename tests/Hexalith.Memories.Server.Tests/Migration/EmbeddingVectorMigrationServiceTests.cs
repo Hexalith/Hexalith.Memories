@@ -10,6 +10,8 @@ using Dapr.Client;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.Migration;
+using Hexalith.Memories.Server.Admission;
+using Hexalith.Memories.Server.Tests.Admission;
 
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
@@ -21,6 +23,34 @@ using Shouldly;
 /// <summary>Focused unit coverage for Story 13.6 embedding vector migration orchestration.</summary>
 public sealed class EmbeddingVectorMigrationServiceTests
 {
+    [Fact]
+    public async Task LiveMigrationCapacityRefusalPrecedesProviderAndVectorWrites()
+    {
+        (WorkAdmission admission, ITenantWorkQuotaActor owner) = WorkAdmissionActorSubstitute.Refusing(WorkKind.Migration);
+        const string tenant = "tenant-a";
+        FakeStore store = new();
+        store.Tenants.Add(tenant);
+        store.Configs[tenant] = EmbeddingProviderDefaults.Google();
+        store.Counts[tenant] = new EmbeddingMigrationTenantCounts(1, 1, 0, 1, 0);
+        store.Indexes[tenant] = new EmbeddingMigrationIndexInfo(768, 768);
+        store.SyntacticUnits[tenant] = [new SyntacticMigrationUnit("unit", "text", "case", null)];
+        IEmbeddingMigrationVectorGenerator generator = Substitute.For<IEmbeddingMigrationVectorGenerator>();
+        EmbeddingVectorMigrationService service = new(store, generator, admission);
+
+        EmbeddingMigrationResult dryRun = await service.RunAsync(new EmbeddingMigrationOptions { Mode = EmbeddingMigrationMode.DryRun, TenantId = tenant },
+            TestContext.Current.CancellationToken);
+        dryRun.ExitCode.ShouldBe(EmbeddingMigrationExitCodes.Success);
+        owner.ReceivedCalls().ShouldBeEmpty();
+        EmbeddingMigrationResult result = await service.RunAsync(new EmbeddingMigrationOptions { Mode = EmbeddingMigrationMode.Live, TenantId = tenant, Yes = true },
+            TestContext.Current.CancellationToken);
+        result.ExitCode.ShouldBe(EmbeddingMigrationExitCodes.DomainError);
+        result.Failures.ShouldContain(failure => failure.Message.Contains("Retry", StringComparison.Ordinal));
+        store.RawWrites.ShouldBeEmpty();
+        store.CutoverCalls.ShouldBe(0);
+        await owner.Received(1).ReserveAsync(Arg.Any<string>(), WorkKind.Migration, Arg.Is<string?>(id => id == null));
+        await generator.DidNotReceive().GenerateAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<TenantEmbeddingConfig>(), Arg.Any<CancellationToken>());
+    }
+
     [Theory]
     [InlineData("provider failed: AKIAEXAMPLE123456789 reset key", "AKIAEXAMPLE123456789")]
     [InlineData("temporary creds ASIA0123456789ABCDEF rotated", "ASIA0123456789ABCDEF")]

@@ -1,0 +1,48 @@
+// <copyright file="ITenantWorkQuotaActor.cs" company="ITANEO">
+// Copyright (c) ITANEO (https://www.itaneo.com). All rights reserved.
+// Licensed under the MIT license. See LICENSE file in the project root for full license information.
+// </copyright>
+
+namespace Hexalith.Memories.Server.Admission;
+
+using Dapr.Actors;
+
+/// <summary>Serializes each tenant's work identities and owned capacity changes.</summary>
+public interface ITenantWorkQuotaActor : IActor
+{
+    /// <summary>Repairs or reserves pending capacity for the same identity.</summary>
+    Task<WorkReservation?> ReserveAsync(string workId, WorkKind kind, string? workflowId);
+
+    /// <summary>Reserves interactive offers in input order, returning the exact owned state or a refusal for each.</summary>
+    Task<WorkReservation?[]> ReserveInteractiveAsync(InteractiveWorkReserve[] requests);
+
+    /// <summary>Settles completed searches and admits waiting offers for the same tenant in one turn.</summary>
+    Task<InteractiveWorkDecisions> ExchangeInteractiveAsync(InteractiveWorkRelease[] releases, InteractiveWorkReserve[] offers);
+
+    /// <summary>Settles a cancelled or unconfirmed interactive offer, including its pending intent.</summary>
+    Task<bool> AbandonInteractiveAsync(string workId, string fence);
+
+    /// <summary>Offers a tenant work item for running capacity.</summary>
+    Task<bool> TryStartAsync(string workId, string fence);
+
+    /// <summary>Offers an exact reference, returning its current state or null if its ownership no longer holds.</summary>
+    Task<WorkReservation?> StartOwnedAsync(string workId, string fence);
+
+    /// <summary>Reserves and offers a bounded workflow batch for this tenant partition in one turn.</summary>
+    Task<WorkReservation?[]> StartWorkflowBatchAsync(string workflowId, string[] workIds, WorkKind[] kinds, WorkReservation?[] existing);
+
+    /// <summary>Releases a terminal work item only if the caller presents its current fence.</summary>
+    Task<bool> ReleaseAsync(string workId, string fence);
+
+    /// <summary>Releases a bounded batch of terminal durable work items presenting their current fences.</summary>
+    Task<bool[]> ReleaseDurableBatchAsync(InteractiveWorkRelease[] releases);
+
+    /// <summary>Settles completed interactive requests and reports confirmation in input order.</summary>
+    Task<bool[]> ReleaseInteractiveAsync(InteractiveWorkRelease[] releases);
+
+    /// <summary>Reads one exact work reference from the authorized tenant partition.</summary>
+    Task<WorkReservation?> FindAsync(string workId);
+
+    /// <summary>Lists outstanding work for fenced terminal reconciliation from authenticated infrastructure.</summary>
+    Task<WorkReservation[]> GetOutstandingAsync();
+}

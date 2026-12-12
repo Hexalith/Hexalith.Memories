@@ -21,6 +21,7 @@ using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Actors;
 using Hexalith.Memories.Server.Authentication;
+using Hexalith.Memories.Server.Admission;
 using Hexalith.Memories.Server.Cases;
 using Hexalith.Memories.Server.Consistency;
 using Hexalith.Memories.Server.EventStoreIntegration;
@@ -260,6 +261,26 @@ internal static class SearchEndpoints
                     return SearchError(metadataQueryError.Code, Results.BadRequest(metadataQueryError));
                 }
 
+                if (httpContext.RequestServices.GetService<WorkAdmission>() is { } admission)
+                {
+                    WorkAdmissionLease? lease;
+                    try
+                    {
+                        lease = await admission.TryAcquireAsync(tenantId, WorkKind.Interactive, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (IsTenantStateUnavailable(ex))
+                    {
+                        return SearchControlPlaneUnavailable();
+                    }
+
+                    if (lease is null)
+                    {
+                        return SearchError(WorkAdmissionHttp.BusyCode, WorkAdmissionHttp.Busy(httpContext));
+                    }
+
+                    httpContext.Response.RegisterForDisposeAsync(lease);
+                }
+
                 int pageSize = SearchPaginationOptions.NormalizePageSize(maxResults);
                 int pageOffset = SearchPaginationOptions.NormalizeOffset(offset);
                 int? publicationBudget = tokenBudget;
@@ -388,15 +409,20 @@ internal static class SearchEndpoints
                         return SearchError("GRAPH_TIMEOUT", SearchEndpointDegradationResponses.BuildGraphTimeoutResponse());
                     }
 
-                    result = await SearchResultEnrichment.EnrichResultWithCaseAttributionAsync(result, caseService, tenantId, cancellationToken);
-                    result = await SearchResultEnrichment.EnrichResultWithAnnotationCountsAsync(result, graphQueryBuilder, falkorDb, tenantId, cancellationToken);
-                    if (explain)
-                    {
-                        result = result with { Explanation = ExplainMetadataBuilder.BuildForSingleAxis("graph") };
-                    }
-
-                    result = SearchResponseMetadataApplier.ApplySearch(result, "graph", tokenBudget);
-                    result = await publication.FilterResultAsync(tenantId, result, pageSize, pageOffset, publicationBudget, cancellationToken).ConfigureAwait(false);
+                    result = await FinalizeSingleAxisResultAsync(
+                        result,
+                        "graph",
+                        explain,
+                        tokenBudget,
+                        pageSize,
+                        pageOffset,
+                        publicationBudget,
+                        tenantId,
+                        caseService,
+                        graphQueryBuilder,
+                        falkorDb,
+                        publication,
+                        cancellationToken).ConfigureAwait(false);
                     CompleteSearchSuccess("graph", result.Results.Count);
                     return Results.Ok(result with { Offset = pageOffset, MaxResults = pageSize });
                 }
@@ -480,11 +506,19 @@ internal static class SearchEndpoints
                         ? graphStartNodeId
                         : startNodeId;
                     Exception? semanticConfigFailure = null;
-                    if (queryWeights is null)
+                    bool needsEmbeddingConfig = enabledAxes.Contains("semantic") || enabledAxes.Contains("nl");
+                    Task<FusionWeights>? tenantWeightsTask = queryWeights is null
+                        ? embeddingConfigProvider.GetFusionWeightsAsync(tenantId, cancellationToken)
+                        : null;
+                    Task<TenantEmbeddingConfig>? embeddingConfigTask = needsEmbeddingConfig
+                        ? embeddingConfigProvider.GetAsync(tenantId, cancellationToken)
+                        : null;
+
+                    if (tenantWeightsTask is not null)
                     {
                         try
                         {
-                            FusionWeights? tenantWeights = await embeddingConfigProvider.GetFusionWeightsAsync(tenantId, cancellationToken);
+                            FusionWeights? tenantWeights = await tenantWeightsTask.ConfigureAwait(false);
                             if (tenantWeights is null)
                             {
                                 throw new ArgumentException("Tenant fusion weights are missing.");
@@ -495,6 +529,11 @@ internal static class SearchEndpoints
                         }
                         catch (OperationCanceledException)
                         {
+                            if (embeddingConfigTask is not null)
+                            {
+                                _ = embeddingConfigTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                            }
+
                             throw;
                         }
                         catch (Exception ex) when (IsSemanticConfigUnavailable(ex))
@@ -515,11 +554,11 @@ internal static class SearchEndpoints
                         }
                     }
 
-                    if (enabledAxes.Contains("semantic") || enabledAxes.Contains("nl"))
+                    if (embeddingConfigTask is not null)
                     {
                         try
                         {
-                            embeddingConfig = await embeddingConfigProvider.GetAsync(tenantId, cancellationToken);
+                            embeddingConfig = await embeddingConfigTask.ConfigureAwait(false);
                         }
                         catch (OperationCanceledException)
                         {
@@ -584,26 +623,23 @@ internal static class SearchEndpoints
                                 enabledAxes.ToArray()));
                     }
 
-                    hybridResult = await SearchResultEnrichment.EnrichHybridResultWithCaseAttributionAsync(hybridResult, caseService, tenantId, cancellationToken);
-                    hybridResult = await SearchResultEnrichment.EnrichHybridResultWithAnnotationCountsAsync(hybridResult, graphQueryBuilder, falkorDb, tenantId, cancellationToken);
-                    hybridResult = SearchResponseMetadataApplier.ApplyHybrid(
+                    hybridResult = await FinalizeHybridResultAsync(
                         hybridResult,
+                        explain,
                         tokenBudget,
+                        pageSize,
+                        pageOffset,
+                        publicationBudget,
                         enabledAxes,
                         embeddingConfig,
-                        effectiveGraphStartNodeId);
-
-                    if (explain)
-                    {
-                        IReadOnlySet<string> explanationAxes = DetermineHybridExplanationAxes(
-                            enabledAxes,
-                            hybridResult.UnavailableAxes,
-                            embeddingConfig is not null,
-                            !string.IsNullOrWhiteSpace(effectiveGraphStartNodeId));
-                        hybridResult = hybridResult with { Explanation = ExplainMetadataBuilder.BuildForHybrid(explanationAxes, weights) };
-                    }
-
-                    hybridResult = await publication.FilterResultAsync(tenantId, hybridResult, pageSize, pageOffset, publicationBudget, cancellationToken).ConfigureAwait(false);
+                        effectiveGraphStartNodeId,
+                        weights,
+                        tenantId,
+                        caseService,
+                        graphQueryBuilder,
+                        falkorDb,
+                        publication,
+                        cancellationToken).ConfigureAwait(false);
                     CompleteSearchSuccess("hybrid", hybridResult.Results.Count);
                     if (hybridResult.Degraded && hybridResult.UnavailableAxes.Count > 0)
                     {
@@ -703,15 +739,20 @@ internal static class SearchEndpoints
                             SearchEndpointDegradationResponses.BuildBackendUnavailableResponse(httpContext, logger, "nl", tenantId, ex));
                     }
 
-                    searchResult = await SearchResultEnrichment.EnrichResultWithCaseAttributionAsync(searchResult, caseService, tenantId, cancellationToken);
-                    searchResult = await SearchResultEnrichment.EnrichResultWithAnnotationCountsAsync(searchResult, graphQueryBuilder, falkorDb, tenantId, cancellationToken);
-                    if (explain)
-                    {
-                        searchResult = searchResult with { Explanation = ExplainMetadataBuilder.BuildForSingleAxis("nl") };
-                    }
-
-                    searchResult = SearchResponseMetadataApplier.ApplySearch(searchResult, "nl", tokenBudget);
-                    searchResult = await publication.FilterResultAsync(tenantId, searchResult, pageSize, pageOffset, publicationBudget, cancellationToken).ConfigureAwait(false);
+                    searchResult = await FinalizeSingleAxisResultAsync(
+                        searchResult,
+                        "nl",
+                        explain,
+                        tokenBudget,
+                        pageSize,
+                        pageOffset,
+                        publicationBudget,
+                        tenantId,
+                        caseService,
+                        graphQueryBuilder,
+                        falkorDb,
+                        publication,
+                        cancellationToken).ConfigureAwait(false);
                     CompleteSearchSuccess("nl", searchResult.Results.Count);
                     return Results.Ok(searchResult with { Offset = pageOffset, MaxResults = pageSize });
                 }
@@ -823,15 +864,20 @@ internal static class SearchEndpoints
                             return SearchError("GRAPH_TIMEOUT", SearchEndpointDegradationResponses.BuildGraphTimeoutResponse());
                         }
 
-                        result = await SearchResultEnrichment.EnrichResultWithCaseAttributionAsync(result, caseService, tenantId, cancellationToken);
-                        result = await SearchResultEnrichment.EnrichResultWithAnnotationCountsAsync(result, graphQueryBuilder, falkorDb, tenantId, cancellationToken);
-                        if (explain)
-                        {
-                            result = result with { Explanation = ExplainMetadataBuilder.BuildForSingleAxis("semantic") };
-                        }
-
-                        result = SearchResponseMetadataApplier.ApplySearch(result, "semantic", tokenBudget);
-                        result = await publication.FilterResultAsync(tenantId, result, pageSize, pageOffset, publicationBudget, cancellationToken).ConfigureAwait(false);
+                        result = await FinalizeSingleAxisResultAsync(
+                            result,
+                            "semantic",
+                            explain,
+                            tokenBudget,
+                            pageSize,
+                            pageOffset,
+                            publicationBudget,
+                            tenantId,
+                            caseService,
+                            graphQueryBuilder,
+                            falkorDb,
+                            publication,
+                            cancellationToken).ConfigureAwait(false);
                         CompleteSearchSuccess("graph-scoped-semantic", result.Results.Count);
                         return Results.Ok(result with { Offset = pageOffset, MaxResults = pageSize });
                     }
@@ -901,15 +947,20 @@ internal static class SearchEndpoints
                         return SearchError("GRAPH_TIMEOUT", SearchEndpointDegradationResponses.BuildGraphTimeoutResponse());
                     }
 
-                    syntacticResult = await SearchResultEnrichment.EnrichResultWithCaseAttributionAsync(syntacticResult, caseService, tenantId, cancellationToken);
-                    syntacticResult = await SearchResultEnrichment.EnrichResultWithAnnotationCountsAsync(syntacticResult, graphQueryBuilder, falkorDb, tenantId, cancellationToken);
-                    if (explain)
-                    {
-                        syntacticResult = syntacticResult with { Explanation = ExplainMetadataBuilder.BuildForSingleAxis("syntactic") };
-                    }
-
-                    syntacticResult = SearchResponseMetadataApplier.ApplySearch(syntacticResult, "syntactic", tokenBudget);
-                    syntacticResult = await publication.FilterResultAsync(tenantId, syntacticResult, pageSize, pageOffset, publicationBudget, cancellationToken).ConfigureAwait(false);
+                    syntacticResult = await FinalizeSingleAxisResultAsync(
+                        syntacticResult,
+                        "syntactic",
+                        explain,
+                        tokenBudget,
+                        pageSize,
+                        pageOffset,
+                        publicationBudget,
+                        tenantId,
+                        caseService,
+                        graphQueryBuilder,
+                        falkorDb,
+                        publication,
+                        cancellationToken).ConfigureAwait(false);
                     CompleteSearchSuccess("graph-scoped-syntactic", syntacticResult.Results.Count);
                     return Results.Ok(syntacticResult with { Offset = pageOffset, MaxResults = pageSize });
                 }
@@ -981,15 +1032,20 @@ internal static class SearchEndpoints
                             SearchEndpointDegradationResponses.BuildBackendUnavailableResponse(httpContext, logger, "semantic", tenantId, ex));
                     }
 
-                    searchResult = await SearchResultEnrichment.EnrichResultWithCaseAttributionAsync(searchResult, caseService, tenantId, cancellationToken);
-                    searchResult = await SearchResultEnrichment.EnrichResultWithAnnotationCountsAsync(searchResult, graphQueryBuilder, falkorDb, tenantId, cancellationToken);
-                    if (explain)
-                    {
-                        searchResult = searchResult with { Explanation = ExplainMetadataBuilder.BuildForSingleAxis("semantic") };
-                    }
-
-                    searchResult = SearchResponseMetadataApplier.ApplySearch(searchResult, "semantic", tokenBudget);
-                    searchResult = await publication.FilterResultAsync(tenantId, searchResult, pageSize, pageOffset, publicationBudget, cancellationToken).ConfigureAwait(false);
+                    searchResult = await FinalizeSingleAxisResultAsync(
+                        searchResult,
+                        "semantic",
+                        explain,
+                        tokenBudget,
+                        pageSize,
+                        pageOffset,
+                        publicationBudget,
+                        tenantId,
+                        caseService,
+                        graphQueryBuilder,
+                        falkorDb,
+                        publication,
+                        cancellationToken).ConfigureAwait(false);
                     CompleteSearchSuccess("semantic", searchResult.Results.Count);
                     return Results.Ok(searchResult with { Offset = pageOffset, MaxResults = pageSize });
                 }
@@ -1018,15 +1074,20 @@ internal static class SearchEndpoints
                         SearchEndpointDegradationResponses.BuildBackendUnavailableResponse(httpContext, logger, "syntactic", tenantId, ex));
                 }
 
-                syntacticDefault = await SearchResultEnrichment.EnrichResultWithCaseAttributionAsync(syntacticDefault, caseService, tenantId, cancellationToken);
-                syntacticDefault = await SearchResultEnrichment.EnrichResultWithAnnotationCountsAsync(syntacticDefault, graphQueryBuilder, falkorDb, tenantId, cancellationToken);
-                if (explain)
-                {
-                    syntacticDefault = syntacticDefault with { Explanation = ExplainMetadataBuilder.BuildForSingleAxis("syntactic") };
-                }
-
-                syntacticDefault = SearchResponseMetadataApplier.ApplySearch(syntacticDefault, "syntactic", tokenBudget);
-                syntacticDefault = await publication.FilterResultAsync(tenantId, syntacticDefault, pageSize, pageOffset, publicationBudget, cancellationToken).ConfigureAwait(false);
+                syntacticDefault = await FinalizeSingleAxisResultAsync(
+                    syntacticDefault,
+                    "syntactic",
+                    explain,
+                    tokenBudget,
+                    pageSize,
+                    pageOffset,
+                    publicationBudget,
+                    tenantId,
+                    caseService,
+                    graphQueryBuilder,
+                    falkorDb,
+                    publication,
+                    cancellationToken).ConfigureAwait(false);
                 CompleteSearchSuccess("syntactic", syntacticDefault.Results.Count);
                 return Results.Ok(syntacticDefault with { Offset = pageOffset, MaxResults = pageSize });
             }
@@ -1158,6 +1219,117 @@ internal static class SearchEndpoints
         }
 
         return filters.Count == 0 ? null : filters;
+    }
+
+    private static async Task<SearchResult> FinalizeSingleAxisResultAsync(
+        SearchResult result,
+        string axisName,
+        bool explain,
+        int? tokenBudget,
+        int pageSize,
+        int pageOffset,
+        int? publicationBudget,
+        string tenantId,
+        CaseService caseService,
+        IGraphQueryBuilder graphQueryBuilder,
+        IConnectionMultiplexer falkorDb,
+        RefreshPublicationStore publication,
+        CancellationToken cancellationToken)
+    {
+        Task<SearchResult> caseTask = SearchResultEnrichment.EnrichResultWithCaseAttributionAsync(result, caseService, tenantId, cancellationToken);
+        Task<SearchResult> annotationTask = SearchResultEnrichment.EnrichResultWithAnnotationCountsAsync(result, graphQueryBuilder, falkorDb, tenantId, cancellationToken);
+        Task<SearchResult> filterTask = publication.FilterResultAsync(tenantId, result, pageSize, pageOffset, publicationBudget, cancellationToken);
+        await Task.WhenAll(caseTask, annotationTask, filterTask).ConfigureAwait(false);
+
+        SearchResult caseEnriched = await caseTask.ConfigureAwait(false);
+        SearchResult annotationEnriched = await annotationTask.ConfigureAwait(false);
+        _ = await filterTask.ConfigureAwait(false);
+
+        IReadOnlyList<ScoredResult> mergedResults = ReferenceEquals(annotationEnriched.Results, result.Results)
+            ? caseEnriched.Results
+            : MergeSingleAxisResults(caseEnriched.Results, annotationEnriched.Results);
+        SearchResult merged = explain
+            ? caseEnriched with { Results = mergedResults, Explanation = ExplainMetadataBuilder.BuildForSingleAxis(axisName) }
+            : caseEnriched with { Results = mergedResults };
+        return SearchResponseMetadataApplier.ApplySearch(merged, axisName, tokenBudget);
+    }
+
+    private static async Task<HybridSearchResult> FinalizeHybridResultAsync(
+        HybridSearchResult hybridResult,
+        bool explain,
+        int? tokenBudget,
+        int pageSize,
+        int pageOffset,
+        int? publicationBudget,
+        IReadOnlySet<string> enabledAxes,
+        TenantEmbeddingConfig? embeddingConfig,
+        string? effectiveGraphStartNodeId,
+        FusionWeights weights,
+        string tenantId,
+        CaseService caseService,
+        IGraphQueryBuilder graphQueryBuilder,
+        IConnectionMultiplexer falkorDb,
+        RefreshPublicationStore publication,
+        CancellationToken cancellationToken)
+    {
+        Task<HybridSearchResult> caseTask = SearchResultEnrichment.EnrichHybridResultWithCaseAttributionAsync(hybridResult, caseService, tenantId, cancellationToken);
+        Task<HybridSearchResult> annotationTask = SearchResultEnrichment.EnrichHybridResultWithAnnotationCountsAsync(hybridResult, graphQueryBuilder, falkorDb, tenantId, cancellationToken);
+        Task<HybridSearchResult> filterTask = publication.FilterResultAsync(tenantId, hybridResult, pageSize, pageOffset, publicationBudget, cancellationToken);
+        await Task.WhenAll(caseTask, annotationTask, filterTask).ConfigureAwait(false);
+
+        HybridSearchResult caseEnriched = await caseTask.ConfigureAwait(false);
+        HybridSearchResult annotationEnriched = await annotationTask.ConfigureAwait(false);
+        _ = await filterTask.ConfigureAwait(false);
+
+        IReadOnlyList<FusedScoredResult> mergedResults = ReferenceEquals(annotationEnriched.Results, hybridResult.Results)
+            ? caseEnriched.Results
+            : MergeHybridResults(caseEnriched.Results, annotationEnriched.Results);
+        HybridSearchResult merged = SearchResponseMetadataApplier.ApplyHybrid(
+            caseEnriched with { Results = mergedResults },
+            tokenBudget,
+            enabledAxes,
+            embeddingConfig,
+            effectiveGraphStartNodeId);
+
+        if (explain)
+        {
+            IReadOnlySet<string> explanationAxes = DetermineHybridExplanationAxes(
+                enabledAxes,
+                merged.UnavailableAxes,
+                embeddingConfig is not null,
+                !string.IsNullOrWhiteSpace(effectiveGraphStartNodeId));
+            merged = merged with { Explanation = ExplainMetadataBuilder.BuildForHybrid(explanationAxes, weights) };
+        }
+
+        return merged;
+    }
+
+    private static List<ScoredResult> MergeSingleAxisResults(
+        IReadOnlyList<ScoredResult> caseResults,
+        IReadOnlyList<ScoredResult> annotationResults)
+    {
+        List<ScoredResult> merged = new(caseResults.Count);
+        for (int i = 0; i < caseResults.Count; i++)
+        {
+            int count = i < annotationResults.Count ? annotationResults[i].AnnotationsCount : 0;
+            merged.Add(count > 0 ? caseResults[i] with { AnnotationsCount = count } : caseResults[i]);
+        }
+
+        return merged;
+    }
+
+    private static List<FusedScoredResult> MergeHybridResults(
+        IReadOnlyList<FusedScoredResult> caseResults,
+        IReadOnlyList<FusedScoredResult> annotationResults)
+    {
+        List<FusedScoredResult> merged = new(caseResults.Count);
+        for (int i = 0; i < caseResults.Count; i++)
+        {
+            int count = i < annotationResults.Count ? annotationResults[i].AnnotationsCount : 0;
+            merged.Add(count > 0 ? caseResults[i] with { AnnotationsCount = count } : caseResults[i]);
+        }
+
+        return merged;
     }
 
     // Story 7.5 Rev 1.3 (Task 11.1/11.2): partial Program sentinel enables

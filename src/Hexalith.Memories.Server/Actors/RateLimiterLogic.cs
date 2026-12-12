@@ -103,7 +103,7 @@ public sealed class RateLimiterLogic
             return currentState;
         }
 
-        return currentState with { ProviderNotBeforeUtc = deadline };
+        return currentState with { Remaining = 0, ProviderNotBeforeUtc = deadline };
     }
 
     /// <summary>Records a provider 429 by zero-flooring <see cref="RateLimitState.Remaining"/> and moving

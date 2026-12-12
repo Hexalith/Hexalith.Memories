@@ -15,6 +15,7 @@
   <ItemGroup>
     <ProjectReference Include="../Hexalith.Memories.EventStore/Hexalith.Memories.EventStore.csproj" />
     <ProjectReference Include="$(HexalithEventStoreRoot)/src/Hexalith.EventStore.DomainService/Hexalith.EventStore.DomainService.csproj" Condition="'$(HexalithEventStoreFromSource)' == 'true'" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <PackageReference Include="Hexalith.EventStore.DomainService" Condition="'$(HexalithEventStoreFromSource)' != 'true'" />
   </ItemGroup>
   <ItemGroup>

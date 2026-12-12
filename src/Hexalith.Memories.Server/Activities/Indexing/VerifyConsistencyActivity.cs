@@ -62,6 +62,7 @@ public sealed class VerifyConsistencyActivity : WorkflowTraceLinkedActivity<Cons
         // Check semantic (Redis Vector hash key or one-or-more raw chunk keys)
         string semanticKey = IndexSchemaDefinitions.BuildSemanticKey(input.TenantId, input.MemoryUnitId);
         bool semanticExists = await redisDb.KeyExistsAsync(semanticKey).ConfigureAwait(false)
+            || await redisDb.KeyExistsAsync(IndexSchemaDefinitions.BuildSemanticChunkKey(input.TenantId, input.MemoryUnitId, 0)).ConfigureAwait(false)
             || await AnySemanticChunkExistsAsync(input.TenantId, input.MemoryUnitId).ConfigureAwait(false);
 
         // Check natural-language semantic sibling (Redis Vector hash key)
@@ -125,7 +126,7 @@ public sealed class VerifyConsistencyActivity : WorkflowTraceLinkedActivity<Cons
             return false;
         }
 
-        await foreach (RedisKey key in server.KeysAsync(pattern: IndexSchemaDefinitions.BuildSemanticChunkKeyPattern(tenantId, memoryUnitId), pageSize: 100))
+        await foreach (RedisKey key in server.KeysAsync(pattern: IndexSchemaDefinitions.BuildSemanticChunkKeyPattern(tenantId, memoryUnitId), pageSize: 1000))
         {
             if (IndexSchemaDefinitions.TryParseSemanticChunkKey(tenantId, key, out string parsedId, out _)
                 && string.Equals(parsedId, memoryUnitId, StringComparison.Ordinal))

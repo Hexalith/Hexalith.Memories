@@ -10,6 +10,7 @@ using System.Security.Cryptography;
 using System.Text;
 
 using Dapr.Client;
+using Dapr.Actors.Client;
 
 using Hexalith.Memories.Contracts.V1;
 
@@ -68,13 +69,15 @@ public class EmbeddingClient
     /// <param name="hostEnvironment">The current host environment.</param>
     /// <param name="oidcTokenProvider">The OIDC token provider used by Ollama client-credentials authentication, or <c>null</c> when no Ollama tenants are configured.</param>
     /// <param name="timeProvider">The clock used for OIDC authentication cooldowns.</param>
+    /// <param name="actorProxyFactory">The shared provider cooldown owner, when running in Server or the operator tool.</param>
     public EmbeddingClient(
         IHttpClientFactory httpClientFactory,
         DaprClient daprClient,
         IConfiguration configuration,
         IHostEnvironment hostEnvironment,
         IOidcTokenProvider? oidcTokenProvider,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        IActorProxyFactory? actorProxyFactory = null)
     {
         ArgumentNullException.ThrowIfNull(httpClientFactory);
         ArgumentNullException.ThrowIfNull(daprClient);
@@ -93,7 +96,7 @@ public class EmbeddingClient
         // comes from the single Configure()-seeded options seam — no parallel IConfiguration re-bind.
         string googleApiBaseUrl = NormalizeApiBaseUrl(EmbeddingProviderDefaults.CurrentOptions.Google.ApiBaseUrl);
         EmbeddingSecretStore secretStore = new(daprClient, configuration);
-        _transport = new EmbeddingProviderTransport(httpClientFactory, timeProvider);
+        _transport = new EmbeddingProviderTransport(httpClientFactory, timeProvider, actorProxyFactory);
         _providerRegistry = new EmbeddingProviderRegistry(
             new GoogleEmbeddingProvider(secretStore, googleApiBaseUrl),
             new OllamaEmbeddingProvider(secretStore, oidcTokenProvider));

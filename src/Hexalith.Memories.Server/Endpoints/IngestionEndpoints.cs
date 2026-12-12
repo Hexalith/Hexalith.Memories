@@ -17,6 +17,7 @@ using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Actors;
+using Hexalith.Memories.Server.Admission;
 using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Server.Cases;
 using Hexalith.Memories.Server.Consistency;
@@ -194,6 +195,13 @@ internal static class IngestionEndpoints
                     "Use the instanceId returned by the ingestion scheduling endpoint."));
             }
 
+            string? claimedTenant = httpContext.Request.Query["tenantId"].FirstOrDefault();
+            if (claimedTenant is not null && !TenantAuthorizationEndpointFilter.TryAuthorizeTenant(
+                httpContext, claimedTenant, MemoriesRoutes.IngestStatus, authorizationLogger, out IResult? beforeLookup))
+            {
+                return beforeLookup!;
+            }
+
             WorkflowState? state;
             try
             {
@@ -209,6 +217,29 @@ internal static class IngestionEndpoints
 
             if (state is null || !state.Exists)
             {
+                if (claimedTenant is not null && httpContext.RequestServices.GetService<WorkAdmission>() is { } admission)
+                {
+                    WorkReservation? pending;
+                    try
+                    {
+                        pending = await admission.FindAsync(claimedTenant, instanceId, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (WorkAdmissionHttp.IsUnavailable(ex))
+                    {
+                        return WorkAdmissionHttp.Unavailable(httpContext);
+                    }
+
+                    if (pending?.WorkflowId == instanceId && pending.Kind is WorkKind.Ingestion or WorkKind.Batch)
+                    {
+                        ErrorResults.SetRetryAfter(httpContext, 1);
+                        return Results.Json(new ErrorResponse(
+                            "INGESTION_HANDOFF_UNCONFIRMED",
+                            "The admission owner retained this operation, but its workflow status is not yet confirmed.",
+                            "Reconcile the original acceptance and retry with the exact original payload and idempotency token. Do not start a new operation."),
+                            statusCode: StatusCodes.Status503ServiceUnavailable);
+                    }
+                }
+
                 return Results.NotFound(new ErrorResponse(
                     "INGESTION_STATUS_NOT_FOUND",
                     "Ingestion workflow status was not found or has expired.",
@@ -447,8 +478,14 @@ internal static class IngestionEndpoints
                         result.ErrorCode,
                         request.DirectoryPath);
 
+                    if (result.BatchId is { } retainedBatch)
+                    {
+                        httpContext.Response.Headers.Location = MemoriesRoutes.IngestBatchStatusLocation(retainedBatch);
+                    }
+
                     return result.ErrorCode switch
                     {
+                        WorkAdmissionHttp.BusyCode => WorkAdmissionHttp.Busy(httpContext),
                         "DIRECTORY_INGESTION_DISABLED" => Results.Json(
                             new ErrorResponse(
                                 "DIRECTORY_INGESTION_DISABLED",

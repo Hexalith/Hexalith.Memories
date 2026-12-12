@@ -67,6 +67,31 @@ Changing an entry point includes reviewing every retry, re-ingestion, bulk, dire
 event, annotation, command/projection, and adapter path that can reach it. A path that
 preserves `PayloadReference` but drops `WorkflowConfiguration` is incomplete.
 
+## Work admission and provider timers
+
+New ingestion histories use the `memories-ingestion-work-admission-v1` patch
+before projection side effects. Older histories keep the original activity
+sequence. The start activity reads and updates Dapr quota owners using the
+workflow's tenant and instance references. A cached activity input cannot prove
+that a fence still holds. Each attempt uses the current tenant-owned state and
+fails if the reference no longer belongs to the workflow. The workflow waits
+for capacity by using its own durable timer, not a blocking activity or a host
+configuration read. Consistency repair histories patched with
+`memories-consistency-repair-admission-batch-v1` coalesce each repair batch's
+waiting reservations through `StartAdmittedWorkBatchActivity`, one shared
+durable timer per poll tick, and batched terminal fence releases through
+`CompleteAdmittedWorkBatchActivity` while retaining the earlier
+`memories-consistency-repair-admission-v1` per-unit sequence for existing
+histories. The workflow status reconciler observes the exact tenant-owned terminal
+workflow before releasing its fenced reservation.
+
+A provider failure with a recorded absolute UTC deadline takes the absolute
+timer path. Earlier activity failures already persisted a relative-seconds
+marker and must keep the original relative timer decision on replay. The
+workflow parses only the recorded failure details and uses workflow context
+time. Before replacing or retiring those branches, verify replay against both
+forms.
+
 ## Orchestrator and activity boundary
 
 Durable orchestrator code can replay from the beginning. Keep its control flow a pure

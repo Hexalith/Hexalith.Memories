@@ -41,6 +41,14 @@ public sealed class OllamaOidcFakeServer : IAsyncDisposable
     private ScriptedHttpServer _server = null!;
     private EmbeddingProviderFaultPlan? _embedFaultPlan;
     private int _embedAttemptCount;
+    private readonly System.Collections.Concurrent.ConcurrentQueue<(string InputHash, DateTimeOffset Time)> _embedAttempts = new();
+
+    /// <summary>Gets only transport-observed timestamps for a single synthetic test input.</summary>
+    internal DateTimeOffset[] GetEmbedAttemptTimes(string input)
+        => _embedAttempts.Where(entry => entry.InputHash == HashInput(input)).Select(static entry => entry.Time).ToArray();
+
+    private static string HashInput(string input)
+        => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(input)));
     private int _embedRequestCount;
     private int _tokenRequestCount;
 
@@ -252,17 +260,24 @@ public sealed class OllamaOidcFakeServer : IAsyncDisposable
                 request.Path.Value ?? string.Empty,
                 Model: model,
                 HasBearerToken: true));
+            if (inputs.Length == 1)
+            {
+                _embedAttempts.Enqueue((HashInput(inputs[0]), DateTimeOffset.UtcNow));
+            }
             _ = Interlocked.Increment(ref _embedAttemptCount);
 
             EmbeddingProviderFaultPlan? faultPlan = Volatile.Read(ref _embedFaultPlan);
             if (faultPlan?.TryConsumeFailure(inputs) == true)
             {
-                IReadOnlyDictionary<string, string> headers = faultPlan.RetryAfter is { } retryAfter
-                    ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-                    {
-                        ["Retry-After"] = Math.Ceiling(retryAfter.TotalSeconds).ToString(CultureInfo.InvariantCulture),
-                    }
-                    : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                Dictionary<string, string> headers = new(StringComparer.OrdinalIgnoreCase);
+                if (faultPlan.RetryAt is { } retryAt)
+                {
+                    headers["Retry-After"] = retryAt.ToString("R", CultureInfo.InvariantCulture);
+                }
+                else if (faultPlan.RetryAfter is { } retryAfter)
+                {
+                    headers["Retry-After"] = Math.Ceiling(retryAfter.TotalSeconds).ToString(CultureInfo.InvariantCulture);
+                }
                 return ScriptedHttpResponse.Create(
                     faultPlan.StatusCode,
                     $$"""{"error":"planned embedding-provider failure","status":{{(int)faultPlan.StatusCode}}}""",

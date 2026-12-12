@@ -857,6 +857,29 @@ public class IngestionWorkflowTests
     }
 
     [Fact]
+    public async Task RunAsync_AbsoluteDeadlineFromDaprWireTypeSchedulesTheExactTimer()
+    {
+        IngestionInput input = IngestionInputFactory.Create();
+        WorkflowContext context = CreateMockContext();
+        SetupHappyPathActivities(context, input);
+        DateTime deadline = TestTimestamp.AddHours(2).AddMilliseconds(125);
+        context.CreateTimer(Arg.Any<DateTime>(), Arg.Any<CancellationToken>()).Returns(Task.CompletedTask);
+        WorkflowTaskFailedException serializedFailure = new(
+            "activity failed",
+            new WorkflowTaskFailureDetails(typeof(EmbeddingRateLimitException).FullName!,
+                EmbeddingRateLimitRetryAfter.FormatDeadline(new DateTimeOffset(deadline, TimeSpan.Zero)), string.Empty));
+        context.CallActivityAsync<ChunkEmbeddingBatchResult>(nameof(GenerateChunkEmbeddingsActivity),
+                Arg.Any<EmbeddingInput>(), Arg.Any<WorkflowTaskOptions>())
+            .Returns(Task.FromException<ChunkEmbeddingBatchResult>(serializedFailure), Task.FromResult(CreateChunkEmbeddingResult()));
+
+        IngestionResult result = await new IngestionWorkflow().RunAsync(context, input);
+
+        result.Status.ShouldBe(MemoryUnitStatus.Indexed);
+        await context.Received(1).CreateTimer(deadline, CancellationToken.None);
+        await context.DidNotReceive().CreateTimer(Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task RunAsync_RawEmbeddingProvider429_ShouldScheduleDurableTimerAndRetryActivity()
     {
         IngestionInput input = IngestionInputFactory.Create();

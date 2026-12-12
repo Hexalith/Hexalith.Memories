@@ -25,6 +25,7 @@ using Hexalith.Memories.AppHost;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Telemetry.Infrastructure;
 using Hexalith.Memories.Server.Actors;
+using Hexalith.Memories.Server.Admission;
 using Hexalith.Memories.Server.Tenants;
 using Hexalith.Memories.Telemetry;
 using Hexalith.Memories.TestHelpers.Process;
@@ -100,6 +101,7 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
     private EnvVarScope? _randomizeProjectPortsScope;
     private readonly EmbeddingProviderTestMode _providerMode;
     private readonly EmbeddingProviderSecret? _embeddingProviderSecret;
+    private readonly Uri? _googleHttpEndpoint;
     private readonly bool _allowPrivateHosts;
     private readonly bool _captureMcpTrace;
     private readonly Func<DistributedApplication, CancellationToken, Task>? _beforeClientSetup;
@@ -140,9 +142,12 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
     /// <summary>Gets the HTTP client for the Memories Server resource.</summary>
     public HttpClient MemoriesClient { get; private set; } = null!;
 
+    /// <summary>Test-only per-tenant inbound request checkpoint for the mixed-load profile.</summary>
+    internal const int AdmissionBenchmarkInboundPermits = 100_000;
+
     /// <summary>Initializes a new instance of the <see cref="AspireIngestionPipelineFixture"/> class.</summary>
     public AspireIngestionPipelineFixture()
-        : this(EmbeddingProviderTestMode.GoogleFake, embeddingProviderSecret: null, captureMcpTrace: true)
+        : this(EmbeddingProviderTestMode.GoogleFake, embeddingProviderSecret: null, captureMcpTrace: !AdmissionProfileRequested)
     {
     }
 
@@ -152,13 +157,21 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
     /// <param name="allowPrivateHosts">Whether URL ingestion may reach test-owned private hosts.</param>
     /// <param name="beforeClientSetup">Optional test callback after the initial Memories health gate on each topology start.</param>
     /// <param name="captureMcpTrace">Whether to collect span links from the MCP and Memories sidecars.</param>
+    /// <param name="googleHttpEndpoint">Required loopback endpoint for the scripted Google HTTP fixture.</param>
     internal AspireIngestionPipelineFixture(
         EmbeddingProviderTestMode providerMode,
         EmbeddingProviderSecret? embeddingProviderSecret,
         bool allowPrivateHosts = true,
         Func<DistributedApplication, CancellationToken, Task>? beforeClientSetup = null,
-        bool captureMcpTrace = false)
+        bool captureMcpTrace = false,
+        Uri? googleHttpEndpoint = null)
     {
+        if (providerMode == EmbeddingProviderTestMode.GoogleHttpFake && googleHttpEndpoint?.IsLoopback != true)
+        {
+            throw new ArgumentException("Google HTTP test mode requires a local scripted endpoint.", nameof(googleHttpEndpoint));
+        }
+
+        _googleHttpEndpoint = googleHttpEndpoint;
         _providerMode = providerMode;
         _embeddingProviderSecret = embeddingProviderSecret;
         _allowPrivateHosts = allowPrivateHosts;
@@ -484,6 +497,14 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
     public IEmbeddingRateLimiterActor CreateEmbeddingRateLimiterActorProxy(string tenantId)
         => CreateActorProxy<IEmbeddingRateLimiterActor>(tenantId, "EmbeddingRateLimiterActor");
 
+    /// <summary>Observes the test tenant's persistently owned workload references.</summary>
+    internal ITenantWorkQuotaActor CreateWorkQuotaActorProxy(string tenantId)
+        => CreateActorProxy<ITenantWorkQuotaActor>(WorkAdmission.Partition(tenantId), nameof(TenantWorkQuotaActor));
+
+    /// <summary>Gets the reference evidence seam on the fixture-owned deployment quota actor.</summary>
+    internal IDeploymentWorkQuotaActor CreateDeploymentWorkQuotaActorProxy()
+        => CreateActorProxy<IDeploymentWorkQuotaActor>(DeploymentWorkQuotaActor.Owner, nameof(DeploymentWorkQuotaActor));
+
     /// <summary>Creates a tenant-configuration actor proxy against the test DAPR sidecar endpoint.</summary>
     /// <param name="tenantId">Tenant identifier.</param>
     /// <returns>The actor proxy.</returns>
@@ -499,6 +520,14 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
     /// <returns>The actor proxy.</returns>
     public ICorpusStatisticsActor CreateCorpusStatisticsActorProxy(string tenantId)
         => CreateActorProxy<ICorpusStatisticsActor>(tenantId, "CorpusStatisticsActor");
+
+    /// <summary>Restarts only the workflow worker application while retaining its Sidecar and state store.</summary>
+    internal async Task RestartMemoriesWorkerAsync(CancellationToken token)
+    {
+        DistributedApplication app = _app ?? throw new InvalidOperationException("The fixture is not running.");
+        await ExecuteResourceCommandAsync(app, "memories", KnownResourceCommands.RestartCommand, token).ConfigureAwait(false);
+        await WaitForAggregateHealthAsync(token).ConfigureAwait(false);
+    }
 
     /// <summary>Restarts the full topology and reconnects all clients.</summary>
     /// <returns>The elapsed warm-restart duration.</returns>
@@ -1642,9 +1671,11 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         // then tear the scopes down on failure.
         try
         {
+            // The profile measures the normal telemetry path, without serializing every Redis
+            // span to stderr through the exhaustive test-only breadcrumb processor.
             _telemetryInMemoryScope = EnvVarScope.Set(
                 InMemoryTelemetryEnvironment.EnvVar,
-                InMemoryTelemetryEnvironment.EnabledValue);
+                AdmissionProfileRequested ? null : InMemoryTelemetryEnvironment.EnabledValue);
             _aspNetCoreEnvironmentScope = EnvVarScope.Set("ASPNETCORE_ENVIRONMENT", "Development");
             _dotNetEnvironmentScope = EnvVarScope.Set("DOTNET_ENVIRONMENT", "Development");
             _fakeEmbeddingScope = EnvVarScope.Set(
@@ -2549,6 +2580,9 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         }
     }
 
+    private static bool AdmissionProfileRequested
+        => !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MEMORIES_ADMISSION_PACKET_PATH"));
+
     private async Task StartTopologyAsync(CancellationToken cancellationToken)
     {
         int logStartIndex = _logProvider.Count;
@@ -2578,6 +2612,17 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         memories.Annotations.Add(new EnvironmentCallbackAnnotation(context =>
         {
             context.EnvironmentVariables["Ingestion__UrlFetcher__AllowPrivateHosts"] = _allowPrivateHosts ? "true" : "false";
+            if (AdmissionProfileRequested)
+            {
+                context.EnvironmentVariables["Memories__Testing__TraceWorkAdmissionReference"] = "true";
+                context.EnvironmentVariables["InboundRateLimiting__PermitLimit"] =
+                    AdmissionBenchmarkInboundPermits.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            if (_googleHttpEndpoint is not null)
+            {
+                context.EnvironmentVariables["EmbeddingProviders__Google__ApiBaseUrl"] = _googleHttpEndpoint.ToString();
+            }
         }));
         ConfigureOwnedDaprPorts(_builder.Resources, _daprTraceConfigs);
         ConfigureOwnedBackendPorts(_builder.Resources);

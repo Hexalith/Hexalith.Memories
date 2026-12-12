@@ -24,6 +24,7 @@ using Hexalith.Memories.Server.Activities.Restore;
 using Hexalith.Memories.Server.Import;
 using Hexalith.Memories.Server.Actors;
 using Hexalith.Memories.Server.Authentication;
+using Hexalith.Memories.Server.Admission;
 using Hexalith.Memories.Server.Authentication.OperatorArtifact;
 using Hexalith.Memories.Server.Cases;
 using Hexalith.Memories.Server.Consistency;
@@ -418,8 +419,19 @@ internal static class MemoriesServerServiceCollectionExtensions
         builder.Services.AddScoped<ISemanticIndexer, SemanticIndexer>();
         builder.Services.AddScoped<IGraphNodeMerger, GraphNodeMerger>();
 
+        builder.Services.AddOptions<WorkAdmissionOptions>().BindConfiguration("WorkAdmission")
+            .Validate(static limits => limits.IsValid(), "WorkAdmission limits must be ordered and leave interactive headroom.")
+            .ValidateOnStart();
+        builder.Services.AddSingleton<WorkAdmission>();
+        if (builder.Environment.IsDevelopment() && builder.Configuration.GetValue<bool>("Memories:Testing:TraceWorkAdmissionReference"))
+        {
+            builder.Services.AddSingleton<WorkAdmissionReferenceTrace>();
+        }
+        builder.Services.AddHostedService<WorkAdmissionReconciler>();
         builder.Services.AddActors(options =>
         {
+            options.Actors.RegisterActor<DeploymentWorkQuotaActor>();
+            options.Actors.RegisterActor<TenantWorkQuotaActor>();
             options.Actors.RegisterActor<EmbeddingRateLimiterActor>();
             options.Actors.RegisterActor<TenantConfigurationActor>();
             options.Actors.RegisterActor<CorpusStatisticsActor>();

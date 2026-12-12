@@ -11,6 +11,7 @@ using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore;
 using Hexalith.Memories.EventStore.Domain.Commands;
 using Hexalith.Memories.Server.Endpoints;
+using Hexalith.Memories.Server.Admission;
 using Hexalith.Memories.Server.EventStoreIntegration;
 
 using Microsoft.AspNetCore.Http;
@@ -40,6 +41,7 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
     private readonly IngestDedupReservation _ingestReservation;
     private readonly IOptionsMonitor<TenantEventRoutingOptions> _routingOptions;
     private readonly ILogger<V1IngestionAcceptanceCoordinator> _logger;
+    private readonly WorkAdmission? _admission;
 
     /// <summary>Initializes a new instance of the <see cref="V1IngestionAcceptanceCoordinator"/> class.</summary>
     /// <param name="commandStore">The authoritative EventStore command store.</param>
@@ -48,13 +50,15 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
     /// <param name="ingestReservation">The two-phase Redis preflight reservation store.</param>
     /// <param name="routingOptions">Live routing options controlling preflight dedup enablement and TTL.</param>
     /// <param name="logger">Structured logger for scheduling recovery diagnostics.</param>
+    /// <param name="admission">The tenant and deployment admission service.</param>
     public V1IngestionAcceptanceCoordinator(
         IMemoriesCommandStore commandStore,
         IIngestionWorkflowScheduler workflowScheduler,
         IngestionWorkflowConfigurationCapture ownershipConfiguration,
         IngestDedupReservation ingestReservation,
         IOptionsMonitor<TenantEventRoutingOptions> routingOptions,
-        ILogger<V1IngestionAcceptanceCoordinator> logger)
+        ILogger<V1IngestionAcceptanceCoordinator> logger,
+        WorkAdmission? admission = null)
     {
         ArgumentNullException.ThrowIfNull(commandStore);
         ArgumentNullException.ThrowIfNull(workflowScheduler);
@@ -68,6 +72,7 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
         _ingestReservation = ingestReservation;
         _routingOptions = routingOptions;
         _logger = logger;
+        _admission = admission;
     }
 
     /// <summary>
@@ -138,6 +143,27 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
             normalizedToken,
             _ownershipConfiguration);
 
+        WorkReservation? work = null;
+        if (_admission is not null)
+        {
+            try
+            {
+                work = await _admission.ReserveAsync(input.TenantId, memoryUnitId, WorkKind.Ingestion, memoryUnitId, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (WorkAdmissionHttp.IsUnavailable(ex))
+            {
+                onErrorCode?.Invoke(WorkAdmissionHttp.UnavailableCode);
+                return WorkAdmissionHttp.Unavailable(httpContext);
+            }
+
+            if (work is null)
+            {
+                onErrorCode?.Invoke(WorkAdmissionHttp.BusyCode);
+                return WorkAdmissionHttp.Busy(httpContext);
+            }
+        }
+
         string actorId = IngestionAcceptanceIdentity.ResolveActorId(httpContext.User);
         (string? payloadSha256, long payloadByteLength) = ResolvePayloadDigest(input);
         string? metadataSha256 = IngestionAcceptanceIdentity.ComputeMetadataSha256(input.Metadata);
@@ -182,6 +208,12 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
                     "Reuse the exact original request payload for this idempotency token or supply a new idempotency token."));
             }
 
+            if (work is not null)
+            {
+                await _admission!.Tenant(WorkAdmission.Partition(input.TenantId)).ReleaseAsync(work.WorkId, work.Fence)
+                    .ConfigureAwait(false);
+            }
+
             onErrorCode?.Invoke("INGESTION_COMMAND_REJECTED");
             return Results.UnprocessableEntity(new ErrorResponse(
                 "INGESTION_COMMAND_REJECTED",
@@ -192,6 +224,8 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
         if (acceptance.Outcome != CommandAcceptanceOutcome.Accepted)
         {
             onErrorCode?.Invoke("INGESTION_ACCEPTANCE_UNCERTAIN");
+            httpContext.Response.Headers[MemoryUnitIdHeader] = memoryUnitId;
+            httpContext.Response.Headers[OperationIdHeader] = operationId;
             ErrorResults.SetRetryAfter(httpContext, acceptance.RetryAfterSeconds ?? DefaultRetryAfterSeconds);
             return Results.Json(
                 new ErrorResponse(
@@ -246,9 +280,9 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
 
         try
         {
-            string instanceId = await _workflowScheduler
-                .ScheduleAsync(memoryUnitId, input, CancellationToken.None)
-                .ConfigureAwait(false);
+            string instanceId = await (work is not null && _workflowScheduler is DaprIngestionWorkflowScheduler shared
+                ? shared.ScheduleAdmittedAsync(memoryUnitId, input, work, CancellationToken.None)
+                : _workflowScheduler.ScheduleAsync(memoryUnitId, input, CancellationToken.None)).ConfigureAwait(false);
 
             if (heldReservation is { PendingLeaseValue: { } pendingLease, AcquisitionToken: { } acqToken })
             {
