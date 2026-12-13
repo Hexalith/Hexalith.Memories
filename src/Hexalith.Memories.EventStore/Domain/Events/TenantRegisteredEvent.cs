@@ -7,7 +7,23 @@ namespace Hexalith.Memories.EventStore.Domain.Events;
 
 
 /// <summary>Tenant registration event.</summary>
+/// <param name="TenantId">The tenant bound to this registration.</param>
+/// <param name="DisplayName">The tenant display name.</param>
+/// <param name="RegisteredAt">The registration timestamp.</param>
 public sealed record TenantRegisteredEvent(
     string TenantId,
     string DisplayName,
-    DateTimeOffset RegisteredAt) : IMemoriesEventPayload;
+    DateTimeOffset RegisteredAt) : IMemoriesEventPayload
+{
+    /// <summary>Gets the canonical operator that authorized provisioning.</summary>
+    public string? InitiatingPrincipal { get; init; }
+
+    /// <summary>Gets the stable fingerprint of the verified initiating issuer and subject.</summary>
+    public string? InitiatingIdentityFingerprint { get; init; }
+
+    /// <summary>Gets the original operator artifact revision.</summary>
+    public long? OperatorArtifactRevision { get; init; }
+
+    /// <summary>Gets the owning provisioning workflow instance.</summary>
+    public string? ProvisioningAttemptId { get; init; }
+}

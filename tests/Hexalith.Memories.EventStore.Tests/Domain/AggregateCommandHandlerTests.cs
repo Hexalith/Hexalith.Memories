@@ -137,18 +137,265 @@ public sealed class AggregateCommandHandlerTests
     }
 
     [Fact]
+    public void RegisterTenant_PropagatesOperatorEvidenceToTheEventAndFold()
+    {
+        RegisterTenantCommand command = new("tenant-1", "Tenant 1", FixedNow)
+        {
+            InitiatingPrincipal = "system:operator",
+            InitiatingIdentityFingerprint = new string('A', 64),
+            OperatorArtifactRevision = 42,
+            ProvisioningAttemptId = "attempt-1",
+        };
+        TenantRegisteredEvent registered = MemoriesTenantAggregate.Handle(command, null)
+            .Events.ShouldHaveSingleItem().ShouldBeOfType<TenantRegisteredEvent>();
+        var state = new MemoriesTenantAggregateState();
+        state.Apply(registered);
+
+        registered.TenantId.ShouldBe(command.TenantId);
+        registered.InitiatingPrincipal.ShouldBe(command.InitiatingPrincipal);
+        registered.OperatorArtifactRevision.ShouldBe(command.OperatorArtifactRevision);
+        registered.InitiatingIdentityFingerprint.ShouldBe(command.InitiatingIdentityFingerprint);
+        state.InitiatingIdentityFingerprint.ShouldBe(command.InitiatingIdentityFingerprint);
+        state.TenantId.ShouldBe(command.TenantId);
+        state.InitiatingPrincipal.ShouldBe(command.InitiatingPrincipal);
+        state.OperatorArtifactRevision.ShouldBe(command.OperatorArtifactRevision);
+    }
+
+    [Fact]
+    public void RegisterTenant_ExistingStateRetainsItsFirstRegistrationEvidence()
+    {
+        var state = new MemoriesTenantAggregateState();
+        state.Apply(new TenantRegisteredEvent("tenant-1", "Tenant 1", FixedNow) { InitiatingPrincipal = "system:operator", OperatorArtifactRevision = 42, ProvisioningAttemptId = "attempt-1" });
+        state.Apply(new TenantLifecycleStatusUpdatedEvent("tenant-1", TenantStatus.Active, FixedNow));
+
+        MemoriesTenantAggregate.Handle(
+            new RegisterTenantCommand("tenant-1", "Tenant 1", FixedNow) { InitiatingPrincipal = "system:other-operator", OperatorArtifactRevision = 43, ProvisioningAttemptId = "attempt-1" }, state).IsNoOp.ShouldBeTrue();
+        state.Apply(new TenantRegisteredEvent("tenant-2", "Tenant 2", FixedNow) { InitiatingPrincipal = "system:other-operator", OperatorArtifactRevision = 43, ProvisioningAttemptId = "attempt-1" });
+
+        state.TenantId.ShouldBe("tenant-1");
+        state.InitiatingPrincipal.ShouldBe("system:operator");
+        state.OperatorArtifactRevision.ShouldBe(42);
+        state.Status.ShouldBe(TenantStatus.Active);
+    }
+
+    [Fact]
+    public void RegisterTenant_LegacyRegistrationKeepsItsUnrecordedEvidence()
+    {
+        var state = new MemoriesTenantAggregateState();
+        state.Apply(new TenantRegisteredEvent("tenant-1", "Tenant 1", FixedNow));
+        state.Apply(new TenantRegisteredEvent("tenant-1", "Tenant 1", FixedNow) { InitiatingPrincipal = "system:operator", OperatorArtifactRevision = 42, ProvisioningAttemptId = "attempt-1" });
+
+        state.TenantId.ShouldBe("tenant-1");
+        state.InitiatingPrincipal.ShouldBeNull();
+        state.OperatorArtifactRevision.ShouldBeNull();
+    }
+
+    [Fact]
+    public void TenantProvisioning_ExactFailedPredecessorOwnsRetryAndFencesOtherDecisions()
+    {
+        const string tenant = "tenant-1";
+        const string principal = "system:operator";
+        var first = new RegisterTenantCommand(tenant, "Initial name", FixedNow)
+        {
+            InitiatingPrincipal = principal,
+            InitiatingIdentityFingerprint = new string('A', 64),
+            OperatorArtifactRevision = 42,
+            ProvisioningAttemptId = "first",
+        };
+        MemoriesDomainResult registration = MemoriesTenantAggregate.Handle(first, null);
+        var state = new MemoriesTenantAggregateState();
+        state.Apply(registration.Events.Single().ShouldBeOfType<TenantRegisteredEvent>());
+        MemoriesTenantAggregate.Handle(first with { ProvisioningAttemptId = "competing" }, state).ProvisioningReceipt.ShouldBeNull();
+        MemoriesTenantAggregate.Handle(first with { InitiatingPrincipal = "system:other" }, state).ProvisioningReceipt.ShouldBeNull();
+
+        var terminal = new UpdateTenantLifecycleStatusCommand(tenant, TenantStatus.Failed, FixedNow)
+        {
+            InitiatingPrincipal = principal,
+            InitiatingIdentityFingerprint = new string('A', 64),
+            OperatorArtifactRevision = 42,
+            ProvisioningAttemptId = "first",
+        };
+        state.Apply(MemoriesTenantAggregate.Handle(terminal, state).Events.Single().ShouldBeOfType<TenantLifecycleStatusUpdatedEvent>());
+        var retry = first with { ExpectedPreviousProvisioningAttemptId = "first", ProvisioningAttemptId = "second" };
+        MemoriesTenantAggregate.Handle(retry with { ExpectedPreviousProvisioningAttemptId = "older" }, state).ProvisioningReceipt.ShouldBeNull();
+        MemoriesTenantAggregate.Handle(retry with { OperatorArtifactRevision = 43 }, state).ProvisioningReceipt.ShouldBeNull();
+        MemoriesTenantAggregate.Handle(retry with { InitiatingIdentityFingerprint = new string('B', 64) }, state)
+            .ProvisioningReceipt.ShouldBeNull();
+        MemoriesDomainResult replacement = MemoriesTenantAggregate.Handle(retry, state);
+        replacement.ProvisioningReceipt.ShouldNotBeNull().Matches(tenant, principal, 42, "second", TenantStatus.Provisioning).ShouldBeTrue();
+        state.Apply(replacement.Events.Single().ShouldBeOfType<TenantLifecycleStatusUpdatedEvent>());
+
+        MemoriesTenantAggregate.Handle(retry with { ProvisioningAttemptId = "competing" }, state).ProvisioningReceipt.ShouldBeNull();
+        MemoriesTenantAggregate.Handle(first, state).ProvisioningReceipt.ShouldBeNull();
+        MemoriesTenantAggregate.Handle(terminal, state).ProvisioningReceipt.ShouldBeNull();
+        MemoriesTenantAggregate.Handle(terminal with
+        {
+            Status = TenantStatus.Deleting,
+            InitiatingPrincipal = null,
+            ExpectedDeletionSourceStatus = TenantStatus.Failed,
+        }, state).ProvisioningReceipt.ShouldBeNull();
+        MemoriesTenantAggregate.Handle(retry, state).ProvisioningReceipt.ShouldBe(replacement.ProvisioningReceipt);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TenantProvisioning_DeletionFailureDiffersFromSchedulingRollback(bool schedulingRollback)
+    {
+        const string tenant = "tenant-1";
+        const string principal = "system:operator";
+        var register = new RegisterTenantCommand(tenant, "Initial name", FixedNow)
+        {
+            InitiatingPrincipal = principal,
+            InitiatingIdentityFingerprint = new string('A', 64),
+            OperatorArtifactRevision = 42,
+            ProvisioningAttemptId = "first",
+        };
+        var state = new MemoriesTenantAggregateState();
+        state.Apply(MemoriesTenantAggregate.Handle(register, null).Events.Single().ShouldBeOfType<TenantRegisteredEvent>());
+        var failed = new UpdateTenantLifecycleStatusCommand(tenant, TenantStatus.Failed, FixedNow)
+        {
+            InitiatingPrincipal = principal,
+            InitiatingIdentityFingerprint = new string('A', 64),
+            OperatorArtifactRevision = 42,
+            ProvisioningAttemptId = "first",
+        };
+        state.Apply(MemoriesTenantAggregate.Handle(failed, state).Events.Single().ShouldBeOfType<TenantLifecycleStatusUpdatedEvent>());
+        state.Apply(MemoriesTenantAggregate.Handle(failed with
+        {
+            Status = TenantStatus.Deleting,
+            InitiatingPrincipal = null,
+            ExpectedDeletionSourceStatus = TenantStatus.Failed,
+            DeletionWorkflowInstanceId = "delete-1",
+        }, state).Events.Single().ShouldBeOfType<TenantLifecycleStatusUpdatedEvent>());
+        state.Apply(MemoriesTenantAggregate.Handle(failed with
+        {
+            InitiatingPrincipal = null,
+            ExpectedDeletionSourceStatus = TenantStatus.Deleting,
+            DeletionWorkflowInstanceId = "delete-1",
+            ExpectedDeletionWorkflowInstanceId = "delete-1",
+            IsDeletionSchedulingRollback = schedulingRollback,
+        }, state).Events.Single().ShouldBeOfType<TenantLifecycleStatusUpdatedEvent>());
+
+        MemoriesDomainResult retry = MemoriesTenantAggregate.Handle(register with
+        {
+            ProvisioningAttemptId = "second",
+            ExpectedPreviousProvisioningAttemptId = "first",
+        }, state);
+        (retry.ProvisioningReceipt is not null).ShouldBe(schedulingRollback);
+    }
+
+    [Theory]
+    [InlineData("Tenant-1")]
+    [InlineData("system")]
+    [InlineData("index")]
+    [InlineData("tenant-")]
+    [InlineData("-tenant")]
+    [InlineData("tenant_a")]
+    public void RegisterTenant_RefusesInvalidProvisioningTenant(string tenantId)
+    {
+        RegisterTenantCommand command = new(tenantId, "Tenant 1", FixedNow)
+        {
+            InitiatingPrincipal = "system:operator",
+            InitiatingIdentityFingerprint = new string('A', 64),
+            OperatorArtifactRevision = 42,
+            ProvisioningAttemptId = "attempt-1",
+        };
+
+        MemoriesDomainResult result = MemoriesTenantAggregate.Handle(command, null);
+        result.Events.ShouldBeEmpty();
+        result.ProvisioningReceipt.ShouldBeNull();
+    }
+
+    [Fact]
+    public void DeletionClaimAndReclaim_FenceStaleClaimantsAndTerminalUpdates()
+    {
+        const string tenant = "tenant-1";
+        const string principal = "system:operator";
+        string identityFingerprint = new('A', 64);
+        RegisterTenantCommand registration = new(tenant, "Initial name", FixedNow)
+        {
+            InitiatingPrincipal = principal,
+            InitiatingIdentityFingerprint = identityFingerprint,
+            OperatorArtifactRevision = 42,
+            ProvisioningAttemptId = "provision-1",
+        };
+        var state = new MemoriesTenantAggregateState();
+        state.Apply(MemoriesTenantAggregate.Handle(registration, null).Events.Single().ShouldBeOfType<TenantRegisteredEvent>());
+        UpdateTenantLifecycleStatusCommand active = new(tenant, TenantStatus.Active, FixedNow)
+        {
+            InitiatingPrincipal = principal,
+            InitiatingIdentityFingerprint = identityFingerprint,
+            OperatorArtifactRevision = 42,
+            ProvisioningAttemptId = "provision-1",
+        };
+        state.Apply(MemoriesTenantAggregate.Handle(active, state).Events.Single().ShouldBeOfType<TenantLifecycleStatusUpdatedEvent>());
+        UpdateTenantLifecycleStatusCommand firstClaim = active with
+        {
+            Status = TenantStatus.Deleting,
+            InitiatingPrincipal = null,
+            ExpectedDeletionSourceStatus = TenantStatus.Active,
+            DeletionWorkflowInstanceId = "delete-1",
+        };
+        state.Apply(MemoriesTenantAggregate.Handle(firstClaim, state).Events.Single().ShouldBeOfType<TenantLifecycleStatusUpdatedEvent>());
+        MemoriesTenantAggregate.Handle(firstClaim, state).ProvisioningReceipt.ShouldNotBeNull().DeletionWorkflowInstanceId.ShouldBe("delete-1");
+        MemoriesDomainResult replayedClaim = MemoriesTenantAggregate.Handle(
+            firstClaim with { DeletionWorkflowInstanceId = "competing-claim" }, state);
+        replayedClaim.IsNoOp.ShouldBeTrue();
+        replayedClaim.ProvisioningReceipt.ShouldNotBeNull().DeletionWorkflowInstanceId.ShouldBe("delete-1");
+
+        UpdateTenantLifecycleStatusCommand reclaim = firstClaim with
+        {
+            ExpectedDeletionSourceStatus = TenantStatus.Deleting,
+            DeletionWorkflowInstanceId = "delete-2",
+            ExpectedDeletionWorkflowInstanceId = "delete-1",
+        };
+        state.Apply(MemoriesTenantAggregate.Handle(reclaim, state).Events.Single().ShouldBeOfType<TenantLifecycleStatusUpdatedEvent>());
+        MemoriesTenantAggregate.Handle(reclaim, state).ProvisioningReceipt.ShouldNotBeNull().DeletionWorkflowInstanceId.ShouldBe("delete-2");
+        MemoriesDomainResult replayedReclaim = MemoriesTenantAggregate.Handle(
+            reclaim with { DeletionWorkflowInstanceId = "competing-reclaim" }, state);
+        replayedReclaim.IsNoOp.ShouldBeTrue();
+        replayedReclaim.ProvisioningReceipt.ShouldNotBeNull().DeletionWorkflowInstanceId.ShouldBe("delete-2");
+        MemoriesTenantAggregate.Handle(firstClaim with { DeletionWorkflowInstanceId = "stale-first-claim" }, state)
+            .ProvisioningReceipt.ShouldBeNull();
+        MemoriesTenantAggregate.Handle(reclaim with
+        {
+            DeletionWorkflowInstanceId = "stale-reclaim",
+            ExpectedDeletionWorkflowInstanceId = "unrelated",
+        }, state).ProvisioningReceipt.ShouldBeNull();
+
+        UpdateTenantLifecycleStatusCommand staleFailure = reclaim with
+        {
+            Status = TenantStatus.Failed,
+            DeletionWorkflowInstanceId = "delete-1",
+        };
+        MemoriesTenantAggregate.Handle(staleFailure, state).ProvisioningReceipt.ShouldBeNull();
+        MemoriesTenantAggregate.Handle(staleFailure with { Status = TenantStatus.Active, IsDeletionSchedulingRollback = true }, state)
+            .ProvisioningReceipt.ShouldBeNull();
+        UpdateTenantLifecycleStatusCommand currentFailure = staleFailure with
+        {
+            DeletionWorkflowInstanceId = "delete-2",
+            ExpectedDeletionWorkflowInstanceId = "delete-2",
+        };
+        state.Apply(MemoriesTenantAggregate.Handle(currentFailure, state).Events.Single().ShouldBeOfType<TenantLifecycleStatusUpdatedEvent>());
+        MemoriesTenantAggregate.Handle(staleFailure, state).ProvisioningReceipt.ShouldBeNull();
+        MemoriesTenantAggregate.Handle(currentFailure, state).ProvisioningReceipt.ShouldNotBeNull().DeletionWorkflowInstanceId.ShouldBe("delete-2");
+    }
+
+    [Fact]
     public void TenantLifecycleStatus_WhenStatusIsChanged_EmitsStatusEvent()
     {
         MemoriesTenantAggregateState state = new();
         state.Apply(new TenantRegisteredEvent("tenant-1", "Tenant 1", FixedNow));
+        state.Apply(new TenantLifecycleStatusUpdatedEvent("tenant-1", TenantStatus.Active, FixedNow));
 
         MemoriesDomainResult result = MemoriesTenantAggregate.Handle(
-            new UpdateTenantLifecycleStatusCommand("tenant-1", TenantStatus.Active, FixedNow),
+            new UpdateTenantLifecycleStatusCommand("tenant-1", TenantStatus.Deleting, FixedNow),
             state);
 
         TenantLifecycleStatusUpdatedEvent @event =
             result.Events.ShouldHaveSingleItem().ShouldBeOfType<TenantLifecycleStatusUpdatedEvent>();
-        @event.Status.ShouldBe(TenantStatus.Active);
+        @event.Status.ShouldBe(TenantStatus.Deleting);
     }
 
     [Fact]

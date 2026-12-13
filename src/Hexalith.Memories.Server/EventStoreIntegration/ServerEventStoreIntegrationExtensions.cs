@@ -43,9 +43,9 @@ internal static class ServerEventStoreIntegrationExtensions
         services.TryAddSingleton<ISearchIndexMaintenance, RedisSearchIndexMaintenanceAdapter>();
         services.TryAddSingleton<IEventIngestionTelemetry, EventIngestionTelemetryAdapter>();
 
+        services.AddHostedService<RoutedTenantProvisioningStartupService>();
         services.AddHostedService<EventStoreRoutingConfigValidator>();
         services.AddHostedService<EventStoreObservationStartupActivator>();
-        services.AddHostedService<RoutedTenantProvisioningStartupService>();
 
         return services;
     }

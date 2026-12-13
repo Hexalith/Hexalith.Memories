@@ -26,6 +26,7 @@ using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Telemetry.Infrastructure;
 using Hexalith.Memories.Server.Actors;
 using Hexalith.Memories.Server.Admission;
+using Hexalith.Memories.Server.Authentication.OperatorArtifact;
 using Hexalith.Memories.Server.Tenants;
 using Hexalith.Memories.Telemetry;
 using Hexalith.Memories.TestHelpers.Process;
@@ -42,6 +43,8 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
 {
     private const string StateStoreName = "statestore";
     private const string TenantRegistryIndexKey = "tenant-registry-index";
+    private const string ProvisioningOperatorSubject = "integration-test-provisioning-operator";
+    private const string OperatorSecretStoreType = "secretstores.local.file";
     internal const string OpenBaoRecoveryTenantId = "tenant-openbao-recovery";
     internal const string OpenBaoRuntimeCanarySecretName = "story29-runtime-canary";
 
@@ -298,6 +301,16 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
     /// <param name="lifetime">Optional token lifetime; defaults to 10 minutes.</param>
     /// <returns>The compact-serialized JWT string.</returns>
     public static string MintServerBearer(string? tenantId = null, TimeSpan? lifetime = null)
+        => MintServerBearer(
+            string.IsNullOrWhiteSpace(tenantId) ? "integration-test-server" : $"integration-test-{tenantId}",
+            tenantId,
+            lifetime);
+
+    /// <summary>Mints the tenant-claim-free fixture bearer authorized for provisioning.</summary>
+    internal static string MintProvisioningOperatorBearer()
+        => MintServerBearer(ProvisioningOperatorSubject, tenantId: null, lifetime: null);
+
+    private static string MintServerBearer(string subject, string? tenantId, TimeSpan? lifetime)
     {
         DateTime now = DateTime.UtcNow;
         DateTime expires = now.Add(lifetime ?? TimeSpan.FromMinutes(10));
@@ -306,7 +319,7 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
 
         var claims = new Dictionary<string, object>(StringComparer.Ordinal)
         {
-            ["sub"] = string.IsNullOrWhiteSpace(tenantId) ? "integration-test-server" : $"integration-test-{tenantId}",
+            ["sub"] = subject,
         };
         if (!string.IsNullOrWhiteSpace(tenantId))
         {
@@ -329,8 +342,8 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
 
     /// <summary>
     /// Attaches a per-request Memories Server bearer token to outbound <see cref="MemoriesClient"/> requests. The
-    /// tenant claim is derived from the outgoing request — route (<c>/api/v1/tenants/{tenantId}/...</c>), query
-    /// (<c>?tenantId=</c>), or JSON body (<c>tenantId</c>) — so it always matches the tenant the request operates on.
+    /// provisioning route uses the fixture operator. Other calls derive the tenant claim from the route,
+    /// query string, or JSON body.
     /// Requests that already carry an <c>Authorization</c> header are left untouched, letting individual tests inject
     /// their own token (e.g. expired- or wrong-tenant-token scenarios).
     /// </summary>
@@ -342,10 +355,12 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         {
             if (request.Headers.Authorization is null)
             {
-                string? tenantId = await ResolveRequestTenantAsync(request, cancellationToken).ConfigureAwait(false);
-                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
-                    "Bearer",
-                    MintServerBearer(tenantId));
+                bool provisionsTenant = request.Method == HttpMethod.Post
+                    && string.Equals(request.RequestUri?.AbsolutePath.TrimEnd('/'), MemoriesRoutes.Tenants, StringComparison.OrdinalIgnoreCase);
+                string bearer = provisionsTenant
+                    ? MintProvisioningOperatorBearer()
+                    : MintServerBearer(await ResolveRequestTenantAsync(request, cancellationToken).ConfigureAwait(false));
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", bearer);
             }
 
             return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
@@ -380,7 +395,7 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
                 }
             }
 
-            // 3. JSON body: { "tenantId": "..." } (e.g. POST /api/v1/tenants, POST /api/v1/ingest).
+            // 3. JSON body: { "tenantId": "..." } (e.g. POST /api/v1/ingest).
             if (request.Content is not null
                 && string.Equals(
                     request.Content.Headers.ContentType?.MediaType,
@@ -2068,10 +2083,11 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
             PersistenceModelMapper.ToStored(entry),
             cancellationToken).ConfigureAwait(false);
 
-        List<string> index = await GetDaprStateAsync<List<string>>(
+        (List<string>? existing, string? etag) = await GetDaprStateAsync<List<string>>(
             client,
             TenantRegistryIndexKey,
-            cancellationToken).ConfigureAwait(false) ?? [];
+            cancellationToken).ConfigureAwait(false);
+        List<string> index = existing ?? [];
         if (!index.Contains(tenantId, StringComparer.Ordinal))
         {
             index.Add(tenantId);
@@ -2079,7 +2095,8 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
                 client,
                 TenantRegistryIndexKey,
                 index,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                etag).ConfigureAwait(false);
         }
     }
 
@@ -2328,10 +2345,11 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         HttpClient client = _daprStateClient
             ?? throw new InvalidOperationException("DAPR state client is unavailable before the topology has started.");
-        return await GetDaprStateAsync<TenantRegistryEntry>(
+        (TenantRegistryEntry? entry, _) = await GetDaprStateAsync<TenantRegistryEntry>(
             client,
             $"tenant-registry-{tenantId}",
             cancellationToken).ConfigureAwait(false);
+        return entry;
     }
 
     /// <summary>Starts the stopped FalkorDB resource in place and waits for backend and API recovery.</summary>
@@ -2467,6 +2485,10 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
                     defaultAccess: deny
                     allowedSecrets:
                       - access-telemetry-marker-key
+                  - storeName: {{OperatorIdentityArtifactOptions.DefaultSecretStoreName}}
+                    defaultAccess: deny
+                    allowedSecrets:
+                      - {{OperatorIdentityArtifactOptions.DefaultArtifactSecretKey}}
             """;
         File.WriteAllText(_tempDaprConfigPath, baseConfig);
 
@@ -2492,6 +2514,64 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
             """);
             return path;
         }
+    }
+
+    /// <summary>Writes the fixture operator artifact and its isolated Dapr component manifest.</summary>
+    /// <param name="tempDirectory">The fixture-owned temporary directory.</param>
+    /// <param name="daprAppId">The sole sidecar app ID permitted to use the component.</param>
+    /// <param name="publishedAtUtc">The publication time of the fixture artifact.</param>
+    /// <returns>The component manifest path for the Memories sidecar.</returns>
+    internal static string WriteOperatorSecretsComponent(
+        string tempDirectory,
+        string daprAppId,
+        DateTimeOffset publishedAtUtc)
+    {
+        string componentDirectory = Path.Combine(tempDirectory, "operator-secrets-component");
+        OpenBaoProtectedFileSystem.CreateDirectory(componentDirectory);
+
+        var artifact = new OperatorIdentityArtifact(
+            OperatorIdentityArtifact.SupportedSchemaVersion,
+            Revision: 1,
+            OperatorIdentityArtifact.RequiredRevocationMaxAgeSeconds,
+            publishedAtUtc,
+            publishedAtUtc.AddDays(1),
+            new OperatorPrincipalIdentity(ServerDevIssuer, "integration-test-artifact-writer"),
+            new OperatorArtifactReviewRecord("34.44", "integration-tests", publishedAtUtc, "Provision integration-test tenants."),
+            Workloads: [],
+            HumanOperators:
+            [
+                new OperatorHumanPrincipalEntry(
+                    ServerDevIssuer,
+                    ProvisioningOperatorSubject,
+                    OperatorIdentityArtifact.CanonicalSystemPrincipalPrefix + ProvisioningOperatorSubject,
+                    OperatorScoped: true,
+                    [OperatorLifecycleOperation.TenantProvisioning]),
+            ],
+            ChannelRoutes: []);
+        string secretPath = Path.GetFullPath(Path.Combine(tempDirectory, "operator-secrets.json"));
+        OpenBaoProtectedFileSystem.WriteAllTextAtomically(
+            secretPath,
+            JsonSerializer.Serialize(new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [OperatorIdentityArtifactOptions.DefaultArtifactSecretKey] = OperatorIdentityArtifactJson.Serialize(artifact),
+            }));
+
+        string componentPath = Path.Combine(componentDirectory, "operator-secrets.yaml");
+        OpenBaoProtectedFileSystem.WriteAllTextAtomically(componentPath, $$"""
+            apiVersion: dapr.io/v1alpha1
+            kind: Component
+            metadata:
+              name: {{OperatorIdentityArtifactOptions.DefaultSecretStoreName}}
+            spec:
+              type: {{OperatorSecretStoreType}}
+              version: v1
+              metadata:
+                - name: secretsFile
+                  value: {{JsonSerializer.Serialize(secretPath)}}
+            scopes:
+              - {{JsonSerializer.Serialize(daprAppId)}}
+            """);
+        return componentPath;
     }
 
     private void DeleteTempDaprConfig()
@@ -2659,6 +2739,18 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
             .ConfigureAwait(false);
         ConfigureGatewayTestAuthentication(_builder.Resources.Single(resource => resource.Name == "eventstore"));
         IResource memories = _builder.Resources.Single(resource => resource.Name == "memories");
+        string operatorSecretsPath = WriteOperatorSecretsComponent(
+            Path.GetDirectoryName(_tempDaprConfigPath)!,
+            _daprAppId,
+            DateTimeOffset.UtcNow);
+        IDaprSidecarResource serverSidecar = memories.Annotations.OfType<DaprSidecarAnnotation>().Single().Sidecar;
+        IResourceBuilder<IDaprSidecarResource> sidecarBuilder = _builder.CreateResourceBuilder(serverSidecar);
+        IResourceBuilder<IDaprComponentResource> operatorSecrets = sidecarBuilder.ApplicationBuilder.AddDaprComponent(
+            OperatorIdentityArtifactOptions.DefaultSecretStoreName,
+            OperatorSecretStoreType,
+            new DaprComponentOptions { LocalPath = operatorSecretsPath });
+        _ = sidecarBuilder.WithReference(operatorSecrets);
+
         memories.Annotations.Add(new EnvironmentCallbackAnnotation(context =>
         {
             context.EnvironmentVariables["Ingestion__UrlFetcher__AllowPrivateHosts"] = _allowPrivateHosts ? "true" : "false";
@@ -2729,10 +2821,8 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
             await _beforeClientSetup(_app, cancellationToken).ConfigureAwait(false);
         }
 
-        // The Memories Server enforces a fallback authentication policy (Story 20.1) plus a per-tenant
-        // authorization filter (Story 20.2), so every non-anonymous call needs a server-realm bearer whose
-        // tenant claim matches the accessed tenant. Reuse Aspire's endpoint resolution for the base address, then
-        // route requests through ServerBearerAuthHandler, which mints and attaches that token per request.
+        // Reuse Aspire's endpoint resolution and attach the server-realm bearer per request.
+        // Provisioning uses the fixture operator, and tenant-scoped calls use the matching tenant claim.
         Uri memoriesBaseAddress;
         using (HttpClient endpointProbe = _app.CreateHttpClient("memories"))
         {
@@ -3035,7 +3125,8 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         HttpClient client,
         string key,
         T value,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? etag = null)
     {
         using MemoryStream stream = new();
         await using (Utf8JsonWriter writer = new(stream))
@@ -3043,6 +3134,14 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
             writer.WriteStartArray();
             writer.WriteStartObject();
             writer.WriteString("key", key);
+            if (etag is not null)
+            {
+                writer.WriteString("etag", etag);
+            }
+
+            writer.WriteStartObject("options");
+            writer.WriteString("concurrency", "first-write");
+            writer.WriteEndObject();
             writer.WritePropertyName("value");
             JsonSerializer.Serialize(writer, value, MemoriesJsonContext.Options);
             writer.WriteEndObject();
@@ -3058,7 +3157,7 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         response.EnsureSuccessStatusCode();
     }
 
-    private static async Task<T?> GetDaprStateAsync<T>(
+    private static async Task<(T? Value, string? ETag)> GetDaprStateAsync<T>(
         HttpClient client,
         string key,
         CancellationToken cancellationToken)
@@ -3068,14 +3167,15 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
             cancellationToken).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.NoContent || response.StatusCode == HttpStatusCode.NotFound)
         {
-            return default;
+            return (default, null);
         }
 
         response.EnsureSuccessStatusCode();
         string json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        return string.IsNullOrWhiteSpace(json)
-            ? default
-            : JsonSerializer.Deserialize<T>(json, MemoriesJsonContext.Options);
+        string? etag = response.Headers.TryGetValues("ETag", out IEnumerable<string>? values)
+            ? values.Single().Trim('"')
+            : null;
+        return (string.IsNullOrWhiteSpace(json) ? default : JsonSerializer.Deserialize<T>(json, MemoriesJsonContext.Options), etag);
     }
 
     private async Task DisposeTopologyAsync(CancellationToken cancellationToken)

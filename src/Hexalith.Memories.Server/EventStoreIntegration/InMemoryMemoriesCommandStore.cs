@@ -8,7 +8,11 @@ namespace Hexalith.Memories.Server.EventStoreIntegration;
 using System.Collections.Concurrent;
 using System.Text.Json;
 
+using Hexalith.Memories.EventStore.Domain.Aggregates;
 using Hexalith.Memories.EventStore.Domain.Commands;
+using Hexalith.Memories.EventStore.Domain.Events;
+using Hexalith.Memories.EventStore.Domain.Results;
+using Hexalith.Memories.EventStore.Domain.States;
 
 /// <summary>Test fallback command store used when the EventStore gateway is not composed.</summary>
 internal sealed class InMemoryMemoriesCommandStore : IMemoriesCommandStore
@@ -16,6 +20,7 @@ internal sealed class InMemoryMemoriesCommandStore : IMemoriesCommandStore
     private static readonly JsonSerializerOptions SerializerOptions = JsonSerializerOptions.Web;
 
     private readonly ConcurrentDictionary<string, (string OperationId, string Payload)> _entries = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, MemoriesTenantAggregateState> _tenants = new(StringComparer.Ordinal);
     private int _mutationCount;
 
     /// <summary>Gets the number of distinct authoritative mutations accepted by this store.</summary>
@@ -34,6 +39,48 @@ internal sealed class InMemoryMemoriesCommandStore : IMemoriesCommandStore
         ArgumentException.ThrowIfNullOrWhiteSpace(actorId);
         cancellationToken.ThrowIfCancellationRequested();
         return Task.FromResult($"{TCommand.CommandType}:{command.AggregateId}");
+    }
+
+    /// <inheritdoc/>
+    public Task<TenantProvisioningReceipt?> CommitTenantLifecycleAsync<TCommand>(
+        string tenantId,
+        TCommand command,
+        string actorId,
+        CancellationToken cancellationToken)
+        where TCommand : IMemoriesCommandContract
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        lock (_tenants)
+        {
+            _tenants.TryGetValue(tenantId, out MemoriesTenantAggregateState? state);
+            MemoriesDomainResult result = command switch
+            {
+                RegisterTenantCommand register when register.TenantId == tenantId && register.InitiatingPrincipal == actorId
+                    => MemoriesTenantAggregate.Handle(register, state),
+                UpdateTenantLifecycleStatusCommand update when update.TenantId == tenantId
+                    && (update.InitiatingPrincipal == actorId
+                        || (update.ExpectedDeletionSourceStatus is not null && update.DeletionWorkflowInstanceId == actorId))
+                    => MemoriesTenantAggregate.Handle(update, state),
+                _ => MemoriesDomainResult.NoOp(),
+            };
+            foreach (IMemoriesEventPayload @event in result.Events)
+            {
+                switch (@event)
+                {
+                    case TenantRegisteredEvent registered:
+                        state = new MemoriesTenantAggregateState();
+                        state.Apply(registered);
+                        _tenants.Add(tenantId, state);
+                        break;
+                    case TenantLifecycleStatusUpdatedEvent updated:
+                        state!.Apply(updated);
+                        break;
+                }
+            }
+
+            return Task.FromResult(result.ProvisioningReceipt);
+        }
     }
 
     /// <inheritdoc/>

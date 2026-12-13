@@ -6,4 +6,24 @@
 namespace Hexalith.Memories.Server.Activities.Tenants;
 
 /// <summary>Input for initializing tenant registry state with workflow ownership information.</summary>
-public sealed record InitializeTenantRegistryInput(string TenantId, string DisplayName, string WorkflowInstanceId);
+/// <param name="TenantId">The tenant bound to this provisioning operation.</param>
+/// <param name="DisplayName">The tenant display name.</param>
+/// <param name="WorkflowInstanceId">The workflow requesting registry ownership.</param>
+/// <param name="InitiatingPrincipal">The canonical operator initiating provisioning.</param>
+/// <param name="OperatorArtifactRevision">The verified operator artifact revision.</param>
+public sealed record InitializeTenantRegistryInput(
+    string TenantId,
+    string DisplayName,
+    string WorkflowInstanceId,
+    string? InitiatingPrincipal = null,
+    long? OperatorArtifactRevision = null)
+{
+    /// <summary>Gets the stable fingerprint of the exact operator identity authorized at initiation.</summary>
+    public string? InitiatingIdentityFingerprint { get; init; }
+
+    /// <summary>Gets the independently recorded tenant identifier authorized at initiation.</summary>
+    public string? BoundTenantId { get; init; }
+
+    /// <summary>Gets the failed predecessor the operation was authorized to replace.</summary>
+    public string? ExpectedPreviousProvisioningAttemptId { get; init; }
+}

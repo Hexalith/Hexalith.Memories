@@ -11,6 +11,7 @@ using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore.Domain;
 using Hexalith.Memories.EventStore.Domain.Commands;
 using Hexalith.Memories.EventStore.Domain.Events;
+using Hexalith.Memories.EventStore.Domain.Results;
 using Hexalith.Memories.EventStore.Domain.States;
 using Shouldly;
 
@@ -48,22 +49,106 @@ public sealed class MemoriesAggregateAdapterTests
     public async Task TenantDecisionsPreserveOriginalEventsAndRehydrateSnapshotTailAndAdminReplay()
     {
         var aggregate = new MemoriesTenantAggregateAdapter();
-        var register = new RegisterTenantCommand("tenant-a", "Synthetic", Now);
-        DomainResult first = await Process(aggregate, Envelope(register), null);
+        RegisterTenantCommand register = ProvisioningRegistration();
+        DomainResult first = await Process(aggregate, OperatorEnvelope(register), null);
+        TenantProvisioningReceipt? receipt = JsonSerializer.Deserialize<TenantProvisioningReceipt>(first.ResultPayload!, Json);
+        receipt.ShouldNotBeNull().Matches("tenant-a", "system:operator", 42, "attempt-1", TenantStatus.Provisioning).ShouldBeTrue();
+        receipt.InitiatingIdentityFingerprint.ShouldBe(register.InitiatingIdentityFingerprint);
         first.Events.ShouldHaveSingleItem().ShouldBeOfType<TenantRegisteredEvent>();
         var snapshot = new MemoriesTenantAggregateState(); snapshot.Apply((TenantRegisteredEvent)first.Events[0]);
-        DomainResult active = await Process(aggregate, Envelope(new UpdateTenantLifecycleStatusCommand("tenant-a", TenantStatus.Active, Now)),
-            JsonSerializer.SerializeToElement(new DomainServiceCurrentState(JsonSerializer.SerializeToElement(snapshot, Json), [], 1, 1), Json));
+        object provisioningState = new DomainServiceCurrentState(JsonSerializer.SerializeToElement(snapshot, Json), [], 1, 1);
+        DomainResult exactReplay = await Process(aggregate, OperatorEnvelope(register), provisioningState);
+        exactReplay.IsNoOp.ShouldBeTrue();
+        exactReplay.ResultPayload.ShouldBe(first.ResultPayload);
+        var activate = new UpdateTenantLifecycleStatusCommand("tenant-a", TenantStatus.Active, Now)
+        {
+            InitiatingPrincipal = "system:operator",
+            InitiatingIdentityFingerprint = new string('A', 64),
+            OperatorArtifactRevision = 42,
+            ProvisioningAttemptId = "attempt-1",
+        };
+        DomainResult active = await Process(aggregate, OperatorEnvelope(activate),
+            JsonSerializer.SerializeToElement(provisioningState, Json));
         active.Events.ShouldHaveSingleItem().ShouldBeOfType<TenantLifecycleStatusUpdatedEvent>().Status.ShouldBe(TenantStatus.Active);
         EventEnvelope tail = Stored(active.Events[0], MemoriesDomain.Tenants, "tenant-a", 2);
-        DomainResult duplicate = await Process(aggregate, Envelope(register), new DomainServiceCurrentState(JsonSerializer.SerializeToElement(snapshot, Json), [tail], 1, 2));
+        DomainResult duplicate = await Process(aggregate, OperatorEnvelope(register), new DomainServiceCurrentState(JsonSerializer.SerializeToElement(snapshot, Json), [tail], 1, 2));
         duplicate.IsNoOp.ShouldBeTrue();
+        DomainServiceWireResult refusal = DomainServiceWireResult.FromDomainResult(duplicate);
+        refusal.Events.ShouldBeEmpty();
+        refusal.ResultPayload.ShouldBe("false");
+        using JsonDocument refusalJson = JsonDocument.Parse(refusal.ResultPayload!);
+        refusalJson.RootElement.ValueKind.ShouldBe(JsonValueKind.False);
         AggregateReconstructionResult replay = aggregate.Replay(new("tenant-a", MemoriesDomain.Tenants, nameof(MemoriesTenantAggregateAdapter), "tenant-a", 2,
             [Replay(first.Events[0], 1), Replay(active.Events[0], 2)], true, "replay"));
         replay.Status.ShouldBe(AggregateReconstructionStatus.Succeeded);
         using JsonDocument state = JsonDocument.Parse(replay.StateJson!);
         state.RootElement.GetProperty("tenantId").GetString().ShouldBe("tenant-a");
         Enum.Parse<TenantStatus>(state.RootElement.GetProperty("status").GetString()!, ignoreCase: true).ShouldBe(TenantStatus.Active);
+    }
+
+    [Theory]
+    [InlineData("missing-actor")]
+    [InlineData("spoofed-actor")]
+    [InlineData("missing-gateway-stamp")]
+    [InlineData("different-gateway-actor")]
+    [InlineData("wrong-tenant")]
+    public async Task RegisterTenant_RequiresMatchingAuthenticatedGatewayActor(string scenario)
+    {
+        var aggregate = new MemoriesTenantAggregateAdapter();
+        RegisterTenantCommand register = ProvisioningRegistration();
+        CommandEnvelope envelope = OperatorEnvelope(register);
+        envelope = scenario switch
+        {
+            "missing-actor" => OperatorEnvelope(register with { InitiatingPrincipal = null }),
+            "spoofed-actor" => envelope with { UserId = "system:other" },
+            "missing-gateway-stamp" => envelope with { Extensions = null },
+            "different-gateway-actor" => envelope with
+            {
+                Extensions = new Dictionary<string, string>(envelope.Extensions!, StringComparer.Ordinal)
+                {
+                    [EventStoreGatewayVerifiedOrigin.ActorExtensionKey] = "system:other",
+                },
+            },
+            _ => envelope with { TenantId = "foreign-tenant" },
+        };
+        await AssertScopeRefusal(
+            () => Process(aggregate, envelope, null),
+            scenario == "wrong-tenant"
+                ? "The Memories command or replayed state does not match its authenticated aggregate scope."
+                : "The tenant command does not match the authenticated operator.");
+    }
+
+    [Fact]
+    public async Task BoundLifecycleRefusalIsExplicitAndLegacyNoOpOmitsPayload()
+    {
+        var aggregate = new MemoriesTenantAggregateAdapter();
+        var legacy = new MemoriesTenantAggregateState();
+        legacy.Apply(new TenantRegisteredEvent("tenant-a", "Synthetic", Now));
+        legacy.Apply(new TenantLifecycleStatusUpdatedEvent("tenant-a", TenantStatus.Active, Now));
+        object legacyState = new DomainServiceCurrentState(JsonSerializer.SerializeToElement(legacy, Json), [], 2, 2);
+        UpdateTenantLifecycleStatusCommand verify = new("tenant-a", TenantStatus.Active, Now);
+
+        DomainResult unbound = await Process(aggregate, Envelope(verify), legacyState);
+        DomainResult bound = await Process(aggregate, OperatorEnvelope(verify with { ProvisioningAttemptId = "wrong" }), legacyState);
+
+        DomainServiceWireResult.FromDomainResult(unbound).ResultPayload.ShouldBeNull();
+        DomainServiceWireResult refusal = DomainServiceWireResult.FromDomainResult(bound);
+        refusal.Events.ShouldBeEmpty();
+        refusal.ResultPayload.ShouldBe("false");
+    }
+
+    [Fact]
+    public async Task DeletionTransitionRequiresItsGatewayAuthenticatedWorkflow()
+    {
+        var aggregate = new MemoriesTenantAggregateAdapter();
+        UpdateTenantLifecycleStatusCommand command = new("tenant-a", TenantStatus.Deleting, Now)
+        {
+            ExpectedDeletionSourceStatus = TenantStatus.Active,
+            DeletionWorkflowInstanceId = "delete-tenant-a-1",
+        };
+
+        await AssertScopeRefusal(() => Process(aggregate, OperatorEnvelope(command), null),
+            "The tenant command does not match the authenticated operator.");
     }
 
     [Fact]
@@ -198,6 +283,26 @@ public sealed class MemoriesAggregateAdapterTests
     }
 
     private static Task<DomainResult> Process(IDomainProcessor processor, CommandEnvelope command, object? state) => processor.ProcessAsync(command, state);
+    private static RegisterTenantCommand ProvisioningRegistration()
+        => new("tenant-a", "Synthetic", Now)
+        {
+            InitiatingPrincipal = "system:operator",
+            InitiatingIdentityFingerprint = new string('A', 64),
+            OperatorArtifactRevision = 42,
+            ProvisioningAttemptId = "attempt-1",
+        };
+
+    private static CommandEnvelope OperatorEnvelope<T>(T command) where T : IMemoriesCommandContract
+        => Envelope(command) with
+        {
+            UserId = "system:operator",
+            Extensions = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [EventStoreGatewayVerifiedOrigin.ExtensionKey] = "memories",
+                [EventStoreGatewayVerifiedOrigin.ActorExtensionKey] = "system:operator",
+            },
+        };
+
     private static CommandEnvelope Envelope<T>(T command) where T : IMemoriesCommandContract
         => new("message", "tenant-a", T.Domain, command.AggregateId, T.CommandType, JsonSerializer.SerializeToUtf8Bytes(command, Json), "correlation", null, "actor", null);
     private static EventEnvelope Stored(IEventPayload payload, string domain, string aggregate, long sequence)

@@ -11,6 +11,7 @@ using Dapr.Workflow;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Infrastructure;
+using Hexalith.Memories.Server.Tenants;
 
 using Microsoft.Extensions.Logging;
 
@@ -21,19 +22,23 @@ public sealed partial class VerifyTenantActivity : WorkflowActivity<TenantProvis
 {
     private readonly IConnectionMultiplexer _redis;
     private readonly IConnectionMultiplexer _falkorDb;
+    private readonly TenantRegistryService _registry;
     private readonly ILogger<VerifyTenantActivity> _logger;
 
     /// <summary>Initializes a new instance of the <see cref="VerifyTenantActivity"/> class.</summary>
     /// <param name="redis">The Redis connection multiplexer.</param>
     /// <param name="falkorDb">The FalkorDB connection multiplexer.</param>
+    /// <param name="registry">The tenant registry service.</param>
     /// <param name="logger">The logger instance.</param>
     public VerifyTenantActivity(
         [FromKeyedServices("redis")] IConnectionMultiplexer redis,
         [FromKeyedServices("falkordb")] IConnectionMultiplexer falkorDb,
+        TenantRegistryService registry,
         ILogger<VerifyTenantActivity> logger)
     {
         _redis = redis;
         _falkorDb = falkorDb;
+        _registry = registry;
         _logger = logger;
     }
 
@@ -41,6 +46,8 @@ public sealed partial class VerifyTenantActivity : WorkflowActivity<TenantProvis
     public override async Task<bool> RunAsync(WorkflowActivityContext context, TenantProvisioningInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
+        await ProvisioningActivityOwnership.RequireCurrentAttemptAsync(_registry, context, input.TenantId)
+            .ConfigureAwait(false);
         long startTimestamp = Stopwatch.GetTimestamp();
         IDatabase db = _redis.GetDatabase();
         List<string> failures = [];

@@ -220,6 +220,16 @@
       "axesUsed": {"member": "AxesUsed", "shape": "array<string>", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 13, "introducedIn": "1.0"},
       "evidencePacket": {"member": "EvidencePacket", "shape": "object:EvidencePacket", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 14, "introducedIn": "1.0"}
     },
+    "TenantProvisioningWorkflowStatus": {
+      "workflowName": {"member": "WorkflowName","shape": "string","nullable": false,"presence": "always","requiredOnRead": false,"order": 0,"introducedIn": "1.4"},
+      "exists": {"member": "Exists","shape": "boolean","nullable": false,"presence": "always","requiredOnRead": false,"order": 1,"introducedIn": "1.4"},
+      "isWorkflowRunning": {"member": "IsWorkflowRunning","shape": "boolean","nullable": false,"presence": "always","requiredOnRead": false,"order": 2,"introducedIn": "1.4"},
+      "isWorkflowCompleted": {"member": "IsWorkflowCompleted","shape": "boolean","nullable": false,"presence": "always","requiredOnRead": false,"order": 3,"introducedIn": "1.4"},
+      "createdAt": {"member": "CreatedAt","shape": "string:date-time","nullable": false,"presence": "always","requiredOnRead": false,"order": 4,"introducedIn": "1.4"},
+      "lastUpdatedAt": {"member": "LastUpdatedAt","shape": "string:date-time","nullable": false,"presence": "always","requiredOnRead": false,"order": 5,"introducedIn": "1.4"},
+      "runtimeStatus": {"member": "RuntimeStatus","shape": "number:int32","nullable": false,"presence": "always","requiredOnRead": false,"order": 6,"introducedIn": "1.4"},
+      "provisioningStatus": {"member": "ProvisioningStatus","shape": "string:enum:TenantStatus","nullable": true,"presence": "always","requiredOnRead": false,"order": 7,"introducedIn": "1.4"}
+    },
     "TraversalEdgeInfo": {
       "edgeType": {"member": "EdgeType", "shape": "string:enum:EdgeType", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.0"},
       "confidence": {"member": "Confidence", "shape": "number:float32", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.0"},
@@ -478,6 +488,8 @@
       "NESTED_ANNOTATION_NOT_ALLOWED": {"identity": "NESTED_ANNOTATION_NOT_ALLOWED", "shape": "string", "introducedIn": "1.0"},
       "NON_URL_REINGESTION_UNAVAILABLE": {"identity": "NON_URL_REINGESTION_UNAVAILABLE", "shape": "string", "introducedIn": "1.0"},
       "PAGINATION_LIMIT_EXCEEDED": {"identity": "PAGINATION_LIMIT_EXCEEDED", "shape": "string", "introducedIn": "1.0"},
+      "OPERATOR_AUTHORITY_UNAVAILABLE": {"identity": "OPERATOR_AUTHORITY_UNAVAILABLE", "shape": "string", "introducedIn": "1.4"},
+      "OPERATOR_FORBIDDEN": {"identity": "OPERATOR_FORBIDDEN", "shape": "string", "introducedIn": "1.4"},
       "PROVISIONING_STATUS_NOT_FOUND": {"identity": "PROVISIONING_STATUS_NOT_FOUND", "shape": "string", "introducedIn": "1.0"},
       "RATE_LIMIT_EXCEEDED": {"identity": "RATE_LIMIT_EXCEEDED", "shape": "string", "introducedIn": "1.0"},
       "RESTORE_STATUS_NOT_FOUND": {"identity": "RESTORE_STATUS_NOT_FOUND", "shape": "string", "introducedIn": "1.0"},
@@ -509,6 +521,13 @@
     "Public V1 tenant workflow status error bindings": {
       "DELETION_STATUS_NOT_FOUND": {"identity": "deletion-workflow-not-found", "shape": "string", "introducedIn": "1.1"},
       "PROVISIONING_STATUS_NOT_FOUND": {"identity": "provisioning-workflow-not-found", "shape": "string", "introducedIn": "1.1"}
+    },
+    "TenantStatus": {
+      "active": {"identity": "Active=1", "shape": "string", "introducedIn": "1.4"},
+      "compensationFailed": {"identity": "CompensationFailed=4", "shape": "string", "introducedIn": "1.4"},
+      "deleting": {"identity": "Deleting=2", "shape": "string", "introducedIn": "1.4"},
+      "failed": {"identity": "Failed=3", "shape": "string", "introducedIn": "1.4"},
+      "provisioning": {"identity": "Provisioning=0", "shape": "string", "introducedIn": "1.4"}
     },
     "SourceType": {
       "annotation": {"identity": "Annotation=6", "shape": "string", "introducedIn": "1.0"},

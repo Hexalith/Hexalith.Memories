@@ -8,7 +8,9 @@ namespace Hexalith.Memories.Server.Activities.Tenants;
 using Dapr.Workflow;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.EventStore.Domain.Aggregates;
 using Hexalith.Memories.Server.Tenants;
+using Hexalith.Memories.Server.Workflows;
 
 using Microsoft.Extensions.Logging;
 
@@ -33,46 +35,31 @@ public sealed partial class InitializeTenantRegistryActivity : WorkflowActivity<
     {
         ArgumentNullException.ThrowIfNull(input);
 
-        TenantRegistryEntry existing = await _registry
-            .RegisterOrGetTenantEntryAsync(input.TenantId, input.DisplayName, input.WorkflowInstanceId, CancellationToken.None)
-            .ConfigureAwait(false);
-
-        return existing.Tenant.Status switch
+        if (!ProvisioningInitiationEvidence.IsValidOperator(input.InitiatingPrincipal, input.OperatorArtifactRevision)
+            || !MemoriesTenantAggregate.IsIdentityFingerprint(input.InitiatingIdentityFingerprint)
+            || !MemoriesTenantAggregate.IsCanonicalProvisioningTenant(input.BoundTenantId)
+            || input.BoundTenantId != input.TenantId
+            || string.IsNullOrWhiteSpace(input.WorkflowInstanceId)
+            || input.WorkflowInstanceId != context.InstanceId)
         {
-            // The workflow that owns the in-flight provisioning is safe to resume.
-            TenantStatus.Provisioning when string.Equals(existing.WorkflowInstanceId, input.WorkflowInstanceId, StringComparison.Ordinal) =>
-                ReturnInitialized(input.TenantId, existing.Tenant),
+            throw new InvalidOperationException("OPERATOR_FORBIDDEN");
+        }
 
-            // Allow retry from failed states and claim ownership for the retrying workflow.
-            TenantStatus.Failed or TenantStatus.CompensationFailed =>
-                await ResetToProvisioningAsync(input, existing.Tenant).ConfigureAwait(false),
-
-            // Any other owner or terminal state means the tenant already exists.
-            _ => throw new InvalidOperationException("TENANT_ALREADY_EXISTS"),
-        };
-    }
-
-    private TenantInfo ReturnInitialized(string tenantId, TenantInfo tenant)
-    {
-        LogTenantInitialized(_logger, tenantId);
-        return tenant;
-    }
-
-    private async Task<TenantInfo> ResetToProvisioningAsync(InitializeTenantRegistryInput input, TenantInfo existing)
-    {
-        LogRetryingAfterFailure(_logger, input.TenantId, existing.Status);
-        await _registry.UpdateTenantStatusAsync(
+        TenantRegistryEntry entry = await _registry
+            .RegisterOrGetTenantEntryAsync(
                 input.TenantId,
-                TenantStatus.Provisioning,
-                CancellationToken.None,
-                input.WorkflowInstanceId)
+                input.DisplayName,
+                input.WorkflowInstanceId,
+                input.InitiatingPrincipal!,
+                input.InitiatingIdentityFingerprint!,
+                input.OperatorArtifactRevision!.Value,
+                input.ExpectedPreviousProvisioningAttemptId,
+                CancellationToken.None)
             .ConfigureAwait(false);
-        return existing with { Status = TenantStatus.Provisioning };
+        LogTenantInitialized(_logger, input.TenantId);
+        return entry.Tenant;
     }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Tenant '{TenantId}' initialized in registry with Provisioning status")]
     private static partial void LogTenantInitialized(ILogger logger, string tenantId);
-
-    [LoggerMessage(Level = LogLevel.Information, Message = "Tenant '{TenantId}' retrying provisioning from {PreviousStatus} status")]
-    private static partial void LogRetryingAfterFailure(ILogger logger, string tenantId, TenantStatus previousStatus);
 }

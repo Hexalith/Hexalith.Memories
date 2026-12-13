@@ -11,9 +11,12 @@ using System.Text.Json;
 
 using Dapr;
 using Dapr.Client;
+using Dapr.Workflow;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore.Domain.Commands;
+using Hexalith.Memories.EventStore.Domain.Results;
+using Hexalith.Memories.Server.Activities.Tenants;
 using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Tenants;
 
@@ -27,6 +30,9 @@ using Shouldly;
 
 public class TenantRegistryServiceTests
 {
+    private const string OperatorPrincipal = "system:tenant-operator";
+    private const long OperatorArtifactRevision = 42;
+    private static readonly string OperatorIdentityFingerprint = new('A', 64);
     [Fact]
     public async Task RegisterTenantAsync_CreatesEntryWithProvisioningStatus()
     {
@@ -50,7 +56,7 @@ public class TenantRegistryServiceTests
 
         TenantRegistryService service = CreateService(daprClient, commandStore);
 
-        TenantInfo result = await service.RegisterTenantAsync("acme", "Acme Corp", CancellationToken.None);
+        TenantInfo result = await RegisterAsync(service);
 
         result.Id.ShouldBe("acme");
         result.DisplayName.ShouldBe("Acme Corp");
@@ -58,6 +64,9 @@ public class TenantRegistryServiceTests
         RegisterTenantCommand command = commandStore.AcceptedCommands.ShouldHaveSingleItem().ShouldBeOfType<RegisterTenantCommand>();
         command.TenantId.ShouldBe("acme");
         command.DisplayName.ShouldBe("Acme Corp");
+        command.InitiatingPrincipal.ShouldBe(OperatorPrincipal);
+        command.OperatorArtifactRevision.ShouldBe(OperatorArtifactRevision);
+        commandStore.ActorIds.ShouldHaveSingleItem().ShouldBe(OperatorPrincipal);
         operationLog[0].ShouldBe($"accept:{RegisterTenantCommand.CommandType}");
         operationLog[1].ShouldBe("transaction:registry");
 
@@ -69,7 +78,12 @@ public class TenantRegistryServiceTests
                 && ops[0].OperationType == StateOperationType.Upsert
                 && ops[0].ETag == string.Empty
                 && Deserialize<StoredTenantRegistryEntry>(ops[0]).Tenant.Status == TenantStatus.Provisioning
-                && Deserialize<StoredTenantRegistryEntry>(ops[0]).WorkflowInstanceId == null
+                && Deserialize<StoredTenantRegistryEntry>(ops[0]).WorkflowInstanceId == "wf-1"
+                && Deserialize<StoredTenantRegistryEntry>(ops[0]).ProvisioningAttemptId == "wf-1"
+                && ops[0].Options!.Concurrency == ConcurrencyMode.FirstWrite
+                && Deserialize<StoredTenantRegistryEntry>(ops[0]).InitiatingPrincipal == OperatorPrincipal
+                && Deserialize<StoredTenantRegistryEntry>(ops[0]).InitiatingIdentityFingerprint == OperatorIdentityFingerprint
+                && Deserialize<StoredTenantRegistryEntry>(ops[0]).OperatorArtifactRevision == OperatorArtifactRevision
                 && ops[1].Key == "tenant-registry-index"
                 && ops[1].OperationType == StateOperationType.Upsert
                 && ops[1].ETag == string.Empty
@@ -99,7 +113,7 @@ public class TenantRegistryServiceTests
 
         TenantRegistryService service = CreateService(daprClient);
 
-        await Should.ThrowAsync<InvalidOperationException>(() => service.RegisterTenantAsync("acme", "Acme Corp", CancellationToken.None));
+        await Should.ThrowAsync<InvalidOperationException>(() => RegisterAsync(service));
 
         await daprClient.DidNotReceive().DeleteStateAsync(
             "statestore",
@@ -108,41 +122,31 @@ public class TenantRegistryServiceTests
     }
 
     [Fact]
-    public async Task RegisterTenantAsync_WhenTransactionConflictsButEndStateIsConsistent_ReturnsCurrentEntry()
+    public async Task RegisterTenantAsync_WhenProjectionFails_OnlyTheCommittedOwnerCanReplay()
     {
         DaprClient daprClient = Substitute.For<DaprClient>();
-        CapturingCommandStore commandStore = new();
-        TenantRegistryEntry current = CreateEntry("acme", "Acme Corp", TenantStatus.Provisioning);
         daprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>("statestore", "tenant-registry-acme", cancellationToken: Arg.Any<CancellationToken>())
             .Returns(_ => ((StoredTenantRegistryEntry?)null, string.Empty));
         daprClient.GetStateAndETagAsync<List<string>?>("statestore", "tenant-registry-index", cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => (new List<string>(), string.Empty));
-        daprClient.ExecuteStateTransactionAsync(
-                "statestore",
-                Arg.Any<IReadOnlyList<StateTransactionRequest>>(),
-                null!,
-                Arg.Any<CancellationToken>())
-            .Returns(_ => throw new DaprException("transaction conflict"));
-        daprClient.GetStateAsync<StoredTenantRegistryEntry?>("statestore", "tenant-registry-acme", cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => current);
-        daprClient.GetStateAsync<List<string>?>("statestore", "tenant-registry-index", cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => ["acme"]);
-
+            .Returns(_ => ((List<string>?)null, string.Empty));
+        daprClient.ExecuteStateTransactionAsync("statestore", Arg.Any<IReadOnlyList<StateTransactionRequest>>(), null!, Arg.Any<CancellationToken>())
+            .Returns(_ => throw new DaprException("unavailable"));
+        var commandStore = new InMemoryMemoriesCommandStore();
         TenantRegistryService service = CreateService(daprClient, commandStore);
 
-        TenantInfo result = await service.RegisterTenantAsync("acme", "Acme Corp", CancellationToken.None);
+        await Should.ThrowAsync<InvalidOperationException>(() => RegisterAsync(service));
+        daprClient.ClearReceivedCalls();
+        InvalidOperationException loser = await Should.ThrowAsync<InvalidOperationException>(() =>
+            service.RegisterOrGetTenantEntryAsync("acme", "Wrong operator", "wf-loser", "system:other", OperatorIdentityFingerprint, 43, null, CancellationToken.None));
+        loser.Message.ShouldBe("PROVISIONING_IDENTITY_MISMATCH");
+        await daprClient.DidNotReceive().ExecuteStateTransactionAsync(
+            "statestore", Arg.Any<IReadOnlyList<StateTransactionRequest>>(), null!, Arg.Any<CancellationToken>());
 
-        result.ShouldBe(current.Tenant);
-        commandStore.AcceptedCommands.ShouldHaveSingleItem();
-        await daprClient.Received(3).ExecuteStateTransactionAsync(
-            "statestore",
-            Arg.Any<IReadOnlyList<StateTransactionRequest>>(),
-            null!,
-            Arg.Any<CancellationToken>());
-        await daprClient.DidNotReceive().DeleteStateAsync(
-            "statestore",
-            "tenant-registry-acme",
-            cancellationToken: Arg.Any<CancellationToken>());
+        daprClient.ExecuteStateTransactionAsync("statestore", Arg.Any<IReadOnlyList<StateTransactionRequest>>(), null!, Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+        TenantInfo result = await RegisterAsync(service);
+        result.DisplayName.ShouldBe("Acme Corp");
+        result.Status.ShouldBe(TenantStatus.Provisioning);
     }
 
     [Fact]
@@ -213,7 +217,7 @@ public class TenantRegistryServiceTests
         TenantRegistryEntry existing = CreateEntry(
             "tenant-1",
             "Test",
-            TenantStatus.Provisioning,
+            TenantStatus.Deleting,
             "workflow-123",
             new DateTimeOffset(2026, 4, 20, 8, 0, 0, TimeSpan.Zero));
         daprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>("statestore", "tenant-registry-tenant-1", cancellationToken: Arg.Any<CancellationToken>())
@@ -223,18 +227,18 @@ public class TenantRegistryServiceTests
 
         TenantRegistryService service = CreateService(daprClient, commandStore);
 
-        await service.UpdateTenantStatusAsync("tenant-1", TenantStatus.Active, CancellationToken.None, "workflow-123");
+        await service.UpdateTenantStatusAsync("tenant-1", TenantStatus.Failed, CancellationToken.None, "workflow-123");
 
         UpdateTenantLifecycleStatusCommand command = commandStore.AcceptedCommands
             .ShouldHaveSingleItem()
             .ShouldBeOfType<UpdateTenantLifecycleStatusCommand>();
         command.TenantId.ShouldBe("tenant-1");
-        command.Status.ShouldBe(TenantStatus.Active);
+        command.Status.ShouldBe(TenantStatus.Failed);
         await daprClient.Received(1).TrySaveStateAsync(
             "statestore",
             "tenant-registry-tenant-1",
             Arg.Is<StoredTenantRegistryEntry>(t =>
-                t!.Tenant.Status == TenantStatus.Active
+                t!.Tenant.Status == TenantStatus.Failed
                 && t.WorkflowInstanceId == null
                 && t.LastUpdated > existing.LastUpdated),
             "etag-1",
@@ -247,7 +251,7 @@ public class TenantRegistryServiceTests
     }
 
     [Fact]
-    public async Task RegisterTenantAsync_WhenEntryAlreadyExists_ReturnsExistingWithoutAppendingDuplicateIndex()
+    public async Task RegisterTenantAsync_WhenEntryAlreadyExists_RefusesBeforeAppendingDuplicateIndex()
     {
         DaprClient daprClient = Substitute.For<DaprClient>();
         TenantRegistryEntry existing = CreateEntry("acme", "Acme Corp", TenantStatus.Active);
@@ -258,9 +262,7 @@ public class TenantRegistryServiceTests
 
         TenantRegistryService service = CreateService(daprClient);
 
-        TenantInfo result = await service.RegisterTenantAsync("acme", "New Name Ignored", CancellationToken.None);
-
-        result.ShouldBe(existing.Tenant);
+        await Should.ThrowAsync<InvalidOperationException>(() => RegisterAsync(service));
         await daprClient.DidNotReceive().ExecuteStateTransactionAsync(
             "statestore",
             Arg.Any<IReadOnlyList<StateTransactionRequest>>(),
@@ -273,7 +275,13 @@ public class TenantRegistryServiceTests
     {
         DaprClient daprClient = Substitute.For<DaprClient>();
         CapturingCommandStore commandStore = new();
-        TenantRegistryEntry existing = CreateEntry("acme", "Acme Corp", TenantStatus.Active);
+        TenantRegistryEntry existing = CreateEntry("acme", "Acme Corp", TenantStatus.Provisioning, "wf-1") with
+        {
+            InitiatingPrincipal = OperatorPrincipal,
+            InitiatingIdentityFingerprint = OperatorIdentityFingerprint,
+            OperatorArtifactRevision = OperatorArtifactRevision,
+            ProvisioningAttemptId = "wf-1",
+        };
         daprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>("statestore", "tenant-registry-acme", cancellationToken: Arg.Any<CancellationToken>())
             .Returns((existing, "etag-entry"));
         daprClient.GetStateAndETagAsync<List<string>?>("statestore", "tenant-registry-index", cancellationToken: Arg.Any<CancellationToken>())
@@ -287,10 +295,10 @@ public class TenantRegistryServiceTests
 
         TenantRegistryService service = CreateService(daprClient, commandStore);
 
-        TenantInfo result = await service.RegisterTenantAsync("acme", "New Name Ignored", CancellationToken.None);
+        TenantInfo result = await RegisterAsync(service);
 
         result.ShouldBe(existing.Tenant);
-        commandStore.AcceptedCommands.ShouldBeEmpty();
+        commandStore.AcceptedCommands.ShouldHaveSingleItem().ShouldBeOfType<RegisterTenantCommand>();
         await daprClient.Received(1).ExecuteStateTransactionAsync(
             "statestore",
             Arg.Is<IReadOnlyList<StateTransactionRequest>>(ops =>
@@ -312,7 +320,7 @@ public class TenantRegistryServiceTests
     {
         DaprClient daprClient = Substitute.For<DaprClient>();
         CapturingCommandStore commandStore = new();
-        TenantRegistryEntry first = CreateEntry("tenant-1", "Test", TenantStatus.Provisioning, "workflow-123");
+        TenantRegistryEntry first = CreateEntry("tenant-1", "Test", TenantStatus.Deleting, "workflow-123");
         TenantRegistryEntry second = first with { LastUpdated = DateTimeOffset.UtcNow.AddSeconds(1) };
         daprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>("statestore", "tenant-registry-tenant-1", cancellationToken: Arg.Any<CancellationToken>())
             .Returns((first, "etag-1"), (second, "etag-2"));
@@ -326,7 +334,7 @@ public class TenantRegistryServiceTests
 
         TenantRegistryService service = CreateService(daprClient, commandStore);
 
-        await service.UpdateTenantStatusAsync("tenant-1", TenantStatus.Active, CancellationToken.None, "workflow-123");
+        await service.UpdateTenantStatusAsync("tenant-1", TenantStatus.Failed, CancellationToken.None, "workflow-123");
 
         commandStore.AcceptedCommands.ShouldHaveSingleItem();
         await daprClient.Received(2).GetStateAndETagAsync<StoredTenantRegistryEntry?>(
@@ -345,7 +353,7 @@ public class TenantRegistryServiceTests
     public async Task UpdateTenantStatusAsync_WhenCasBudgetExhausted_ThrowsPreciseError()
     {
         DaprClient daprClient = Substitute.For<DaprClient>();
-        TenantRegistryEntry existing = CreateEntry("tenant-1", "Test", TenantStatus.Provisioning, "workflow-123");
+        TenantRegistryEntry existing = CreateEntry("tenant-1", "Test", TenantStatus.Deleting, "workflow-123");
         daprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>("statestore", "tenant-registry-tenant-1", cancellationToken: Arg.Any<CancellationToken>())
             .Returns((existing, "etag-1"));
         daprClient.TrySaveStateAsync("statestore", "tenant-registry-tenant-1", Arg.Any<StoredTenantRegistryEntry>(), Arg.Any<string>(), cancellationToken: Arg.Any<CancellationToken>())
@@ -354,7 +362,7 @@ public class TenantRegistryServiceTests
         TenantRegistryService service = CreateService(daprClient);
 
         InvalidOperationException ex = await Should.ThrowAsync<InvalidOperationException>(() =>
-            service.UpdateTenantStatusAsync("tenant-1", TenantStatus.Active, CancellationToken.None, "workflow-123"));
+            service.UpdateTenantStatusAsync("tenant-1", TenantStatus.Failed, CancellationToken.None, "workflow-123"));
 
         ex.Message.ShouldContain("after 3 attempts");
     }
@@ -373,7 +381,7 @@ public class TenantRegistryServiceTests
     }
 
     [Fact]
-    public async Task UpdateTenantStatusAsync_ProvisioningTransition_PreservesWorkflowOwnership()
+    public async Task UpdateTenantStatusAsync_LegacyProvisioningTransitionIsRefused()
     {
         DaprClient daprClient = Substitute.For<DaprClient>();
         TenantRegistryEntry existing = CreateEntry("tenant-1", "Test", TenantStatus.Failed, "workflow-old");
@@ -384,12 +392,13 @@ public class TenantRegistryServiceTests
 
         TenantRegistryService service = CreateService(daprClient);
 
-        await service.UpdateTenantStatusAsync("tenant-1", TenantStatus.Provisioning, CancellationToken.None, "workflow-new");
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            service.UpdateTenantStatusAsync("tenant-1", TenantStatus.Provisioning, CancellationToken.None, "workflow-new"));
 
-        await daprClient.Received(1).TrySaveStateAsync(
+        await daprClient.DidNotReceive().TrySaveStateAsync(
             "statestore",
             "tenant-registry-tenant-1",
-            Arg.Is<StoredTenantRegistryEntry>(entry => entry!.WorkflowInstanceId == "workflow-new"),
+            Arg.Any<StoredTenantRegistryEntry>(),
             "etag-1",
             cancellationToken: Arg.Any<CancellationToken>());
     }
@@ -725,7 +734,7 @@ public class TenantRegistryServiceTests
         TenantRegistryService service = CreateService(daprClient, commandStore: new CapturingCommandStore());
 
         TenantInfo? beforeRegister = await service.GetTenantForStatusGuardAsync("acme", CancellationToken.None);
-        await service.RegisterTenantAsync("acme", "Acme Corp", CancellationToken.None);
+        await RegisterAsync(service);
         TenantInfo? afterRegister = await service.GetTenantForStatusGuardAsync("acme", CancellationToken.None);
 
         beforeRegister.ShouldBeNull();
@@ -988,6 +997,403 @@ public class TenantRegistryServiceTests
             service.UpdateTenantDisplayNameAsync("acme", "actor@x", "New", CancellationToken.None));
     }
 
+    [Theory]
+    [InlineData(null, 42L)]
+    [InlineData("tenant-operator", 42L)]
+    [InlineData("system:", 42L)]
+    [InlineData(OperatorPrincipal, null)]
+    [InlineData(OperatorPrincipal, 0L)]
+    public async Task RegisterOrGetTenantEntryAsync_InvalidEvidence_RefusesBeforeDependencies(string? principal, long? revision)
+    {
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        CapturingCommandStore commandStore = new();
+        TenantRegistryService registry = CreateService(daprClient, commandStore);
+
+        InvalidOperationException error = await Should.ThrowAsync<InvalidOperationException>(() =>
+            registry.RegisterOrGetTenantEntryAsync("acme", "Acme Corp", "wf-1", principal!, OperatorIdentityFingerprint, revision.GetValueOrDefault(), null, CancellationToken.None));
+
+        error.Message.ShouldBe("OPERATOR_FORBIDDEN");
+        daprClient.ReceivedCalls().ShouldBeEmpty();
+        commandStore.AcceptedCommands.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task RegisterOrGetTenantEntryAsync_ExistingTenantWithMismatchedPrincipalAndMissingIndex_DoesNotMutateDaprOrCaches()
+    {
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        CapturingCommandStore commandStore = new();
+        TenantRegistryEntry existing = CreateEntry("acme", "Acme Corp", TenantStatus.Failed) with
+        {
+            InitiatingPrincipal = OperatorPrincipal,
+            InitiatingIdentityFingerprint = OperatorIdentityFingerprint,
+            OperatorArtifactRevision = OperatorArtifactRevision,
+            ProvisioningAttemptId = "wf-1",
+        };
+        daprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>(
+                "statestore", "tenant-registry-acme", cancellationToken: Arg.Any<CancellationToken>())
+            .Returns((existing, "tenant-etag"));
+        daprClient.GetStateAndETagAsync<List<string>?>(
+                "statestore", "tenant-registry-index", cancellationToken: Arg.Any<CancellationToken>())
+            .Returns((new List<string>(["another-tenant"]), "index-etag"));
+        daprClient.GetStateAsync<StoredTenantRegistryEntry?>(
+                "statestore", "tenant-registry-acme", cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(_ => (StoredTenantRegistryEntry?)null);
+        var cacheOptions = Options.Create(new TenantReadCacheOptions());
+        var clock = new FakeTimeProvider();
+        var summaryCache = new TenantSummaryCache(cacheOptions, clock);
+        var registry = new TenantRegistryService(
+            daprClient, Substitute.For<ILogger<TenantRegistryService>>(), commandStore, cacheOptions, clock, summaryCache);
+        TenantSummary summary = new()
+        {
+            Id = existing.Tenant.Id,
+            DisplayName = existing.Tenant.DisplayName,
+            Status = existing.Tenant.Status,
+            CreatedAt = existing.Tenant.CreatedAt,
+            IndexStatus = new TenantIndexStatus(IndexHealth.Missing, IndexHealth.Missing, IndexHealth.Missing),
+            IndexSizes = new TenantIndexSizes(null, null, null),
+            MemoryUnitCount = 0,
+            ReindexRequired = false,
+        };
+        _ = await summaryCache.GetOrCreateAsync("acme", () => Task.FromResult(summary));
+
+        (await registry.GetTenantForStatusGuardAsync("acme", CancellationToken.None)).ShouldBeNull();
+        daprClient.ClearReceivedCalls();
+        await Should.ThrowAsync<InvalidOperationException>(() => registry.RegisterOrGetTenantEntryAsync(
+            "acme", "Other Name", "wf-2", "system:other-operator", OperatorIdentityFingerprint, 43, null, CancellationToken.None));
+
+        (await registry.GetTenantForStatusGuardAsync("acme", CancellationToken.None)).ShouldBeNull();
+        (await summaryCache.GetOrCreateAsync("acme", () => Task.FromResult(summary with { MemoryUnitCount = 1 })))
+            .ShouldBe(summary);
+        daprClient.ReceivedCalls().ShouldHaveSingleItem().GetMethodInfo().Name.ShouldBe(nameof(DaprClient.GetStateAndETagAsync));
+        commandStore.AcceptedCommands.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" ")]
+    [InlineData("system:another-operator")]
+    [InlineData("system:Tenant-operator")]
+    public async Task UpdateTenantStatusAsync_WithMismatchedOrBlankOperatorActorId_FailsClosedBeforeMutations(string? actorId)
+    {
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        CapturingCommandStore commandStore = new();
+        TenantRegistryEntry existing = CreateEntry("acme", "Acme Corp", TenantStatus.Provisioning, "wf-1") with
+        {
+            InitiatingPrincipal = OperatorPrincipal,
+            InitiatingIdentityFingerprint = OperatorIdentityFingerprint,
+            OperatorArtifactRevision = OperatorArtifactRevision,
+            ProvisioningAttemptId = "wf-1",
+        };
+        daprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>(
+                "statestore", "tenant-registry-acme", actorId is null ? null : ConsistencyMode.Strong, cancellationToken: Arg.Any<CancellationToken>())
+            .Returns((existing, "tenant-etag"));
+        TenantRegistryService registry = CreateService(daprClient, commandStore);
+
+        InvalidOperationException error = await Should.ThrowAsync<InvalidOperationException>(() =>
+            registry.UpdateTenantStatusAsync("acme", TenantStatus.Active, CancellationToken.None, "wf-1", actorId));
+
+        error.Message.ShouldBe("PROVISIONING_IDENTITY_MISMATCH");
+        commandStore.AcceptedCommands.ShouldBeEmpty();
+        daprClient.ReceivedCalls().ShouldHaveSingleItem().GetMethodInfo().Name.ShouldBe(nameof(DaprClient.GetStateAndETagAsync));
+    }
+
+    [Theory]
+    [InlineData("bound-token", null, null)]
+    [InlineData("bound-token", true, TenantStatus.Failed)]
+    [InlineData(null, null, TenantStatus.Failed)]
+    public async Task CurrentAttemptIndexRepairPreservesMutationState(string? token, bool? compensationStarted, TenantStatus? seal)
+    {
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        TenantRegistryEntry existing = CreateEntry("acme", "Acme Corp", TenantStatus.Provisioning, "wf-1") with
+        {
+            InitiatingPrincipal = OperatorPrincipal,
+            InitiatingIdentityFingerprint = OperatorIdentityFingerprint,
+            OperatorArtifactRevision = OperatorArtifactRevision,
+            ProvisioningAttemptId = "wf-1",
+            ProvisioningMutationToken = token,
+            ProvisioningCompensationStarted = compensationStarted,
+            ProvisioningTerminalSeal = seal,
+        };
+        daprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>("statestore", "tenant-registry-acme")
+            .Returns((existing, "tenant-etag"));
+        daprClient.GetStateAndETagAsync<List<string>?>("statestore", "tenant-registry-index")
+            .Returns(([], "index-etag"));
+        TenantRegistryService registry = CreateService(daprClient, new CapturingCommandStore());
+
+        TenantRegistryEntry result = await registry.RegisterOrGetTenantEntryAsync(
+            "acme", "Acme Corp", "wf-1", OperatorPrincipal, OperatorIdentityFingerprint, OperatorArtifactRevision,
+            null, CancellationToken.None);
+
+        result.ShouldBe(existing);
+        await daprClient.Received(1).ExecuteStateTransactionAsync("statestore", Arg.Is<IReadOnlyList<StateTransactionRequest>>(
+            requests => requests[0].ETag == "tenant-etag"
+                && requests[0].Options!.Concurrency == ConcurrencyMode.FirstWrite
+                && Deserialize<StoredTenantRegistryEntry>(requests[0]) == (StoredTenantRegistryEntry)existing),
+            metadata: null!, cancellationToken: CancellationToken.None);
+    }
+
+    [Theory]
+    [InlineData(TenantStatus.Provisioning, "acme", OperatorPrincipal, true)]
+    [InlineData(TenantStatus.Provisioning, "acme", "system:another-operator", false)]
+    [InlineData(TenantStatus.Provisioning, "another-tenant", OperatorPrincipal, false)]
+    [InlineData(TenantStatus.Failed, "acme", OperatorPrincipal, true)]
+    [InlineData(TenantStatus.Failed, "acme", "system:another-operator", false)]
+    [InlineData(TenantStatus.CompensationFailed, "acme", OperatorPrincipal, true)]
+    [InlineData(TenantStatus.CompensationFailed, "another-tenant", OperatorPrincipal, false)]
+    public async Task InitializeTenantRegistryActivity_ImmutabilityAcrossResumeAndFailedRetry_EnforcesPrincipalAndTenantBinding(
+        TenantStatus status, string storedTenantId, string principal, bool accepted)
+    {
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        CapturingCommandStore commandStore = new();
+        TenantRegistryEntry existing = CreateEntry(storedTenantId, "Acme Corp", status, "wf-1") with
+        {
+            InitiatingPrincipal = OperatorPrincipal,
+            InitiatingIdentityFingerprint = OperatorIdentityFingerprint,
+            OperatorArtifactRevision = OperatorArtifactRevision,
+            ProvisioningAttemptId = "wf-1",
+            AllowProvisioningRetry = status != TenantStatus.Provisioning,
+        };
+        daprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>(
+                "statestore", "tenant-registry-acme", cancellationToken: Arg.Any<CancellationToken>())
+            .Returns((existing, "tenant-etag"));
+        daprClient.GetStateAndETagAsync<List<string>?>(
+                "statestore", "tenant-registry-index", cancellationToken: Arg.Any<CancellationToken>())
+            .Returns((new List<string>(["acme"]), "index-etag"));
+        daprClient.TrySaveStateAsync(
+                "statestore", "tenant-registry-acme", Arg.Any<StoredTenantRegistryEntry>(), "tenant-etag",
+                cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(true);
+        var activity = new InitializeTenantRegistryActivity(
+            CreateService(daprClient, commandStore), Substitute.For<ILogger<InitializeTenantRegistryActivity>>());
+        string currentAttempt = status == TenantStatus.Provisioning ? "wf-1" : "wf-2";
+        InitializeTenantRegistryInput input = new("acme", "Acme Corp", currentAttempt, principal, OperatorArtifactRevision)
+        {
+            BoundTenantId = "acme",
+            InitiatingIdentityFingerprint = OperatorIdentityFingerprint,
+            ExpectedPreviousProvisioningAttemptId = status == TenantStatus.Provisioning ? null : "wf-1",
+        };
+        var context = Substitute.For<WorkflowActivityContext>();
+        context.InstanceId.Returns(currentAttempt);
+
+        if (!accepted)
+        {
+            InvalidOperationException error = await Should.ThrowAsync<InvalidOperationException>(() => activity.RunAsync(context, input));
+            error.Message.ShouldBe("PROVISIONING_IDENTITY_MISMATCH");
+            daprClient.ReceivedCalls().ShouldHaveSingleItem().GetMethodInfo().Name.ShouldBe(nameof(DaprClient.GetStateAndETagAsync));
+            commandStore.AcceptedCommands.ShouldBeEmpty();
+            return;
+        }
+
+        TenantInfo initialized = await activity.RunAsync(context, input);
+        initialized.Id.ShouldBe("acme");
+        initialized.Status.ShouldBe(TenantStatus.Provisioning);
+        RegisterTenantCommand command = commandStore.AcceptedCommands.ShouldHaveSingleItem().ShouldBeOfType<RegisterTenantCommand>();
+        command.ProvisioningAttemptId.ShouldBe(currentAttempt);
+        command.ExpectedPreviousProvisioningAttemptId.ShouldBe(input.ExpectedPreviousProvisioningAttemptId);
+        command.OperatorArtifactRevision.ShouldBe(OperatorArtifactRevision);
+        commandStore.ActorIds.ShouldHaveSingleItem().ShouldBe(OperatorPrincipal);
+    }
+
+    [Theory]
+    [InlineData(null, 42L)]
+    [InlineData("system:", 42L)]
+    [InlineData(OperatorPrincipal, null)]
+    [InlineData(OperatorPrincipal, 0L)]
+    public async Task InitializeTenantRegistryActivity_InvalidEvidence_RefusesBeforeReadingRegistry(string? principal, long? revision)
+    {
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        var activity = new InitializeTenantRegistryActivity(
+            CreateService(daprClient), Substitute.For<ILogger<InitializeTenantRegistryActivity>>());
+
+        InvalidOperationException error = await Should.ThrowAsync<InvalidOperationException>(() =>
+            activity.RunAsync(null!, new InitializeTenantRegistryInput("acme", "Acme Corp", "wf-1", principal, revision)));
+
+        error.Message.ShouldBe("OPERATOR_FORBIDDEN");
+        daprClient.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task RegisterOrGetTenantEntryAsync_RefusesRetryAfterDeletionFailureBeforeSubmittingCommand()
+    {
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        CapturingCommandStore commandStore = new();
+        TenantRegistryEntry failed = CreateEntry("acme", "Acme", TenantStatus.Failed) with
+        {
+            InitiatingPrincipal = OperatorPrincipal,
+            InitiatingIdentityFingerprint = OperatorIdentityFingerprint,
+            OperatorArtifactRevision = OperatorArtifactRevision,
+            ProvisioningAttemptId = "wf-1",
+            AllowProvisioningRetry = false,
+        };
+        daprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>(
+                "statestore", "tenant-registry-acme", cancellationToken: Arg.Any<CancellationToken>())
+            .Returns((failed, "etag-1"));
+        TenantRegistryService registry = CreateService(daprClient, commandStore);
+
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            registry.RegisterOrGetTenantEntryAsync(
+                "acme", "Acme", "wf-new", OperatorPrincipal, OperatorIdentityFingerprint, OperatorArtifactRevision, "wf-1", CancellationToken.None));
+
+        commandStore.AcceptedCommands.ShouldBeEmpty();
+        daprClient.ReceivedCalls().ShouldHaveSingleItem().GetMethodInfo().Name.ShouldBe(nameof(DaprClient.GetStateAndETagAsync));
+    }
+
+    [Theory]
+    [InlineData(TenantStatus.Active, null)]
+    [InlineData(TenantStatus.Active, "system:another-operator")]
+    [InlineData(TenantStatus.Provisioning, null)]
+    [InlineData(TenantStatus.Provisioning, "system:another-operator")]
+    public async Task RegisterOrGetTenantEntryAsync_DuplicateReportsAlreadyExistsRegardlessOfProvisioningOwner(
+        TenantStatus status, string? previousOwner)
+    {
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        CapturingCommandStore commandStore = new();
+        TenantRegistryEntry existing = CreateEntry("acme", "Acme Corp", status,
+            status == TenantStatus.Provisioning ? "wf-current" : null);
+        if (previousOwner is not null)
+        {
+            existing = existing with
+            {
+                InitiatingPrincipal = previousOwner,
+                InitiatingIdentityFingerprint = OperatorIdentityFingerprint,
+                OperatorArtifactRevision = OperatorArtifactRevision,
+                ProvisioningAttemptId = "wf-current",
+                AllowProvisioningRetry = false,
+            };
+        }
+
+        daprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>("statestore", "tenant-registry-acme")
+            .Returns((existing, "etag-1"));
+        TenantRegistryService registry = CreateService(daprClient, commandStore);
+
+        InvalidOperationException rejection = await Should.ThrowAsync<InvalidOperationException>(() => registry.RegisterOrGetTenantEntryAsync(
+            "acme", "Acme Corp", "wf-new", OperatorPrincipal, OperatorIdentityFingerprint, OperatorArtifactRevision, null, CancellationToken.None));
+
+        rejection.Message.ShouldBe("TENANT_ALREADY_EXISTS");
+        commandStore.AcceptedCommands.ShouldBeEmpty();
+        daprClient.ReceivedCalls().ShouldHaveSingleItem().GetMethodInfo().Name.ShouldBe(nameof(DaprClient.GetStateAndETagAsync));
+    }
+
+    [Theory]
+    [InlineData(TenantStatus.Active)]
+    [InlineData(TenantStatus.Provisioning)]
+    [InlineData(TenantStatus.Failed)]
+    [InlineData(TenantStatus.Deleting)]
+    public async Task UpdateTenantStatusAsync_OlderAttemptIsRefusedBeforeCommandsOrWrites(TenantStatus status)
+    {
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        CapturingCommandStore commandStore = new();
+        TenantRegistryEntry winner = CreateEntry("acme", "Acme Corp", status, "wf-winner") with
+        {
+            InitiatingPrincipal = OperatorPrincipal,
+            InitiatingIdentityFingerprint = OperatorIdentityFingerprint,
+            OperatorArtifactRevision = OperatorArtifactRevision,
+            ProvisioningAttemptId = "wf-winner",
+        };
+        daprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>(
+                "statestore", "tenant-registry-acme", ConsistencyMode.Strong, cancellationToken: Arg.Any<CancellationToken>())
+            .Returns((winner, "winner-etag"));
+        TenantRegistryService registry = CreateService(daprClient, commandStore);
+
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            registry.UpdateTenantStatusAsync("acme", TenantStatus.Failed, CancellationToken.None, "wf-loser", OperatorPrincipal));
+
+        commandStore.AcceptedCommands.ShouldBeEmpty();
+        daprClient.ReceivedCalls().ShouldHaveSingleItem().GetMethodInfo().Name.ShouldBe(nameof(DaprClient.GetStateAndETagAsync));
+    }
+
+    [Theory]
+    [InlineData("other-tenant", "wf-1")]
+    [InlineData("acme", "other-workflow")]
+    public async Task InitializeTenantRegistryActivity_RequiresIndependentBindingsBeforeAnyRead(string tenant, string contextAttempt)
+    {
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        var context = Substitute.For<WorkflowActivityContext>();
+        context.InstanceId.Returns(contextAttempt);
+        var activity = new InitializeTenantRegistryActivity(
+            CreateService(daprClient), Substitute.For<ILogger<InitializeTenantRegistryActivity>>());
+
+        InvalidOperationException error = await Should.ThrowAsync<InvalidOperationException>(() => activity.RunAsync(
+            context, new InitializeTenantRegistryInput("acme", "Acme Corp", "wf-1", OperatorPrincipal, OperatorArtifactRevision)
+            {
+                BoundTenantId = tenant,
+                InitiatingIdentityFingerprint = OperatorIdentityFingerprint,
+            }));
+
+        error.Message.ShouldBe("OPERATOR_FORBIDDEN");
+        daprClient.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UpdateTenantStatusAsync_StaleRegistryDeletionOwnerCannotCommitFailureOrRollback(bool rollback)
+    {
+        const string tenant = "acme";
+        const string originalAttempt = "provision-acme-1";
+        const string staleOwner = "delete-acme-1";
+        const string currentOwner = "delete-acme-2";
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var store = new InMemoryMemoriesCommandStore();
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        RegisterTenantCommand register = new(tenant, "Acme", now)
+        {
+            InitiatingPrincipal = OperatorPrincipal,
+            InitiatingIdentityFingerprint = OperatorIdentityFingerprint,
+            OperatorArtifactRevision = OperatorArtifactRevision,
+            ProvisioningAttemptId = originalAttempt,
+        };
+        (await store.CommitTenantLifecycleAsync(tenant, register, OperatorPrincipal, ct)).ShouldNotBeNull();
+        UpdateTenantLifecycleStatusCommand activate = new(tenant, TenantStatus.Active, now)
+        {
+            InitiatingPrincipal = OperatorPrincipal,
+            InitiatingIdentityFingerprint = OperatorIdentityFingerprint,
+            OperatorArtifactRevision = OperatorArtifactRevision,
+            ProvisioningAttemptId = originalAttempt,
+        };
+        (await store.CommitTenantLifecycleAsync(tenant, activate, OperatorPrincipal, ct)).ShouldNotBeNull();
+        UpdateTenantLifecycleStatusCommand firstClaim = activate with
+        {
+            Status = TenantStatus.Deleting,
+            InitiatingPrincipal = null,
+            ExpectedDeletionSourceStatus = TenantStatus.Active,
+            DeletionWorkflowInstanceId = staleOwner,
+        };
+        (await store.CommitTenantLifecycleAsync(tenant, firstClaim, staleOwner, ct)).ShouldNotBeNull();
+        UpdateTenantLifecycleStatusCommand reclaim = firstClaim with
+        {
+            ExpectedDeletionSourceStatus = TenantStatus.Deleting,
+            DeletionWorkflowInstanceId = currentOwner,
+            ExpectedDeletionWorkflowInstanceId = staleOwner,
+        };
+        (await store.CommitTenantLifecycleAsync(tenant, reclaim, currentOwner, ct)).ShouldNotBeNull();
+        TenantRegistryEntry staleRow = CreateEntry(tenant, "Acme", TenantStatus.Deleting, staleOwner) with
+        {
+            InitiatingPrincipal = OperatorPrincipal,
+            InitiatingIdentityFingerprint = OperatorIdentityFingerprint,
+            OperatorArtifactRevision = OperatorArtifactRevision,
+            ProvisioningAttemptId = originalAttempt,
+            DeletionWorkflowInstanceId = staleOwner,
+            AllowProvisioningRetry = false,
+        };
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        daprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>("statestore", "tenant-registry-acme", cancellationToken: ct)
+            .Returns((staleRow, "stale-etag"));
+        TenantRegistryService registry = CreateService(daprClient, store);
+
+        await Should.ThrowAsync<InvalidOperationException>(() => registry.UpdateTenantStatusAsync(
+            tenant, rollback ? TenantStatus.Active : TenantStatus.Failed, ct, staleOwner, isDeletionSchedulingRollback: rollback));
+
+        daprClient.ReceivedCalls().ShouldHaveSingleItem().GetMethodInfo().Name.ShouldBe(nameof(DaprClient.GetStateAndETagAsync));
+        (await store.CommitTenantLifecycleAsync(tenant, reclaim, currentOwner, ct))
+            .ShouldNotBeNull().DeletionWorkflowInstanceId.ShouldBe(currentOwner);
+    }
+
+    private static async Task<TenantInfo> RegisterAsync(TenantRegistryService service)
+        => (await service.RegisterOrGetTenantEntryAsync(
+            "acme", "Acme Corp", "wf-1", OperatorPrincipal, OperatorIdentityFingerprint, OperatorArtifactRevision, null, CancellationToken.None)).Tenant;
+
     private sealed class ListLogger<TCategory>(List<(LogLevel Level, EventId EventId, string Message)> sink) : ILogger<TCategory>
     {
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
@@ -1021,6 +1427,36 @@ public class TenantRegistryServiceTests
     {
         public List<object> AcceptedCommands { get; } = [];
 
+        public List<string> ActorIds { get; } = [];
+
+        public async Task<TenantProvisioningReceipt?> CommitTenantLifecycleAsync<TCommand>(
+            string tenantId,
+            TCommand command,
+            string actorId,
+            CancellationToken cancellationToken)
+            where TCommand : IMemoriesCommandContract
+        {
+            _ = await AcceptAsync(tenantId, command, actorId, cancellationToken);
+            return command switch
+            {
+                RegisterTenantCommand register => new(tenantId, register.InitiatingPrincipal!,
+                    register.OperatorArtifactRevision!.Value, register.ProvisioningAttemptId!, TenantStatus.Provisioning,
+                    register.DisplayName, register.RegisteredAt, false)
+                {
+                    InitiatingIdentityFingerprint = register.InitiatingIdentityFingerprint,
+                },
+                UpdateTenantLifecycleStatusCommand update => new(tenantId, OperatorPrincipal,
+                    update.OperatorArtifactRevision!.Value, update.ProvisioningAttemptId!, update.Status,
+                    "Acme Corp", update.UpdatedAt, update.InitiatingPrincipal is not null
+                        && update.Status is TenantStatus.Failed or TenantStatus.CompensationFailed)
+                {
+                    InitiatingIdentityFingerprint = update.InitiatingIdentityFingerprint,
+                    DeletionWorkflowInstanceId = update.DeletionWorkflowInstanceId,
+                },
+                _ => null,
+            };
+        }
+
         public Task<string> AcceptAsync<TCommand>(
             string tenantId,
             TCommand command,
@@ -1030,6 +1466,7 @@ public class TenantRegistryServiceTests
         {
             operationLog?.Add($"accept:{TCommand.CommandType}");
             AcceptedCommands.Add(command);
+            ActorIds.Add(actorId);
             return Task.FromResult($"{TCommand.CommandType}:{command.AggregateId}");
         }
     }

@@ -10,6 +10,7 @@ using Dapr.Workflow;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Activities.Tenants;
 using Hexalith.Memories.Server.Infrastructure;
+using Hexalith.Memories.Server.Tenants;
 
 using Microsoft.Extensions.Logging;
 
@@ -33,9 +34,9 @@ public class ProvisionRedisVectorActivityTests
         IConnectionMultiplexer redis = CreateMockMultiplexer(db);
         ILogger<ProvisionRedisVectorActivity> logger = Substitute.For<ILogger<ProvisionRedisVectorActivity>>();
         var input = new TenantProvisioningInput("test-tenant", "Test") { VectorDimensions = 768 };
-        WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
+        (TenantRegistryService registry, WorkflowActivityContext context) = ProvisioningActivityTestSetup.CreateOwnedAttempt();
 
-        ProvisionRedisVectorActivity activity = new(redis, logger);
+        ProvisionRedisVectorActivity activity = new(redis, registry, logger);
 
         bool result = await activity.RunAsync(context, input);
 
@@ -54,9 +55,9 @@ public class ProvisionRedisVectorActivityTests
         IConnectionMultiplexer redis = CreateMockMultiplexer(db);
         ILogger<ProvisionRedisVectorActivity> logger = Substitute.For<ILogger<ProvisionRedisVectorActivity>>();
         var input = new TenantProvisioningInput("test-tenant", "Test") { VectorDimensions = 768 };
-        WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
+        (TenantRegistryService registry, WorkflowActivityContext context) = ProvisioningActivityTestSetup.CreateOwnedAttempt();
 
-        ProvisionRedisVectorActivity activity = new(redis, logger);
+        ProvisionRedisVectorActivity activity = new(redis, registry, logger);
 
         InvalidOperationException ex = await Should.ThrowAsync<InvalidOperationException>(() => activity.RunAsync(context, input));
 
@@ -70,9 +71,9 @@ public class ProvisionRedisVectorActivityTests
         IDatabase db = Substitute.For<IDatabase>();
         IConnectionMultiplexer redis = CreateMockMultiplexer(db);
         ILogger<ProvisionRedisVectorActivity> logger = Substitute.For<ILogger<ProvisionRedisVectorActivity>>();
-        WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
+        (TenantRegistryService registry, WorkflowActivityContext context) = ProvisioningActivityTestSetup.CreateOwnedAttempt();
 
-        ProvisionRedisVectorActivity activity = new(redis, logger);
+        ProvisionRedisVectorActivity activity = new(redis, registry, logger);
 
         await Should.ThrowAsync<ArgumentNullException>(() => activity.RunAsync(context, null!));
     }
@@ -92,9 +93,9 @@ public class ProvisionRedisVectorActivityTests
         IConnectionMultiplexer redis = CreateMockMultiplexer(db);
         ILogger<ProvisionRedisVectorActivity> logger = Substitute.For<ILogger<ProvisionRedisVectorActivity>>();
         var input = new TenantProvisioningInput("test-tenant", "Test") { VectorDimensions = 768 };
-        WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
+        (TenantRegistryService registry, WorkflowActivityContext context) = ProvisioningActivityTestSetup.CreateOwnedAttempt();
 
-        ProvisionRedisVectorActivity activity = new(redis, logger);
+        ProvisionRedisVectorActivity activity = new(redis, registry, logger);
         bool result = await activity.RunAsync(context, input);
 
         result.ShouldBeTrue();
@@ -116,9 +117,9 @@ public class ProvisionRedisVectorActivityTests
         IConnectionMultiplexer redis = CreateMockMultiplexer(db);
         ILogger<ProvisionRedisVectorActivity> logger = Substitute.For<ILogger<ProvisionRedisVectorActivity>>();
         var input = new TenantProvisioningInput("test-tenant", "Test") { VectorDimensions = 768 };
-        WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
+        (TenantRegistryService registry, WorkflowActivityContext context) = ProvisioningActivityTestSetup.CreateOwnedAttempt();
 
-        ProvisionRedisVectorActivity activity = new(redis, logger);
+        ProvisionRedisVectorActivity activity = new(redis, registry, logger);
 
         InvalidOperationException ex = await Should.ThrowAsync<InvalidOperationException>(() => activity.RunAsync(context, input));
 

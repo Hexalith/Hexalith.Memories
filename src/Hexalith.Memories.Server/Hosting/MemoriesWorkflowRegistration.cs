@@ -106,6 +106,7 @@ internal static class MemoriesWorkflowRegistration
             options.RegisterActivity<DeleteFalkorDbGraphActivity>();
             options.RegisterActivity<InitializeTenantRegistryActivity>();
             options.RegisterActivity<UpdateTenantStatusActivity>();
+            options.RegisterActivity<ReconcileTenantProvisioningMutationActivity>();
             options.RegisterActivity<RemoveTenantRegistryActivity>();
 
             options.RegisterWorkflow<TenantDeletionWorkflow>();

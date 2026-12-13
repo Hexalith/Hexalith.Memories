@@ -5,14 +5,40 @@
 
 namespace Hexalith.Memories.Server.Serialization;
 
+using System.Text.Json.Serialization;
+
+using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Tenants;
 
 /// <summary>Durable tenant registry entry including workflow ownership.</summary>
 internal sealed record StoredTenantRegistryEntry(
     StoredTenantInfo Tenant,
     string? WorkflowInstanceId,
-    DateTimeOffset LastUpdated = default)
+    DateTimeOffset LastUpdated = default,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? InitiatingPrincipal = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? OperatorArtifactRevision = null)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProvisioningAttemptId { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? InitiatingIdentityFingerprint { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DeletionWorkflowInstanceId { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? AllowProvisioningRetry { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProvisioningMutationToken { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ProvisioningCompensationStarted { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TenantStatus? ProvisioningTerminalSeal { get; init; }
+
     public static implicit operator StoredTenantRegistryEntry(TenantRegistryEntry value)
         => PersistenceModelMapper.ToStored(value);
 

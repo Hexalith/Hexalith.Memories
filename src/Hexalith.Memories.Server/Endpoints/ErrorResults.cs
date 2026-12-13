@@ -43,6 +43,24 @@ internal static class ErrorResults
     public static IResult TenantForbiddenResult()
         => Results.Json(TenantForbidden(), statusCode: StatusCodes.Status403Forbidden);
 
+    /// <summary>Creates the uniform operator authorization failure envelope.</summary>
+    public static ErrorResponse OperatorForbidden()
+        => new("OPERATOR_FORBIDDEN", "The caller is not authorized to provision tenants.",
+            "Contact your administrator for access.");
+
+    /// <summary>Creates the operator authorization failure HTTP result.</summary>
+    public static IResult OperatorForbiddenResult()
+        => Results.Json(OperatorForbidden(), statusCode: StatusCodes.Status403Forbidden);
+
+    /// <summary>Creates the uniform operator authority availability failure envelope.</summary>
+    public static ErrorResponse OperatorAuthorityUnavailable()
+        => new("OPERATOR_AUTHORITY_UNAVAILABLE", "Tenant provisioning authority is temporarily unavailable.",
+            "Retry after operator authority is available.");
+
+    /// <summary>Creates the operator authority availability failure HTTP result.</summary>
+    public static IResult OperatorAuthorityUnavailableResult()
+        => Results.Json(OperatorAuthorityUnavailable(), statusCode: StatusCodes.Status503ServiceUnavailable);
+
     /// <summary>Creates the common tenant-not-found envelope.</summary>
     /// <param name="tenantId">The tenant identifier.</param>
     /// <param name="suggestion">The recovery suggestion.</param>

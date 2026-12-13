@@ -39,8 +39,8 @@ recovery contract in [Directory Ingestion Operations](./directory-ingestion.md).
 | Ingestion | `GET /api/v1/ingest/batches/{batchId}` | Read directory-batch ingestion status after authorizing the stored batch tenant before per-file status fan-out. |
 | Tenants | `GET /api/v1/tenants/{tenantId}/embedding-config` | Read the tenant embedding configuration. |
 | Tenants | `PUT /api/v1/tenants/{tenantId}/embedding-config` | Replace the tenant embedding configuration. |
-| Tenants | `POST /api/v1/tenants` | Provision a tenant. |
-| Tenants | `GET /api/v1/tenants/{tenantId}/provision-status/{instanceId}` | Read tenant-provisioning workflow status. |
+| Tenants | `POST /api/v1/tenants` | Start tenant provisioning with an authenticated, tenant-claim-free operator granted `TenantProvisioning` by the current operator artifact. |
+| Tenants | `GET /api/v1/tenants/{tenantId}/provision-status/{instanceId}` | Read provisioning status with the matching tenant claim or the initiating operator's bearer for the exact tenant and workflow. |
 | Tenants | `GET /api/v1/tenants` | List tenants. |
 | Tenants | `GET /api/v1/tenants/{tenantId}` | Read a tenant. |
 | Tenants | `GET /api/v1/tenants/{tenantId}/configuration` | Read the resolved tenant configuration. |
@@ -105,6 +105,30 @@ The web server and proxies can apply their own size limits to the encoded URL be
   on ingestion status enables an exact ownership check when workflow state is
   missing. A retained reservation then yields `503 INGESTION_HANDOFF_UNCONFIRMED`.
   It does not independently confirm EventStore acceptance.
+
+## Tenant provisioning authorization
+
+`POST /api/v1/tenants` checks operator authority before parsing the request body. A valid artifact that denies the caller yields `403 OPERATOR_FORBIDDEN`. An unavailable or invalid artifact yields `503 OPERATOR_AUTHORITY_UNAVAILABLE`. A human entry with `OperatorScoped = false` invalidates the artifact.
+
+The initiating operator can use the `Location` from the 202 response with its bearer. The status route verifies current provisioning authority and matches the exact tenant, workflow instance, issuer, subject, and canonical principal in the durable workflow input. This permits polling before registry initialization and after completion. A completed run can report the tenant provisioning outcome as well as the Dapr runtime status. Matching tenant claims continue to authorize existing status reads, including completed legacy workflows.
+
+### Drain legacy provisioning before rollout
+
+Legacy in-flight provisioning histories carry no durable operator evidence. Drain them with the old version while it can finish provisioning or compensation.
+
+1. Pause `POST /api/v1/tenants` at each ingress serving the old version. Set `EventStoreIntegration:Routing:AutoProvisionRoutedTenants` to `false` for any old-version replica that starts during the drain. Keep the existing workers and Dapr sidecars available.
+2. Run the workflow inventory for every Dapr app ID and namespace that could have scheduled provisioning. Use either command for the deployment mode. Use the deployment's Dapr API credentials when token enforcement is enabled. The inventory must include pending instances and all pages. [Dapr workflow CLI reference](https://v1-18.docs.dapr.io/reference/cli/dapr-workflow/)
+
+   ```bash
+   dapr workflow list --kubernetes --namespace "$namespace" --app-id "$app_id" --output json
+   dapr workflow list --app-id "$app_id" --output json
+   ```
+
+   Include every instance whose name is `TenantProvisioningWorkflow` or whose ID starts with `provision-`. Require `COMPLETED`, `FAILED`, `CANCELED`, or `TERMINATED` for each one. An incomplete inventory, ambiguous empty output, or any other state blocks rollout. Let active runs finish on the old version. For failed, canceled, or terminated runs, confirm that all executing activity deliveries have stopped and that all issued and queued Redis and FalkorDB commands have settled before reconciling residual resources. Dapr can report a workflow as terminated while an activity is still executing. If worker or backend quiescence cannot be established, keep the rollout blocked. [Dapr termination behavior](https://v1-18.docs.dapr.io/reference/api/workflow_api/#terminate-workflow-request)
+3. After the tenant summary cache lifetime has elapsed (`Tenants:ReadCache:TenantSummaryTtlSeconds`, 15 seconds by default), page through `GET /api/v1/tenants?offset=0&limit=100` on each affected deployment. Verify that every page returns the expected `X-Hexalith-Offset` and that the row count equals the smaller of the returned `X-Hexalith-Limit` and the number of rows remaining in `X-Hexalith-Total-Count`. Advance the offset by that row count and follow `X-Hexalith-Has-More` through the final page. Require zero rows whose `status` is `provisioning` and resolve missing or inconsistent pages before rollout.
+4. Repeat both checks immediately before rollout and record the time, target app IDs and namespaces, terminal instance counts, any worker and backend drain evidence, and registry result. Reopen explicit operator-authorized provisioning after the last old-version replica retires. See [provisioning recovery](./tenant-onboarding-offboarding.md#recover-an-interrupted-provisioning-projection) for the operator procedure on the new version.
+
+Standalone AppHost provisioning requires the OpenBao operator artifact. Until DW-787 and DW-860 supply it, tenant-free provisioning requests return `503 OPERATOR_AUTHORITY_UNAVAILABLE`.
 
 ## Graph isolation evidence boundary
 

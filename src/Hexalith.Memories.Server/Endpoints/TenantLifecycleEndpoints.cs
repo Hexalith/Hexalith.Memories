@@ -15,8 +15,10 @@ using Dapr.Workflow;
 using Grpc.Core;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.EventStore.Domain.Aggregates;
 using Hexalith.Memories.Server.Actors;
 using Hexalith.Memories.Server.Authentication;
+using Hexalith.Memories.Server.Authentication.OperatorArtifact;
 using Hexalith.Memories.Server.Cases;
 using Hexalith.Memories.Server.Consistency;
 using Hexalith.Memories.Server.EventStoreIntegration;
@@ -122,13 +124,14 @@ internal static partial class TenantLifecycleEndpoints
             .AddEndpointFilter(TenantIdValidationEndpointFilter.For())
             .AddEndpointFilter(TenantStatusEndpointFilter.ActiveOnly());
 
-        // Story 5.1: Tenant provisioning endpoints
         app.MapPost(MemoriesRoutes.Tenants, async (
-            DaprWorkflowClient workflowClient,
-            TenantProvisioningInput input,
+            IDaprWorkflowClient workflowClient,
+            TenantRegistryService registry,
+            IOperatorIdentityArtifactLookup operatorLookup,
+            IOptions<MemoriesServerAuthenticationOptions> authenticationOptions,
             ILogger<AccessTelemetryCategory> auditLogger,
             HttpContext httpContext,
-            ILogger<global::Program> logger) =>
+            CancellationToken cancellationToken) =>
         {
             using EndpointTelemetryScope scope = CreateEndpointAuditScope(
                 auditLogger,
@@ -137,60 +140,116 @@ internal static partial class TenantLifecycleEndpoints
                 AccessTelemetryLog.OperationTenantLifecycle,
                 successEventId: 7506,
                 errorEventId: 7516,
-                input?.TenantId,
+                tenantId: null,
                 caseId: null,
                 CreateAuditQueryParams("tenant-create"));
 
             try
             {
-            if (input is null)
-            {
-                scope.MarkValidationError("INVALID_INPUT");
-                return Results.BadRequest(new ErrorResponse(
-                    "INVALID_INPUT",
-                    "Request body is required.",
-                    "Provide tenant provisioning details."));
-            }
+                const OperatorLifecycleOperation operation = OperatorLifecycleOperation.TenantProvisioning;
+                OperatorArtifactLookupResult<HumanOperatorResolution> authority =
+                    await operatorLookup.AuthorizeHumanLifecycleOperationAsync(httpContext.User, operation, cancellationToken);
+                if (!authority.Succeeded)
+                {
+                    return RejectOperatorAuthority(scope, authority.DiagnosticCode, httpContext, authenticationOptions.Value);
+                }
 
-            ErrorResponse? tenantValidationError = ValidateTenantId(input.TenantId);
-            if (tenantValidationError is not null)
-            {
-                scope.MarkValidationError(tenantValidationError.Code);
-                return Results.BadRequest(tenantValidationError);
-            }
+                HttpRequest request = httpContext.Request;
+                if (!request.HasJsonContentType())
+                {
+                    scope.MarkValidationError("INVALID_INPUT");
+                    return Results.StatusCode(StatusCodes.Status415UnsupportedMediaType);
+                }
 
-            if (string.IsNullOrWhiteSpace(input.DisplayName))
-            {
-                scope.MarkValidationError("INVALID_INPUT");
-                return Results.BadRequest(new ErrorResponse(
-                    "INVALID_INPUT",
-                    "DisplayName is required.",
-                    "Provide a non-empty display name for the tenant."));
-            }
+                TenantProvisioningInput? input;
+                try
+                {
+                    input = await request.ReadFromJsonAsync<TenantProvisioningInput>(MemoriesJsonContext.Options, cancellationToken);
+                }
+                catch (JsonException)
+                {
+                    scope.MarkValidationError("INVALID_INPUT");
+                    return Results.BadRequest(ErrorResults.InvalidInput(
+                        "The request body is not valid tenant provisioning JSON.", "Provide tenant provisioning details."));
+                }
 
-            if (input.VectorDimensions < 1 || input.VectorDimensions > 4096)
-            {
-                scope.MarkValidationError("INVALID_DIMENSIONS");
-                return Results.BadRequest(new ErrorResponse(
-                    "INVALID_DIMENSIONS",
-                    $"Vector dimensions {input.VectorDimensions} must be between 1 and 4096.",
-                    "Provide a tenant provisioning vector dimension between 1 and 4096."));
-            }
+                if (input is null)
+                {
+                    scope.MarkValidationError("INVALID_INPUT");
+                    return Results.BadRequest(ErrorResults.InvalidInput(
+                        "Request body is required.", "Provide tenant provisioning details."));
+                }
 
-            string instanceId = $"provision-{input.TenantId}-{Guid.NewGuid():N}";
-            try
-            {
-                await workflowClient.ScheduleNewWorkflowAsync(
-                    nameof(TenantProvisioningWorkflow), instanceId, input);
-            }
-            catch (Dapr.DaprException)
-            {
-                scope.MarkValidationError("DAPR_UNAVAILABLE");
-                return ErrorResults.DaprUnavailableResult();
-            }
+                ErrorResponse? tenantValidationError = ValidateTenantId(input.TenantId);
+                if (tenantValidationError is not null || !MemoriesTenantAggregate.IsCanonicalProvisioningTenant(input.TenantId))
+                {
+                    scope.MarkValidationError("INVALID_TENANT_ID");
+                    return Results.BadRequest(tenantValidationError
+                        ?? ErrorResults.InvalidTenantId("TenantId must be a canonical EventStore tenant identifier."));
+                }
 
-            return Results.Accepted(MemoriesRoutes.TenantProvisionStatusLocation(input.TenantId, instanceId),
-                new { workflowInstanceId = instanceId });
+                scope.TenantIdTag = input.TenantId;
+                scope.Activity?.SetTag(MemoriesActivitySource.TagTenantId, input.TenantId);
+
+                if (string.IsNullOrWhiteSpace(input.DisplayName))
+                {
+                    scope.MarkValidationError("INVALID_INPUT");
+                    return Results.BadRequest(new ErrorResponse(
+                        "INVALID_INPUT",
+                        "DisplayName is required.",
+                        "Provide a non-empty display name for the tenant."));
+                }
+
+                if (input.VectorDimensions < 1 || input.VectorDimensions > 4096)
+                {
+                    scope.MarkValidationError("INVALID_DIMENSIONS");
+                    return Results.BadRequest(new ErrorResponse(
+                        "INVALID_DIMENSIONS",
+                        $"Vector dimensions {input.VectorDimensions} must be between 1 and 4096.",
+                        "Provide a tenant provisioning vector dimension between 1 and 4096."));
+                }
+
+                HumanOperatorResolution resolution = authority.Value!;
+                string instanceId = $"provision-{input.TenantId}-{Guid.NewGuid():N}";
+                try
+                {
+                    TenantRegistryEntry? existing = await registry.GetTenantEntryAsync(input.TenantId, cancellationToken);
+                    bool retry = existing is not null && MemoriesTenantAggregate.IsFailedProvisioning(existing.Tenant.Status);
+                    if (retry && (existing!.Tenant.Id != input.TenantId
+                        || existing.InitiatingPrincipal != resolution.CanonicalPrincipal
+                        || existing.InitiatingIdentityFingerprint != ProvisioningInitiationEvidence.FingerprintIdentity(resolution.Identity)
+                        || existing.AllowProvisioningRetry != true
+                        || string.IsNullOrWhiteSpace(existing.ProvisioningAttemptId)
+                        || existing.OperatorArtifactRevision is not >= 1))
+                    {
+                        return RejectOperatorAuthority(scope, OperatorArtifactDiagnosticCode.UnknownIdentity, httpContext, authenticationOptions.Value);
+                    }
+
+                    TenantProvisioningWorkflowInput workflowInput = new(
+                        input.TenantId,
+                        input.DisplayName,
+                        input.VectorDimensions,
+                        new ProvisioningInitiationEvidence(
+                            resolution.CanonicalPrincipal, resolution.ArtifactRevision, operation, input.TenantId)
+                        {
+                            Identity = resolution.Identity,
+                        })
+                    {
+                        WorkflowInstanceId = instanceId,
+                        ExpectedPreviousProvisioningAttemptId = retry ? existing!.ProvisioningAttemptId : null,
+                        RegistrationArtifactRevision = retry ? existing!.OperatorArtifactRevision : null,
+                    };
+                    await workflowClient.ScheduleNewWorkflowAsync(
+                        nameof(TenantProvisioningWorkflow), instanceId, workflowInput, startTime: null, cancellationToken);
+                }
+                catch (Dapr.DaprException)
+                {
+                    scope.MarkValidationError("DAPR_UNAVAILABLE");
+                    return ErrorResults.DaprUnavailableResult();
+                }
+
+                return Results.Accepted(MemoriesRoutes.TenantProvisionStatusLocation(input.TenantId, instanceId),
+                    new { workflowInstanceId = instanceId });
             }
             catch (Exception ex)
             {
@@ -202,6 +261,8 @@ internal static partial class TenantLifecycleEndpoints
         app.MapGet(MemoriesRoutes.TenantProvisionStatus, (
             IDaprWorkflowClient workflowClient,
             TenantStatusGuard tenantGuard,
+            IOperatorIdentityArtifactLookup operatorLookup,
+            IOptions<MemoriesServerAuthenticationOptions> authenticationOptions,
             ILogger<AccessTelemetryCategory> auditLogger,
             HttpContext httpContext,
             string tenantId,
@@ -209,7 +270,8 @@ internal static partial class TenantLifecycleEndpoints
             CancellationToken cancellationToken) =>
                 GetTenantWorkflowStatusAsync(
                     workflowClient, tenantGuard, auditLogger, httpContext, tenantId, instanceId,
-                    isDeletion: false, cancellationToken));
+                    isDeletion: false, cancellationToken, operatorLookup, authenticationOptions.Value))
+            .WithName(TenantAuthorizationMiddleware.ProvisioningStatusEndpointName);
 
         // Story 5.5 AC1 / FR41: enriched tenant listing — per-tenant counts + index health + activity.
         // Contract change (pre-Gate-2): now returns TenantSummary[] instead of TenantInfo[].
@@ -384,13 +446,24 @@ internal static partial class TenantLifecycleEndpoints
                 }
             }
 
-            string instanceId = $"delete-{tenantId}-{Guid.NewGuid():N}";
-            TenantRegistryEntry? deletionClaim = await registry.BeginTenantDeletionAsync(
-                tenantId,
-                instanceId,
-                allowRetryFromDeleting: tenantEntry.Tenant.Status == TenantStatus.Deleting,
-                tenantEntry.WorkflowInstanceId,
-                CancellationToken.None);
+            string candidateInstanceId = $"delete-{tenantId}-{Guid.NewGuid():N}";
+            TenantRegistryEntry? deletionClaim;
+            TenantStatus? projectedFromStatus;
+            try
+            {
+                (deletionClaim, projectedFromStatus) = await registry.ClaimTenantDeletionAsync(
+                    tenantId,
+                    candidateInstanceId,
+                    allowRetryFromDeleting: tenantEntry.Tenant.Status == TenantStatus.Deleting,
+                    tenantEntry.WorkflowInstanceId,
+                    CancellationToken.None);
+            }
+            catch (Exception ex) when (ex is TenantProvisioningProjectionException or Dapr.DaprException
+                || IsDaprRpcStatus(ex, StatusCode.Unavailable))
+            {
+                scope.MarkValidationError("DAPR_UNAVAILABLE");
+                return ErrorResults.DaprUnavailableResult();
+            }
 
             if (deletionClaim is null)
             {
@@ -410,14 +483,20 @@ internal static partial class TenantLifecycleEndpoints
                     "Wait for provisioning to complete."));
             }
 
-            if (!string.Equals(deletionClaim.WorkflowInstanceId, instanceId, StringComparison.Ordinal))
+            if (deletionClaim.Tenant.Status != TenantStatus.Deleting || string.IsNullOrWhiteSpace(deletionClaim.WorkflowInstanceId))
             {
-                string claimedInstanceId = deletionClaim.WorkflowInstanceId ?? instanceId;
+                scope.MarkValidationError("DAPR_UNAVAILABLE");
+                return ErrorResults.DaprUnavailableResult();
+            }
+
+            string instanceId = deletionClaim.WorkflowInstanceId;
+            if (projectedFromStatus is not { } previousStatus)
+            {
                 return Results.Accepted(
-                    MemoriesRoutes.TenantDeletionStatusLocation(tenantId, claimedInstanceId),
+                    MemoriesRoutes.TenantDeletionStatusLocation(tenantId, instanceId),
                     new
                     {
-                        workflowInstanceId = claimedInstanceId,
+                        workflowInstanceId = instanceId,
                         message = "Deletion already in progress.",
                     });
             }
@@ -430,14 +509,17 @@ internal static partial class TenantLifecycleEndpoints
             catch (Exception ex) when (ex is Dapr.DaprException || IsDaprRpcStatus(ex, StatusCode.Unavailable))
             {
                 scope.MarkValidationError("DAPR_UNAVAILABLE");
-                // A lost gRPC acknowledgement can follow durable scheduling. Preserve that claim for retry.
-                if (ex is Dapr.DaprException && tenantEntry.Tenant.Status != TenantStatus.Deleting)
+                // Retain EventStore-bound claims for retry. A lost scheduling acknowledgement can follow a durable start.
+                if (ex is Dapr.DaprException
+                    && previousStatus != TenantStatus.Deleting
+                    && deletionClaim.ProvisioningAttemptId is null
+                    && deletionClaim.InitiatingPrincipal is null)
                 {
                     try
                     {
                         using CancellationTokenSource rollbackTimeout = new(TimeSpan.FromSeconds(5));
                         await registry.UpdateTenantStatusAsync(
-                                tenantId, tenantEntry.Tenant.Status, rollbackTimeout.Token, instanceId)
+                                tenantId, previousStatus, rollbackTimeout.Token, instanceId, isDeletionSchedulingRollback: true)
                             .WaitAsync(rollbackTimeout.Token);
                     }
                     catch (Exception rollbackError)
@@ -485,8 +567,12 @@ internal static partial class TenantLifecycleEndpoints
         string tenantId,
         string instanceId,
         bool isDeletion,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IOperatorIdentityArtifactLookup? operatorLookup = null,
+        MemoriesServerAuthenticationOptions? authenticationOptions = null)
     {
+        bool operatorStatus = operatorLookup is not null && authenticationOptions is not null
+            && TenantAuthorizationMiddleware.IsTenantFreeProvisioningStatus(httpContext, authenticationOptions.TenantClaimName);
         using EndpointTelemetryScope scope = CreateEndpointAuditScope(
             auditLogger,
             httpContext,
@@ -494,10 +580,12 @@ internal static partial class TenantLifecycleEndpoints
             AccessTelemetryLog.OperationTenantLifecycle,
             successEventId: 7506,
             errorEventId: 7516,
-            tenantId,
+            operatorStatus ? null : tenantId,
             caseId: null,
-            CreateWorkflowStatusAuditQueryParams(
-                isDeletion ? "tenant-deletion-status" : "tenant-provision-status", instanceId));
+            operatorStatus
+                ? CreateAuditQueryParams("tenant-provision-status")
+                : CreateWorkflowStatusAuditQueryParams(
+                    isDeletion ? "tenant-deletion-status" : "tenant-provision-status", instanceId));
 
         // The workflow SDK waits for the sidecar to reconnect without imposing a deadline.
         using CancellationTokenSource readTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -505,6 +593,12 @@ internal static partial class TenantLifecycleEndpoints
 
         try
         {
+            if (operatorStatus)
+            {
+                return await GetOperatorProvisioningStatusAsync(
+                    workflowClient, operatorLookup!, authenticationOptions!, scope, httpContext, tenantId, instanceId, readTimeout.Token);
+            }
+
             ErrorResponse? tenantValidationError = ValidateTenantId(tenantId);
             if (tenantValidationError is not null)
             {
@@ -566,6 +660,122 @@ internal static partial class TenantLifecycleEndpoints
         }
     }
 
+    private static async Task<IResult> GetOperatorProvisioningStatusAsync(
+        IDaprWorkflowClient workflowClient,
+        IOperatorIdentityArtifactLookup operatorLookup,
+        MemoriesServerAuthenticationOptions authenticationOptions,
+        EndpointTelemetryScope scope,
+        HttpContext httpContext,
+        string tenantId,
+        string instanceId,
+        CancellationToken cancellationToken)
+    {
+        OperatorArtifactLookupResult<HumanOperatorResolution> authority =
+            await operatorLookup.AuthorizeHumanLifecycleOperationAsync(
+                httpContext.User, OperatorLifecycleOperation.TenantProvisioning, cancellationToken);
+        if (!authority.Succeeded)
+        {
+            return RejectOperatorAuthority(scope, authority.DiagnosticCode, httpContext, authenticationOptions);
+        }
+
+        string tenantPrefix = $"provision-{tenantId}-";
+        if (ValidateTenantId(tenantId) is not null
+            || !instanceId.StartsWith(tenantPrefix, StringComparison.Ordinal)
+            || instanceId.LastIndexOf('-') != tenantPrefix.Length - 1
+            || instanceId.Length == tenantPrefix.Length)
+        {
+            return RejectOperatorAuthority(scope, OperatorArtifactDiagnosticCode.UnknownIdentity, httpContext, authenticationOptions);
+        }
+
+        WorkflowState? state;
+        try
+        {
+            state = await ReadTenantWorkflowStateAsync(
+                workflowClient, instanceId, retryInbox: true, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (IsDaprRpcStatus(ex, StatusCode.NotFound) || IsDaprInboxMetadataVisibilityError(ex))
+        {
+            state = null;
+        }
+
+        TenantProvisioningWorkflowInput? input = null;
+        if (state is { Exists: true, WorkflowName: nameof(TenantProvisioningWorkflow) })
+        {
+            try
+            {
+                input = state.ReadInputAs<TenantProvisioningWorkflowInput>();
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException or NotSupportedException)
+            {
+                // Incomplete or unrecognized history cannot establish authority to read a run.
+            }
+        }
+
+        HumanOperatorResolution resolution = authority.Value!;
+        if (input is null
+            || input.TenantId != tenantId
+            || input.WorkflowInstanceId != instanceId
+            || input.InitiationEvidence is not { } evidence
+            || !evidence.IsBoundTo(tenantId)
+            || evidence.InitiatingPrincipal != resolution.CanonicalPrincipal
+            || evidence.Identity != resolution.Identity)
+        {
+            return RejectOperatorAuthority(scope, OperatorArtifactDiagnosticCode.UnknownIdentity, httpContext, authenticationOptions);
+        }
+
+        TenantStatus? provisioningStatus = null;
+        if (state!.RuntimeStatus == WorkflowRuntimeStatus.Completed)
+        {
+            try
+            {
+                TenantProvisioningResult? result = state.ReadOutputAs<TenantProvisioningResult>();
+                if (result?.TenantId == tenantId
+                    && result.Status is TenantStatus.Active or TenantStatus.Failed or TenantStatus.CompensationFailed)
+                {
+                    provisioningStatus = result.Status;
+                }
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException or NotSupportedException)
+            {
+                // Metadata remains available when the typed result cannot be read.
+            }
+        }
+
+        scope.TenantIdTag = tenantId;
+        scope.Activity?.SetTag(MemoriesActivitySource.TagTenantId, tenantId);
+        return Results.Ok(new TenantProvisioningWorkflowStatus(
+            nameof(TenantProvisioningWorkflow),
+            state.Exists,
+            state.IsWorkflowRunning,
+            state.IsWorkflowCompleted,
+            state.CreatedAt,
+            state.LastUpdatedAt,
+            (int)state.RuntimeStatus,
+            provisioningStatus));
+    }
+
+    private static IResult RejectOperatorAuthority(
+        EndpointTelemetryScope scope,
+        OperatorArtifactDiagnosticCode diagnostic,
+        HttpContext httpContext,
+        MemoriesServerAuthenticationOptions authenticationOptions)
+    {
+        if (diagnostic is OperatorArtifactDiagnosticCode.UnknownIdentity
+            or OperatorArtifactDiagnosticCode.LifecycleOperationNotAllowed
+            or OperatorArtifactDiagnosticCode.UnauthenticatedPrincipal
+            or OperatorArtifactDiagnosticCode.TenantClaimForbiddenForOperator
+            || (diagnostic == OperatorArtifactDiagnosticCode.WildcardNotAllowed
+                && !OperatorPrincipalClaimHelper.TryExtractOperatorPrincipal(
+                    httpContext.User, authenticationOptions.TenantClaimName, out _, out _, out _)))
+        {
+            scope.MarkTenantRejected("OPERATOR_FORBIDDEN");
+            return ErrorResults.OperatorForbiddenResult();
+        }
+
+        scope.MarkTenantRejected("OPERATOR_AUTHORITY_UNAVAILABLE");
+        return ErrorResults.OperatorAuthorityUnavailableResult();
+    }
+
     [LoggerMessage(Level = LogLevel.Warning, Message = "Tenant deletion rollback for {TenantId} failed with {ExceptionType}")]
     private static partial void LogTenantDeletionRollbackFailed(ILogger logger, string tenantId, string exceptionType);
 
@@ -579,6 +789,11 @@ internal static partial class TenantLifecycleEndpoints
 
     private static bool IsDaprReadCanceled(Exception exception)
         => exception is OperationCanceledException || IsDaprRpcStatus(exception, StatusCode.Cancelled);
+
+    private static bool IsDaprInboxMetadataVisibilityError(Exception exception)
+        => exception is RpcException { StatusCode: StatusCode.Unknown } rpc
+            && rpc.Status.Detail.Contains("inbox key", StringComparison.Ordinal)
+            && rpc.Status.Detail.Contains("declared in metadata", StringComparison.Ordinal);
 
     private static async Task<WorkflowState?> ReadTenantWorkflowStateAsync(
         IDaprWorkflowClient workflowClient,
@@ -594,12 +809,7 @@ internal static partial class TenantLifecycleEndpoints
                 return await workflowClient.GetWorkflowStateAsync(instanceId, getInputsAndOutputs: true, cancellationToken)
                     .WaitAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch (RpcException ex) when (
-                retryInbox
-                && attempt < attempts
-                && ex.StatusCode == StatusCode.Unknown
-                && ex.Status.Detail.Contains("inbox key", StringComparison.Ordinal)
-                && ex.Status.Detail.Contains("declared in metadata", StringComparison.Ordinal))
+            catch (RpcException ex) when (retryInbox && attempt < attempts && IsDaprInboxMetadataVisibilityError(ex))
             {
                 await Task.Delay(TimeSpan.FromMilliseconds(50 * attempt), cancellationToken).ConfigureAwait(false);
             }

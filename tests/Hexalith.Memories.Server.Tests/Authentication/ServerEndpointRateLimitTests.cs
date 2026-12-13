@@ -12,6 +12,7 @@ using System.Text.Json;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Tests.Telemetry.Infrastructure;
+using Hexalith.Memories.Server.Tests.Tenants;
 
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -169,8 +170,9 @@ public sealed class ServerEndpointRateLimitTests : IDisposable
     [Fact]
     public async Task TenantCreateEndpoint_RateLimitPartitionsByAuthenticatedPrincipalNotBodyTenant()
     {
-        using HttpClient firstPrincipal = CreateClient("operator-a", tenants: ["tenant-a"]);
-        using HttpClient secondPrincipal = CreateClient("operator-b", tenants: ["tenant-a"]);
+        TenantProvisioningOperatorAuthorityTests.ConfigureOperatorArtifact(_factory.DaprClient, "operator-a", "operator-b");
+        using HttpClient firstPrincipal = CreateClient("operator-a", tenants: []);
+        using HttpClient secondPrincipal = CreateClient("operator-b", tenants: []);
         TenantProvisioningInput input = new("tenant-a", string.Empty);
 
         using HttpResponseMessage first = await firstPrincipal.PostAsync(

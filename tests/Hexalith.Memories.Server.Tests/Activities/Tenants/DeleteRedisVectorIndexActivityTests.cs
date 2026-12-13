@@ -9,6 +9,7 @@ using Dapr.Workflow;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Activities.Tenants;
+using Hexalith.Memories.Server.Tenants;
 
 using Microsoft.Extensions.Logging;
 
@@ -32,9 +33,9 @@ public class DeleteRedisVectorIndexActivityTests
         redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
         ILogger<DeleteRedisVectorIndexActivity> logger = Substitute.For<ILogger<DeleteRedisVectorIndexActivity>>();
         var input = new TenantProvisioningInput("test-tenant", "Test");
-        WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
+        (TenantRegistryService registry, WorkflowActivityContext context) = ProvisioningActivityTestSetup.CreateOwnedAttempt();
 
-        DeleteRedisVectorIndexActivity activity = new(redis, logger);
+        DeleteRedisVectorIndexActivity activity = new(redis, registry, logger);
 
         bool result = await activity.RunAsync(context, input);
 
@@ -54,9 +55,9 @@ public class DeleteRedisVectorIndexActivityTests
         redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
         ILogger<DeleteRedisVectorIndexActivity> logger = Substitute.For<ILogger<DeleteRedisVectorIndexActivity>>();
         var input = new TenantProvisioningInput("test-tenant", "Test");
-        WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
+        (TenantRegistryService registry, WorkflowActivityContext context) = ProvisioningActivityTestSetup.CreateOwnedAttempt();
 
-        DeleteRedisVectorIndexActivity activity = new(redis, logger);
+        DeleteRedisVectorIndexActivity activity = new(redis, registry, logger);
 
         bool result = await activity.RunAsync(context, input);
 

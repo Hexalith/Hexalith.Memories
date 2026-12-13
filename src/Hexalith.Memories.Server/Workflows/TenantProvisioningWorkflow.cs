@@ -5,13 +5,16 @@
 
 namespace Hexalith.Memories.Server.Workflows;
 
-using System.Diagnostics;
+using System.Text.Json;
 
+using Dapr;
 using Dapr.Workflow;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.EventStore.Domain.Aggregates;
 using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Activities.Tenants;
+using Hexalith.Memories.Server.Tenants;
 
 using Microsoft.Extensions.Logging;
 
@@ -19,18 +22,33 @@ using Microsoft.Extensions.Logging;
 /// Orchestrates tenant provisioning: validate → register → provision RediSearch → provision Redis Vector
 /// → provision FalkorDB → verify → mark active. Uses saga/compensation for rollback on failure.
 /// </summary>
-public sealed partial class TenantProvisioningWorkflow : Workflow<TenantProvisioningInput, TenantProvisioningResult>
+public sealed partial class TenantProvisioningWorkflow : Workflow<TenantProvisioningWorkflowInput, TenantProvisioningResult>
 {
+    private const string RetryProjectionEvent = "RetryTenantProvisioningProjection";
+    private const string ReconcileMutationEvent = "ReconcileTenantProvisioningMutation";
+
     /// <inheritdoc/>
     public override async Task<TenantProvisioningResult> RunAsync(
         WorkflowContext context,
-        TenantProvisioningInput input)
+        TenantProvisioningWorkflowInput input)
     {
+        if (input?.InitiationEvidence is not { } evidence
+            || !evidence.IsBoundTo(input.TenantId)
+            || string.IsNullOrWhiteSpace(input.WorkflowInstanceId)
+            || input.WorkflowInstanceId != context.InstanceId
+            || (input.ExpectedPreviousProvisioningAttemptId is null && input.RegistrationArtifactRevision is not null)
+            || (input.ExpectedPreviousProvisioningAttemptId is not null && input.RegistrationArtifactRevision is not >= 1))
+        {
+            return new TenantProvisioningResult(input?.TenantId ?? string.Empty, TenantStatus.Failed,
+                "Tenant provisioning requires verified operator authority.")
+            {
+                ErrorCode = "OPERATOR_FORBIDDEN",
+            };
+        }
+
         var logger = context.CreateReplaySafeLogger<TenantProvisioningWorkflow>();
-        string workflowInstanceId = string.IsNullOrWhiteSpace(context.InstanceId)
-            ? context.NewGuid().ToString()
-            : context.InstanceId;
-        long provisioningStartedTimestamp = Stopwatch.GetTimestamp();
+        string workflowInstanceId = input.WorkflowInstanceId;
+        DateTime provisioningStartedAt = context.CurrentUtcDateTime;
 
         // Validate input
         try
@@ -45,6 +63,14 @@ public sealed partial class TenantProvisioningWorkflow : Workflow<TenantProvisio
             };
         }
 
+        if (!MemoriesTenantAggregate.IsCanonicalProvisioningTenant(input.TenantId))
+        {
+            return new TenantProvisioningResult(input.TenantId, TenantStatus.Failed, "Tenant ID must be canonical.")
+            {
+                ErrorCode = "INVALID_TENANT_ID",
+            };
+        }
+
         if (string.IsNullOrWhiteSpace(input.DisplayName))
         {
             return new TenantProvisioningResult(input.TenantId, TenantStatus.Failed, "DisplayName is required.")
@@ -53,28 +79,40 @@ public sealed partial class TenantProvisioningWorkflow : Workflow<TenantProvisio
             };
         }
 
-        var provisionRetryOptions = new WorkflowTaskOptions(
-            new WorkflowRetryPolicy(
-                maxNumberOfAttempts: 5,
-                firstRetryInterval: TimeSpan.FromSeconds(2),
-                backoffCoefficient: 2.0,
-                maxRetryInterval: TimeSpan.FromMinutes(5)));
+        var provisionRetryPolicy = new WorkflowRetryPolicy(
+            maxNumberOfAttempts: 5,
+            firstRetryInterval: TimeSpan.FromSeconds(2),
+            backoffCoefficient: 2.0,
+            maxRetryInterval: TimeSpan.FromMinutes(5));
+        var provisionRetryOptions = new WorkflowTaskOptions(provisionRetryPolicy);
 
-        var compensationRetryOptions = new WorkflowTaskOptions(
-            new WorkflowRetryPolicy(
-                maxNumberOfAttempts: 3,
-                firstRetryInterval: TimeSpan.FromSeconds(1),
-                maxRetryInterval: TimeSpan.FromSeconds(30)));
+        var compensationRetryPolicy = new WorkflowRetryPolicy(
+            maxNumberOfAttempts: 3,
+            firstRetryInterval: TimeSpan.FromSeconds(1),
+            maxRetryInterval: TimeSpan.FromSeconds(30));
+        var compensationRetryOptions = new WorkflowTaskOptions(compensationRetryPolicy);
 
         // Initialize tenant registry (atomic check-and-register)
         try
         {
-            _ = await context.CallActivityAsync<TenantInfo>(
+            _ = await ProjectWithRecoveryAsync<TenantInfo>(
+                context,
                 nameof(InitializeTenantRegistryActivity),
-                new InitializeTenantRegistryInput(input.TenantId, input.DisplayName, workflowInstanceId),
-                provisionRetryOptions);
+                new InitializeTenantRegistryInput(
+                    input.TenantId,
+                    input.DisplayName,
+                    workflowInstanceId,
+                    evidence.InitiatingPrincipal,
+                    input.RegistrationArtifactRevision ?? evidence.OperatorArtifactRevision)
+                {
+                    BoundTenantId = evidence.BoundTenantId,
+                    ExpectedPreviousProvisioningAttemptId = input.ExpectedPreviousProvisioningAttemptId,
+                    InitiatingIdentityFingerprint = evidence.IdentityFingerprint,
+                },
+                phase: "Initialize",
+                provisionRetryPolicy);
         }
-        catch (WorkflowTaskFailedException ex) when (ex.FailureDetails?.ErrorMessage?.Contains("TENANT_ALREADY_EXISTS") == true)
+        catch (WorkflowTaskFailedException ex) when (ex.FailureDetails?.ErrorMessage == "TENANT_ALREADY_EXISTS")
         {
             return new TenantProvisioningResult(input.TenantId, TenantStatus.Failed,
                 $"Tenant '{input.TenantId}' already exists.")
@@ -83,40 +121,41 @@ public sealed partial class TenantProvisioningWorkflow : Workflow<TenantProvisio
             };
         }
 
-        LogProvisioningStarted(logger, input.TenantId, input.DisplayName, DateTimeOffset.UtcNow);
+        catch (WorkflowTaskFailedException ex) when (ex.FailureDetails?.ErrorMessage is
+            "PROVISIONING_IDENTITY_MISMATCH" or "OPERATOR_FORBIDDEN")
+        {
+            return new TenantProvisioningResult(input.TenantId, TenantStatus.Failed,
+                "Tenant provisioning authority does not match the recorded operation.")
+            {
+                ErrorCode = ex.FailureDetails.ErrorMessage,
+            };
+        }
+
+        TenantProvisioningInput resourceInput = new(input.TenantId, input.DisplayName)
+        {
+            VectorDimensions = input.VectorDimensions,
+        };
+        LogProvisioningStarted(logger, input.TenantId, input.DisplayName, context.CurrentUtcDateTime);
 
         // Provision backends with saga/compensation
         List<string> completedBackends = [];
         try
         {
             await context.CallActivityAsync<bool>(
-                nameof(ProvisionRediSearchActivity), input, provisionRetryOptions);
+                nameof(ProvisionRediSearchActivity), resourceInput, provisionRetryOptions);
             completedBackends.Add("syntactic");
 
             await context.CallActivityAsync<bool>(
-                nameof(ProvisionRedisVectorActivity), input, provisionRetryOptions);
+                nameof(ProvisionRedisVectorActivity), resourceInput, provisionRetryOptions);
             completedBackends.Add("semantic");
 
             await context.CallActivityAsync<bool>(
-                nameof(ProvisionFalkorDbActivity), input, provisionRetryOptions);
+                nameof(ProvisionFalkorDbActivity), resourceInput, provisionRetryOptions);
             completedBackends.Add("graph");
 
             // Verify all backends (no retry — verification is deterministic)
-            await context.CallActivityAsync<bool>(nameof(VerifyTenantActivity), input);
+            await context.CallActivityAsync<bool>(nameof(VerifyTenantActivity), resourceInput);
 
-            // Mark tenant as active
-            await context.CallActivityAsync<bool>(
-                nameof(UpdateTenantStatusActivity),
-                new TenantStatusUpdateInput(input.TenantId, TenantStatus.Active, workflowInstanceId),
-                compensationRetryOptions);
-
-            LogProvisioningCompleted(
-                logger,
-                input.TenantId,
-                Stopwatch.GetElapsedTime(provisioningStartedTimestamp).TotalMilliseconds,
-                DateTimeOffset.UtcNow);
-            return new TenantProvisioningResult(input.TenantId, TenantStatus.Active,
-                "Tenant provisioned successfully.");
         }
         catch (WorkflowTaskFailedException ex)
         {
@@ -124,50 +163,32 @@ public sealed partial class TenantProvisioningWorkflow : Workflow<TenantProvisio
                 logger,
                 input.TenantId,
                 ex.FailureDetails?.ErrorMessage ?? ex.Message,
-                Stopwatch.GetElapsedTime(provisioningStartedTimestamp).TotalMilliseconds,
-                DateTimeOffset.UtcNow);
+                (context.CurrentUtcDateTime - provisioningStartedAt).TotalMilliseconds,
+                context.CurrentUtcDateTime);
 
             // Compensate: delete created backends
+            DateTime compensationStartedAt = context.CurrentUtcDateTime;
             try
             {
-                long compensationStartedTimestamp = Stopwatch.GetTimestamp();
-                LogCompensationStarted(logger, input.TenantId, string.Join(", ", completedBackends), DateTimeOffset.UtcNow);
+                LogCompensationStarted(logger, input.TenantId, string.Join(", ", completedBackends), context.CurrentUtcDateTime);
 
                 if (completedBackends.Contains("syntactic"))
                 {
-                    await context.CallActivityAsync<bool>(
-                        nameof(DeleteRediSearchIndexActivity), input, compensationRetryOptions);
+                    await CompensateWithRecoveryAsync(context, nameof(DeleteRediSearchIndexActivity), resourceInput,
+                        evidence.InitiatingPrincipal, compensationRetryOptions, compensationRetryPolicy);
                 }
 
                 if (completedBackends.Contains("semantic"))
                 {
-                    await context.CallActivityAsync<bool>(
-                        nameof(DeleteRedisVectorIndexActivity), input, compensationRetryOptions);
+                    await CompensateWithRecoveryAsync(context, nameof(DeleteRedisVectorIndexActivity), resourceInput,
+                        evidence.InitiatingPrincipal, compensationRetryOptions, compensationRetryPolicy);
                 }
 
                 if (completedBackends.Contains("graph"))
                 {
-                    await context.CallActivityAsync<bool>(
-                        nameof(DeleteFalkorDbGraphActivity), input, compensationRetryOptions);
+                    await CompensateWithRecoveryAsync(context, nameof(DeleteFalkorDbGraphActivity), resourceInput,
+                        evidence.InitiatingPrincipal, compensationRetryOptions, compensationRetryPolicy);
                 }
-
-                // Compensation succeeded — mark as Failed (retryable)
-                await context.CallActivityAsync<bool>(
-                    nameof(UpdateTenantStatusActivity),
-                    new TenantStatusUpdateInput(input.TenantId, TenantStatus.Failed, workflowInstanceId),
-                    compensationRetryOptions);
-
-                LogCompensationCompleted(
-                    logger,
-                    input.TenantId,
-                    Stopwatch.GetElapsedTime(compensationStartedTimestamp).TotalMilliseconds,
-                    DateTimeOffset.UtcNow);
-
-                return new TenantProvisioningResult(input.TenantId, TenantStatus.Failed,
-                    $"Provisioning failed: {ex.FailureDetails?.ErrorMessage}. Cleanup completed.")
-                {
-                    CompensatedAxes = completedBackends,
-                };
             }
             catch (WorkflowTaskFailedException compensationEx)
             {
@@ -177,19 +198,11 @@ public sealed partial class TenantProvisioningWorkflow : Workflow<TenantProvisio
                     input.TenantId,
                     string.Join(", ", completedBackends),
                     compensationEx.Message,
-                    DateTimeOffset.UtcNow);
+                    context.CurrentUtcDateTime);
 
-                try
-                {
-                    await context.CallActivityAsync<bool>(
-                        nameof(UpdateTenantStatusActivity),
-                        new TenantStatusUpdateInput(input.TenantId, TenantStatus.CompensationFailed, workflowInstanceId),
-                        compensationRetryOptions);
-                }
-                catch (WorkflowTaskFailedException)
-                {
-                    // Even status update failed — log and return
-                }
+                await ProjectTerminalStatusAsync(
+                    context, input.TenantId, TenantStatus.CompensationFailed,
+                    workflowInstanceId, evidence.InitiatingPrincipal, compensationRetryPolicy);
 
                 return new TenantProvisioningResult(input.TenantId, TenantStatus.CompensationFailed,
                     $"Provisioning failed AND cleanup failed. Orphaned resources in: [{string.Join(", ", completedBackends)}]. Manual cleanup required.")
@@ -197,8 +210,159 @@ public sealed partial class TenantProvisioningWorkflow : Workflow<TenantProvisio
                     CompensatedAxes = [],
                 };
             }
+
+            // Project the terminal status after successful cleanup. A projection fault cannot undo cleanup.
+            await ProjectTerminalStatusAsync(
+                context, input.TenantId, TenantStatus.Failed,
+                workflowInstanceId, evidence.InitiatingPrincipal, compensationRetryPolicy);
+            LogCompensationCompleted(
+                logger,
+                input.TenantId,
+                (context.CurrentUtcDateTime - compensationStartedAt).TotalMilliseconds,
+                context.CurrentUtcDateTime);
+
+            return new TenantProvisioningResult(input.TenantId, TenantStatus.Failed,
+                $"Provisioning failed: {ex.FailureDetails?.ErrorMessage}. Cleanup completed.")
+            {
+                CompensatedAxes = completedBackends,
+            };
+        }
+
+        // The EventStore Active transition may already be committed if registry projection fails.
+        // Leave the verified resources available for retry of the status activity.
+        await ProjectTerminalStatusAsync(
+            context, input.TenantId, TenantStatus.Active,
+            workflowInstanceId, evidence.InitiatingPrincipal, compensationRetryPolicy);
+
+        LogProvisioningCompleted(
+            logger,
+            input.TenantId,
+            (context.CurrentUtcDateTime - provisioningStartedAt).TotalMilliseconds,
+            context.CurrentUtcDateTime);
+        return new TenantProvisioningResult(input.TenantId, TenantStatus.Active,
+            "Tenant provisioned successfully.");
+    }
+
+    private static Task<bool> ProjectTerminalStatusAsync(
+        WorkflowContext context,
+        string tenantId,
+        TenantStatus status,
+        string workflowInstanceId,
+        string initiatingPrincipal,
+        WorkflowRetryPolicy retryPolicy)
+        => ProjectWithRecoveryAsync<bool>(
+            context,
+            nameof(UpdateTenantStatusActivity),
+            new TenantStatusUpdateInput(tenantId, status, workflowInstanceId) { ActorId = initiatingPrincipal },
+            status.ToString(),
+            retryPolicy);
+
+    private static async Task<T> ProjectWithRecoveryAsync<T>(
+        WorkflowContext context,
+        string activityName,
+        object input,
+        string phase,
+        WorkflowRetryPolicy retryPolicy)
+    {
+        int attempt = 0;
+        int recoveryRound = 0;
+        while (true)
+        {
+            try
+            {
+                return await context.CallActivityAsync<T>(activityName, input);
+            }
+            catch (WorkflowTaskFailedException ex) when (IsProjectionFailure(ex.FailureDetails?.ErrorType))
+            {
+                if (++attempt < retryPolicy.MaxNumberOfAttempts)
+                {
+                    double delaySeconds = retryPolicy.FirstRetryInterval.TotalSeconds
+                        * Math.Pow(retryPolicy.BackoffCoefficient, attempt - 1);
+                    double maxDelaySeconds = (retryPolicy.MaxRetryInterval ?? TimeSpan.MaxValue).TotalSeconds;
+                    await context.CreateTimer(TimeSpan.FromSeconds(Math.Min(delaySeconds, maxDelaySeconds)), CancellationToken.None);
+                    continue;
+                }
+
+                recoveryRound++;
+                if (input is TenantStatusUpdateInput terminal && IsMutationBusy(ex))
+                {
+                    await RecoverMutationAsync(context,
+                        new ReconcileTenantProvisioningMutationInput(terminal.TenantId, context.InstanceId, terminal.ActorId!, terminal.Status),
+                        phase, recoveryRound, retryPolicy);
+                }
+                else
+                {
+                    await WaitForProjectionSignalAsync(context, RetryProjectionEvent,
+                        FormattableString.Invariant($"AwaitingProjectionRetry:{phase}:{recoveryRound}"));
+                }
+
+                attempt = 0;
+            }
         }
     }
+
+    private static async Task CompensateWithRecoveryAsync(
+        WorkflowContext context, string activityName, TenantProvisioningInput input, string initiatingPrincipal,
+        WorkflowTaskOptions retryOptions, WorkflowRetryPolicy retryPolicy)
+    {
+        int recoveryRound = 0;
+        while (true)
+        {
+            try
+            {
+                await context.CallActivityAsync<bool>(activityName, input, retryOptions);
+                return;
+            }
+            catch (WorkflowTaskFailedException ex) when (IsMutationBusy(ex))
+            {
+                await RecoverMutationAsync(context,
+                    new ReconcileTenantProvisioningMutationInput(input.TenantId, context.InstanceId, initiatingPrincipal, TerminalStatus: null),
+                    activityName, ++recoveryRound, retryPolicy);
+            }
+        }
+    }
+
+    private static async Task RecoverMutationAsync(
+        WorkflowContext context, ReconcileTenantProvisioningMutationInput recovery, string phase, int round, WorkflowRetryPolicy retryPolicy)
+    {
+        const string activityName = nameof(ReconcileTenantProvisioningMutationActivity);
+        string? token = await ProjectWithRecoveryAsync<string?>(context, activityName, recovery,
+            FormattableString.Invariant($"ReadMutation-{phase}-{round}"), retryPolicy);
+        if (token is null)
+        {
+            // The delivery resolved before the workflow began waiting for reconciliation.
+            return;
+        }
+
+        await WaitForProjectionSignalAsync(context, ReconcileMutationEvent,
+            FormattableString.Invariant($"AwaitingMutationReconciliation:{phase}:{round}:{token}"));
+        _ = await ProjectWithRecoveryAsync<string?>(context, activityName, recovery with { MutationToken = token },
+            FormattableString.Invariant($"ReconcileMutation-{phase}-{round}"), retryPolicy);
+    }
+
+    private static async Task WaitForProjectionSignalAsync(WorkflowContext context, string eventName, string status)
+    {
+        context.SetCustomStatus(status);
+
+        // Dapr can buffer external events. Each wait accepts only its exact marker.
+        JsonElement signal;
+        do
+        {
+            signal = await context.WaitForExternalEventAsync<JsonElement>(eventName, CancellationToken.None);
+        }
+        while (signal.ValueKind != JsonValueKind.String || signal.GetString() != status);
+
+        context.SetCustomStatus(null);
+    }
+
+    private static bool IsProjectionFailure(string? errorType)
+        => errorType == typeof(TenantProvisioningProjectionException).FullName
+            || errorType == typeof(DaprException).FullName;
+
+    private static bool IsMutationBusy(WorkflowTaskFailedException exception)
+        => exception.FailureDetails is { } failure
+            && failure.ErrorType == typeof(TenantProvisioningProjectionException).FullName
+            && failure.ErrorMessage == TenantRegistryService.ProvisioningMutationBusy;
 
     [LoggerMessage(Level = LogLevel.Information, Message = "ProvisioningStarted tenant '{TenantId}' ('{DisplayName}') at {Timestamp:O}")]
     private static partial void LogProvisioningStarted(ILogger logger, string tenantId, string displayName, DateTimeOffset timestamp);

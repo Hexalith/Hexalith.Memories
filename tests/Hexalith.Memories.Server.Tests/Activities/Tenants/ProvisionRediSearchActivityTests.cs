@@ -10,6 +10,7 @@ using Dapr.Workflow;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Activities.Tenants;
 using Hexalith.Memories.Server.Infrastructure;
+using Hexalith.Memories.Server.Tenants;
 
 using Microsoft.Extensions.Logging;
 
@@ -30,9 +31,9 @@ public class ProvisionRediSearchActivityTests
         IConnectionMultiplexer redis = CreateMockMultiplexer(db);
         ILogger<ProvisionRediSearchActivity> logger = Substitute.For<ILogger<ProvisionRediSearchActivity>>();
         var input = new TenantProvisioningInput("test-tenant", "Test") { VectorDimensions = 768 };
-        WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
+        (TenantRegistryService registry, WorkflowActivityContext context) = ProvisioningActivityTestSetup.CreateOwnedAttempt();
 
-        ProvisionRediSearchActivity activity = new(redis, logger);
+        ProvisionRediSearchActivity activity = new(redis, registry, logger);
 
         bool result = await activity.RunAsync(context, input);
 
@@ -48,9 +49,9 @@ public class ProvisionRediSearchActivityTests
         IConnectionMultiplexer redis = CreateMockMultiplexer(db);
         ILogger<ProvisionRediSearchActivity> logger = Substitute.For<ILogger<ProvisionRediSearchActivity>>();
         var input = new TenantProvisioningInput("test-tenant", "Test") { VectorDimensions = 768 };
-        WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
+        (TenantRegistryService registry, WorkflowActivityContext context) = ProvisioningActivityTestSetup.CreateOwnedAttempt();
 
-        ProvisionRediSearchActivity activity = new(redis, logger);
+        ProvisionRediSearchActivity activity = new(redis, registry, logger);
 
         InvalidOperationException ex = await Should.ThrowAsync<InvalidOperationException>(() => activity.RunAsync(context, input));
 
@@ -63,9 +64,9 @@ public class ProvisionRediSearchActivityTests
         IDatabase db = Substitute.For<IDatabase>();
         IConnectionMultiplexer redis = CreateMockMultiplexer(db);
         ILogger<ProvisionRediSearchActivity> logger = Substitute.For<ILogger<ProvisionRediSearchActivity>>();
-        WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
+        (TenantRegistryService registry, WorkflowActivityContext context) = ProvisioningActivityTestSetup.CreateOwnedAttempt();
 
-        ProvisionRediSearchActivity activity = new(redis, logger);
+        ProvisionRediSearchActivity activity = new(redis, registry, logger);
 
         await Should.ThrowAsync<ArgumentNullException>(() => activity.RunAsync(context, null!));
     }

@@ -14,6 +14,30 @@ public sealed record UpdateTenantLifecycleStatusCommand(
     TenantStatus Status,
     DateTimeOffset UpdatedAt) : IMemoriesCommandContract, Hexalith.EventStore.Contracts.Commands.ICommandContract
 {
+    /// <summary>Gets the initiating operator principal for a provisioning transition.</summary>
+    public string? InitiatingPrincipal { get; init; }
+
+    /// <summary>Gets the initiating identity fingerprint recorded by the owning provisioning attempt.</summary>
+    public string? InitiatingIdentityFingerprint { get; init; }
+
+    /// <summary>Gets the original provisioning artifact revision.</summary>
+    public long? OperatorArtifactRevision { get; init; }
+
+    /// <summary>Gets the provisioning attempt expected to own the current lifecycle state.</summary>
+    public string? ProvisioningAttemptId { get; init; }
+
+    /// <summary>Gets the lifecycle status observed before a deletion transition.</summary>
+    public TenantStatus? ExpectedDeletionSourceStatus { get; init; }
+
+    /// <summary>Gets the deletion workflow requesting the transition.</summary>
+    public string? DeletionWorkflowInstanceId { get; init; }
+
+    /// <summary>Gets the latest deletion workflow observed by the requesting workflow.</summary>
+    public string? ExpectedDeletionWorkflowInstanceId { get; init; }
+
+    /// <summary>Gets whether a failed workflow schedule should restore the pre-deletion status.</summary>
+    public bool IsDeletionSchedulingRollback { get; init; }
+
     /// <inheritdoc/>
     public static string Domain => MemoriesDomain.Tenants;
 

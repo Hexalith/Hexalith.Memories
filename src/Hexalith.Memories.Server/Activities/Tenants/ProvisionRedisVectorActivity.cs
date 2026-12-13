@@ -11,6 +11,7 @@ using Dapr.Workflow;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Infrastructure;
+using Hexalith.Memories.Server.Tenants;
 
 using Microsoft.Extensions.Logging;
 
@@ -22,23 +23,29 @@ using StackExchange.Redis;
 public sealed partial class ProvisionRedisVectorActivity : WorkflowActivity<TenantProvisioningInput, bool>
 {
     private readonly IConnectionMultiplexer _redis;
+    private readonly TenantRegistryService _registry;
     private readonly ILogger<ProvisionRedisVectorActivity> _logger;
 
     /// <summary>Initializes a new instance of the <see cref="ProvisionRedisVectorActivity"/> class.</summary>
     /// <param name="redis">The Redis connection multiplexer.</param>
+    /// <param name="registry">The tenant registry service.</param>
     /// <param name="logger">The logger instance.</param>
     public ProvisionRedisVectorActivity(
         [FromKeyedServices("redis")] IConnectionMultiplexer redis,
+        TenantRegistryService registry,
         ILogger<ProvisionRedisVectorActivity> logger)
     {
         _redis = redis;
+        _registry = registry;
         _logger = logger;
     }
 
     /// <inheritdoc/>
     public override Task<bool> RunAsync(WorkflowActivityContext context, TenantProvisioningInput input)
+        => ProvisioningActivityOwnership.ExecuteMutationAsync(_registry, context, input, () => ProvisionAsync(input));
+
+    private Task ProvisionAsync(TenantProvisioningInput input)
     {
-        ArgumentNullException.ThrowIfNull(input);
         long startTimestamp = Stopwatch.GetTimestamp();
         IDatabase db = _redis.GetDatabase();
         var ft = db.FT();
@@ -89,7 +96,7 @@ public sealed partial class ProvisionRedisVectorActivity : WorkflowActivity<Tena
             "success",
             Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds,
             DateTimeOffset.UtcNow);
-        return Task.FromResult(true);
+        return Task.CompletedTask;
     }
 
     private static void EnsureSemanticSchemaMatches(IDatabase db, string indexName, string tenantId, int expectedDimensions)
@@ -103,7 +110,7 @@ public sealed partial class ProvisionRedisVectorActivity : WorkflowActivity<Tena
 
         if (problems.Count > 0)
         {
-            throw new InvalidOperationException(
+            throw new DefinitiveProvisioningFailureException(
                 $"Existing Redis Vector index '{indexName}' does not match the expected tenant schema: {string.Join("; ", problems)}.");
         }
     }
@@ -119,7 +126,7 @@ public sealed partial class ProvisionRedisVectorActivity : WorkflowActivity<Tena
 
         if (problems.Count > 0)
         {
-            throw new InvalidOperationException(
+            throw new DefinitiveProvisioningFailureException(
                 $"Existing Redis Vector index '{indexName}' does not match the expected tenant schema: {string.Join("; ", problems)}.");
         }
     }

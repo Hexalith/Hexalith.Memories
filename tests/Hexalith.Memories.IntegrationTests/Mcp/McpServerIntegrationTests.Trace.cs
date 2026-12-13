@@ -92,18 +92,31 @@ public sealed partial class McpServerIntegrationTests
             cancellationToken,
             activity => activity.TraceId == expectedTraceId && (IsMcpSearchTool(activity) || IsMcpHttpClient(activity)),
             resourceName: "memories-mcp");
+
+        // Admission actor callbacks share the trace and can finish before the search HTTP request.
+        IReadOnlyList<CapturedServerActivity> searches = await ServerActivityStreamReader.ReadAsync(
+            _fixture,
+            logStartIndex,
+            minimumEvents: 1,
+            timeout,
+            cancellationToken,
+            activity => activity.TraceId == expectedTraceId && IsServerSearch(activity));
+        CapturedServerActivity serverSearch = SelectTraceSpan(searches, expectedTraceId, IsServerSearch, "Memories Server search");
+        bool IsSearchRequest(CapturedServerActivity activity)
+            => IsServerHttp(activity) && activity.SpanId == serverSearch.ParentSpanId;
+
         IReadOnlyList<CapturedServerActivity> serverActivities = await ServerActivityStreamReader.ReadAsync(
             _fixture,
             logStartIndex,
-            minimumEvents: 2,
+            minimumEvents: 1,
             timeout,
             cancellationToken,
-            activity => activity.TraceId == expectedTraceId && (IsServerHttp(activity) || IsServerSearch(activity)));
+            activity => activity.TraceId == expectedTraceId && IsSearchRequest(activity));
 
         CapturedServerActivity mcpTool = SelectTraceSpan(mcpActivities, expectedTraceId, IsMcpSearchTool, "MCP search tool");
         CapturedServerActivity mcpHttp = SelectTraceSpan(mcpActivities, expectedTraceId, IsMcpHttpClient, "MCP outbound HTTP");
-        CapturedServerActivity serverHttp = SelectTraceSpan(serverActivities, expectedTraceId, IsServerHttp, "Memories Server inbound HTTP");
-        CapturedServerActivity serverSearch = SelectTraceSpan(serverActivities, expectedTraceId, IsServerSearch, "Memories Server search");
+        CapturedServerActivity serverHttp = SelectTraceSpan(serverActivities, expectedTraceId, IsSearchRequest, "Memories Server search HTTP");
+        SelectTraceSpan(serverActivities, expectedTraceId, IsServerSearch, "Memories Server search").ShouldBe(serverSearch);
         mcpTool.ParentSpanId.ShouldBe(clientToolSpanId);
         mcpHttp.ParentSpanId.ShouldBe(mcpTool.SpanId);
         serverSearch.ParentSpanId.ShouldBe(serverHttp.SpanId);

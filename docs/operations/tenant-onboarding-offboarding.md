@@ -23,10 +23,11 @@ the contract default of 768. Use the REST body when another dimension is require
   capacity and dimensions, and provider/secret owner for quota and secret references.
 - Offboarding approvals: tenant/business owner, retention/legal owner, data owner, identity/secret owner,
   and platform operator. Record retention, export destination, deletion window, and rollback limits.
-- All lifecycle calls require the deployment's approved bearer/OIDC path and a principal authorized for
-  the target tenant. Acquire the bearer from the approved identity flow; never print or persist it in
-  shell history/evidence.
-- Initialize non-secret scope and require the secret token without assigning an example value:
+- Use the approved bearer/OIDC flow. Supply `OPERATOR_TOKEN` for onboarding with an operator granted
+  `TenantProvisioning` in the current artifact and carrying zero tenant claims. Supply `TOKEN` with
+  the matching tenant claim for registry reads, isolation verification, the canary, and offboarding.
+  Keep both credentials out of shell history and evidence.
+- Initialize the non-secret scope and require the tenant bearer.
 
   ```bash
   set -euo pipefail
@@ -79,10 +80,16 @@ subsequent deletion-status and tenant requests can return `404 TENANT_NOT_FOUND`
 1. Record identity-to-tenant claim mapping, provider/model/dimensions, secret reference, provider quota,
    shared capacity, retention owner, and expected physical index/graph names.
 2. Submit the exact create contract. Capture headers and body in an access-controlled temporary
-   location, require the current `202 Accepted` contract, and use the server-returned `Location`. Do not
-   synthesize a status URL or continue after a missing/malformed response:
+   location. Use a canonical lowercase tenant ID of 1–64 characters with an alphanumeric first and
+   last character. The tenant registry reserves `index`. Require the current `202 Accepted` contract
+   and use the server-returned `Location`.
 
    ```bash
+   : "${OPERATOR_TOKEN:?OPERATOR_TOKEN must be supplied by the approved operator identity flow}"
+   [[ "$TENANT_ID" =~ ^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$ ]] || {
+     printf 'invalid tenant provisioning id\n' >&2
+     exit 1
+   }
    RESPONSE_HEADERS="$(mktemp)"
    RESPONSE_BODY="$(mktemp)"
    trap 'rm -f "$RESPONSE_HEADERS" "$RESPONSE_BODY"' EXIT HUP INT TERM
@@ -91,7 +98,7 @@ subsequent deletion-status and tenant requests can return `404 TENANT_NOT_FOUND`
        --argjson vectorDimensions "$VECTOR_DIMENSIONS" \
        '{tenantId:$tenantId,displayName:$displayName,vectorDimensions:$vectorDimensions}' \
        | curl -sS -X POST "$MEMORIES_BASE_URL/api/v1/tenants" \
-           -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+           -H "Authorization: Bearer $OPERATOR_TOKEN" -H 'Content-Type: application/json' \
            --data-binary @- -D "$RESPONSE_HEADERS" -o "$RESPONSE_BODY" \
            --write-out '%{http_code}'
    )"
@@ -104,37 +111,54 @@ subsequent deletion-status and tenant requests can return `404 TENANT_NOT_FOUND`
    printf 'tenant=%s workflow=%s statusUrl=%s\n' "$TENANT_ID" "$WORKFLOW_ID" "$STATUS_URL"
    ```
 
-3. Poll the returned provisioning status to a bounded deadline. `runtimeStatus` can be serialized as a
-   name or Dapr ordinal, so accept only the known terminal forms. Stop on failed/canceled/terminated
-   workflow, HTTP/JSON failure, timeout, Dapr/state-store failure, or changed tenant scope:
+3. Poll the returned Location with the initiating operator bearer to a bounded deadline. Durable
+   start evidence can take a moment to become readable. Retry an initial 403 only at this exact
+   returned URL and only within the polling deadline. Once a status read succeeds, require 200 for
+   each subsequent read. Use `isWorkflowCompleted` to identify a terminal run and check its
+   `provisioningStatus` before proceeding.
 
    ```bash
    POLL_DEADLINE_EPOCH=$(( $(date +%s) + POLL_DEADLINE_SECONDS ))
+   STATUS_VISIBLE=false
    while :; do
-     HTTP_STATUS="$(curl -sS "$STATUS_URL" -H "Authorization: Bearer $TOKEN" \
-       -o "$RESPONSE_BODY" --write-out '%{http_code}')"
-     test "$HTTP_STATUS" = 200 || { printf 'provision status returned HTTP %s\n' "$HTTP_STATUS" >&2; exit 1; }
-     RUNTIME_STATUS="$(jq -er '.runtimeStatus | if type == "number" then tostring else . end' "$RESPONSE_BODY")"
-     case "$RUNTIME_STATUS" in
-       Completed|3) break ;;
-       Failed|5|Canceled|6|Terminated|7)
-         printf 'provision workflow stopped in %s\n' "$RUNTIME_STATUS" >&2; exit 1 ;;
-     esac
-     test "$(date +%s)" -lt "$POLL_DEADLINE_EPOCH" || { printf 'provision polling timed out\n' >&2; exit 1; }
-     sleep "$POLL_INTERVAL_SECONDS"
+     POLL_REMAINING=$(( POLL_DEADLINE_EPOCH - $(date +%s) ))
+     test "$POLL_REMAINING" -gt 0 || { printf 'provision polling timed out\n' >&2; exit 1; }
+     HTTP_STATUS="$(curl -sS --max-time "$POLL_REMAINING" "$STATUS_URL" \
+       -H "Authorization: Bearer $OPERATOR_TOKEN" -o "$RESPONSE_BODY" --write-out '%{http_code}')"
+     POLL_REMAINING=$(( POLL_DEADLINE_EPOCH - $(date +%s) ))
+     test "$POLL_REMAINING" -gt 0 || { printf 'provision polling timed out\n' >&2; exit 1; }
+     if [ "$HTTP_STATUS" = 200 ]; then
+       STATUS_VISIBLE=true
+       WORKFLOW_COMPLETE="$(jq -er '.isWorkflowCompleted | tostring | select(. == "true" or . == "false")' "$RESPONSE_BODY")"
+       if [ "$WORKFLOW_COMPLETE" = true ]; then
+         PROVISIONING_STATUS="$(jq -r '.provisioningStatus // "unavailable"' "$RESPONSE_BODY")"
+         test "$PROVISIONING_STATUS" = active || {
+           printf 'provisioning ended with outcome %s\n' "$PROVISIONING_STATUS" >&2
+           exit 1
+         }
+         break
+       fi
+     elif [ "$HTTP_STATUS" != 403 ] || [ "$STATUS_VISIBLE" = true ]; then
+       printf 'provision status returned HTTP %s\n' "$HTTP_STATUS" >&2
+       exit 1
+     fi
+     sleep "$(( POLL_INTERVAL_SECONDS < POLL_REMAINING ? POLL_INTERVAL_SECONDS : POLL_REMAINING ))"
    done
    ```
 
-   A Dapr workflow can be `Completed` while its typed result reports `Failed` or `CompensationFailed`;
-   runtime completion is necessary but not sufficient. If the registry is `Failed`, confirm compensation
-   completed before correcting the cause and submitting a supported provisioning retry. If it is
-   `CompensationFailed`, inventory the reported orphaned axes, keep the tenant disabled, and use the
-   authenticated DELETE lifecycle only when permanent retirement is intended. Verify registry/index/graph/state absence. A new onboarding after retirement requires a new tenant identity.
-4. Independently require the tenant registry state to be `Active`:
+   A completed run can report `failed` or `compensationFailed`. To inspect the failed step and cleanup
+   details, use the authorized Dapr management client to read the exact workflow from the accepted
+   Location. Decode `properties["dapr.workflow.output"]` from `GET /v1.0/workflows/dapr/{instanceId}`.
+   Confirm the output's tenant ID and use its `message` and `compensatedAxes` to guide the tenant backend
+   inventory. Verify the resulting backend state before the initiating operator retries. For
+   `compensationFailed`, keep the tenant disabled and record which resources remain. Use the
+   authenticated DELETE lifecycle when permanent retirement is intended. Verify registry, index, graph,
+   and state absence before onboarding with a new tenant identity.
+4. Use the matching tenant bearer to verify the registry state is `active`.
 
    ```bash
    curl -fsS "$MEMORIES_BASE_URL/api/v1/tenants/$TENANT_ID" \
-     -H "Authorization: Bearer $TOKEN" | jq -e '.status == "Active"'
+     -H "Authorization: Bearer $TOKEN" | jq -e '.status == "active"'
    rm -f "$RESPONSE_HEADERS" "$RESPONSE_BODY"
    trap - EXIT HUP INT TERM
    ```
@@ -142,7 +166,7 @@ subsequent deletion-status and tenant requests can return `404 TENANT_NOT_FOUND`
 5. Configure/verify provider, model, dimensions, secret-store reference, allowed-secret scope, and
    provider quota through [Embedding Providers](./embedding-providers.md). Never send a secret value in
    tenant configuration.
-6. Run tenant isolation verification and require every result to pass:
+6. Run tenant isolation verification with the matching tenant bearer and require every result to pass.
 
    ```bash
    curl -fsS -X POST "$MEMORIES_BASE_URL/api/v1/tenants/$TENANT_ID/verify" \
@@ -154,6 +178,73 @@ subsequent deletion-status and tenant requests can return `404 TENANT_NOT_FOUND`
    tenant-scoped telemetry, rate-limit/quota behavior, queue progress, and absence from a control tenant.
 8. Hand off the tenant ID, owner, identity mapping, dimensions/provider/secret reference, quota,
    capacity assumptions, canary results, dashboards/runbooks, escalation contacts, and review cadence.
+
+
+### Recover an interrupted provisioning projection
+
+When the workflow is waiting on durable state, restore the EventStore and Dapr state dependencies.
+Use authenticated Dapr workflow management to read the original workflow ID from the accepted
+Location. Read `properties["dapr.workflow.custom_status"]` from
+`GET /v1.0/workflows/dapr/{instanceId}` and decode the JSON string. A waiting run reports
+`AwaitingProjectionRetry:<phase>:<round>`, where the phase is `Initialize`, `Active`,
+`Failed`, or `CompensationFailed`. A pending slot lookup or an already approved reconciliation can
+also wait on `ReadMutation-<phase>-<mutation-round>` or
+`ReconcileMutation-<phase>-<mutation-round>`, where the phase identifies the terminal status or
+the pending compensation activity. [Dapr workflow API reference](https://v1-19.docs.dapr.io/reference/api/workflow_api/)
+
+Set `RETRY_MARKER` to that exact decoded value and raise the event on the original instance.
+Use the deployment's authorized Dapr management credentials.
+
+```bash
+dapr workflow raise-event "$WORKFLOW_ID/RetryTenantProvisioningProjection" \
+  --kubernetes --namespace "$DAPR_NAMESPACE" --app-id "$DAPR_APP_ID" \
+  --input "$(jq -cn --arg marker "$RETRY_MARKER" '$marker')"
+```
+
+For self-hosted Dapr, omit the Kubernetes and namespace flags. Retain the original workflow history.
+The event retries only the pending registry activity under the existing owner. Poll the returned
+Location with the initiating operator bearer and verify the projected registry state with the tenant
+bearer. If the run reports another waiting round, recheck both dependencies and use the new marker.
+
+#### Reconcile an unresolved backend mutation
+
+`AwaitingMutationReconciliation:<phase>:<round>:<token>` identifies a backend mutation
+whose outcome the workflow could not establish. The phase names a terminal status or the blocked
+compensation activity. The tenant stays `Provisioning` and cannot start a successor while the slot
+is held. Use authorized Dapr management to confirm the exact application, namespace, workflow
+instance, tenant, phase, round, and current custom status.
+
+1. Establish that each delivery that could hold this slot has stopped executing and all Redis or
+   FalkorDB commands it issued or queued have settled. Check worker activity and backend execution
+   records. If a worker is unreachable, use the platform's worker and backend controls to quiesce
+   its write authority and verify that no outstanding command can still commit. Workflow status,
+   client timeout, or process termination alone cannot establish that the backend is quiescent.
+2. Reconcile only the resources of the bound tenant against the pending phase. Inspect
+   the syntactic index, the raw and natural-language vector indexes and aliases, the NL retry
+   coverage marker written during syntactic provisioning, and the tenant graph as applicable.
+   Check for partly completed creates or drops, preserve pre-existing data, and verify any repairs
+   before continuing. For `Active`, confirm every required axis, including index schema and tenant
+   scope. For `Failed`, confirm the interrupted or compensated writes leave the tenant safe for
+   an authorized retry. For `CompensationFailed`, record residual resources and their disposition
+   before permitting repair. During a compensation phase, verify the interrupted operation's effects
+   and leave the known resources safe for the pending cleanup activities. Keep the slot held if
+   quiescence or a safe outcome remains uncertain.
+3. Read the Dapr custom status again. When it still matches the reconciled tenant, run, phase, round,
+   and token, set `RECONCILIATION_MARKER` to the exact decoded string and raise the dedicated event
+   on the original instance. Handle this marker in workflow management only.
+
+   ```bash
+   dapr workflow raise-event "$WORKFLOW_ID/ReconcileTenantProvisioningMutation" \
+     --kubernetes --namespace "$DAPR_NAMESPACE" --app-id "$DAPR_APP_ID" \
+     --input "$(jq -cn --arg marker "$RECONCILIATION_MARKER" '$marker')"
+   ```
+
+   For self-hosted Dapr, omit the Kubernetes and namespace flags. The activity compares the exact
+   token and recorded phase before clearing the slot. The workflow resumes the pending compensation
+   activity or terminal projection. A new marker requires a fresh check
+   of the worker and backend outcome. A subsequent `AwaitingProjectionRetry` marker follows the
+   dependency recovery procedure above.
+
 
 ### Graph isolation evidence boundary
 
