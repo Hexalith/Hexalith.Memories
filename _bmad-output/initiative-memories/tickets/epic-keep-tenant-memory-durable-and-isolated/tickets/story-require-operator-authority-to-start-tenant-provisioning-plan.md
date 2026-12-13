@@ -3,7 +3,7 @@ title: 'Require operator authority to start tenant provisioning'
 type: feature
 ticket: 44
 created: '2026-12-13'
-status: built
+status: done
 baseline_revision: 'a8da0f209395119f1fe79bdc6ba7454fd4d5b9f1'
 route: full
 route_source: auto
