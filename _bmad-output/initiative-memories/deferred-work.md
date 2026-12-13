@@ -939,7 +939,8 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Deferred from: code review of story-12.5 (2026-05-02)"), 2026-09-01
 location: .github/workflows/release.yml:75
 reason: - **12.5-RV1 — Workflow hardcodes summary path.** `.github/workflows/release.yml:75` literal `artifacts/packages/release/publish-summary.json` is a duplicate of the path computed by `tools/publish-nuget.ps1` from its `-PackageDirectory` parameter. Aligned today via `.releaserc.json` invocation; if either ever changes the alert silently no-ops.
-status: open
+status: done 2026-12-13
+resolution: Already resolved. The hard-coded summary path is gone: `.github/workflows/release.yml` only calls the shared Hexalith.Builds release workflow (1943ddf7). `.releaserc.json` was removed in 3ab602bb and `tools/publish-nuget.ps1` in 4f217184. The workflow is now owned by Hexalith.CiCd. Verified in the 2026-12-13 deferred-work batch.
 note: 2026-11-24 — Skipped. Removing the hardcoded workflow path needs a coordinated release producer and CI/CD workflow change.
 
 ### DW-152: 12.5-RV2: `gh issue list --search` lacks `in:title` qualifier and uses default `--limit 30`. `tools/create-partial-publish-issue.ps1:92`. Local `Where-Object { $_.title -eq $title }` defends against substring collisions today, but a high-volume backlog of partial-publish issues could push the exact match off the result page. Switch to `--search "in:title \"$title\""` and bump limit when revisited.
@@ -953,7 +954,8 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Deferred from: code review of story-12.5 (2026-05-02)"), 2026-09-01
 location: tools/create-partial-publish-issue.ps1:92-119
 reason: - **12.5-RV3 — Race on concurrent partial-publish runs.** Two workflow runs hitting partial-publish for the same version simultaneously can each create a new issue. `tools/create-partial-publish-issue.ps1:92-119`. Workflow `concurrency: release` reduces but does not eliminate the window. Needs server-side dedupe (search-with-create-or-comment idempotency) before becoming critical.
-status: open
+status: done 2026-12-13
+resolution: Already resolved. `tools/create-partial-publish-issue.ps1` was deleted in 4f217184 when the legacy release tooling was retired. Partial-publish alerting now belongs to the shared Hexalith.Builds publish action, so any further race fix belongs in Hexalith.CiCd. Verified in the 2026-12-13 deferred-work batch.
 note: 2026-11-24 — Skipped. The issue API has no atomic lookup-and-create operation, so a fix needs a shared release lock or CI workflow change.
 
 ### DW-154: 12.5-RV4: `Format-ListSection` does not skip `$null` items. `tools/create-partial-publish-issue.ps1:52-67`. Current JSON shape never emits nulls; a future contract change could produce blank `- :` bullets.
@@ -997,7 +999,8 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Deferred from: code review of story-12.3 (2026-05-01)"), 2026-09-01
 location: .github/workflows/ci.yml:43-46
 reason: - **12.3-RV2 — CI fork-PR base SHA reachability.** `actions/checkout@v6` with `fetch-depth: 0` on the head ref does not fetch the base repo's history. `git diff "$base_sha" "$head_sha"` may fail on PRs from forks. Deferred until fork PRs are accepted; if needed, add an explicit `git fetch origin "$base_sha"` step. [.github/workflows/ci.yml:43-46]
-status: open
+status: done 2026-12-13
+resolution: Already resolved. The `base_sha` diff step was removed from `.github/workflows/ci.yml` by the Hexalith.CiCd apply 1943ddf7. `ci.yml` is now a thin wrapper around the shared pipeline, owned by Hexalith.CiCd. Verified in the 2026-12-13 deferred-work batch.
 note: 2026-11-24 — Skipped. Fork-specific checkout changes need a confirmed fork-PR workflow and CI/CD ownership review.
 
 ### DW-161: 12.3-RV3: CI brand-new branch first push enumerates entire head commit. `git diff-tree --no-commit-id --name-only -r "$head_sha"` lists every file at HEAD when `before` is `0000…0`, producing a massive out-of-scope list. Pair with the force-push hardening patch P5; for now, the failure mode is loud and recoverable.
@@ -1137,7 +1140,8 @@ archived: 2026-12-02
 origin: migrated from legacy ledger ("Deferred from: Story 10.2 Token-Budget Responses & Authentication (2026-04-25)"), 2026-09-01
 location: src/submodules/Hexalith.EventStore/src/Hexalith.EventStore/Authentication/
 reason: - **Story-10.x-McpAuthDriftDetectorCi (A14).** Monthly GitHub Actions workflow that diffs `src/submodules/Hexalith.EventStore/src/Hexalith.EventStore/Authentication/` against `src/Hexalith.Memories.Mcp/Authentication/` and posts structural drift summaries to an ops issue. Allowed-divergence list mirrors ADR-10.2-001 invariants. Effort > 45 min for a robust diff + allowlist + ops-issue integration; deferred to keep the 10.2 envelope on track. Re-open trigger: first observed drift incident, or quarterly review.
-status: open
+status: done 2026-12-13
+resolution: Won't do in this module. It asks for a new GitHub Actions workflow, and `.github/workflows/**` is owned by Hexalith.CiCd, whose policy also keeps checks of CI and agent tooling out of module CI. `src/Hexalith.Memories.Mcp/` is a frozen compatibility surface owned by Hexalith.McpCli, and the cited `src/submodules/...` path no longer exists. Raise it in Hexalith.CiCd or Hexalith.McpCli if still wanted. Closed in the 2026-12-13 deferred-work batch.
 note: 2026-11-24 — Skipped. A scheduled cross-repository drift report requires CI/CD ownership, an allowlist, and an issue-publishing policy.
 
 ### DW-184: Story-10.x-RetroLessonForwardReferenceGuards (A16). Capture the "10.1 `McpUnauthenticatedStartupGuard` lifecycle pattern" as a retro lesson (forward-reference guards have non-trivial N+1 deletion cost; account for it in N+1 effort estimates). Lands in the Story 10.2 retro deliverable.
@@ -1163,7 +1167,8 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Deferred from: Story 10.1 MCP Server & Tool Registration (2026-04-25)"), 2026-09-01
 location: n/a
 reason: - **Story-10.x-McpAotCompatibility.** ModelContextProtocol 1.2.0 uses reflection for tool-schema generation. Setting `<PublishAot>true</PublishAot>` on `Hexalith.Memories.Mcp.csproj` will likely surface trim/reflection warnings. 10.1 deliberately leaves AOT off — same default as `Contracts`, `Client.Rest`, `EventStore`, `Cli`. **Re-open trigger:** an explicit AOT-publishing requirement, or upstream MCP SDK release that ships a source-generator-based schema path.
-status: open
+status: done 2026-12-13
+resolution: Won't do in this module. `src/Hexalith.Memories.Mcp/` is a frozen compatibility surface owned by Hexalith.McpCli (safety and continuity fixes only), there is no AOT publishing requirement, and no upstream source-generator schema path exists. Any AOT work belongs in Hexalith.McpCli. Closed in the 2026-12-13 deferred-work batch.
 note: 2026-11-24 — Skipped. There is no agreed AOT publication requirement for the retained compatibility MCP server.
 
 ### DW-188: Story-10.x-McpTokenizerAccurateBudget. Story 10.2 replaced the 10.1 per-result soft clamp with server-side `contentSnippet.Length / 4 + overhead` estimation. This is still heuristic and can over-prune non-ASCII content. Phase 2 Sprint 1 candidate; escalate on first non-ASCII tenant onboarding or quantitative observation that the estimate causes >2x under-utilization on real workloads.
@@ -1219,7 +1224,8 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Deferred from: Story 9.3 Handler Registration & Mismatch Detection (2026-04-24)"), 2026-09-01
 location: n/a
 reason: - **Story-9.3-SinceFlagForLowVolume.** `--since <duration>` CLI flag on `memories handlers mismatches` to widen the observation window for low-volume tenants, reducing `StaleHandler` Info noise on weekly-publishing patterns. Requires the observation store TTL to be widened to `2 × max(window)` globally, or a dedicated expanded-window store. Material cost, deferred.
-status: open
+status: done 2026-12-13
+resolution: Won't do in this module. It asks for a new `--since` flag on `src/Hexalith.Memories.Cli/`, a frozen compatibility surface owned by Hexalith.McpCli (no new CLI tools or options). It also needs an observation-store retention decision. Raise it in Hexalith.McpCli if still wanted. Closed in the 2026-12-13 deferred-work batch.
 note: 2026-11-24 — Skipped. The compatibility CLI is frozen for new flags, and a larger observation window requires a retention decision.
 
 ### DW-196: Story-9.3-TenantCardinalityBucketing. Switch `memories.handlers.registered` from `tenant_id`-tagged gauge to a bucketed summary (0 / 1-10 / 10-100 / 100+ tenants) when N ≥ 1000 tenants approaches. Not an issue in current deployments. Re-open trigger: tenant count crosses 1000 in any real environment.
@@ -1334,7 +1340,8 @@ note: 2026-11-24 — Skipped. No recorded production sizing warning or SLO breac
 origin: migrated from legacy ledger ("Deferred from: code review of 9-2-dual-embedding-and-causal-chain-indexing committed-branch (2026-04-24)"), 2026-09-01
 location: n/a
 reason: - **F4 — `retry-nl-embeddings` CLI dead-letter surface** (Task 8.8). Re-open when dead-letter volume > 0 in any tenant for >24h.
-status: open
+status: done 2026-12-13
+resolution: Won't do in this module. It asks for a new `retry-nl-embeddings` command on `src/Hexalith.Memories.Cli/`, a frozen compatibility surface owned by Hexalith.McpCli. Its re-open trigger (dead-letter volume above zero for more than 24h) has not been observed. Raise it in Hexalith.McpCli if still wanted. Closed in the 2026-12-13 deferred-work batch.
 note: 2026-11-24 — Skipped. A new dead-letter command is outside the retained compatibility CLI scope and needs a designated tool owner.
 
 ### DW-210: F5: Logprobs extraction for confidence promotion (Task 2.5 / D1). Blocked on Dapr.AI 1.17.6 SDK surface. Re-open when `ConversationClient` exposes `logprobs` or the equivalent shape on `ConversationResponse`.
@@ -1457,7 +1464,8 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Deferred from: code review of 1-6-ingestion-workflow-orchestration (2026-03-30)"), 2026-09-01
 location: n/a
 reason: - **Duplicate dedup entries are returned without confirming the referenced memory unit still exists** — The workflow fast-returns on a dedup hit without verifying that the stored `MemoryUnitId` is still present in the indexed backends, so manual cleanup or backend drift can leave callers with a duplicate response that points at missing data.
-status: open
+status: done 2026-12-13
+resolution: Superseded by the documented duplicate contract. `docs/dev/memory-unit-id-stability.md` states that a duplicate returns the existing `MemoryUnitId` without re-indexing and that the dedup record is permanent; DW-236 was closed on the same grounds. Closed in the 2026-12-13 deferred-work batch.
 note: 2026-11-24 — Skipped. Repairing stale dedup pointers requires consistent Redis, graph, and ingestion lifecycle state under concurrent work.
 note: 2026-11-28 — Skipped. The current recovery and stable-ID contracts intentionally preserve dedup identity after delete and projection loss. A live Redis check reproduced the retained identity for a missing projection and a tombstoned unit while excluding a foreign tenant and transient reservation. Changing the stale outcome needs an agreed contract across the workflow and REST reservation paths.
 
@@ -3483,7 +3491,8 @@ archived: 2026-12-03
 origin: migrated from legacy ledger ("Deferred from: code review of spec-25-4-contract-persistence-separation-and-route-versioning (2026-07-12)"), 2026-09-01
 location: _bmad-output/initiative-memories/archive-v6/build-records/spec-25-4-contract-persistence-separation-and-route-versioning.md
 reason: - source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-25-4-contract-persistence-separation-and-route-versioning.md` summary: [Decision resolved — release-PR action] The intentional breaking route/CLR cutover landed as `feat:` with no `BREAKING CHANGE:` footer (and test-only commit `94eb4c8` is mislabeled `feat:Add`). evidence: User decision 2026-07-12: leave landed commit messages as-is (no history rewrite) and add a `BREAKING CHANGE:` footer to the eventual release/squash-merge PR so the generated CHANGELOG flags the `/api/v1` route + public-CLR-rename cutover as breaking for downstream consumers. Pre-GA (0.x) semver impact is limited, but the CHANGELOG breaking flag and Design-Notes intent ("must be released as a breaking refactor") require the footer. Action owner: whoever cuts the Epic 25 release PR.
-status: open
+status: done 2026-12-13
+resolution: Moot. Commit 94eb4c81 already shipped in v1.46.0 and v2.0.0, and the current release line is v4.x. The Epic 25 release PR that was meant to carry the `BREAKING CHANGE:` footer is long past, and releases now follow the central nightly process. Closed in the 2026-12-13 deferred-work batch.
 note: 2026-11-26 — Skipped. The recorded action belongs to the release or squash-merge PR. This batch pushes directly to main and does not cut a release.
 
 ### DW-547: [HIGH — gating, environment-blocked] The mandatory no-skip disposable-cluster DAPR rollout (`tools/verify-production-deployment.ps1`) has never executed; every runtime AC (AC-3/4/5 aggregate-health/degradation/fail-closed + AC-1 container-start) rests on it.
@@ -4347,7 +4356,8 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Deferred from: bmad-build review of spec-pushall-sync-2026-08-09 (2026-08-13)"), 2026-09-01
 location: _bmad-output/implementation-artifacts/spec-pushall-sync-2026-08-09.md
 reason: - source_spec: `_bmad-output/implementation-artifacts/spec-pushall-sync-2026-08-09.md` summary: Direct origin/main push for authorized /pushall envelopes still trips GitHub branch-protection (PR required, expected status checks). evidence: Push `3e92ca36..8d47a46a` succeeded while GitHub reported a branch-protection bypass. This envelope's remaining task is to push the superproject, matching prior /pushall specs; the protection warning is a standing process tension, not a defect unique to this snapshot.
-status: open
+status: done 2026-12-13
+resolution: Superseded. The Hexalith.CiCd instructions now require product branches from current `origin/main` and pull requests using the restricted module credential, so direct `origin/main` pushes for /pushall envelopes are no longer the process. Any branch-protection change is a GitHub admin matter for Hexalith.CiCd. Closed in the 2026-12-13 deferred-work batch.
 note: 2026-11-27 — Skipped. GitHub organization branch-protection policy needs an administrator policy decision. This workspace change has no authorized policy edits.
 
 ### DW-678: Builds catalog still pins HexalithMemoriesVersion at 2.20.7 while NuGet Hexalith.Memories.Contracts is 2.20.11.
@@ -4470,7 +4480,8 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Deferred from: code review of spec-24-6-graph-content-level-tenant-isolation-evidence — eighth pass (2026-08-14)"), 2026-09-01
 location: _bmad-output/implementation-artifacts/spec-publish-approved-module-baselines-2026-08-01.md
 reason: - source_spec: `_bmad-output/implementation-artifacts/spec-publish-approved-module-baselines-2026-08-01.md` summary: Ensure scheduled nightly runs execute the fast integration lane. evidence: `.github/workflows/nightly.yml` declares a schedule but gates `integration-fast` exclusively on `workflow_dispatch`, causing scheduled runs to skip that verification job.
-status: open
+status: done 2026-12-13
+resolution: Superseded and owned by Hexalith.CiCd. `.github/workflows/nightly.yml` was deleted by the Hexalith.CiCd apply 1943ddf7; only `ci.yml` and `release.yml` remain, and releases follow the central nightly process. Raise lane scheduling in Hexalith.CiCd if still needed. Closed in the 2026-12-13 deferred-work batch.
 note: 2026-11-27 — Skipped. Scheduled fast integration selection belongs to the Hexalith.CiCd-owned nightly workflow. DW-731 also governs the next integration lane selection change.
 note: 2026-11-28 — Skipped. Scheduled workflow selection remains owned by Hexalith.CiCd. DW-731 verified the existing required fast lane.
 note: 2026-11-28 — Skipped. Hexalith.CiCd owns scheduled fast-integration workflow selection.
@@ -5571,7 +5582,8 @@ location: .github/workflows/release.yml; .releaserc.json
 source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-4-five-image-publication-contract.md`
 severity: medium
 reason: R7-B8; both original baseline d959bdae5af9c22f53573eda71c091cb5c0aae4c and current workflow mint the temporary key before semantic-release packing. The 120-minute job limit exceeds the key lifetime, but no reviewed execution demonstrates expiry before push. Owner: workspace-release maintainer. Consequence if confirmed: slow preparation can fail package publication despite successful earlier gates. Reopen trigger: key-to-push elapsed timing or a controlled delayed-prepare test demonstrates the boundary, followed by an explicitly approved credential refresh/order change.
-status: open
+status: done 2026-12-13
+resolution: Already resolved. The workflow that minted the NuGet OIDC key before semantic-release packing was replaced in 1943ddf7, and `.releaserc.json` was deleted in 3ab602bb. Packing now runs in the credential-free `release` job, and NuGet login happens in the shared publish action right before the push, so the slow-preparation-to-push window is gone. Any remaining key-lifetime concern belongs to Hexalith.Builds. Verified in the 2026-12-13 deferred-work batch.
 note: 2026-11-29 — Skipped. Read-only Actions timing covered 19 credentialed attempts. The longest login-to-step-completion bound was 22m06s (run 41748998467). These runs did not reach the one-hour boundary. Delayed-boundary evidence and an approved credential refresh or ordering change are still required.
 
 ### DW-859: Enroll the failed-retry and fresh-candidate producer integration proofs in normal CI execution (medium).
@@ -5660,7 +5672,8 @@ location: .github/workflows/recover-partial-release.yml; tools/container-publica
 source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-5-partial-release-recovery.md`
 severity: medium
 reason: R4 BH4. A single NuGet/login precedes recover, and each successful push may wait read-only for up to 600 seconds. Ten near-deadline successful validations could consume about 100 minutes, but no delayed multi-package key-expiry run was supplied. Owner: Jérôme Piquot / release maintainer. Consequence: no slow-validation credential-budget qualification. Reopen trigger: controlled elapsed-time/key-expiry evidence or an explicitly authorized delayed multi-package fixture demonstrates the boundary and selects the appropriate credential/order response. This is separate from the pre-existing release-path preparation lifetime entry; no login policy or credential surface is changed here.
-status: open
+status: done 2026-12-13
+resolution: Superseded. `.github/workflows/recover-partial-release.yml` was deleted in 1943ddf7, and partial-release recovery is now owned by Hexalith.CiCd and Hexalith.Builds. Credential-budget qualification of the shared recovery belongs there. The orphaned `tools/container-publication-contract.py` and its runbook references are a separate cleanup. Closed in the 2026-12-13 deferred-work batch.
 note: 2026-11-29 — Skipped. An offline clock control reached six successful 600-second validation waits and refused the simulated seventh push at the documented one-hour expiry. The current hosted recovery workflow has no elapsed-time evidence. Closure requires an approved key or ordering policy, or an authorized current-run qualification.
 
 - source_spec: `_bmad-output/initiative-memories/archive-v6/build-records/spec-30-5-partial-release-recovery.md`
@@ -6217,7 +6230,8 @@ location: .github/workflows/release.yml; .releaserc.json
 source_spec: `_bmad-output/implementation-artifacts/spec-dw-807-release-prepare-credentials.md`
 severity: high
 reason: The package and container SDK children now exclude publication credentials from their environment. They still run under the same hosted identity and checkout as semantic-release. Separate preparation and publication execution needs a CI/CD-owned design that preserves the source proof and binds prepared artifacts before publication.
-status: open
+status: done 2026-12-13
+resolution: Already resolved by the Hexalith.CiCd adoption. Commit 1943ddf7 rewrote `.github/workflows/release.yml` so a credential-free `release` job prepares artifacts and a separate `publish` job (environment `hexalith-release`, `id-token: write`) consumes them, bound by artifact id, digest and run. `.releaserc.json` was removed in 3ab602bb. Preparation and publication are now separate runners, which is what this entry asked for. Verified in the 2026-12-13 deferred-work batch.
 note: 2026-11-29 — Skipped. Hexalith.CiCd owns the hosted runner separation and artifact provenance design. The Memories repository has no approved design to implement.
 note: 2026-11-30 — Skipped. The separate publisher runner and provenance contract belong to Hexalith.CiCd.
 note: 2026-11-30 — Skipped during the bounded retrieval batch. Hexalith.CiCd owns the runner and artifact provenance design. The Memories checkout has no approved design to implement.
