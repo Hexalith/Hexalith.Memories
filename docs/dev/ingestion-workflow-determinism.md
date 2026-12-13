@@ -92,6 +92,29 @@ workflow parses only the recorded failure details and uses workflow context
 time. Before replacing or retiring those branches, verify replay against both
 forms.
 
+## Natural-language description failures
+
+For event sources, a model-unavailable failure from
+`GenerateNaturalLanguageDescriptionActivity` queues the unit for natural-language
+retry through `QueueNaturalLanguageEmbeddingRetryActivity` and completes with NL
+status `Queued`. Dapr delivers activity failures as `WorkflowTaskFailedException`,
+not as the original exception. The workflow treats the wrapped failure as
+model-unavailable only when `FailureDetails.ErrorType` ordinally equals the
+`NaturalLanguageDescriptionUnavailableException` full type name, or when
+`IsCausedBy<NaturalLanguageDescriptionUnavailableException>()` matches. No other
+wrapped error type is caught.
+
+The wrapped branch is gated by the `memories-nl-description-unavailable-wrapped-retry-v1`
+patch. The workflow checks the patch only after the error type matches, so the patch
+is recorded only on that failure path. New failures take the queue branch. Unpatched
+histories that already recorded the legacy outcome keep it on replay: the wrapped
+failure propagates to the existing failure and compensation path. The raw
+`NaturalLanguageDescriptionUnavailableException` catch is unchanged and is not gated.
+This legacy/patched split was verified against Dapr.Workflow 1.19.1 `IsPatched`
+semantics (true when the patch is in history or the code is not replaying at the
+failure event). Re-verify the split against both history forms before upgrading the
+SDK or retiring the patch.
+
 ## Orchestrator and activity boundary
 
 Durable orchestrator code can replay from the beginning. Keep its control flow a pure

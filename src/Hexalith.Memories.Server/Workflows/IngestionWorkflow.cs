@@ -31,6 +31,7 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
     private const string DedupWorkflowInstancePrefix = "dedup:";
     private const string ExtractionRetryClassificationPatch = "memories-extraction-retry-classification-v1";
     private const string ExtractionRetryCount = "ExtractionRetryCount";
+    private const string NaturalLanguageUnavailableWrappedRetryPatch = "memories-nl-description-unavailable-wrapped-retry-v1";
 
     /// <inheritdoc/>
     public override async Task<IngestionResult> RunAsync(
@@ -234,7 +235,12 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
             // NaturalLanguageIndexInput for the fourth fan-out task. On LLM unavailability, the block
             // catches NaturalLanguageDescriptionUnavailableException ONLY (wider catches would mask
             // real bugs per Anti-Patterns) and queues the memory unit for background retry. Memory
-            // units remain searchable via the three non-NL axes.
+            // units remain searchable via the three non-NL axes. Under Dapr the activity failure
+            // arrives as a WorkflowTaskFailedException whose FailureDetails.ErrorType names the
+            // original exception; that wrapped form takes the same queue branch only on histories
+            // patched with memories-nl-description-unavailable-wrapped-retry-v1 (DW-277 scenario A).
+            // The type check runs before IsPatched so the patch is recorded only on that failure path;
+            // unpatched histories keep the legacy failure/compensation behavior on replay.
             NaturalLanguageEmbeddingStatus nlStatus = NaturalLanguageEmbeddingStatus.NotApplicable;
             EmbeddingResult? nlEmbedding = null;
             NaturalLanguageDescriptionResult? nlResult = null;
@@ -276,7 +282,10 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
 
                     nlStatus = NaturalLanguageEmbeddingStatus.Indexed;
                 }
-                catch (NaturalLanguageDescriptionUnavailableException)
+                catch (Exception ex) when (ex is NaturalLanguageDescriptionUnavailableException
+                    || (ex is WorkflowTaskFailedException wrapped
+                        && IsNaturalLanguageDescriptionUnavailable(wrapped)
+                        && context.IsPatched(NaturalLanguageUnavailableWrappedRetryPatch)))
                 {
                     logger.LogInformation(
                         "NL description unavailable for {MemoryUnitId}; queueing for retry (event 9152).",
@@ -900,6 +909,16 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
             && (string.Equals(details.ErrorType, typeof(EmbeddingRateLimitException).FullName, StringComparison.Ordinal)
                 || details.IsCausedBy<EmbeddingRateLimitException>())
             && EmbeddingRateLimitRetryAfter.TryExtractDeadline(details.ErrorMessage, out deadline);
+    }
+
+    private static bool IsNaturalLanguageDescriptionUnavailable(WorkflowTaskFailedException exception)
+    {
+        WorkflowTaskFailureDetails? details = exception.FailureDetails;
+        // The worker writes the namespace-qualified wire name, not an assembly-qualified name.
+        // Dapr's reflection-based IsCausedBy alone cannot resolve an application exception from that name.
+        return details is not null
+            && (string.Equals(details.ErrorType, typeof(NaturalLanguageDescriptionUnavailableException).FullName, StringComparison.Ordinal)
+                || details.IsCausedBy<NaturalLanguageDescriptionUnavailableException>());
     }
 
     [LoggerMessage(EventId = 8231, Level = LogLevel.Information, Message = "EmbeddingCooldownWaiting notBeforeUtcTicks={DeadlineTicks} retry={Retry}")]

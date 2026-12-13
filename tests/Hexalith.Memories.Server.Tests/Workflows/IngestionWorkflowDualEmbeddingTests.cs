@@ -27,6 +27,7 @@ using Shouldly;
 [Collection(Hexalith.Memories.Server.Tests.Ingestion.RetryPolicyBuilderStateCollection.Name)]
 public class IngestionWorkflowDualEmbeddingTests
 {
+    private const string WrappedNaturalLanguageUnavailablePatch = "memories-nl-description-unavailable-wrapped-retry-v1";
     private static readonly DateTime TestTimestamp = new(2026, 3, 29, 10, 0, 0, DateTimeKind.Utc);
     private static readonly Guid TestGuid = Guid.Parse("22222222-2222-2222-2222-222222222222");
 
@@ -104,6 +105,85 @@ public class IngestionWorkflowDualEmbeddingTests
         await context.DidNotReceive().CallActivityAsync<IndexResult>(
             nameof(IndexNaturalLanguageSemanticActivity),
             Arg.Any<NaturalLanguageIndexInput>(),
+            Arg.Any<WorkflowTaskOptions>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SourceTypeEvent_WrappedLlmUnavailableOnPatchedHistory_QueuesOnceAndProceeds(bool assemblyQualifiedErrorType)
+    {
+        IngestionInput input = CreateEventInput();
+        WorkflowContext context = CreateMockContext();
+        SetupHappyPathIncludingNl(context, input);
+        context.IsPatched(WrappedNaturalLanguageUnavailablePatch).Returns(true);
+        Type unavailableType = typeof(NaturalLanguageDescriptionUnavailableException);
+        SetupNaturalLanguageDescriptionFailure(
+            context,
+            CreateWrappedFailure(assemblyQualifiedErrorType ? unavailableType.AssemblyQualifiedName! : unavailableType.FullName!));
+
+        IngestionWorkflow workflow = new();
+        IngestionResult result = await workflow.RunAsync(context, input);
+
+        result.Status.ShouldBe(MemoryUnitStatus.Indexed);
+        result.NaturalLanguageEmbeddingStatus.ShouldBe(NaturalLanguageEmbeddingStatus.Queued);
+        context.Received(1).IsPatched(WrappedNaturalLanguageUnavailablePatch);
+        await context.Received(1).CallActivityAsync<bool>(
+            nameof(QueueNaturalLanguageEmbeddingRetryActivity),
+            Arg.Any<QueueNaturalLanguageEmbeddingRetryInput>(),
+            Arg.Any<WorkflowTaskOptions>());
+        await context.Received().CallActivityAsync<IndexResult>(
+            nameof(IndexSyntacticActivity),
+            Arg.Is<IndexInput>(i =>
+                i!.Metadata.ContainsKey("event.naturalLanguageEmbeddingStatus")
+                && i.Metadata["event.naturalLanguageEmbeddingStatus"].Value == NaturalLanguageEmbeddingStatus.Queued.ToString()),
+            Arg.Any<WorkflowTaskOptions>());
+        await context.DidNotReceive().CallActivityAsync<IndexResult>(
+            nameof(IndexNaturalLanguageSemanticActivity),
+            Arg.Any<NaturalLanguageIndexInput>(),
+            Arg.Any<WorkflowTaskOptions>());
+    }
+
+    [Fact]
+    public async Task SourceTypeEvent_WrappedLlmUnavailableOnUnpatchedHistory_PreservesLegacyFailure()
+    {
+        IngestionInput input = CreateEventInput();
+        WorkflowContext context = CreateMockContext();
+        SetupHappyPathIncludingNl(context, input);
+        context.IsPatched(WrappedNaturalLanguageUnavailablePatch).Returns(false);
+        WorkflowTaskFailedException wrappedFailure = CreateWrappedFailure(
+            typeof(NaturalLanguageDescriptionUnavailableException).FullName!);
+        SetupNaturalLanguageDescriptionFailure(context, wrappedFailure);
+
+        WorkflowTaskFailedException failure = await Should.ThrowAsync<WorkflowTaskFailedException>(
+            () => new IngestionWorkflow().RunAsync(context, input));
+
+        failure.ShouldBeSameAs(wrappedFailure);
+        context.Received(1).IsPatched(WrappedNaturalLanguageUnavailablePatch);
+        await context.DidNotReceive().CallActivityAsync<bool>(
+            nameof(QueueNaturalLanguageEmbeddingRetryActivity),
+            Arg.Any<QueueNaturalLanguageEmbeddingRetryInput>(),
+            Arg.Any<WorkflowTaskOptions>());
+    }
+
+    [Fact]
+    public async Task SourceTypeEvent_WrappedOtherErrorTypeOnPatchedHistory_PropagatesWithoutPatchCheck()
+    {
+        IngestionInput input = CreateEventInput();
+        WorkflowContext context = CreateMockContext();
+        SetupHappyPathIncludingNl(context, input);
+        context.IsPatched(WrappedNaturalLanguageUnavailablePatch).Returns(true);
+        WorkflowTaskFailedException otherFailure = CreateWrappedFailure(typeof(InvalidOperationException).FullName!);
+        SetupNaturalLanguageDescriptionFailure(context, otherFailure);
+
+        WorkflowTaskFailedException failure = await Should.ThrowAsync<WorkflowTaskFailedException>(
+            () => new IngestionWorkflow().RunAsync(context, input));
+
+        failure.ShouldBeSameAs(otherFailure);
+        context.DidNotReceive().IsPatched(WrappedNaturalLanguageUnavailablePatch);
+        await context.DidNotReceive().CallActivityAsync<bool>(
+            nameof(QueueNaturalLanguageEmbeddingRetryActivity),
+            Arg.Any<QueueNaturalLanguageEmbeddingRetryInput>(),
             Arg.Any<WorkflowTaskOptions>());
     }
 
@@ -253,6 +333,18 @@ public class IngestionWorkflowDualEmbeddingTests
                 && i.Metadata["event.naturalLanguageDescription"].Value == "A business action happened."),
             Arg.Any<WorkflowTaskOptions>());
     }
+
+    private static WorkflowTaskFailedException CreateWrappedFailure(string errorType)
+        => new(
+            "activity failed",
+            new WorkflowTaskFailureDetails(errorType, "LLM outage", null));
+
+    private static void SetupNaturalLanguageDescriptionFailure(WorkflowContext context, Exception failure)
+        => context.CallActivityAsync<NaturalLanguageDescriptionResult>(
+                nameof(GenerateNaturalLanguageDescriptionActivity),
+                Arg.Any<NaturalLanguageDescriptionInput>(),
+                Arg.Any<WorkflowTaskOptions>())
+            .Returns(_ => Task.FromException<NaturalLanguageDescriptionResult>(failure));
 
     private static IngestionInput CreateEventInput()
     {
