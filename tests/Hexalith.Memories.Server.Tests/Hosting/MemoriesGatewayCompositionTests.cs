@@ -7,10 +7,13 @@ using System.Text.Json;
 using Hexalith.EventStore.Client.Gateway;
 using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
+using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore.Domain;
 using Hexalith.Memories.EventStore.Domain.Commands;
+using Hexalith.Memories.EventStore.Domain.Results;
 using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Hosting;
+using Hexalith.Memories.Server.Tenants;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -205,6 +208,141 @@ public sealed class MemoriesGatewayCompositionTests
             assertion.GetClaim(EventStoreWorkloadAuthenticationDefaults.DomainBindingClaimType).Value.ShouldBe(domain);
             assertion.GetClaim(EventStoreWorkloadAuthenticationDefaults.TenantBindingClaimType).Value.ShouldBe("tenant-a");
         }
+    }
+
+    [Theory]
+    [InlineData("committed")]
+    [InlineData("explicit-noop")]
+    [InlineData("unmarked-omission")]
+    [InlineData("in-flight")]
+    [InlineData("publish-failed")]
+    [InlineData("gateway-unavailable")]
+    [InlineData("gateway-transport-failed")]
+    [InlineData("gateway-forbidden")]
+    [InlineData("wrong-message")]
+    [InlineData("wrong-correlation")]
+    [InlineData("wrong-correlation-with-omission")]
+    [InlineData("wrong-tenant")]
+    [InlineData("wrong-operator")]
+    [InlineData("wrong-fingerprint")]
+    [InlineData("wrong-revision")]
+    [InlineData("wrong-attempt")]
+    [InlineData("wrong-status")]
+    [InlineData("missing-status")]
+    public async Task CommitTenantLifecycleAsync_RequiresExactStructuredGatewayReceipt(string scenario)
+    {
+        const string tenant = "tenant-a";
+        const string actor = "system:provision-operator";
+        const string attempt = "provision-tenant-a-1";
+        string identityFingerprint = new('A', 64);
+        using RSA rsa = RSA.Create(2048);
+        WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Authentication:JwtBearer:Issuer"] = "synthetic-issuer",
+            ["Authentication:JwtBearer:SigningKey"] = "synthetic-signing-key-with-at-least-32-bytes",
+            ["Authentication:WorkloadIssuer:Workload"] = "memories",
+            ["EventStore:CommandGateway:BaseAddress"] = "http://configured.invalid/target/",
+            ["EventStore:CommandGateway:AppId"] = "owned-gateway",
+            ["EventStore:CommandGateway:Audience"] = "owned-audience",
+            ["EventStore:CommandGateway:BoundCommand:PrivateKeyPkcs8Base64"] = Convert.ToBase64String(rsa.ExportPkcs8PrivateKey()),
+        });
+        builder.AddMemoriesEventStoreGateway();
+        builder.Services.AddSingleton<IMemoriesCommandStore, EventStoreMemoriesCommandStore>();
+        var handler = new MemoriesGatewayCapturingHandler();
+        builder.Services.AddHttpClient<IEventStoreGatewayClient, EventStoreGatewayClient>()
+            .ConfigurePrimaryHttpMessageHandler(() => handler);
+        await using ServiceProvider services = builder.Services.BuildServiceProvider();
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        var command = new RegisterTenantCommand(tenant, "Synthetic", now)
+        {
+            InitiatingPrincipal = actor,
+            InitiatingIdentityFingerprint = identityFingerprint,
+            OperatorArtifactRevision = 42,
+            ProvisioningAttemptId = attempt,
+        };
+        var expected = new TenantProvisioningReceipt(tenant, actor, 42, attempt, TenantStatus.Provisioning, "Synthetic", now, false)
+        {
+            InitiatingIdentityFingerprint = identityFingerprint,
+        };
+        handler.CustomResponse = _ =>
+        {
+            BoundWorkloadCommandRequest request = JsonSerializer.Deserialize<BoundWorkloadCommandRequest>(
+                handler.Body!, JsonSerializerOptions.Web)!;
+            request.PrincipalId.ShouldBe(actor);
+            request.Command.Tenant.ShouldBe(tenant);
+            if (scenario == "gateway-transport-failed")
+            {
+                throw new HttpRequestException("Connection to the synthetic gateway failed.");
+            }
+
+            if (scenario is "gateway-unavailable" or "gateway-forbidden")
+            {
+                return new HttpResponseMessage(scenario == "gateway-unavailable" ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.Forbidden);
+            }
+
+            string messageId = request.Command.MessageId!;
+            TenantProvisioningReceipt receipt = scenario switch
+            {
+                "wrong-tenant" => expected with { TenantId = "other-tenant" },
+                "wrong-operator" => expected with { InitiatingPrincipal = "system:other" },
+                "wrong-fingerprint" => expected with { InitiatingIdentityFingerprint = new string('B', 64) },
+                "wrong-revision" => expected with { OperatorArtifactRevision = 43 },
+                "wrong-attempt" => expected with { ProvisioningAttemptId = "other-run" },
+                "wrong-status" => expected with { Status = TenantStatus.Active },
+                _ => expected,
+            };
+            JsonElement? payload = scenario switch
+            {
+                "explicit-noop" => JsonSerializer.SerializeToElement(false),
+                "unmarked-omission" or "in-flight" or "publish-failed" or "wrong-correlation-with-omission" => null,
+                "missing-status" => JsonSerializer.SerializeToElement(new
+                {
+                    receipt.TenantId,
+                    receipt.InitiatingPrincipal,
+                    receipt.OperatorArtifactRevision,
+                    receipt.ProvisioningAttemptId,
+                    receipt.DisplayName,
+                    receipt.RegisteredAt,
+                }, JsonSerializerOptions.Web),
+                _ => JsonSerializer.SerializeToElement(receipt, JsonSerializerOptions.Web),
+            };
+            return new HttpResponseMessage(HttpStatusCode.Accepted)
+            {
+                Content = JsonContent.Create(new SubmitCommandResponse(
+                    scenario is "wrong-correlation" or "wrong-correlation-with-omission" ? "wrong" : messageId,
+                    payload,
+                    scenario == "wrong-message" ? "wrong" : messageId)
+                {
+                    ResultPayloadOmissionReason = scenario switch
+                    {
+                        "in-flight" => ResultPayloadOmissionReason.InFlight,
+                        "publish-failed" => ResultPayloadOmissionReason.PublishFailed,
+                        _ => null,
+                    },
+                }),
+            };
+        };
+
+        IMemoriesCommandStore store = services.GetRequiredService<IMemoriesCommandStore>();
+        if (scenario is "wrong-message" or "gateway-forbidden")
+        {
+            await Should.ThrowAsync<EventStoreGatewayException>(() =>
+                store.CommitTenantLifecycleAsync(tenant, command, actor, TestContext.Current.CancellationToken));
+        }
+        else if (scenario is "unmarked-omission" or "in-flight" or "publish-failed" or "gateway-unavailable" or "gateway-transport-failed")
+        {
+            await Should.ThrowAsync<TenantProvisioningProjectionException>(() =>
+                store.CommitTenantLifecycleAsync(tenant, command, actor, TestContext.Current.CancellationToken));
+        }
+        else
+        {
+            TenantProvisioningReceipt? result = await store.CommitTenantLifecycleAsync(
+                tenant, command, actor, TestContext.Current.CancellationToken);
+            result.ShouldBe(scenario == "committed" ? expected : null);
+        }
+
+        handler.CallCount.ShouldBe(1);
     }
 
     [Fact]

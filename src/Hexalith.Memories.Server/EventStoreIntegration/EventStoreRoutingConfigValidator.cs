@@ -63,14 +63,14 @@ internal sealed partial class EventStoreRoutingConfigValidator : IHostedService
                 await ValidateAsync(cancellationToken).ConfigureAwait(false);
                 return;
             }
-            catch (DaprException ex) when (!cancellationToken.IsCancellationRequested && DateTimeOffset.UtcNow < deadline)
+            catch (DaprException) when (!cancellationToken.IsCancellationRequested && DateTimeOffset.UtcNow < deadline)
             {
-                LogDaprNotReady(_logger, ex, (int)DaprReadinessRetryDelay.TotalSeconds);
+                LogDaprNotReady(_logger, (int)DaprReadinessRetryDelay.TotalSeconds);
                 await Task.Delay(DaprReadinessRetryDelay, cancellationToken).ConfigureAwait(false);
             }
-            catch (DaprException ex) when (!cancellationToken.IsCancellationRequested)
+            catch (DaprException) when (!cancellationToken.IsCancellationRequested)
             {
-                LogDaprNotReadyTimeout(_logger, ex, (int)DaprReadinessTimeout.TotalSeconds);
+                LogDaprNotReadyTimeout(_logger, (int)DaprReadinessTimeout.TotalSeconds);
                 throw;
             }
         }
@@ -93,32 +93,27 @@ internal sealed partial class EventStoreRoutingConfigValidator : IHostedService
             return;
         }
 
-        List<string> missing = [];
-        foreach (KeyValuePair<string, string> mapping in options.SourceToTenantMap)
+        int missingCount = 0;
+        foreach (string tenantId in options.SourceToTenantMap.Values.Distinct(StringComparer.Ordinal))
         {
-            bool exists = await _registry.TenantExistsAsync(mapping.Value, cancellationToken).ConfigureAwait(false);
-            if (!exists)
+            if (!await _registry.TenantExistsAsync(tenantId, cancellationToken).ConfigureAwait(false))
             {
-                missing.Add($"{mapping.Key} -> {mapping.Value}");
+                missingCount++;
             }
         }
 
-        if (missing.Count > 0)
+        if (missingCount > 0)
         {
-            string joined = string.Join(", ", missing);
-
-            // When auto-provisioning routed tenants is enabled, missing routed tenants are expected at
-            // validation time — the RoutedTenantProvisioningStartupService creates them after startup — so
-            // defer rather than fail-fast regardless of environment.
-            if (options.AutoProvisionRoutedTenants || _hostEnvironment.IsDevelopment())
+            // Development can start before an operator explicitly provisions the routed tenants.
+            if (_hostEnvironment.IsDevelopment())
             {
-                LogUnknownTenantsDeferred(_logger, joined);
+                LogUnknownTenantsDeferred(_logger, missingCount);
                 return;
             }
 
-            LogUnknownTenants(_logger, joined);
+            LogUnknownTenants(_logger, missingCount);
             throw new InvalidOperationException(
-                $"EventStore routing configuration references {missing.Count} unknown tenant(s): {joined}. "
+                $"EventStore routing configuration references {missingCount} unknown tenant(s). "
                 + $"Register the tenants with POST {MemoriesRoutes.Tenants} or remove them from EventStoreIntegration:Routing:SourceToTenantMap.");
         }
 
@@ -134,14 +129,14 @@ internal sealed partial class EventStoreRoutingConfigValidator : IHostedService
     [LoggerMessage(
         EventId = 9105,
         Level = LogLevel.Critical,
-        Message = "EventStore routing configuration references unknown tenant(s): {MissingMappings}. Fail-fast.")]
-    private static partial void LogUnknownTenants(ILogger logger, string missingMappings);
+        Message = "EventStore routing configuration references {MissingCount} unknown tenant(s). Fail-fast.")]
+    private static partial void LogUnknownTenants(ILogger logger, int missingCount);
 
     [LoggerMessage(
         EventId = 9108,
         Level = LogLevel.Warning,
-        Message = "EventStore routing configuration references unknown tenant(s): {MissingMappings}. Development mode will continue startup so the tenants can be provisioned later.")]
-    private static partial void LogUnknownTenantsDeferred(ILogger logger, string missingMappings);
+        Message = "EventStore routing configuration references {MissingCount} unknown tenant(s). Development mode will continue startup so the tenants can be provisioned later.")]
+    private static partial void LogUnknownTenantsDeferred(ILogger logger, int missingCount);
 
     [LoggerMessage(
         EventId = 9106,
@@ -159,11 +154,11 @@ internal sealed partial class EventStoreRoutingConfigValidator : IHostedService
         EventId = 9109,
         Level = LogLevel.Warning,
         Message = "EventStore routing validation is waiting for DAPR state store readiness; retrying in {RetryDelaySeconds}s.")]
-    private static partial void LogDaprNotReady(ILogger logger, Exception exception, int retryDelaySeconds);
+    private static partial void LogDaprNotReady(ILogger logger, int retryDelaySeconds);
 
     [LoggerMessage(
         EventId = 9110,
         Level = LogLevel.Critical,
         Message = "EventStore routing validation could not reach the DAPR state store within {TimeoutSeconds}s. Fail-fast.")]
-    private static partial void LogDaprNotReadyTimeout(ILogger logger, Exception exception, int timeoutSeconds);
+    private static partial void LogDaprNotReadyTimeout(ILogger logger, int timeoutSeconds);
 }

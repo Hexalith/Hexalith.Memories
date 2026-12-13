@@ -6,12 +6,15 @@
 namespace Hexalith.Memories.Server.Tests.Telemetry;
 
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Telemetry;
+using Hexalith.Memories.Server.Tests.Authentication;
 using Hexalith.Memories.Server.Tests.Telemetry.Infrastructure;
+using Hexalith.Memories.Server.Tests.Tenants;
 
 using Microsoft.Extensions.Logging;
 
@@ -26,7 +29,10 @@ public sealed class MutationAuditLogStreamTests : IDisposable
     [Fact]
     public async Task TenantCreate_InvalidInput_EmitsTenantLifecycleAudit()
     {
+        TenantProvisioningOperatorAuthorityTests.ConfigureOperatorArtifact(_factory.DaprClient, "operator-1");
         using HttpClient client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer", ServerTestBearerToken.Create(tenants: []));
         TenantProvisioningInput input = new("acme", string.Empty);
 
         using HttpResponseMessage response = await client.PostAsync(

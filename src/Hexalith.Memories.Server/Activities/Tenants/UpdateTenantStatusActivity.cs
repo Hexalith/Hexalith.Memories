@@ -26,11 +26,17 @@ public sealed class UpdateTenantStatusActivity : WorkflowActivity<TenantStatusUp
     public override async Task<bool> RunAsync(WorkflowActivityContext context, TenantStatusUpdateInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
+        if (string.IsNullOrWhiteSpace(input.WorkflowInstanceId) || input.WorkflowInstanceId != context.InstanceId)
+        {
+            throw new InvalidOperationException("PROVISIONING_IDENTITY_MISMATCH");
+        }
+
         await _registry.UpdateTenantStatusAsync(
                 input.TenantId,
                 input.Status,
                 CancellationToken.None,
-                input.WorkflowInstanceId)
+                input.WorkflowInstanceId,
+                input.ActorId)
             .ConfigureAwait(false);
         return true;
     }

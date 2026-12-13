@@ -51,10 +51,28 @@ internal static class PersistenceModelMapper
         };
 
     public static StoredTenantRegistryEntry ToStored(TenantRegistryEntry value)
-        => new(ToStored(value.Tenant), value.WorkflowInstanceId, value.LastUpdated);
+        => new(ToStored(value.Tenant), value.WorkflowInstanceId, value.LastUpdated, value.InitiatingPrincipal, value.OperatorArtifactRevision)
+        {
+            ProvisioningAttemptId = value.ProvisioningAttemptId,
+            InitiatingIdentityFingerprint = value.InitiatingIdentityFingerprint,
+            DeletionWorkflowInstanceId = value.DeletionWorkflowInstanceId,
+            AllowProvisioningRetry = value.AllowProvisioningRetry,
+            ProvisioningMutationToken = value.ProvisioningMutationToken,
+            ProvisioningCompensationStarted = value.ProvisioningCompensationStarted,
+            ProvisioningTerminalSeal = value.ProvisioningTerminalSeal,
+        };
 
     public static TenantRegistryEntry ToContract(StoredTenantRegistryEntry value)
-        => new(ToContract(value.Tenant), value.WorkflowInstanceId, value.LastUpdated);
+        => new(ToContract(value.Tenant), value.WorkflowInstanceId, value.LastUpdated, value.InitiatingPrincipal, value.OperatorArtifactRevision)
+        {
+            ProvisioningAttemptId = value.ProvisioningAttemptId,
+            InitiatingIdentityFingerprint = value.InitiatingIdentityFingerprint,
+            DeletionWorkflowInstanceId = value.DeletionWorkflowInstanceId,
+            AllowProvisioningRetry = value.AllowProvisioningRetry,
+            ProvisioningMutationToken = value.ProvisioningMutationToken,
+            ProvisioningCompensationStarted = value.ProvisioningCompensationStarted,
+            ProvisioningTerminalSeal = value.ProvisioningTerminalSeal,
+        };
 
     public static StoredTenantInfo ToStored(TenantInfo value)
         => new(value.Id, value.DisplayName, value.Status, value.CreatedAt, value.EmbeddingProvider, value.EmbeddingModel);

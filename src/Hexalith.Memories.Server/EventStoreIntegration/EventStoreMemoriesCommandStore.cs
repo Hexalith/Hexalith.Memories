@@ -12,8 +12,11 @@ using BaUlid = ByteAether.Ulid.Ulid;
 
 using Hexalith.EventStore.Client.Gateway;
 using Hexalith.EventStore.Contracts.Commands;
+using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore.Domain;
 using Hexalith.Memories.EventStore.Domain.Commands;
+using Hexalith.Memories.EventStore.Domain.Results;
+using Hexalith.Memories.Server.Tenants;
 
 using Microsoft.Extensions.DependencyInjection;
 
@@ -31,6 +34,10 @@ internal sealed class EventStoreMemoriesCommandStore(
     internal const string MemoryUnitsStatusClientKey = "memories-memory-units-status";
 
     private static readonly JsonSerializerOptions SerializerOptions = JsonSerializerOptions.Web;
+    private static readonly JsonSerializerOptions ReceiptOptions = new(JsonSerializerOptions.Web)
+    {
+        RespectRequiredConstructorParameters = true,
+    };
 
     private static readonly BaUlid.GenerationOptions UlidOptions = new()
     {
@@ -58,6 +65,70 @@ internal sealed class EventStoreMemoriesCommandStore(
             idempotencyKey: null,
             cancellationToken).ConfigureAwait(false);
         return response.CorrelationId;
+    }
+
+    /// <inheritdoc/>
+    public async Task<TenantProvisioningReceipt?> CommitTenantLifecycleAsync<TCommand>(
+        string tenantId,
+        TCommand command,
+        string actorId,
+        CancellationToken cancellationToken)
+        where TCommand : IMemoriesCommandContract
+    {
+        string messageId = BaUlid.New(UlidOptions).ToString();
+        SubmitCommandResponse response;
+        try
+        {
+            response = await SubmitRawAsync(
+                tenantId, command, actorId, messageId, idempotencyKey: null, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TimeoutException
+            || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+            || (ex is EventStoreGatewayException gatewayError && IsUncertainLifecycleCommit(gatewayError)))
+        {
+            throw new TenantProvisioningProjectionException("The EventStore tenant lifecycle commit could not be confirmed.");
+        }
+
+        // The gateway exposes a result payload only after it has verified the matched command's durable
+        // Completed status. Accepted correlations and status-only reconciliation cannot prove ownership.
+        if (response.MessageId != messageId || response.CorrelationId != messageId)
+        {
+            return null;
+        }
+
+        // The gateway can also omit the reason when the status read fails after dispatch.
+        if (response.ResultPayloadOmissionReason is not null || response.ResultPayload is null)
+        {
+            throw new TenantProvisioningProjectionException("EventStore did not confirm the tenant lifecycle result.");
+        }
+
+        // An explicit no-op refusal is false. Only a structured result can establish ownership.
+        if (response.ResultPayload is not { ValueKind: JsonValueKind.Object } result)
+        {
+            return null;
+        }
+
+        try
+        {
+            TenantProvisioningReceipt? receipt = result.Deserialize<TenantProvisioningReceipt>(ReceiptOptions);
+            return (command, receipt) switch
+            {
+                (RegisterTenantCommand register, { } committed) when committed.Matches(
+                    tenantId, actorId, register.OperatorArtifactRevision, register.ProvisioningAttemptId, TenantStatus.Provisioning)
+                    && committed.InitiatingIdentityFingerprint == register.InitiatingIdentityFingerprint
+                    => committed,
+                (UpdateTenantLifecycleStatusCommand update, { } committed) when committed.Matches(
+                    tenantId, update.InitiatingPrincipal ?? committed.InitiatingPrincipal,
+                    update.OperatorArtifactRevision, update.ProvisioningAttemptId, update.Status)
+                    && committed.InitiatingIdentityFingerprint == update.InitiatingIdentityFingerprint
+                    => committed,
+                _ => null,
+            };
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     /// <inheritdoc/>
@@ -335,6 +406,15 @@ internal sealed class EventStoreMemoriesCommandStore(
             return null;
         }
     }
+
+    private static bool IsUncertainLifecycleCommit(EventStoreGatewayException ex)
+        => ex.StatusCode switch
+        {
+            408 or 429 => true,
+            409 => IsUncertainOrRetryableConflict(ex),
+            >= 500 => ex.Retryable is not false,
+            _ => false,
+        };
 
     private static bool IsUncertainOrRetryableConflict(EventStoreGatewayException ex)
         => ex.Retryable is true

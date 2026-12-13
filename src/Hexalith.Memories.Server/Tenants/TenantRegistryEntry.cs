@@ -8,4 +8,36 @@ namespace Hexalith.Memories.Server.Tenants;
 using Hexalith.Memories.Contracts.V1;
 
 /// <summary>Internal tenant registry state persisted in DAPR, including workflow ownership for in-flight provisioning.</summary>
-public sealed record TenantRegistryEntry(TenantInfo Tenant, string? WorkflowInstanceId, DateTimeOffset LastUpdated = default);
+/// <param name="Tenant">The tenant and its lifecycle status.</param>
+/// <param name="WorkflowInstanceId">The workflow currently owning a lifecycle operation.</param>
+/// <param name="LastUpdated">The timestamp of the last lifecycle change.</param>
+/// <param name="InitiatingPrincipal">The original provisioning principal, if recorded.</param>
+/// <param name="OperatorArtifactRevision">The original provisioning authority revision, if recorded.</param>
+public sealed record TenantRegistryEntry(
+    TenantInfo Tenant,
+    string? WorkflowInstanceId,
+    DateTimeOffset LastUpdated = default,
+    string? InitiatingPrincipal = null,
+    long? OperatorArtifactRevision = null)
+{
+    /// <summary>Gets the original fingerprint of the initiating issuer and subject.</summary>
+    public string? InitiatingIdentityFingerprint { get; init; }
+
+    /// <summary>Gets the most recent committed deletion owner, including after a terminal transition.</summary>
+    public string? DeletionWorkflowInstanceId { get; init; }
+
+    /// <summary>Gets the latest provisioning workflow, including after status updates and deletion claims.</summary>
+    public string? ProvisioningAttemptId { get; init; }
+
+    /// <summary>Gets whether the latest attempt ended in a retryable provisioning failure.</summary>
+    public bool? AllowProvisioningRetry { get; init; }
+
+    /// <summary>Gets the invocation currently admitted to mutate provisioning resources.</summary>
+    internal string? ProvisioningMutationToken { get; init; }
+
+    /// <summary>Gets whether compensation has begun for this provisioning attempt.</summary>
+    internal bool? ProvisioningCompensationStarted { get; init; }
+
+    /// <summary>Gets the pending terminal transition, sealed once its mutation slot is empty.</summary>
+    internal TenantStatus? ProvisioningTerminalSeal { get; init; }
+}

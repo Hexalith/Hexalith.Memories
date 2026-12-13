@@ -147,6 +147,27 @@ public sealed class PersistenceCompatibilityTests
     }
 
     [Fact]
+    public void TenantRegistry_ProvisioningMutationStateRoundTripsWithNullOmission()
+    {
+        TenantRegistryEntry entry = new(
+            new TenantInfo("tenant-a", "Tenant A", TenantStatus.Provisioning, DateTimeOffset.UtcNow), "provision-tenant-a-1");
+        TenantRegistryEntry admitted = entry with { ProvisioningMutationToken = "opaque-invocation" };
+        TenantRegistryEntry pending = admitted with { ProvisioningCompensationStarted = true, ProvisioningTerminalSeal = TenantStatus.Failed };
+        TenantRegistryEntry sealedEntry = pending with { ProvisioningMutationToken = null };
+
+        foreach (TenantRegistryEntry original in new[] { admitted, pending, sealedEntry })
+        {
+            string json = JsonSerializer.Serialize(PersistenceModelMapper.ToStored(original), MemoriesPersistenceJsonContext.Options);
+            TenantRegistryEntry roundTripped = PersistenceModelMapper.ToContract(Deserialize<StoredTenantRegistryEntry>(json));
+
+            roundTripped.ShouldBe(original);
+            json.Contains("provisioningMutationToken", StringComparison.Ordinal).ShouldBe(original.ProvisioningMutationToken is not null);
+            json.Contains("provisioningCompensationStarted", StringComparison.Ordinal).ShouldBe(original.ProvisioningCompensationStarted is not null);
+            json.Contains("provisioningTerminalSeal", StringComparison.Ordinal).ShouldBe(original.ProvisioningTerminalSeal is not null);
+        }
+    }
+
+    [Fact]
     public void CaseMember_LegacyJson_MapsAndRewritesWithoutShapeDrift()
     {
         const string Json = """

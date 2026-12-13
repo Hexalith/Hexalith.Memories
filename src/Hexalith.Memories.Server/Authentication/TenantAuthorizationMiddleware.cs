@@ -6,6 +6,10 @@
 namespace Hexalith.Memories.Server.Authentication;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Server.Authentication.OperatorArtifact;
+
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Options;
 
 using Microsoft.AspNetCore.Http;
 
@@ -14,15 +18,20 @@ public sealed class TenantAuthorizationMiddleware(
     RequestDelegate next,
     ILogger<TenantAuthorizationMiddleware> logger)
 {
+    /// <summary>Names the exact endpoint authorized to check tenant-free provisioning status.</summary>
+    internal const string ProvisioningStatusEndpointName = "MemoriesTenantProvisionStatus";
+
     /// <summary>Invokes the middleware.</summary>
     /// <param name="context">The HTTP context.</param>
+    /// <param name="authenticationOptions">The configured tenant claim name.</param>
     /// <returns>A task representing the asynchronous operation.</returns>
-    public async Task InvokeAsync(HttpContext context)
+    public async Task InvokeAsync(HttpContext context, IOptions<MemoriesServerAuthenticationOptions> authenticationOptions)
     {
         ArgumentNullException.ThrowIfNull(context);
 
         string? tenantId = GetTenantId(context);
         if (!string.IsNullOrWhiteSpace(tenantId)
+            && !IsTenantFreeProvisioningStatus(context, authenticationOptions.Value.TenantClaimName)
             && !TenantAuthorizationEndpointFilter.TryAuthorizeTenant(
                 context,
                 tenantId,
@@ -35,6 +44,20 @@ public sealed class TenantAuthorizationMiddleware(
         }
 
         await next(context).ConfigureAwait(false);
+    }
+
+    /// <summary>Identifies tenant-free requests for the matched provisioning status GET route.</summary>
+    internal static bool IsTenantFreeProvisioningStatus(HttpContext context, string? tenantClaimName)
+    {
+        if (!HttpMethods.IsGet(context.Request.Method)
+            || context.GetEndpoint()?.Metadata.GetMetadata<IEndpointNameMetadata>()?.EndpointName != ProvisioningStatusEndpointName)
+        {
+            return false;
+        }
+
+        return OperatorPrincipalClaimHelper.TryExtractOperatorPrincipal(
+            context.User, tenantClaimName, out _, out OperatorArtifactDiagnosticCode diagnostic, out _)
+            || diagnostic != OperatorArtifactDiagnosticCode.TenantClaimForbiddenForOperator;
     }
 
     private static string? GetTenantId(HttpContext context)

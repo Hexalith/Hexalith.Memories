@@ -12,10 +12,13 @@ using System.Text.Json;
 using Dapr.Client;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.EventStore.Domain.Aggregates;
 using Hexalith.Memories.EventStore.Domain.Commands;
+using Hexalith.Memories.EventStore.Domain.Results;
 using Hexalith.Memories.Server.Caching;
 using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Serialization;
+using Hexalith.Memories.Server.Workflows;
 
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -59,95 +62,89 @@ public sealed partial class TenantRegistryService
         _summaryCache = summaryCache;
     }
 
-    /// <summary>Registers a new tenant with Provisioning status.</summary>
-    /// <param name="tenantId">The tenant identifier.</param>
-    /// <param name="displayName">The tenant display name.</param>
-    /// <param name="ct">Cancellation token.</param>
-    /// <returns>The registered tenant info.</returns>
-    public async Task<TenantInfo> RegisterTenantAsync(string tenantId, string displayName, CancellationToken ct)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(displayName);
-
-        TenantRegistryEntry entry = await RegisterOrGetTenantEntryAsync(tenantId, displayName, workflowInstanceId: null, ct)
-            .ConfigureAwait(false);
-        return entry.Tenant;
-    }
-
-    /// <summary>Registers a tenant if it does not exist, or returns the existing registry entry.</summary>
-    /// <param name="tenantId">The tenant identifier.</param>
-    /// <param name="displayName">The tenant display name.</param>
-    /// <param name="workflowInstanceId">The workflow instance that owns provisioning, if any.</param>
-    /// <param name="ct">Cancellation token.</param>
-    /// <returns>The current registry entry.</returns>
-    public async Task<TenantRegistryEntry> RegisterOrGetTenantEntryAsync(
+    /// <summary>Projects the exact provisioning attempt committed by EventStore into the tenant registry.</summary>
+    internal async Task<TenantRegistryEntry> RegisterOrGetTenantEntryAsync(
         string tenantId,
         string displayName,
-        string? workflowInstanceId,
+        string workflowInstanceId,
+        string initiatingPrincipal,
+        string initiatingIdentityFingerprint,
+        long operatorArtifactRevision,
+        string? expectedPreviousProvisioningAttemptId,
         CancellationToken ct)
     {
+        if (!ProvisioningInitiationEvidence.IsValidOperator(initiatingPrincipal, operatorArtifactRevision)
+            || !MemoriesTenantAggregate.IsIdentityFingerprint(initiatingIdentityFingerprint)
+            || !MemoriesTenantAggregate.IsCanonicalProvisioningTenant(tenantId)
+            || string.IsNullOrWhiteSpace(workflowInstanceId))
+        {
+            throw new InvalidOperationException("OPERATOR_FORBIDDEN");
+        }
+
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         ArgumentException.ThrowIfNullOrWhiteSpace(displayName);
 
-        DateTimeOffset now = DateTimeOffset.UtcNow;
         string stateKey = GetTenantStateKey(tenantId);
-        TenantRegistryEntry entry = new(
-            new TenantInfo(tenantId, displayName, TenantStatus.Provisioning, now),
-            workflowInstanceId,
-            now);
-        bool commandAccepted = false;
-
         for (int attempt = 0; attempt < MaxTenantRegistrationRetries; attempt++)
         {
             (TenantRegistryEntry? existing, string entryEtag) = await GetStoredEntryAndETagAsync(stateKey, ct).ConfigureAwait(false);
+            if (existing is not null)
+            {
+                RequireProvisioningInitializationOwner(existing, tenantId, initiatingPrincipal, initiatingIdentityFingerprint, operatorArtifactRevision,
+                    workflowInstanceId, expectedPreviousProvisioningAttemptId);
+            }
+            else if (expectedPreviousProvisioningAttemptId is not null)
+            {
+                throw new InvalidOperationException("PROVISIONING_IDENTITY_MISMATCH");
+            }
+
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            TenantProvisioningReceipt? receipt = await _commandStore.CommitTenantLifecycleAsync(
+                tenantId,
+                new RegisterTenantCommand(tenantId, displayName, now)
+                {
+                    InitiatingPrincipal = initiatingPrincipal,
+                    InitiatingIdentityFingerprint = initiatingIdentityFingerprint,
+                    OperatorArtifactRevision = operatorArtifactRevision,
+                    ProvisioningAttemptId = workflowInstanceId,
+                    ExpectedPreviousProvisioningAttemptId = expectedPreviousProvisioningAttemptId,
+                },
+                initiatingPrincipal,
+                ct).ConfigureAwait(false);
+            if (!MatchesProvisioningReceipt(receipt, tenantId, initiatingPrincipal, initiatingIdentityFingerprint,
+                    operatorArtifactRevision, workflowInstanceId, TenantStatus.Provisioning, allowProvisioningRetry: false)
+                || receipt.DeletionWorkflowInstanceId != existing?.DeletionWorkflowInstanceId)
+            {
+                throw new InvalidOperationException("PROVISIONING_IDENTITY_MISMATCH");
+            }
+
             (List<string>? existingIndex, string indexEtag) = await _daprClient
                 .GetStateAndETagAsync<List<string>?>(StoreName, IndexKey, cancellationToken: ct)
                 .ConfigureAwait(false);
-
             List<string> index = NormalizeIndex(existingIndex);
-            if (existing is not null)
+            bool alreadyProjected = existing?.Tenant.Status == TenantStatus.Provisioning;
+            bool indexed = index.Contains(tenantId, StringComparer.Ordinal);
+            if (alreadyProjected && indexed)
             {
-                if (index.Contains(tenantId, StringComparer.Ordinal))
-                {
-                    SetStatusCache(tenantId, existing);
-                    _summaryCache?.Invalidate(tenantId);
-                    return existing;
-                }
-
-                index.Add(tenantId);
-                try
-                {
-                    await _daprClient.ExecuteStateTransactionAsync(
-                            StoreName,
-                            [
-                                CreateUpsertRequest(stateKey, PersistenceModelMapper.ToStored(existing), entryEtag),
-                                CreateUpsertRequest(IndexKey, index, indexEtag),
-                            ],
-                            metadata: null!,
-                            cancellationToken: ct)
-                        .ConfigureAwait(false);
-                    SetStatusCache(tenantId, existing);
-                    _summaryCache?.Invalidate(tenantId);
-                    return existing;
-                }
-                catch (Dapr.DaprException)
-                {
-                    continue;
-                }
+                return existing!;
             }
 
-            if (!commandAccepted)
+            // Index repair for the current attempt also carries forward any active mutation or seal.
+            TenantRegistryEntry entry = alreadyProjected ? existing! : new(
+                existing is not null
+                    ? existing.Tenant with { Status = TenantStatus.Provisioning }
+                    : new TenantInfo(tenantId, receipt.DisplayName, TenantStatus.Provisioning, receipt.RegisteredAt),
+                workflowInstanceId,
+                now,
+                initiatingPrincipal,
+                operatorArtifactRevision)
             {
-                // Registry rows are Dapr read-model state; tenant lifecycle command acceptance remains EventStore-backed.
-                await _commandStore.AcceptAsync(
-                    tenantId,
-                    new RegisterTenantCommand(tenantId, displayName, now),
-                    workflowInstanceId ?? "system",
-                    ct).ConfigureAwait(false);
-                commandAccepted = true;
-            }
-
-            if (!index.Contains(tenantId, StringComparer.Ordinal))
+                ProvisioningAttemptId = workflowInstanceId,
+                InitiatingIdentityFingerprint = initiatingIdentityFingerprint,
+                DeletionWorkflowInstanceId = receipt.DeletionWorkflowInstanceId,
+                AllowProvisioningRetry = false,
+            };
+            if (!indexed)
             {
                 index.Add(tenantId);
             }
@@ -155,40 +152,26 @@ public sealed partial class TenantRegistryService
             try
             {
                 await _daprClient.ExecuteStateTransactionAsync(
-                        StoreName,
-                        [
-                            CreateUpsertRequest(stateKey, PersistenceModelMapper.ToStored(entry), entryEtag),
-                            CreateUpsertRequest(IndexKey, index, indexEtag),
-                        ],
-                        metadata: null!,
-                        cancellationToken: ct)
-                    .ConfigureAwait(false);
+                    StoreName,
+                    [
+                        CreateUpsertRequest(stateKey, PersistenceModelMapper.ToStored(entry), entryEtag, createOnly: existing is null),
+                        CreateUpsertRequest(IndexKey, index, indexEtag, createOnly: existingIndex is null),
+                    ],
+                    metadata: null!,
+                    cancellationToken: ct).ConfigureAwait(false);
             }
             catch (Dapr.DaprException)
             {
                 continue;
             }
 
-            LogTenantRegistered(_logger, tenantId, displayName);
+            LogTenantRegistered(_logger, tenantId, entry.Tenant.DisplayName);
             SetStatusCache(tenantId, entry);
             _summaryCache?.Invalidate(tenantId);
             return entry;
         }
 
-        TenantRegistryEntry? current = await GetStoredEntryAsync(stateKey, ct).ConfigureAwait(false);
-        List<string>? currentIndex = await _daprClient
-            .GetStateAsync<List<string>?>(StoreName, IndexKey, cancellationToken: ct)
-            .ConfigureAwait(false);
-
-        if (current is not null && currentIndex?.Contains(tenantId, StringComparer.Ordinal) == true)
-        {
-            SetStatusCache(tenantId, current);
-            _summaryCache?.Invalidate(tenantId);
-            return current;
-        }
-
-        throw new InvalidOperationException(
-            $"Failed to register tenant '{tenantId}' after {MaxTenantRegistrationRetries} attempts due to concurrent registry transaction conflicts.");
+        throw new TenantProvisioningProjectionException("The committed provisioning attempt could not be projected into the tenant registry.");
     }
 
     /// <summary>Gets the full tenant registry entry by its identifier.</summary>
@@ -207,6 +190,10 @@ public sealed partial class TenantRegistryService
 
         return entry;
     }
+
+    /// <summary>Reads the provisioning owner directly from the strongly consistent registry.</summary>
+    internal Task<TenantRegistryEntry?> GetTenantEntryForProvisioningAsync(string tenantId, CancellationToken ct)
+        => GetStoredEntryAsync(GetTenantStateKey(tenantId), ct, ConsistencyMode.Strong);
 
     /// <summary>Gets a tenant by its identifier.</summary>
     /// <param name="tenantId">The tenant identifier.</param>
@@ -232,14 +219,23 @@ public sealed partial class TenantRegistryService
     /// <param name="tenantId">The tenant identifier.</param>
     /// <param name="status">The new status.</param>
     /// <param name="ct">Cancellation token.</param>
-    public async Task UpdateTenantStatusAsync(string tenantId, TenantStatus status, CancellationToken ct, string? workflowInstanceId = null)
+    /// <param name="workflowInstanceId">The workflow requesting the transition.</param>
+    /// <param name="actorId">The initiating operator principal for provisioning.</param>
+    /// <param name="isDeletionSchedulingRollback">Whether this restores the status before a failed deletion schedule.</param>
+    public async Task UpdateTenantStatusAsync(
+        string tenantId,
+        TenantStatus status,
+        CancellationToken ct,
+        string? workflowInstanceId = null,
+        string? actorId = null,
+        bool isDeletionSchedulingRollback = false)
     {
         string stateKey = GetTenantStateKey(tenantId);
-        bool commandAccepted = false;
-
+        bool legacyCommandAccepted = false;
         for (int attempt = 0; attempt < MaxStatusUpdateRetries; attempt++)
         {
-            (TenantRegistryEntry? entry, string etag) = await GetStoredEntryAndETagAsync(stateKey, ct).ConfigureAwait(false);
+            (TenantRegistryEntry? entry, string etag) = await GetStoredEntryAndETagAsync(
+                stateKey, ct, actorId is null ? null : ConsistencyMode.Strong).ConfigureAwait(false);
 
             if (entry is null)
             {
@@ -248,17 +244,87 @@ public sealed partial class TenantRegistryService
             }
 
             ThrowIfDeletingClaimWouldBeClobbered(tenantId, status, workflowInstanceId, entry);
-
             DateTimeOffset now = DateTimeOffset.UtcNow;
-            if (!commandAccepted)
+            string commandActor = actorId ?? workflowInstanceId ?? "system";
+            UpdateTenantLifecycleStatusCommand command = new(tenantId, status, now);
+            bool? allowProvisioningRetry = entry.AllowProvisioningRetry;
+            string? deletionOwner = entry.DeletionWorkflowInstanceId;
+            if (entry.ProvisioningAttemptId is not null)
             {
-                // Registry rows are Dapr read-model state; tenant lifecycle command acceptance remains EventStore-backed.
-                await _commandStore.AcceptAsync(
-                    tenantId,
-                    new UpdateTenantLifecycleStatusCommand(tenantId, status, now),
-                    workflowInstanceId ?? "system",
-                    ct).ConfigureAwait(false);
-                commandAccepted = true;
+                bool replaysDeletionTerminal = entry.Tenant.Status == status && deletionOwner == workflowInstanceId;
+                if (actorId is null && (status == TenantStatus.Deleting || entry.Tenant.Status == TenantStatus.Deleting || replaysDeletionTerminal))
+                {
+                    if (entry.Tenant.Status == TenantStatus.Provisioning || status == TenantStatus.Provisioning
+                        || string.IsNullOrWhiteSpace(workflowInstanceId)
+                        || (entry.Tenant.Status == TenantStatus.Deleting && deletionOwner != workflowInstanceId))
+                    {
+                        throw new InvalidOperationException("PROVISIONING_IDENTITY_MISMATCH");
+                    }
+
+                    command = command with
+                    {
+                        ExpectedDeletionSourceStatus = status == TenantStatus.Deleting ? entry.Tenant.Status : TenantStatus.Deleting,
+                        DeletionWorkflowInstanceId = workflowInstanceId,
+                        ExpectedDeletionWorkflowInstanceId = deletionOwner,
+                        IsDeletionSchedulingRollback = isDeletionSchedulingRollback,
+                    };
+                    deletionOwner = workflowInstanceId;
+                    if (status == TenantStatus.Failed && !isDeletionSchedulingRollback)
+                    {
+                        allowProvisioningRetry = false;
+                    }
+                }
+                else
+                {
+                    RequireProvisioningStatusOwner(entry, tenantId, status, workflowInstanceId, actorId);
+                    if (entry.Tenant.Status == TenantStatus.Provisioning && entry.ProvisioningTerminalSeal is null)
+                    {
+                        TenantRegistryEntry pendingEntry = entry with { ProvisioningTerminalSeal = status };
+                        if (!await TryWriteProvisioningRowAsync(stateKey, pendingEntry, etag, ct).ConfigureAwait(false))
+                        {
+                            continue;
+                        }
+
+                        // The intent closes admission, while an admitted invocation can still release its token.
+                        (entry, etag) = await GetStoredEntryAndETagAsync(stateKey, ct, ConsistencyMode.Strong).ConfigureAwait(false);
+                        if (entry is null)
+                        {
+                            throw new TenantProvisioningProjectionException("The pending provisioning row could not be read.");
+                        }
+
+                        RequireProvisioningStatusOwner(entry, tenantId, status, workflowInstanceId, actorId);
+                        if (entry.Tenant.Status == TenantStatus.Provisioning && entry.ProvisioningTerminalSeal != status)
+                        {
+                            throw new TenantProvisioningProjectionException("The provisioning terminal seal could not be confirmed.");
+                        }
+                    }
+
+                    RequireResolvedProvisioningMutation(entry);
+                    command = command with { InitiatingPrincipal = actorId };
+                    allowProvisioningRetry = MemoriesTenantAggregate.IsFailedProvisioning(status);
+                }
+
+                TenantProvisioningReceipt? receipt = await CommitBoundStatusAsync(
+                    entry, command, commandActor, allowProvisioningRetry, ct).ConfigureAwait(false);
+                if (receipt is null || receipt.DeletionWorkflowInstanceId != deletionOwner)
+                {
+                    throw new InvalidOperationException("PROVISIONING_IDENTITY_MISMATCH");
+                }
+            }
+            else if (actorId is not null || entry.InitiatingPrincipal is not null
+                || status == TenantStatus.Provisioning || entry.Tenant.Status == TenantStatus.Provisioning)
+            {
+                throw new InvalidOperationException("PROVISIONING_IDENTITY_MISMATCH");
+            }
+            else if (!legacyCommandAccepted)
+            {
+                await _commandStore.AcceptAsync(tenantId, command, commandActor, ct).ConfigureAwait(false);
+                legacyCommandAccepted = true;
+            }
+
+            if (entry.Tenant.Status == status && entry.ProvisioningAttemptId is not null)
+            {
+                return;
             }
 
             TenantRegistryEntry updatedEntry = entry with
@@ -266,10 +332,16 @@ public sealed partial class TenantRegistryService
                 Tenant = entry.Tenant with { Status = status },
                 LastUpdated = now,
                 WorkflowInstanceId = ResolveWorkflowInstanceId(status, workflowInstanceId, entry.WorkflowInstanceId),
+                AllowProvisioningRetry = allowProvisioningRetry,
+                DeletionWorkflowInstanceId = deletionOwner,
+                ProvisioningCompensationStarted = null,
+                ProvisioningTerminalSeal = null,
             };
-            bool saved = await _daprClient
-                .TrySaveStateAsync(StoreName, stateKey, PersistenceModelMapper.ToStored(updatedEntry), etag, cancellationToken: ct)
-                .ConfigureAwait(false);
+            bool saved = entry.ProvisioningTerminalSeal is not null
+                ? await TryWriteProvisioningRowAsync(stateKey, updatedEntry, etag, ct).ConfigureAwait(false)
+                : await _daprClient.TrySaveStateAsync(
+                    StoreName, stateKey, PersistenceModelMapper.ToStored(updatedEntry), etag, cancellationToken: ct)
+                    .ConfigureAwait(false);
 
             if (saved)
             {
@@ -280,8 +352,13 @@ public sealed partial class TenantRegistryService
             }
         }
 
-        throw new InvalidOperationException(
-            $"Failed to update tenant '{tenantId}' status to {status} after {MaxStatusUpdateRetries} attempts due to concurrent registry updates.");
+        string message = $"Failed to update tenant '{tenantId}' status to {status} after {MaxStatusUpdateRetries} attempts due to concurrent registry updates.";
+        if (actorId is not null)
+        {
+            throw new TenantProvisioningProjectionException(message);
+        }
+
+        throw new InvalidOperationException(message);
     }
 
     /// <summary>Claims deletion ownership for a tenant and marks it as deleting.</summary>
@@ -297,13 +374,22 @@ public sealed partial class TenantRegistryService
         bool allowRetryFromDeleting,
         string? expectedWorkflowInstanceId,
         CancellationToken ct)
+        => (await ClaimTenantDeletionAsync(tenantId, workflowInstanceId, allowRetryFromDeleting, expectedWorkflowInstanceId, ct)
+            .ConfigureAwait(false)).Entry;
+
+    /// <summary>Claims deletion and identifies the caller responsible for scheduling the committed workflow.</summary>
+    internal async Task<(TenantRegistryEntry? Entry, TenantStatus? ProjectedFromStatus)> ClaimTenantDeletionAsync(
+        string tenantId,
+        string workflowInstanceId,
+        bool allowRetryFromDeleting,
+        string? expectedWorkflowInstanceId,
+        CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         ArgumentException.ThrowIfNullOrWhiteSpace(workflowInstanceId);
 
         string stateKey = GetTenantStateKey(tenantId);
-        bool commandAccepted = false;
-
+        bool legacyCommandAccepted = false;
         for (int attempt = 0; attempt < MaxDeletionStartRetries; attempt++)
         {
             (TenantRegistryEntry? existing, string etag) = await GetStoredEntryAndETagAsync(stateKey, ct).ConfigureAwait(false);
@@ -311,42 +397,64 @@ public sealed partial class TenantRegistryService
             if (existing is null)
             {
                 LogTenantNotFound(_logger, tenantId);
-                return null;
+                return (null, null);
             }
 
             if (existing.Tenant.Status == TenantStatus.Provisioning)
             {
-                return existing;
+                return (existing, null);
             }
 
             if (existing.Tenant.Status == TenantStatus.Deleting && !allowRetryFromDeleting)
             {
-                return existing;
+                return (existing, null);
             }
 
             if (existing.Tenant.Status == TenantStatus.Deleting
                 && allowRetryFromDeleting
                 && !string.Equals(existing.WorkflowInstanceId, expectedWorkflowInstanceId, StringComparison.Ordinal))
             {
-                return existing;
+                return (existing, null);
             }
 
             DateTimeOffset now = DateTimeOffset.UtcNow;
-            if (!commandAccepted)
+            string committedOwner = workflowInstanceId;
+            UpdateTenantLifecycleStatusCommand command = new(tenantId, TenantStatus.Deleting, now);
+            if (existing.ProvisioningAttemptId is not null)
             {
-                await _commandStore.AcceptAsync(
-                    tenantId,
-                    new UpdateTenantLifecycleStatusCommand(tenantId, TenantStatus.Deleting, now),
-                    workflowInstanceId,
-                    ct).ConfigureAwait(false);
-                commandAccepted = true;
+                command = command with
+                {
+                    ExpectedDeletionSourceStatus = existing.Tenant.Status,
+                    DeletionWorkflowInstanceId = workflowInstanceId,
+                    ExpectedDeletionWorkflowInstanceId = existing.DeletionWorkflowInstanceId,
+                };
+                TenantProvisioningReceipt? receipt = await CommitBoundStatusAsync(
+                    existing, command, workflowInstanceId, existing.AllowProvisioningRetry, ct).ConfigureAwait(false);
+                if (receipt?.DeletionWorkflowInstanceId is not { } actualOwner
+                    || !IsDeletionWorkflowForTenant(tenantId, actualOwner)
+                    || actualOwner == existing.DeletionWorkflowInstanceId)
+                {
+                    // The local snapshot can predate an authoritative lifecycle transition.
+                    await Task.Delay(TimeSpan.FromMilliseconds(50), ct).ConfigureAwait(false);
+                    continue;
+                }
+
+                committedOwner = actualOwner;
+            }
+            else if (!legacyCommandAccepted)
+            {
+                await _commandStore.AcceptAsync(tenantId, command, workflowInstanceId, ct).ConfigureAwait(false);
+                legacyCommandAccepted = true;
             }
 
             TenantRegistryEntry updated = existing with
             {
                 LastUpdated = now,
                 Tenant = existing.Tenant with { Status = TenantStatus.Deleting },
-                WorkflowInstanceId = workflowInstanceId,
+                WorkflowInstanceId = committedOwner,
+                DeletionWorkflowInstanceId = existing.ProvisioningAttemptId is null
+                    ? existing.DeletionWorkflowInstanceId
+                    : committedOwner,
             };
 
             bool saved = await _daprClient
@@ -358,14 +466,14 @@ public sealed partial class TenantRegistryService
                 LogTenantStatusUpdated(_logger, tenantId, TenantStatus.Deleting);
                 SetStatusCache(tenantId, updated);
                 _summaryCache?.Invalidate(tenantId);
-                return updated;
+                return (updated, existing.Tenant.Status);
             }
         }
 
         TenantRegistryEntry? current = await GetStoredEntryAsync(stateKey, ct).ConfigureAwait(false);
         SetStatusCache(tenantId, current);
         _summaryCache?.Invalidate(tenantId);
-        return current;
+        return (current, null);
     }
 
     /// <summary>Lists all registered tenants.</summary>
@@ -523,8 +631,8 @@ public sealed partial class TenantRegistryService
     /// <returns>True if the tenant exists.</returns>
     public async Task<bool> TenantExistsAsync(string tenantId, CancellationToken ct)
     {
-        TenantInfo? tenant = await GetTenantAsync(tenantId, ct).ConfigureAwait(false);
-        return tenant is not null;
+        TenantRegistryEntry? entry = await GetStoredEntryAsync(GetTenantStateKey(tenantId), ct).ConfigureAwait(false);
+        return entry is not null;
     }
 
     /// <summary>Removes a tenant from the registry and index.</summary>
@@ -536,6 +644,11 @@ public sealed partial class TenantRegistryService
         for (int attempt = 0; attempt < MaxTenantRegistrationRetries; attempt++)
         {
             (TenantRegistryEntry? existing, string entryEtag) = await GetStoredEntryAndETagAsync(stateKey, ct).ConfigureAwait(false);
+            if (existing is { Tenant.Status: TenantStatus.Provisioning, ProvisioningAttemptId: not null })
+            {
+                throw new InvalidOperationException("PROVISIONING_IDENTITY_MISMATCH");
+            }
+
             (List<string>? existingIndex, string indexEtag) = await _daprClient
                 .GetStateAndETagAsync<List<string>?>(StoreName, IndexKey, cancellationToken: ct)
                 .ConfigureAwait(false);
@@ -594,20 +707,22 @@ public sealed partial class TenantRegistryService
     private static string GetTenantStateKey(string tenantId)
         => $"tenant-registry-{tenantId}";
 
-    private async Task<TenantRegistryEntry?> GetStoredEntryAsync(string stateKey, CancellationToken cancellationToken)
+    private async Task<TenantRegistryEntry?> GetStoredEntryAsync(
+        string stateKey, CancellationToken cancellationToken, ConsistencyMode? consistencyMode = null)
     {
         StoredTenantRegistryEntry? stored = await _daprClient
-            .GetStateAsync<StoredTenantRegistryEntry?>(StoreName, stateKey, cancellationToken: cancellationToken)
+            .GetStateAsync<StoredTenantRegistryEntry?>(StoreName, stateKey, consistencyMode, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
         return stored is null ? null : PersistenceModelMapper.ToContract(stored);
     }
 
     private async Task<(TenantRegistryEntry? Entry, string Etag)> GetStoredEntryAndETagAsync(
         string stateKey,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ConsistencyMode? consistencyMode = null)
     {
         (StoredTenantRegistryEntry? stored, string etag) = await _daprClient
-            .GetStateAndETagAsync<StoredTenantRegistryEntry?>(StoreName, stateKey, cancellationToken: cancellationToken)
+            .GetStateAndETagAsync<StoredTenantRegistryEntry?>(StoreName, stateKey, consistencyMode, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
         return (stored is null ? null : PersistenceModelMapper.ToContract(stored), etag);
     }
@@ -669,14 +784,14 @@ public sealed partial class TenantRegistryService
     private long GetStatusGeneration(string tenantId)
         => _statusGenerations.TryGetValue(tenantId, out long generation) ? generation : 0L;
 
-    private static StateTransactionRequest CreateUpsertRequest<T>(string key, T value, string etag)
+    private static StateTransactionRequest CreateUpsertRequest<T>(string key, T value, string etag, bool createOnly = false)
         => new(
             key,
             JsonSerializer.SerializeToUtf8Bytes(value, MemoriesPersistenceJsonContext.Options),
             StateOperationType.Upsert,
             etag,
             metadata: null!,
-            options: null!);
+            options: createOnly || !string.IsNullOrEmpty(etag) ? new StateOptions { Concurrency = ConcurrencyMode.FirstWrite } : null!);
 
     private static StateTransactionRequest CreateDeleteRequest(string key, string etag)
         => new(
@@ -685,7 +800,7 @@ public sealed partial class TenantRegistryService
             StateOperationType.Delete,
             etag,
             metadata: null!,
-            options: null!);
+            options: new StateOptions { Concurrency = ConcurrencyMode.FirstWrite });
 
     private static string? ResolveWorkflowInstanceId(
         TenantStatus status,
@@ -696,6 +811,106 @@ public sealed partial class TenantRegistryService
             TenantStatus.Provisioning or TenantStatus.Deleting => requestedWorkflowInstanceId ?? currentWorkflowInstanceId,
             _ => null,
         };
+
+    private static void RequireProvisioningInitializationOwner(
+        TenantRegistryEntry entry,
+        string tenantId,
+        string principal,
+        string identityFingerprint,
+        long revision,
+        string attemptId,
+        string? expectedPredecessor)
+    {
+        if (entry.Tenant.Id != tenantId)
+        {
+            throw new InvalidOperationException("PROVISIONING_IDENTITY_MISMATCH");
+        }
+
+        bool replaysCurrent = OwnsProvisioningAttempt(entry, tenantId, attemptId);
+        bool isRetryable = MemoriesTenantAggregate.IsFailedProvisioning(entry.Tenant.Status)
+            && entry.AllowProvisioningRetry == true;
+        if (!replaysCurrent && !isRetryable)
+        {
+            throw new InvalidOperationException("TENANT_ALREADY_EXISTS");
+        }
+
+        if (entry.InitiatingPrincipal != principal
+            || entry.InitiatingIdentityFingerprint != identityFingerprint
+            || entry.OperatorArtifactRevision != revision
+            || string.IsNullOrWhiteSpace(entry.ProvisioningAttemptId))
+        {
+            throw new InvalidOperationException("PROVISIONING_IDENTITY_MISMATCH");
+        }
+
+        bool replacesFailure = isRetryable
+            && entry.ProvisioningAttemptId == expectedPredecessor
+            && entry.ProvisioningAttemptId != attemptId
+            && entry.ProvisioningMutationToken is null
+            && entry.ProvisioningTerminalSeal is null;
+        if (!replaysCurrent && !replacesFailure)
+        {
+            throw new InvalidOperationException("TENANT_ALREADY_EXISTS");
+        }
+    }
+
+    private static void RequireProvisioningStatusOwner(
+        TenantRegistryEntry entry, string tenantId, TenantStatus status, string? workflowInstanceId, string? actorId)
+    {
+        if (entry.Tenant.Id != tenantId
+            || string.IsNullOrWhiteSpace(actorId)
+            || entry.InitiatingPrincipal != actorId
+            || entry.ProvisioningAttemptId != workflowInstanceId
+            || (status != TenantStatus.Active && !MemoriesTenantAggregate.IsFailedProvisioning(status))
+            || (entry.Tenant.Status == TenantStatus.Provisioning
+                ? entry.WorkflowInstanceId != workflowInstanceId
+                    || (entry.ProvisioningTerminalSeal is { } seal && seal != status)
+                : entry.Tenant.Status != status))
+        {
+            throw new InvalidOperationException("PROVISIONING_IDENTITY_MISMATCH");
+        }
+    }
+
+    private async Task<TenantProvisioningReceipt?> CommitBoundStatusAsync(
+        TenantRegistryEntry entry, UpdateTenantLifecycleStatusCommand command, string actorId,
+        bool? allowProvisioningRetry, CancellationToken ct)
+    {
+        TenantProvisioningReceipt? receipt = await _commandStore.CommitTenantLifecycleAsync(
+            command.TenantId,
+            command with
+            {
+                InitiatingIdentityFingerprint = entry.InitiatingIdentityFingerprint,
+                OperatorArtifactRevision = entry.OperatorArtifactRevision,
+                ProvisioningAttemptId = entry.ProvisioningAttemptId,
+            },
+            actorId,
+            ct).ConfigureAwait(false);
+        return MatchesProvisioningReceipt(
+            receipt, command.TenantId, entry.InitiatingPrincipal, entry.InitiatingIdentityFingerprint,
+            entry.OperatorArtifactRevision, entry.ProvisioningAttemptId, command.Status, allowProvisioningRetry)
+            ? receipt
+            : null;
+    }
+
+    private static bool MatchesProvisioningReceipt(
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] TenantProvisioningReceipt? receipt,
+        string tenantId,
+        string? principal,
+        string? identityFingerprint,
+        long? revision,
+        string? attemptId,
+        TenantStatus status,
+        bool? allowProvisioningRetry)
+        => receipt?.Matches(tenantId, principal, revision, attemptId, status) == true
+            && receipt.InitiatingIdentityFingerprint == identityFingerprint
+            && receipt.AllowProvisioningRetry == allowProvisioningRetry.GetValueOrDefault();
+
+    private static bool IsDeletionWorkflowForTenant(string tenantId, string workflowInstanceId)
+    {
+        string prefix = $"delete-{tenantId}-";
+        return workflowInstanceId.StartsWith(prefix, StringComparison.Ordinal)
+            && workflowInstanceId.Length > prefix.Length
+            && workflowInstanceId.LastIndexOf('-') == prefix.Length - 1;
+    }
 
     private static void ThrowIfDeletingClaimWouldBeClobbered(
         string tenantId,

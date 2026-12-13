@@ -6533,3 +6533,26 @@ reopen-trigger: When DW-787 lifts the `deploy/` freeze or before any Epic 34 ope
 - source_plan: `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-bound-tenant-work-admission-and-fairness-plan.md`
   summary: Purge Dapr actor state for `TenantWorkQuotaActor`, `DeploymentWorkQuotaActor`, and `EmbeddingRateLimiterActor` during `AD-16` tenant deletion.
   evidence: `DeleteTenantDataKeysActivity.cs:93-124` and `TenantDeletionWorkflow.cs:100-196` scan direct Redis tenant keys without deleting Dapr actor state entries for pre-existing `EmbeddingRateLimiterActor` (`"rateState"` keyed by `tenantId`), `TenantWorkQuotaActor` (`"units"` keyed by `WorkAdmission.Partition(tenantId)`), or unconfirmed/orphaned `DeploymentWorkQuotaActor` partition reservations; `AD-16` full Dapr coordination-record erasure is owned outside Story `34.28`'s frozen traces (`R2, R13 (FR8, FR69; NFR5, NFR13, NFR22; AD-18)`).
+
+## Deferred from code review of Story 34.44 (2026-12-13)
+
+- source_plan: `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-require-operator-authority-to-start-tenant-provisioning-plan.md`
+  summary: Verify eventful and no-op provisioning ownership receipts across the published EventStore gateway, DomainService, and Dapr registry in one topology.
+  evidence: The Aspire provisioning fixture uses the in-memory EventStore. The DomainService adapter and published gateway client transport pass independent receipt checks. Platform Operations owns the full authority-backed deployment proof alongside DW-713 and DW-716. Reopen when that topology can issue a bound provisioning command and demonstrate same-attempt projection after an interrupted receipt.
+
+- source_plan: `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-require-operator-authority-to-start-tenant-provisioning-plan.md`
+  summary: Fence a backend operation that has already passed the tenant provisioning owner check if its worker loses ownership before the physical operation completes.
+  evidence: The current-attempt guard rejects a superseded delivery before it accesses Redis or FalkorDB. A duplicate that passed the Dapr read before an ownership transition can still race a successor at the tenant-named backend. This race predates the new start authority and spans Dapr, Redis, and FalkorDB. The tenant lifecycle and platform runtime owners need to agree on a fence that covers the mutation and recovery of an interrupted worker before qualifying that overlap.
+  resolution: Story 34.44 resumed on the maintainer's approval to implement the fence in scope. The tenant registry now holds a durable mutation token until the backend outcome is definitive or the original workflow receives exact authorized reconciliation. Terminal projection seals that row before committing to EventStore.
+
+- source_plan: `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-require-operator-authority-to-start-tenant-provisioning-plan.md`
+  summary: Coordinate deletion reclaim with initial scheduling while a projected Dapr workflow is temporarily absent.
+  evidence: The baseline DELETE handler at `a8da0f209395119f1fe79bdc6ba7454fd4d5b9f1` permits reclaim after its Deleting row is projected and before the first workflow metadata is visible. The same committed claim now schedules through a single CAS winner. Distinct reclaim claims during that earlier visibility gap still need a pending-scheduling policy owned by the tenant lifecycle and platform runtime maintainers.
+
+- source_plan: `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-require-operator-authority-to-start-tenant-provisioning-plan.md`
+  summary: Track and reconcile partial success within the vector provisioning activity.
+  evidence: At baseline `a8da0f209395119f1fe79bdc6ba7454fd4d5b9f1`, the activity creates the raw vector index and alias before the natural-language vector index. The saga records the vector axis only after the whole activity succeeds. A definitive error between those steps can leave a partly created axis after a Failed projection. The tenant lifecycle owner should reopen when defining rollback for a partly completed activity, including preservation of pre-existing resources.
+
+- source_plan: `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-require-operator-authority-to-start-tenant-provisioning-plan.md`
+  summary: Qualify the CLI provisioning time target with an operator-authorized end-to-end run.
+  evidence: The Aspire lane measures REST provisioning and recovery. The legacy 5.1 and PRD measurement starts with an operator issuing the supported CLI command and ends when the tenant is active. The Hexalith.McpCli owner and Platform Operations should reopen when the supported CLI flow can exercise the operator and tenant credentials together.

@@ -11,4 +11,17 @@ using Hexalith.Memories.Contracts.V1;
 public sealed record TenantLifecycleStatusUpdatedEvent(
     string TenantId,
     TenantStatus Status,
-    DateTimeOffset UpdatedAt) : IMemoriesEventPayload;
+    DateTimeOffset UpdatedAt) : IMemoriesEventPayload
+{
+    /// <summary>Gets the new owner when a failed provisioning attempt is replaced.</summary>
+    public string? NewProvisioningAttemptId { get; init; }
+
+    /// <summary>Gets the workflow taking a deletion claim or reclaiming a previous claim.</summary>
+    public string? NewDeletionWorkflowInstanceId { get; init; }
+
+    /// <summary>Gets whether a deletion terminal update was a scheduling rollback.</summary>
+    public bool? DeletionSchedulingRollback { get; init; }
+
+    /// <summary>Gets the new provisioning retry eligibility, when the transition affects it.</summary>
+    public bool? AllowProvisioningRetry { get; init; }
+}

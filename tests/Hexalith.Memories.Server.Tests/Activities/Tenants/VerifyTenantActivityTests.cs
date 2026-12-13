@@ -10,6 +10,7 @@ using Dapr.Workflow;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Activities.Tenants;
 using Hexalith.Memories.Server.Infrastructure;
+using Hexalith.Memories.Server.Tenants;
 
 using Microsoft.Extensions.Logging;
 
@@ -37,10 +38,10 @@ public class VerifyTenantActivityTests
         falkor.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(falkorDb);
 
         ILogger<VerifyTenantActivity> logger = Substitute.For<ILogger<VerifyTenantActivity>>();
-        WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
+        (TenantRegistryService registry, WorkflowActivityContext context) = ProvisioningActivityTestSetup.CreateOwnedAttempt();
         var input = new TenantProvisioningInput("test-tenant", "Test") { VectorDimensions = 768 };
 
-        VerifyTenantActivity activity = new(redis, falkor, logger);
+        VerifyTenantActivity activity = new(redis, falkor, registry, logger);
 
         bool result = await activity.RunAsync(context, input);
 
@@ -63,10 +64,10 @@ public class VerifyTenantActivityTests
         falkor.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(falkorDb);
 
         ILogger<VerifyTenantActivity> logger = Substitute.For<ILogger<VerifyTenantActivity>>();
-        WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
+        (TenantRegistryService registry, WorkflowActivityContext context) = ProvisioningActivityTestSetup.CreateOwnedAttempt();
         var input = new TenantProvisioningInput("test-tenant", "Test") { VectorDimensions = 768 };
 
-        VerifyTenantActivity activity = new(redis, falkor, logger);
+        VerifyTenantActivity activity = new(redis, falkor, registry, logger);
 
         InvalidOperationException ex = await Should.ThrowAsync<InvalidOperationException>(() => activity.RunAsync(context, input));
 
@@ -89,10 +90,10 @@ public class VerifyTenantActivityTests
         falkor.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(falkorDb);
 
         ILogger<VerifyTenantActivity> logger = Substitute.For<ILogger<VerifyTenantActivity>>();
-        WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
+        (TenantRegistryService registry, WorkflowActivityContext context) = ProvisioningActivityTestSetup.CreateOwnedAttempt();
         var input = new TenantProvisioningInput("test-tenant", "Test") { VectorDimensions = 768 };
 
-        VerifyTenantActivity activity = new(redis, falkor, logger);
+        VerifyTenantActivity activity = new(redis, falkor, registry, logger);
 
         InvalidOperationException ex = await Should.ThrowAsync<InvalidOperationException>(() => activity.RunAsync(context, input));
 

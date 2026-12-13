@@ -35,9 +35,12 @@ internal static class ServerTestBearerToken
         IEnumerable<Claim>? additionalClaims = null)
     {
         string[] tenantValues = [.. tenants ?? ["acme"]];
-        Claim[] tenantClaims = tenantValues.Length == 1
-            ? [new Claim("tenant_id", tenantValues[0])]
-            : [new Claim("tenants", JsonSerializer.Serialize(tenantValues))];
+        Claim[] tenantClaims = tenantValues.Length switch
+        {
+            0 => [],
+            1 => [new Claim("tenant_id", tenantValues[0])],
+            _ => [new Claim("tenants", JsonSerializer.Serialize(tenantValues))],
+        };
         Claim[] claims =
         [
             new Claim("sub", subject),

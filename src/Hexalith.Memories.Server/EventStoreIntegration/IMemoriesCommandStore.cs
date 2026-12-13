@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.EventStoreIntegration;
 
 using Hexalith.Memories.EventStore.Domain.Commands;
+using Hexalith.Memories.EventStore.Domain.Results;
 
 /// <summary>Submits authoritative Memories domain commands to Hexalith.EventStore.</summary>
 public interface IMemoriesCommandStore
@@ -23,6 +24,17 @@ public interface IMemoriesCommandStore
         string actorId,
         CancellationToken cancellationToken)
         where TCommand : IMemoriesCommandContract;
+
+    /// <summary>Commits a bound tenant lifecycle command.</summary>
+    /// <returns>The authoritative receipt, or null for a definitive refusal.</returns>
+    /// <remarks>An uncertain commit throws so the same workflow can reconcile the authoritative outcome.</remarks>
+    Task<TenantProvisioningReceipt?> CommitTenantLifecycleAsync<TCommand>(
+        string tenantId,
+        TCommand command,
+        string actorId,
+        CancellationToken cancellationToken)
+        where TCommand : IMemoriesCommandContract
+        => Task.FromResult<TenantProvisioningReceipt?>(null);
 
     /// <summary>
     /// Accepts a command in EventStore with deterministic message identity and optional idempotency key,

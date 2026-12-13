@@ -11,6 +11,7 @@ using Dapr.Workflow;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Infrastructure;
+using Hexalith.Memories.Server.Tenants;
 
 using Microsoft.Extensions.Logging;
 
@@ -22,27 +23,33 @@ using StackExchange.Redis;
 public sealed partial class ProvisionRediSearchActivity : WorkflowActivity<TenantProvisioningInput, bool>
 {
     private readonly IConnectionMultiplexer _redis;
+    private readonly TenantRegistryService _registry;
     private readonly ILogger<ProvisionRediSearchActivity> _logger;
 
     /// <summary>Initializes a new instance of the <see cref="ProvisionRediSearchActivity"/> class.</summary>
     /// <param name="redis">The Redis connection multiplexer.</param>
+    /// <param name="registry">The tenant registry service.</param>
     /// <param name="logger">The logger instance.</param>
     public ProvisionRediSearchActivity(
         [FromKeyedServices("redis")] IConnectionMultiplexer redis,
+        TenantRegistryService registry,
         ILogger<ProvisionRediSearchActivity> logger)
     {
         _redis = redis;
+        _registry = registry;
         _logger = logger;
     }
 
     /// <inheritdoc/>
-    public override async Task<bool> RunAsync(WorkflowActivityContext context, TenantProvisioningInput input)
+    public override Task<bool> RunAsync(WorkflowActivityContext context, TenantProvisioningInput input)
+        => ProvisioningActivityOwnership.ExecuteMutationAsync(_registry, context, input, () => ProvisionAsync(input));
+
+    private async Task ProvisionAsync(TenantProvisioningInput input)
     {
-        ArgumentNullException.ThrowIfNull(input);
         long startTimestamp = Stopwatch.GetTimestamp();
         IDatabase db = _redis.GetDatabase();
         if (await db.KeyExistsAsync(Hexalith.Memories.Server.Ingestion.TenantIngestionOwnership.Fence(input.TenantId)).ConfigureAwait(false))
-        { throw new InvalidOperationException("tenant-ingestion-erased"); }
+        { throw new DefinitiveProvisioningFailureException("tenant-ingestion-erased"); }
         await Hexalith.Memories.Server.NaturalLanguage.RetryWorkflowHistory.AttestFreshCoverageAsync(db, input.TenantId, CancellationToken.None).ConfigureAwait(false);
         var ft = db.FT();
 
@@ -69,7 +76,6 @@ public sealed partial class ProvisionRediSearchActivity : WorkflowActivity<Tenan
             "success",
             Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds,
             DateTimeOffset.UtcNow);
-        return true;
     }
 
     private static void EnsureSyntacticSchemaMatches(IDatabase db, string indexName, string tenantId)
@@ -93,7 +99,7 @@ public sealed partial class ProvisionRediSearchActivity : WorkflowActivity<Tenan
 
         if (problems.Count > 0)
         {
-            throw new InvalidOperationException(
+            throw new DefinitiveProvisioningFailureException(
                 $"Existing RediSearch index '{indexName}' does not match the expected tenant schema: {string.Join("; ", problems)}.");
         }
     }

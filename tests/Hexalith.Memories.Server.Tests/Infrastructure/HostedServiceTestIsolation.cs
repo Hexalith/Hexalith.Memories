@@ -5,6 +5,7 @@
 
 namespace Hexalith.Memories.Server.Tests.Infrastructure;
 
+using Hexalith.Memories.Server.Admission;
 using Hexalith.Memories.Server.Telemetry;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -40,9 +41,10 @@ internal static class HostedServiceTestIsolation
             return false;
         }
 
-        // These hosts assert Dapr calls made by the HTTP request. The migration monitor's
-        // independent registry polling is covered by its Redis integration tests.
-        if (descriptor.ImplementationType == typeof(EmbeddingMigrationMarkerMonitor))
+        // These hosts assert Dapr calls made by the HTTP request. The migration monitor and
+        // admission reconciler poll independently and have dedicated coverage.
+        if (descriptor.ImplementationType == typeof(EmbeddingMigrationMarkerMonitor)
+            || descriptor.ImplementationType == typeof(WorkAdmissionReconciler))
         {
             return true;
         }

@@ -104,6 +104,7 @@ internal sealed class EndpointTelemetryScope : IDisposable
     public void MarkTenantRejected(string errorCode)
     {
         TenantIdTag = MemoriesMeter.RejectedTenantTag;
+        _activity?.SetTag(MemoriesActivitySource.TagTenantId, MemoriesMeter.RejectedTenantTag);
         Outcome = AccessTelemetryLog.OutcomeError;
         ErrorCode = errorCode;
     }
@@ -113,7 +114,8 @@ internal sealed class EndpointTelemetryScope : IDisposable
     {
         if (RejectedTenantErrorCodes.Contains(errorCode))
         {
-            TenantIdTag = MemoriesMeter.RejectedTenantTag;
+            MarkTenantRejected(errorCode);
+            return;
         }
 
         Outcome = AccessTelemetryLog.OutcomeError;

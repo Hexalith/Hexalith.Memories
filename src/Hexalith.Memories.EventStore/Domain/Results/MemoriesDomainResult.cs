@@ -11,6 +11,9 @@ using Hexalith.Memories.EventStore.Domain.Events;
 /// <summary>Represents the events emitted by a pure Memories aggregate command handler.</summary>
 public sealed record MemoriesDomainResult(IReadOnlyList<IMemoriesEventPayload> Events)
 {
+    /// <summary>Gets the exact provisioning state accepted by the owning aggregate, when applicable.</summary>
+    public TenantProvisioningReceipt? ProvisioningReceipt { get; init; }
+
     /// <summary>Gets a value indicating whether the command emitted only non-null, non-rejection events.</summary>
     public bool IsSuccess => Events.Count > 0 && Events.All(static item => item is not null and not IRejectionEvent);
 
