@@ -44,12 +44,24 @@ public sealed class UrlIngestionPrivateHostDenialIntegrationTests
             IDatabase redis = fixture.RedisConnection.GetDatabase();
             ICaseIngestionCounterActor counter = fixture.CreateCaseIngestionCounterActorProxy(tenantId, caseId);
             string activityKey = $"{tenantId}:case:{caseId}:activity";
+
+            // The case creation workflow appends its activity after the create endpoint returns.
+            using var setup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            setup.CancelAfter(TimeSpan.FromSeconds(30));
+            StreamEntry[] activityBefore = await redis.StreamRangeAsync(activityKey).WaitAsync(setup.Token);
+            while (activityBefore.Length == 0)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100), setup.Token);
+                activityBefore = await redis.StreamRangeAsync(activityKey).WaitAsync(setup.Token);
+            }
+
+            activityBefore.ShouldHaveSingleItem()["type"].ToString().ShouldBe("caseCreated");
+
             CaseIngestionCounts countsBefore = await counter.GetCountsAsync().WaitAsync(cancellationToken);
             const string workflowStatePattern = "*||dapr.internal.*.workflow||*||*";
             HashSet<string> workflowsBefore = (await driver.ListRedisKeysAsync(workflowStatePattern))
                 .Select(GetWorkflowInstanceId).ToHashSet(StringComparer.Ordinal);
             workflowsBefore.ShouldNotBeEmpty("Tenant and case setup established workflow state in this topology.");
-            StreamEntry[] activityBefore = await redis.StreamRangeAsync(activityKey).WaitAsync(cancellationToken);
 
             using HttpResponseMessage response = await fixture.MemoriesClient.PostAsJsonAsync(
                 "/api/v1/ingest/url",

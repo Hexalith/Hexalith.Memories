@@ -327,6 +327,8 @@ The maintainer approved the durable slot and same-row terminal seal at Step 2 an
 
 **Backend mutation evidence:** `TenantProvisioningMutationTests.PausedActivityFencesDuplicateTerminalAndSuccessorWhileOtherTenantProceeds` pauses real activity code at a substituted Redis backend, confirms that the duplicate, successor, terminal command and stale removal are blocked, and observes an independent tenant complete its backend activity. It then verifies the committed handoff and denial of the old delivery before Redis. `UncertainDeliveryPinsSlotUntilExactReconciliationAndSealedProjectionCanReplay` and `StaleReleaseAndReconciliationCannotClearAnotherDeliveryInTheSameAttempt` prove release and reconciliation compare the exact token and retain the terminal seal through a failed projection. The workflow test rejects stale and mismatched management signals and retries only the authorized reconciliation activity. All ran in the focused Release lane.
 
+**PR #87 integration follow-up (2026-12-13).** With Dapr token enforcement enabled, the Release xUnit runner passed all eight focused cases, including `QuickstartLiveIntegrationTests.Quickstart_TenantBearerAlone_CannotProvisionTenant` and `McpAuthenticationIntegrationTests.CallTool_AlternatingTenantBearers_ReturnOnlyTheirOwnResults`. The tenant-only CLI request received `OPERATOR_FORBIDDEN` and left no registry entry. The live success case used a separate fixture operator for the creation POST only. The shipped CLI still accepts a single bearer. Alternating MCP searches returned only the caller's own results after the server began releasing interactive reservations before response completion.
+
 ## Dev Notes
 
 ### Historical Context Classification

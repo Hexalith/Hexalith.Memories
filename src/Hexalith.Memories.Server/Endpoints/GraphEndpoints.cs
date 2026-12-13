@@ -129,9 +129,9 @@ internal static class GraphEndpoints
             }
 
             int clampedDepth = Math.Clamp(depth, 0, 10);
+            WorkAdmissionLease? lease = null;
             if (httpContext.RequestServices.GetService<WorkAdmission>() is { } admission)
             {
-                WorkAdmissionLease? lease;
                 try
                 {
                     lease = await admission.TryAcquireAsync(tenantId, WorkKind.Interactive, cancellationToken).ConfigureAwait(false);
@@ -147,9 +147,10 @@ internal static class GraphEndpoints
                     scope.MarkValidationError(WorkAdmissionHttp.BusyCode);
                     return WorkAdmissionHttp.Busy(httpContext);
                 }
-
-                httpContext.Response.RegisterForDisposeAsync(lease);
             }
+
+            // Finish the Dapr release before response completion so subsequent requests can use this tenant queue.
+            await using var releaseLease = lease;
 
             try
             {

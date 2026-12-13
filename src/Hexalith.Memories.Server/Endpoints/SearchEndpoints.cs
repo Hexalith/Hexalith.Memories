@@ -379,9 +379,9 @@ internal static class SearchEndpoints
                             "Provide query as a query parameter.")));
                 }
 
+                WorkAdmissionLease? lease = null;
                 if (httpContext.RequestServices.GetService<WorkAdmission>() is { } admission)
                 {
-                    WorkAdmissionLease? lease;
                     try
                     {
                         lease = await admission.TryAcquireAsync(tenantId, WorkKind.Interactive, cancellationToken).ConfigureAwait(false);
@@ -395,9 +395,10 @@ internal static class SearchEndpoints
                     {
                         return SearchError(WorkAdmissionHttp.BusyCode, WorkAdmissionHttp.Busy(httpContext));
                     }
-
-                    httpContext.Response.RegisterForDisposeAsync(lease);
                 }
+
+                // Finish the Dapr release before response completion so subsequent requests can use this tenant queue.
+                await using var releaseLease = lease;
 
                 // Validate caseId exists before executing search
                 if (!string.IsNullOrWhiteSpace(caseId))

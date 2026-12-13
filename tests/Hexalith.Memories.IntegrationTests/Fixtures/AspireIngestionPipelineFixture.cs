@@ -2083,10 +2083,11 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
             PersistenceModelMapper.ToStored(entry),
             cancellationToken).ConfigureAwait(false);
 
-        List<string> index = await GetDaprStateAsync<List<string>>(
+        (List<string>? existing, string? etag) = await GetDaprStateAsync<List<string>>(
             client,
             TenantRegistryIndexKey,
-            cancellationToken).ConfigureAwait(false) ?? [];
+            cancellationToken).ConfigureAwait(false);
+        List<string> index = existing ?? [];
         if (!index.Contains(tenantId, StringComparer.Ordinal))
         {
             index.Add(tenantId);
@@ -2094,7 +2095,8 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
                 client,
                 TenantRegistryIndexKey,
                 index,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                etag).ConfigureAwait(false);
         }
     }
 
@@ -2343,10 +2345,11 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         HttpClient client = _daprStateClient
             ?? throw new InvalidOperationException("DAPR state client is unavailable before the topology has started.");
-        return await GetDaprStateAsync<TenantRegistryEntry>(
+        (TenantRegistryEntry? entry, _) = await GetDaprStateAsync<TenantRegistryEntry>(
             client,
             $"tenant-registry-{tenantId}",
             cancellationToken).ConfigureAwait(false);
+        return entry;
     }
 
     /// <summary>Starts the stopped FalkorDB resource in place and waits for backend and API recovery.</summary>
@@ -3122,7 +3125,8 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         HttpClient client,
         string key,
         T value,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? etag = null)
     {
         using MemoryStream stream = new();
         await using (Utf8JsonWriter writer = new(stream))
@@ -3130,6 +3134,14 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
             writer.WriteStartArray();
             writer.WriteStartObject();
             writer.WriteString("key", key);
+            if (etag is not null)
+            {
+                writer.WriteString("etag", etag);
+            }
+
+            writer.WriteStartObject("options");
+            writer.WriteString("concurrency", "first-write");
+            writer.WriteEndObject();
             writer.WritePropertyName("value");
             JsonSerializer.Serialize(writer, value, MemoriesJsonContext.Options);
             writer.WriteEndObject();
@@ -3145,7 +3157,7 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         response.EnsureSuccessStatusCode();
     }
 
-    private static async Task<T?> GetDaprStateAsync<T>(
+    private static async Task<(T? Value, string? ETag)> GetDaprStateAsync<T>(
         HttpClient client,
         string key,
         CancellationToken cancellationToken)
@@ -3155,14 +3167,15 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
             cancellationToken).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.NoContent || response.StatusCode == HttpStatusCode.NotFound)
         {
-            return default;
+            return (default, null);
         }
 
         response.EnsureSuccessStatusCode();
         string json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        return string.IsNullOrWhiteSpace(json)
-            ? default
-            : JsonSerializer.Deserialize<T>(json, MemoriesJsonContext.Options);
+        string? etag = response.Headers.TryGetValues("ETag", out IEnumerable<string>? values)
+            ? values.Single().Trim('"')
+            : null;
+        return (string.IsNullOrWhiteSpace(json) ? default : JsonSerializer.Deserialize<T>(json, MemoriesJsonContext.Options), etag);
     }
 
     private async Task DisposeTopologyAsync(CancellationToken cancellationToken)
