@@ -433,6 +433,7 @@
       "IMPORT_TOO_LARGE": {"identity": "IMPORT_TOO_LARGE", "shape": "string", "introducedIn": "1.0"},
       "INGESTION_ACCEPTANCE_UNCERTAIN": {"identity": "INGESTION_ACCEPTANCE_UNCERTAIN", "shape": "string", "introducedIn": "1.2"},
       "INGESTION_COMMAND_REJECTED": {"identity": "INGESTION_COMMAND_REJECTED", "shape": "string", "introducedIn": "1.2"},
+      "INGESTION_HANDOFF_UNCONFIRMED": {"identity": "INGESTION_HANDOFF_UNCONFIRMED", "shape": "string", "introducedIn": "1.3"},
       "INGESTION_IDEMPOTENCY_CONFLICT": {"identity": "INGESTION_IDEMPOTENCY_CONFLICT", "shape": "string", "introducedIn": "1.2"},
       "INGESTION_SCHEDULING_PENDING_RECOVERY": {"identity": "INGESTION_SCHEDULING_PENDING_RECOVERY", "shape": "string", "introducedIn": "1.2"},
       "INGESTION_STATUS_NOT_FOUND": {"identity": "INGESTION_STATUS_NOT_FOUND", "shape": "string", "introducedIn": "1.0"},
@@ -497,7 +498,9 @@
       "TENANT_PROVISIONING": {"identity": "TENANT_PROVISIONING", "shape": "string", "introducedIn": "1.0"},
       "TENANT_UNAVAILABLE": {"identity": "TENANT_UNAVAILABLE", "shape": "string", "introducedIn": "1.0"},
       "TENANT_UPDATE_CONFLICT": {"identity": "TENANT_UPDATE_CONFLICT", "shape": "string", "introducedIn": "1.0"},
-      "UNHANDLED_EXCEPTION": {"identity": "UNHANDLED_EXCEPTION", "shape": "string", "introducedIn": "1.0"}
+      "UNHANDLED_EXCEPTION": {"identity": "UNHANDLED_EXCEPTION", "shape": "string", "introducedIn": "1.0"},
+      "WORK_ADMISSION_BUSY": {"identity": "WORK_ADMISSION_BUSY", "shape": "string", "introducedIn": "1.3"},
+      "WORK_ADMISSION_UNAVAILABLE": {"identity": "WORK_ADMISSION_UNAVAILABLE", "shape": "string", "introducedIn": "1.3"}
     },
     "Public V1 graph-scoped search backend error bindings": {
       "BACKEND_UNAVAILABLE": {"identity": "inner-search-backend", "shape": "string", "introducedIn": "1.1"},

@@ -272,12 +272,12 @@ internal sealed partial class DirectoryIngestionService
                 CorrelationId = batchId,
             };
             WorkflowPayloadReference? createdPayloadReference = null;
-            bool ownsAdmission = false, schedulingAccepted = false, schedulingStarted = false;
+            bool ownsAdmission = false, schedulingAccepted = false, schedulerEntered = false, handoffAmbiguous = false;
             WorkReservation? budget = null;
 
             async Task SettlePayloadAsync()
             {
-                if (!schedulingStarted || _admission is null)
+                if (!handoffAmbiguous || _admission is null)
                 {
                     await DeleteCreatedPayloadAsync(createdPayloadReference, CancellationToken.None).ConfigureAwait(false);
                 }
@@ -319,7 +319,7 @@ internal sealed partial class DirectoryIngestionService
                     createdPayloadReference = input.PayloadReference;
                 }
 
-                schedulingStarted = true;
+                schedulerEntered = true;
                 string instanceId = await (budget is not null && _workflowScheduler is DaprIngestionWorkflowScheduler shared
                     ? shared.ScheduleAdmittedAsync(requestedInstanceId, input, budget, schedulingCancellationToken)
                     : _workflowScheduler.ScheduleAsync(requestedInstanceId, input, schedulingCancellationToken)).ConfigureAwait(false);
@@ -345,6 +345,9 @@ internal sealed partial class DirectoryIngestionService
             }
             catch (Dapr.DaprException ex)
             {
+                handoffAmbiguous = _workflowScheduler is DaprIngestionWorkflowScheduler
+                    ? DaprIngestionWorkflowScheduler.IsHandoffAmbiguous(ex)
+                    : schedulerEntered;
                 await SettlePayloadAsync().ConfigureAwait(false);
                 _ = Interlocked.CompareExchange(ref failureCode, "DAPR_UNAVAILABLE", null);
                 await failureCancellation.CancelAsync().ConfigureAwait(false);
@@ -356,6 +359,9 @@ internal sealed partial class DirectoryIngestionService
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
+                handoffAmbiguous = _workflowScheduler is DaprIngestionWorkflowScheduler
+                    ? DaprIngestionWorkflowScheduler.IsHandoffAmbiguous(ex)
+                    : schedulerEntered && ex is TimeoutException;
                 await SettlePayloadAsync().ConfigureAwait(false);
                 _ = Interlocked.CompareExchange(ref failureCode, "BATCH_SCHEDULING_FAILED", null);
                 await failureCancellation.CancelAsync().ConfigureAwait(false);
@@ -365,14 +371,16 @@ internal sealed partial class DirectoryIngestionService
                     batchId,
                     candidatePath);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException ex)
             {
+                handoffAmbiguous = _workflowScheduler is DaprIngestionWorkflowScheduler
+                    && DaprIngestionWorkflowScheduler.IsHandoffAmbiguous(ex);
                 await SettlePayloadAsync().ConfigureAwait(false);
                 throw;
             }
             finally
             {
-                if (budget is not null && !schedulingStarted)
+                if (budget is not null && !schedulingAccepted && !handoffAmbiguous)
                 {
                     await _admission!.Tenant(WorkAdmission.Partition(request.TenantId)).ReleaseAsync(budget.WorkId, budget.Fence)
                         .ConfigureAwait(false);

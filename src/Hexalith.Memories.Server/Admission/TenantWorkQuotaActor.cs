@@ -313,6 +313,8 @@ internal sealed class TenantWorkQuotaActor(
 
         HashSet<string> newlyStagedWorkIds = new(StringComparer.Ordinal);
         List<(int Index, WorkReservation Work, bool TryStart)> candidates = new(workIds.Length);
+        Dictionary<string, int> firstIndexByWorkId = new(StringComparer.Ordinal);
+        List<(int DuplicateIndex, int FirstIndex)> duplicateIndices = [];
         int simRunning = running, simDurable = durable, simBackground = background;
         int stagedQueuedOnly = 0;
 
@@ -323,6 +325,18 @@ internal sealed class TenantWorkQuotaActor(
             if (itemKind == WorkKind.Interactive)
             {
                 throw new InvalidOperationException("work-admission-handoff-mismatch");
+            }
+
+            if (!firstIndexByWorkId.TryAdd(itemWorkId, i))
+            {
+                int firstIndex = firstIndexByWorkId[itemWorkId];
+                if (existing[i] is { } dupPrior && existing[firstIndex] is { } firstPrior && dupPrior.Fence != firstPrior.Fence)
+                {
+                    throw new InvalidOperationException("work-admission-ownership-lost");
+                }
+
+                duplicateIndices.Add((i, firstIndex));
+                continue;
             }
 
             WorkReservation? work;
@@ -394,6 +408,11 @@ internal sealed class TenantWorkQuotaActor(
 
         if (candidates.Count == 0)
         {
+            foreach ((int duplicateIndex, int firstIndex) in duplicateIndices)
+            {
+                results[duplicateIndex] = results[firstIndex];
+            }
+
             return results;
         }
 
@@ -485,6 +504,11 @@ internal sealed class TenantWorkQuotaActor(
             {
                 referenceTrace?.Started(fence);
             }
+        }
+
+        foreach ((int duplicateIndex, int firstIndex) in duplicateIndices)
+        {
+            results[duplicateIndex] = results[firstIndex];
         }
 
         return results;
@@ -636,7 +660,7 @@ internal sealed class TenantWorkQuotaActor(
     private Dictionary<string, DateTimeOffset> StageInteractiveOffers(Dictionary<string, WorkReservation> entries,
         InteractiveWorkReserve[] requests, int releasing, out HashSet<string> newIntents, out bool changed)
     {
-        int remaining = options.Value.TenantRunning - entries.Values.Count(static work => work.Kind == WorkKind.Interactive) + releasing;
+        int remaining = options.Value.TenantRunning - entries.Values.Count(static work => work.Kind == WorkKind.Interactive || work.Running) + releasing;
 
         // Select one deployment decision per identity. An exact duplicate shares that
         // decision, but cannot extend another caller's local deadline.

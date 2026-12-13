@@ -249,7 +249,8 @@ public sealed partial class ConsistencyRepairWorkflow
             foreach (string unitId in remainingDiscrepancyIds)
             {
                 if (!latestActionByUnit.TryGetValue(unitId, out RepairActionRecord? record)
-                    || record.Applied == ConsistencyRepairRecommendation.Unrepairable)
+                    || record.Applied == ConsistencyRepairRecommendation.Unrepairable
+                    || record.FailureReason?.StartsWith("WORK_ADMISSION_BUSY:", StringComparison.Ordinal) == true)
                 {
                     continue;
                 }

@@ -16,6 +16,7 @@ using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Actors;
+using Hexalith.Memories.Server.Admission;
 using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Server.Cases;
 using Hexalith.Memories.Server.Consistency;
@@ -275,6 +276,7 @@ internal static class CasesEndpoints
             string memoryUnitId,
             ReIngestionCoordinator coordinator,
             TenantStatusGuard tenantGuard,
+            HttpContext httpContext,
             CancellationToken cancellationToken) =>
         {
             try
@@ -292,11 +294,23 @@ internal static class CasesEndpoints
                 return TenantStatusGuard.ToHttpResult(statusErr);
             }
 
-            ReIngestionAttemptResult attempt = await coordinator.TryScheduleAsync(
-                tenantId,
-                caseId,
-                memoryUnitId,
-                cancellationToken);
+            ReIngestionAttemptResult attempt;
+            try
+            {
+                attempt = await coordinator.TryScheduleAsync(
+                    tenantId,
+                    caseId,
+                    memoryUnitId,
+                    cancellationToken);
+            }
+            catch (WorkAdmissionRefusedException)
+            {
+                return WorkAdmissionHttp.Busy(httpContext);
+            }
+            catch (Exception ex) when (WorkAdmissionHttp.IsUnavailable(ex))
+            {
+                return WorkAdmissionHttp.Unavailable(httpContext);
+            }
 
             return attempt.Outcome switch
             {

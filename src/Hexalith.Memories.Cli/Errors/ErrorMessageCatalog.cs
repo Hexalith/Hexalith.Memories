@@ -373,6 +373,18 @@ public static class ErrorMessageCatalog
                 CliMessage: null,
                 CliSuggestion: "EventStore accepted the ingestion command, but workflow scheduling is pending recovery. Inspect X-Memories-Memory-Unit-Id and X-Memories-Operation-Id response headers and retry after the Retry-After interval with the same idempotency token (or reconcile using those headers for tokenless requests).",
                 ExitCode: 2),
+            ["INGESTION_HANDOFF_UNCONFIRMED"] = new(
+                CliMessage: null,
+                CliSuggestion: "An accepted ingestion reservation exists for this tenant, but workflow state is not yet visible. Retry status inspection shortly or reconcile the pending handoff before clearing the reservation.",
+                ExitCode: 2),
+            ["WORK_ADMISSION_BUSY"] = new(
+                CliMessage: null,
+                CliSuggestion: "Tenant or deployment work admission capacity is saturated. Retry after the server's Retry-After interval.",
+                ExitCode: 1),
+            ["WORK_ADMISSION_UNAVAILABLE"] = new(
+                CliMessage: null,
+                CliSuggestion: "Work admission capacity owners are temporarily unreachable. Retry after the Retry-After interval; check Dapr actor health if persistent.",
+                ExitCode: 2),
             ["BATCH_TOO_LARGE"] = new(
                 CliMessage: null,
                 CliSuggestion: "Split the ingest request into smaller batches and retry.",

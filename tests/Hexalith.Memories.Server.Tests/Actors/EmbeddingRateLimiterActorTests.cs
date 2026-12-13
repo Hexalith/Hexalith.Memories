@@ -304,7 +304,10 @@ public class EmbeddingRateLimiterActorTests
         await actor.ResetAsync();
         (await actor.GetRetryPressureAsync()).ShouldBe(new EmbeddingRetryPressure(0, 12, false, true));
         state.ReceivedCalls().Count(call => call.GetMethodInfo().Name == "SetStateAsync").ShouldBe(4);
-        state.ReceivedCalls().ShouldAllBe(call => (string)call.GetArguments()[0]! == "rateState");
+        state.ReceivedCalls().Count(call => call.GetMethodInfo().Name == "SaveStateAsync").ShouldBe(4);
+        state.ReceivedCalls()
+            .Where(call => call.GetMethodInfo().Name != "SaveStateAsync")
+            .ShouldAllBe(call => (string)call.GetArguments()[0]! == "rateState");
     }
 
     /// <summary>Creates a real embedding quota actor backed by a substitutable state manager.</summary>

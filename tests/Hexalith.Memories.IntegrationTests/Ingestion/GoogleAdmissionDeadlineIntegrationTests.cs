@@ -9,6 +9,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
 
+using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
 using Hexalith.Memories.Server.Actors;
 
@@ -25,7 +26,6 @@ public sealed class GoogleAdmissionDeadlineIntegrationTests
         const string probe = "Google work admission cooldown canary.";
         CancellationToken token = TestContext.Current.CancellationToken;
         ConcurrentQueue<DateTimeOffset> probeAttempts = new();
-        long deadlineTicks = 0;
         int googleCallCount = 0;
         var vector = new float[768];
         vector[0] = 1;
@@ -40,12 +40,10 @@ public sealed class GoogleAdmissionDeadlineIntegrationTests
                 probeAttempts.Enqueue(call);
                 if (probeAttempts.Count == 1)
                 {
-                    DateTimeOffset deadline = DateTimeOffset.FromUnixTimeSeconds(call.ToUnixTimeSeconds() + 40);
-                    Volatile.Write(ref deadlineTicks, deadline.UtcTicks);
                     return ScriptedHttpResponse.Create(HttpStatusCode.TooManyRequests, "{}", "application/json",
                         new Dictionary<string, string>(StringComparer.Ordinal)
                         {
-                            ["Retry-After"] = deadline.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
+                            ["Retry-After"] = "40",
                         });
                 }
             }
@@ -62,9 +60,11 @@ public sealed class GoogleAdmissionDeadlineIntegrationTests
         string suffix = Guid.NewGuid().ToString("N")[..10];
         string tenant = $"tenant-google-wait-{suffix}";
         string control = $"tenant-google-control-{suffix}";
+        string sourceUri = $"file:///google-{suffix}.txt";
+        string controlSourceUri = $"file:///google-control-{suffix}.txt";
         string caseId = await driver.CreateTenantAndCaseAsync(tenant, 768);
         string controlCase = await driver.CreateTenantAndCaseAsync(control, 768);
-        string id = await driver.PostInlineIngestionAsync(tenant, caseId, $"file:///google-{suffix}.txt", probe, token);
+        string id = await driver.PostInlineIngestionAsync(tenant, caseId, sourceUri, probe, token);
 
         IEmbeddingRateLimiterActor actor = fixture.CreateEmbeddingRateLimiterActorProxy(tenant);
         using var cooldownRead = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -75,21 +75,46 @@ public sealed class GoogleAdmissionDeadlineIntegrationTests
             await Task.Delay(TimeSpan.FromMilliseconds(100), cooldownRead.Token);
         }
 
-        DateTimeOffset notBefore = new(Volatile.Read(ref deadlineTicks), TimeSpan.Zero);
-        persisted.ShouldBe(notBefore);
+        DateTimeOffset notBefore = persisted.Value;
+        DateTimeOffset firstCall = probeAttempts.TryPeek(out DateTimeOffset observedFirst) ? observedFirst : DateTimeOffset.UtcNow;
+        notBefore.ShouldBeInRange(firstCall.AddSeconds(39), firstCall.AddSeconds(45));
         (await actor.ReportProviderRateLimitedAsync(DateTimeOffset.UtcNow.AddSeconds(2))).ShouldBe(notBefore);
         await using var pressure = new TenantAdmissionPressure(fixture.CreateWorkQuotaActorProxy(tenant));
         await pressure.SaturateWhileRunningAsync(id, token);
-        string other = await driver.PostInlineIngestionAsync(control, controlCase, $"file:///google-control-{suffix}.txt", "Control tenant proceeds.", token);
+        string other = await driver.PostInlineIngestionAsync(control, controlCase, controlSourceUri, "Control tenant proceeds.", token);
         await fixture.RestartMemoriesWorkerAsync(token);
         DateTimeOffset workerReady = DateTimeOffset.UtcNow;
         workerReady.ShouldBeLessThan(notBefore, "the worker must finish restarting inside the provider wait");
-        _ = await driver.WaitForWorkflowRuntimeStatusAsync(control, other, "Completed", cancellationToken: token);
-        _ = await driver.WaitForWorkflowRuntimeStatusAsync(tenant, id, "Completed", cancellationToken: token);
+        string controlWorkflowJson = await driver.WaitForWorkflowRuntimeStatusAsync(control, other, "Completed", cancellationToken: token);
+        string primaryWorkflowJson = await driver.WaitForWorkflowRuntimeStatusAsync(tenant, id, "Completed", cancellationToken: token);
+        string controlUnitId = IngestionIntegrationTestDriver.TryExtractMemoryUnitId(controlWorkflowJson) ?? other;
+        string primaryUnitId = IngestionIntegrationTestDriver.TryExtractMemoryUnitId(primaryWorkflowJson) ?? id;
+        MemoryUnit controlIndexed = await driver.WaitForMemoryUnitAsync(control, controlCase, controlUnitId, unit => unit.Status == MemoryUnitStatus.Indexed);
+        MemoryUnit primaryIndexed = await driver.WaitForMemoryUnitAsync(tenant, caseId, primaryUnitId, unit => unit.Status == MemoryUnitStatus.Indexed);
+        FailedUnitsPage primaryFailed = await driver.WaitForFailedUnitsPageAsync(tenant, caseId, page => page.TotalCount == 0);
+        (DateTimeOffset durableTimerUtc, DateTimeOffset durableTimerResumedUtc) = await fixture.ReadProviderCooldownTimerAsync(notBefore.UtcTicks, token);
+        durableTimerUtc.ShouldBe(notBefore);
+        durableTimerResumedUtc.ShouldBeGreaterThanOrEqualTo(notBefore);
         DateTimeOffset[] attempts = probeAttempts.ToArray();
-        TestContext.Current.TestOutputHelper?.WriteLine($"provider=google notBefore={notBefore:O} workerReady={workerReady:O} observedRetries={string.Join(",", attempts.Select(static time => time.ToString("O")))} outcome=completed");
         googleCallCount.ShouldBeGreaterThanOrEqualTo(3);
         attempts.Length.ShouldBe(2);
         attempts[1].ShouldBeInRange(notBefore, notBefore.AddSeconds(5));
+        await TenantAdmissionPressure.RecordProviderTimingReceiptAsync(
+            provider: "google",
+            retryAfterKind: "delta-seconds",
+            durableTimerUtc: durableTimerUtc,
+            durableTimerResumedUtc: durableTimerResumedUtc,
+            notBeforeUtc: notBefore,
+            workerReadyUtc: workerReady,
+            initialCallUtc: attempts[0],
+            observedRetryUtc: attempts[1],
+            primaryWorkflowOutcome: "Completed",
+            primaryUnitOutcome: primaryIndexed.Status.ToString(),
+            primaryFailedUnits: primaryFailed.TotalCount,
+            controlWorkflowOutcome: "Completed",
+            controlUnitOutcome: controlIndexed.Status.ToString(),
+            token: token);
+        TestContext.Current.TestOutputHelper?.WriteLine(
+            $"provider=google retryAfterKind=delta-seconds durableTimer={durableTimerUtc:O} durableTimerResumed={durableTimerResumedUtc:O} notBefore={notBefore:O} workerReady={workerReady:O} observedRetries={string.Join(",", attempts.Select(static time => time.ToString("O")))} primaryOutcome=Completed/{primaryIndexed.Status} controlOutcome=Completed/{controlIndexed.Status}");
     }
 }

@@ -261,26 +261,6 @@ internal static class SearchEndpoints
                     return SearchError(metadataQueryError.Code, Results.BadRequest(metadataQueryError));
                 }
 
-                if (httpContext.RequestServices.GetService<WorkAdmission>() is { } admission)
-                {
-                    WorkAdmissionLease? lease;
-                    try
-                    {
-                        lease = await admission.TryAcquireAsync(tenantId, WorkKind.Interactive, cancellationToken).ConfigureAwait(false);
-                    }
-                    catch (Exception ex) when (IsTenantStateUnavailable(ex))
-                    {
-                        return SearchControlPlaneUnavailable();
-                    }
-
-                    if (lease is null)
-                    {
-                        return SearchError(WorkAdmissionHttp.BusyCode, WorkAdmissionHttp.Busy(httpContext));
-                    }
-
-                    httpContext.Response.RegisterForDisposeAsync(lease);
-                }
-
                 int pageSize = SearchPaginationOptions.NormalizePageSize(maxResults);
                 int pageOffset = SearchPaginationOptions.NormalizeOffset(offset);
                 int? publicationBudget = tokenBudget;
@@ -300,6 +280,123 @@ internal static class SearchEndpoints
                     }
 
                     sourceType = parsedSourceType.ToString().ToLowerInvariant();
+                }
+
+                // Validate axis BEFORE query — axis determines whether query is required
+                if (!string.Equals(axis, "syntactic", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(axis, "semantic", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(axis, "nl", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(axis, "graph", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(axis, "hybrid", StringComparison.OrdinalIgnoreCase))
+                {
+                    return SearchError(
+                        "INVALID_AXIS",
+                        Results.BadRequest(new ErrorResponse(
+                            "INVALID_AXIS",
+                            $"Search axis '{axis}' is not supported. Supported axes: syntactic, semantic, nl, graph, hybrid.",
+                            "Use axis=syntactic, axis=semantic, axis=nl, axis=graph, or axis=hybrid.")));
+                }
+
+                bool isGraphAxis = string.Equals(axis, "graph", StringComparison.OrdinalIgnoreCase);
+                bool isHybridAxis = string.Equals(axis, "hybrid", StringComparison.OrdinalIgnoreCase);
+                HashSet<string>? prevalidatedHybridAxes = null;
+                FusionWeights? prevalidatedQueryWeights = null;
+                if (isGraphAxis)
+                {
+                    if (string.IsNullOrWhiteSpace(startNodeId))
+                    {
+                        return SearchError(
+                            "MISSING_START_NODE",
+                            Results.BadRequest(new ErrorResponse(
+                                "MISSING_START_NODE",
+                                "Graph-scoped search requires a startNodeId parameter.",
+                                "Provide startNodeId=<memoryUnitId> to specify the graph traversal starting point.")));
+                    }
+                }
+                else if (isHybridAxis)
+                {
+                    if (string.IsNullOrWhiteSpace(query))
+                    {
+                        return SearchError(
+                            "INVALID_INPUT",
+                            Results.BadRequest(new ErrorResponse(
+                                "INVALID_INPUT",
+                                "Parameter 'query' is required for hybrid search.",
+                                "Provide query as a query parameter.")));
+                    }
+
+                    prevalidatedHybridAxes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "syntactic", "semantic", "graph" };
+                    if (!string.IsNullOrWhiteSpace(axes))
+                    {
+                        prevalidatedHybridAxes = new HashSet<string>(
+                            axes.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+                            StringComparer.OrdinalIgnoreCase);
+
+                        if (prevalidatedHybridAxes.Count == 0)
+                        {
+                            return SearchError(
+                                "INVALID_AXIS",
+                                Results.BadRequest(new ErrorResponse(
+                                    "INVALID_AXIS",
+                                    "Parameter 'axes' must specify at least one search axis. Valid axes: syntactic, semantic, graph, nl.",
+                                    "Use a comma-separated list of valid axis names, e.g., axes=syntactic,semantic,nl.")));
+                        }
+                    }
+
+                    string? invalidAxis = HybridSearchService.FindInvalidAxis(prevalidatedHybridAxes);
+                    if (invalidAxis is not null)
+                    {
+                        return SearchError(
+                            "INVALID_AXIS",
+                            Results.BadRequest(new ErrorResponse(
+                                "INVALID_AXIS",
+                                $"Unknown axis '{invalidAxis}' in axes parameter. Valid axes: syntactic, semantic, graph, nl.",
+                                "Use a comma-separated list of valid axis names, e.g., axes=syntactic,semantic,nl.")));
+                    }
+
+                    try
+                    {
+                        prevalidatedQueryWeights = CreateQueryFusionWeights(syntacticWeight, semanticWeight, graphWeight, nlWeight);
+                        prevalidatedQueryWeights?.Validate();
+                    }
+                    catch (ArgumentException ex)
+                    {
+                        return SearchError(
+                            "INVALID_FUSION_WEIGHTS",
+                            Results.BadRequest(new ErrorResponse(
+                                "INVALID_FUSION_WEIGHTS",
+                                ex.Message,
+                                "Provide finite, non-negative fusion weights with at least one weight greater than zero.")));
+                    }
+                }
+                else if (string.IsNullOrWhiteSpace(query))
+                {
+                    return SearchError(
+                        "INVALID_INPUT",
+                        Results.BadRequest(new ErrorResponse(
+                            "INVALID_INPUT",
+                            "Parameter 'query' is required for syntactic, semantic, and nl search.",
+                            "Provide query as a query parameter.")));
+                }
+
+                if (httpContext.RequestServices.GetService<WorkAdmission>() is { } admission)
+                {
+                    WorkAdmissionLease? lease;
+                    try
+                    {
+                        lease = await admission.TryAcquireAsync(tenantId, WorkKind.Interactive, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (IsTenantStateUnavailable(ex))
+                    {
+                        return SearchControlPlaneUnavailable();
+                    }
+
+                    if (lease is null)
+                    {
+                        return SearchError(WorkAdmissionHttp.BusyCode, WorkAdmissionHttp.Busy(httpContext));
+                    }
+
+                    httpContext.Response.RegisterForDisposeAsync(lease);
                 }
 
                 // Validate caseId exists before executing search
@@ -331,34 +428,10 @@ internal static class SearchEndpoints
                     }
                 }
 
-                // Validate axis BEFORE query — axis determines whether query is required
-                if (!string.Equals(axis, "syntactic", StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(axis, "semantic", StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(axis, "nl", StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(axis, "graph", StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(axis, "hybrid", StringComparison.OrdinalIgnoreCase))
-                {
-                    return SearchError(
-                        "INVALID_AXIS",
-                        Results.BadRequest(new ErrorResponse(
-                            "INVALID_AXIS",
-                            $"Search axis '{axis}' is not supported. Supported axes: syntactic, semantic, nl, graph, hybrid.",
-                            "Use axis=syntactic, axis=semantic, axis=nl, axis=graph, or axis=hybrid.")));
-                }
-
                 // --- axis=graph: pure traversal (query NOT required) ---
-                if (string.Equals(axis, "graph", StringComparison.OrdinalIgnoreCase))
+                if (isGraphAxis)
                 {
-                    if (string.IsNullOrWhiteSpace(startNodeId))
-                    {
-                        return SearchError(
-                            "MISSING_START_NODE",
-                            Results.BadRequest(new ErrorResponse(
-                                "MISSING_START_NODE",
-                                "Graph-scoped search requires a startNodeId parameter.",
-                                "Provide startNodeId=<memoryUnitId> to specify the graph traversal starting point.")));
-                    }
-
+                    string validatedStartNodeId = startNodeId!;
                     int clampedDepth = Math.Clamp(depth, 0, 10);
                     var searchQuery = new SearchQuery
                     {
@@ -377,7 +450,7 @@ internal static class SearchEndpoints
                     try
                     {
                         result = await graphScopedSearch.SearchAsync(
-                            searchQuery, startNodeId, clampedDepth,
+                            searchQuery, validatedStartNodeId, clampedDepth,
                             innerSearch: null, cancellationToken);
                     }
                     catch (SearchPaginationLimitExceededException ex)
@@ -390,19 +463,19 @@ internal static class SearchEndpoints
                     {
                         return SearchError(
                             "GRAPH_UNAVAILABLE",
-                            SearchEndpointDegradationResponses.BuildGraphUnavailableResponse(httpContext, logger, tenantId, startNodeId, ex));
+                            SearchEndpointDegradationResponses.BuildGraphUnavailableResponse(httpContext, logger, tenantId, validatedStartNodeId, ex));
                     }
                     catch (RedisTimeoutException ex)
                     {
                         return SearchError(
                             "GRAPH_UNAVAILABLE",
-                            SearchEndpointDegradationResponses.BuildGraphUnavailableResponse(httpContext, logger, tenantId, startNodeId, ex));
+                            SearchEndpointDegradationResponses.BuildGraphUnavailableResponse(httpContext, logger, tenantId, validatedStartNodeId, ex));
                     }
                     catch (RedisServerException ex) when (SearchEndpointDegradationLog.IsTransientRedisError(ex))
                     {
                         return SearchError(
                             "GRAPH_UNAVAILABLE",
-                            SearchEndpointDegradationResponses.BuildGraphUnavailableResponse(httpContext, logger, tenantId, startNodeId, ex));
+                            SearchEndpointDegradationResponses.BuildGraphUnavailableResponse(httpContext, logger, tenantId, validatedStartNodeId, ex));
                     }
                     catch (TimeoutException)
                     {
@@ -428,76 +501,23 @@ internal static class SearchEndpoints
                 }
 
                 // --- axis=hybrid: multi-axis fusion ---
-                if (string.Equals(axis, "hybrid", StringComparison.OrdinalIgnoreCase))
+                if (isHybridAxis)
                 {
-                    if (string.IsNullOrWhiteSpace(query))
-                    {
-                        return SearchError(
-                            "INVALID_INPUT",
-                            Results.BadRequest(new ErrorResponse(
-                                "INVALID_INPUT",
-                                "Parameter 'query' is required for hybrid search.",
-                                "Provide query as a query parameter.")));
-                    }
-
-                    HashSet<string> enabledAxes = new(StringComparer.OrdinalIgnoreCase) { "syntactic", "semantic", "graph" };
-                    if (!string.IsNullOrWhiteSpace(axes))
-                    {
-                        enabledAxes = new HashSet<string>(
-                            axes.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
-                            StringComparer.OrdinalIgnoreCase);
-
-                        if (enabledAxes.Count == 0)
-                        {
-                            return SearchError(
-                                "INVALID_AXIS",
-                                Results.BadRequest(new ErrorResponse(
-                                    "INVALID_AXIS",
-                                    "Parameter 'axes' must specify at least one search axis. Valid axes: syntactic, semantic, graph, nl.",
-                                    "Use a comma-separated list of valid axis names, e.g., axes=syntactic,semantic,nl.")));
-                        }
-                    }
-
-                    string? invalidAxis = HybridSearchService.FindInvalidAxis(enabledAxes);
-                    if (invalidAxis is not null)
-                    {
-                        return SearchError(
-                            "INVALID_AXIS",
-                            Results.BadRequest(new ErrorResponse(
-                                "INVALID_AXIS",
-                                $"Unknown axis '{invalidAxis}' in axes parameter. Valid axes: syntactic, semantic, graph, nl.",
-                                "Use a comma-separated list of valid axis names, e.g., axes=syntactic,semantic,nl.")));
-                    }
-
+                    HashSet<string> enabledAxes = prevalidatedHybridAxes!;
+                    FusionWeights? queryWeights = prevalidatedQueryWeights;
                     var hybridQuery = new SearchQuery
                     {
                         TenantId = tenantId,
-                        Query = query,
+                        Query = query!,
                         CaseId = caseId,
                         SourceTypeFilter = sourceType,
                         MetadataQuery = metadataQuery,
                         CloudEventSubject = subject,
                         AttributeFilters = attributeFilters,
-                        Weights = CreateQueryFusionWeights(syntacticWeight, semanticWeight, graphWeight, nlWeight),
+                        Weights = queryWeights,
                         MaxResults = pageSize,
                         Offset = pageOffset,
                     };
-
-                    FusionWeights? queryWeights;
-                    try
-                    {
-                        queryWeights = hybridQuery.Weights;
-                        queryWeights?.Validate();
-                    }
-                    catch (ArgumentException ex)
-                    {
-                        return SearchError(
-                            "INVALID_FUSION_WEIGHTS",
-                            Results.BadRequest(new ErrorResponse(
-                                "INVALID_FUSION_WEIGHTS",
-                                ex.Message,
-                                "Provide finite, non-negative fusion weights with at least one weight greater than zero.")));
-                    }
 
                     FusionWeights weights = queryWeights ?? new FusionWeights();
                     TenantEmbeddingConfig? embeddingConfig = null;
@@ -649,20 +669,10 @@ internal static class SearchEndpoints
                     return Results.Ok(hybridResult with { Offset = pageOffset, MaxResults = pageSize });
                 }
 
-                if (string.IsNullOrWhiteSpace(query))
-                {
-                    return SearchError(
-                        "INVALID_INPUT",
-                        Results.BadRequest(new ErrorResponse(
-                            "INVALID_INPUT",
-                            "Parameter 'query' is required for syntactic, semantic, and nl search.",
-                            "Provide query as a query parameter.")));
-                }
-
                 var mainSearchQuery = new SearchQuery
                 {
                     TenantId = tenantId,
-                    Query = query,
+                    Query = query!,
                     CaseId = caseId,
                     SourceTypeFilter = sourceType,
                     MetadataQuery = metadataQuery,
@@ -1238,12 +1248,21 @@ internal static class SearchEndpoints
     {
         Task<SearchResult> caseTask = SearchResultEnrichment.EnrichResultWithCaseAttributionAsync(result, caseService, tenantId, cancellationToken);
         Task<SearchResult> annotationTask = SearchResultEnrichment.EnrichResultWithAnnotationCountsAsync(result, graphQueryBuilder, falkorDb, tenantId, cancellationToken);
-        Task<SearchResult> filterTask = publication.FilterResultAsync(tenantId, result, pageSize, pageOffset, publicationBudget, cancellationToken);
-        await Task.WhenAll(caseTask, annotationTask, filterTask).ConfigureAwait(false);
+        Task<SearchResult>? filterTask = tokenBudget is null
+            ? publication.FilterResultAsync(tenantId, result, pageSize, pageOffset, publicationBudget, cancellationToken)
+            : null;
+        if (filterTask is not null)
+        {
+            await Task.WhenAll(caseTask, annotationTask, filterTask).ConfigureAwait(false);
+            _ = await filterTask.ConfigureAwait(false);
+        }
+        else
+        {
+            await Task.WhenAll(caseTask, annotationTask).ConfigureAwait(false);
+        }
 
         SearchResult caseEnriched = await caseTask.ConfigureAwait(false);
         SearchResult annotationEnriched = await annotationTask.ConfigureAwait(false);
-        _ = await filterTask.ConfigureAwait(false);
 
         IReadOnlyList<ScoredResult> mergedResults = ReferenceEquals(annotationEnriched.Results, result.Results)
             ? caseEnriched.Results
@@ -1251,7 +1270,10 @@ internal static class SearchEndpoints
         SearchResult merged = explain
             ? caseEnriched with { Results = mergedResults, Explanation = ExplainMetadataBuilder.BuildForSingleAxis(axisName) }
             : caseEnriched with { Results = mergedResults };
-        return SearchResponseMetadataApplier.ApplySearch(merged, axisName, tokenBudget);
+        SearchResult applied = SearchResponseMetadataApplier.ApplySearch(merged, axisName, tokenBudget);
+        return filterTask is not null
+            ? applied
+            : await publication.FilterResultAsync(tenantId, applied, pageSize, pageOffset, publicationBudget, cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task<HybridSearchResult> FinalizeHybridResultAsync(
@@ -1274,12 +1296,21 @@ internal static class SearchEndpoints
     {
         Task<HybridSearchResult> caseTask = SearchResultEnrichment.EnrichHybridResultWithCaseAttributionAsync(hybridResult, caseService, tenantId, cancellationToken);
         Task<HybridSearchResult> annotationTask = SearchResultEnrichment.EnrichHybridResultWithAnnotationCountsAsync(hybridResult, graphQueryBuilder, falkorDb, tenantId, cancellationToken);
-        Task<HybridSearchResult> filterTask = publication.FilterResultAsync(tenantId, hybridResult, pageSize, pageOffset, publicationBudget, cancellationToken);
-        await Task.WhenAll(caseTask, annotationTask, filterTask).ConfigureAwait(false);
+        Task<HybridSearchResult>? filterTask = tokenBudget is null
+            ? publication.FilterResultAsync(tenantId, hybridResult, pageSize, pageOffset, publicationBudget, cancellationToken)
+            : null;
+        if (filterTask is not null)
+        {
+            await Task.WhenAll(caseTask, annotationTask, filterTask).ConfigureAwait(false);
+            _ = await filterTask.ConfigureAwait(false);
+        }
+        else
+        {
+            await Task.WhenAll(caseTask, annotationTask).ConfigureAwait(false);
+        }
 
         HybridSearchResult caseEnriched = await caseTask.ConfigureAwait(false);
         HybridSearchResult annotationEnriched = await annotationTask.ConfigureAwait(false);
-        _ = await filterTask.ConfigureAwait(false);
 
         IReadOnlyList<FusedScoredResult> mergedResults = ReferenceEquals(annotationEnriched.Results, hybridResult.Results)
             ? caseEnriched.Results
@@ -1301,7 +1332,9 @@ internal static class SearchEndpoints
             merged = merged with { Explanation = ExplainMetadataBuilder.BuildForHybrid(explanationAxes, weights) };
         }
 
-        return merged;
+        return filterTask is not null
+            ? merged
+            : await publication.FilterResultAsync(tenantId, merged, pageSize, pageOffset, publicationBudget, cancellationToken).ConfigureAwait(false);
     }
 
     private static List<ScoredResult> MergeSingleAxisResults(

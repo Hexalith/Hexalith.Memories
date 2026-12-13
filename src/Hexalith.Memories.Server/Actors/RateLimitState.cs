@@ -21,5 +21,6 @@ public sealed record RateLimitState(
     /// <summary>Gets the persisted provider deadline, independent of the ordinary quota window.</summary>
     [DataMember(Name = "ProviderNotBeforeUtc", EmitDefaultValue = false)]
     [JsonPropertyName("providerNotBeforeUtc")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? ProviderNotBeforeUtc { get; init; }
 }

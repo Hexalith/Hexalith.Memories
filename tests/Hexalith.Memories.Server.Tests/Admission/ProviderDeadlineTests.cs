@@ -63,18 +63,25 @@ public sealed class ProviderDeadlineTests
     {
         IActorStateManager stateManager = Substitute.For<IActorStateManager>();
         RateLimitState? saved = null;
+        RateLimitState? staged = null;
         stateManager.TryGetStateAsync<RateLimitState>("rateState", Arg.Any<CancellationToken>())
             .Returns(_ => saved is { } current ? new ConditionalValue<RateLimitState>(true, current) : new ConditionalValue<RateLimitState>(false, default!));
-        bool failNextWrite = false;
         stateManager.SetStateAsync("rateState", Arg.Any<RateLimitState>(), Arg.Any<CancellationToken>())
             .Returns(call =>
             {
-                if (failNextWrite)
+                staged = call.Arg<RateLimitState>();
+                return Task.CompletedTask;
+            });
+        bool failNextSave = false;
+        stateManager.SaveStateAsync(Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                if (failNextSave)
                 {
-                    return Task.FromException(new TimeoutException("Transient actor state write failure."));
+                    return Task.FromException(new TimeoutException("Transient actor state commit failure."));
                 }
 
-                saved = call.Arg<RateLimitState>();
+                saved = staged;
                 return Task.CompletedTask;
             });
 
@@ -89,11 +96,13 @@ public sealed class ProviderDeadlineTests
         DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(30);
         (await actor.ReportProviderRateLimitedAsync(deadline)).ShouldBe(deadline);
         (await actor.GetStateAsync()).ProviderNotBeforeUtc.ShouldBe(deadline);
+        (await actor.GetRetryPressureAsync()).ProviderCooldownActive.ShouldBeTrue();
+        await stateManager.Received(1).SaveStateAsync(Arg.Any<CancellationToken>());
         await stateManager.Received(1).TryGetStateAsync<RateLimitState>("rateState", Arg.Any<CancellationToken>());
 
-        failNextWrite = true;
+        failNextSave = true;
         await Should.ThrowAsync<TimeoutException>(() => actor.ResetAsync());
-        failNextWrite = false;
+        failNextSave = false;
         (await actor.GetStateAsync()).ProviderNotBeforeUtc.ShouldBe(deadline);
         await stateManager.Received(2).TryGetStateAsync<RateLimitState>("rateState", Arg.Any<CancellationToken>());
 
