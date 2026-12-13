@@ -3,7 +3,7 @@ title: 'Bound tenant work admission and fairness'
 type: feature
 ticket: '28'
 created: '2026-12-08'
-status: built
+status: done
 baseline_revision: '526b54ff354b7f06c961f32464a84759c1fc0220'
 route: full
 route_source: auto
@@ -495,6 +495,7 @@ Reproduce with `env TMPDIR="$PWD/artifacts" run-with-temp bash artifacts/story-3
 - 2026-12-12 — in-progress retained (pass 3). Added `SoloMeetsAbsoluteTarget` and `MeetsAbsoluteTarget` to `packet.json`, asserted `MixedP95Ms < TargetMs` conditionally when `SoloP95Ms < TargetMs`, recorded the Epic 35 follow-up note on `35.1` via `tickets.py note`, re-verified `549/549` Server tests + `9/9` active Dapr canaries + `3/3` provider restart tests, and reran the 20-minute reference profile. Absolute-target gates, throughput (`1,196` B, `300` C repairs, `120` C batch), zero refusals/errors, and continuous eligibility (`max 1,419.8 ms <= 5,000 ms`) passed; runner exited `1` on the three `MixedToSoloRatio <= 1.10` gates (`1.230`, `1.209`, `1.218`), keeping review advancement blocked fail-closed.
 - 2026-12-13 — in-progress → in-review (pass 4). Per maintainer approval (Option 1), added `MeetsRatioTarget` alongside `SoloMeetsAbsoluteTarget` and `MeetsAbsoluteTarget` in `packet.json` without claiming Epic 35 latency/ratio qualification, recorded the `AD-20`/`NFR13` note on Epic 35 ticket `35.10` via `tickets.py note`, passed `549/549` Server tests + `9/9` active Dapr canaries + `3/3` provider restart tests, passed the 20-minute NFR13 reference run (`exit 0`, `compare.py` `exit 0`), and passed the prospective `in-review` Local Review Readiness Audit.
 - 2026-12-13 — in-review → built. Triaged all 17 independent `quick` review findings (11 patched, 1 pre-existing `AD-16` actor-state erasure item deferred to `deferred-work.md`, 5 rejected as `false`), re-verified `561/561` Server tests (`2,807` discovered) + `9/9` active Dapr canaries + `3/3` provider `429`/restart tests (`provider-timing.json`) + the 20-minute post-patch reference run (`exit 0`, ratios `1.063 / 1.066 / 1.038 <= 1.10`), appended the final `code-review` ledger row, and passed the post-review Local Review Readiness Audit.
+- 2026-12-13 — built → done. PR #86 (`99d43475`) merged to `main` at `1f7a85d8`.
 
 ## Review Triage Log
 
