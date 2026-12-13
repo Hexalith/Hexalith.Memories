@@ -105,7 +105,12 @@ internal sealed class EmbeddingRateLimiterActor : Actor, IEmbeddingRateLimiterAc
         EmbeddingLivePermitWindow live = GetLiveWindow(state, persisted);
         RateLimitState next = _logic.ReportProviderRateLimited(state, notBeforeUtc);
         await WriteSharedStateAsync(next).ConfigureAwait(false);
-        _liveWindow = live with { Quota = next };
+        _liveWindow = live with
+        {
+            Quota = next,
+            ProviderCooldown = next.ProviderNotBeforeUtc > TimeProvider.System.GetUtcNow() || live.ProviderCooldown,
+        };
+        RateLimitingLog.LogRateLimitActorUpdated(_logger, Id.GetId(), next.Remaining, next.WindowStart);
         return next.ProviderNotBeforeUtc ?? notBeforeUtc;
     }
 
@@ -157,6 +162,7 @@ internal sealed class EmbeddingRateLimiterActor : Actor, IEmbeddingRateLimiterAc
         try
         {
             await StateManager.SetStateAsync(StateName, next).ConfigureAwait(false);
+            await StateManager.SaveStateAsync().ConfigureAwait(false);
             _cachedPersistedState = next;
             _stateLoaded = true;
         }

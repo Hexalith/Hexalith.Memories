@@ -80,9 +80,22 @@ public sealed class TenantWorkAdmissionMixedProfileTests(AspireIngestionPipeline
             }
 
             IDeploymentWorkQuotaActor quota = fixture.CreateDeploymentWorkQuotaActorProxy();
+            Dictionary<string, (double[] Success, int Refused, int Error)> solo;
+            WorkAdmissionReferenceMeasurement[]? soloAdmission = null;
             await quota.BeginReferenceTraceAsync().WaitAsync(token);
-            var solo = await RunWindowAsync(a, calibration ? TimeSpan.FromSeconds(30) : _window, token);
-            WorkAdmissionReferenceMeasurement[] soloAdmission = await quota.FinishReferenceTraceAsync().WaitAsync(token);
+            try
+            {
+                solo = await RunWindowAsync(a, calibration ? TimeSpan.FromSeconds(30) : _window, token);
+                soloAdmission = await quota.FinishReferenceTraceAsync().WaitAsync(token);
+            }
+            finally
+            {
+                if (soloAdmission is null)
+                {
+                    _ = await quota.FinishReferenceTraceAsync().WaitAsync(CancellationToken.None);
+                }
+            }
+
             await File.WriteAllTextAsync(packetPath + ".solo.json",
                 JsonSerializer.Serialize(solo.ToDictionary(static axis => axis.Key, static axis => new
                 {
@@ -92,24 +105,37 @@ public sealed class TenantWorkAdmissionMixedProfileTests(AspireIngestionPipeline
             ConcurrentDictionary<int, string> ingestion = new();
             int repaired = 0, repairReadback = 0, batchSubmitted = 0, batchIndexed = 0;
             string repairStatus = "not-run";
-            await quota.BeginReferenceTraceAsync().WaitAsync(token);
-            DateTimeOffset mixedStarted = DateTimeOffset.UtcNow;
-            using var mixed = CancellationTokenSource.CreateLinkedTokenSource(token);
-            mixed.CancelAfter(window);
+            Dictionary<string, (double[] Success, int Refused, int Error)> concurrent;
+            WorkAdmissionReferenceMeasurement[]? mixedAdmission = null;
+            DateTimeOffset mixedStarted;
             ConcurrentDictionary<string, string> backgroundFailures = new(StringComparer.Ordinal);
-            Task[] background =
-            [
-                ObserveAsync("B/ingest", () => OfferIngestionsAsync(b, bCase, offerCount, ingestion, mixed.Token), backgroundFailures),
-                ObserveAsync("C/repair", () => RunRepairAsync(c, cCase, repairCount,
-                    (value, graphCount, status) => { repaired = value; repairReadback = graphCount; repairStatus = status; },
-                    mixed.Token), backgroundFailures),
-                ObserveAsync("C/batch", () => RunBatchAsync(c, cCase, batchDirectory,
-                    (offered, indexed) => { batchSubmitted = offered; batchIndexed = indexed; }, mixed.Token), backgroundFailures),
-            ];
-            var concurrent = await RunQueriesAsync(a, mixed.Token);
-            await Task.WhenAll(background);
-            token.ThrowIfCancellationRequested();
-            WorkAdmissionReferenceMeasurement[] mixedAdmission = await quota.FinishReferenceTraceAsync().WaitAsync(token);
+            await quota.BeginReferenceTraceAsync().WaitAsync(token);
+            try
+            {
+                mixedStarted = DateTimeOffset.UtcNow;
+                using var mixed = CancellationTokenSource.CreateLinkedTokenSource(token);
+                mixed.CancelAfter(window);
+                Task[] background =
+                [
+                    ObserveAsync("B/ingest", () => OfferIngestionsAsync(b, bCase, offerCount, ingestion, mixed.Token), backgroundFailures),
+                    ObserveAsync("C/repair", () => RunRepairAsync(c, cCase, repairCount,
+                        (value, graphCount, status) => { repaired = value; repairReadback = graphCount; repairStatus = status; },
+                        mixed.Token), backgroundFailures),
+                    ObserveAsync("C/batch", () => RunBatchAsync(c, cCase, batchDirectory,
+                        (offered, indexed) => { batchSubmitted = offered; batchIndexed = indexed; }, mixed.Token), backgroundFailures),
+                ];
+                concurrent = await RunQueriesAsync(a, mixed.Token);
+                await Task.WhenAll(background);
+                token.ThrowIfCancellationRequested();
+                mixedAdmission = await quota.FinishReferenceTraceAsync().WaitAsync(token);
+            }
+            finally
+            {
+                if (mixedAdmission is null)
+                {
+                    _ = await quota.FinishReferenceTraceAsync().WaitAsync(CancellationToken.None);
+                }
+            }
 
             var comparisons = _axes.Select((axis, i) =>
             {

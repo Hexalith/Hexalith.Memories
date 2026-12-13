@@ -184,11 +184,17 @@ public sealed class GenerateEmbeddingActivity : WorkflowTraceLinkedActivity<Embe
         {
             if (ex.CooldownObservedByActor)
             {
+                if (ex.RetryAfterSeconds is { } observedSeconds)
+                {
+                    RateLimitingLog.LogProviderRateLimitReceived(_logger, input.TenantId, EmbeddingRateLimitRetryAfter.NormalizeSeconds(observedSeconds));
+                }
+
                 throw;
             }
 
             if (ex.NotBeforeUtc is { } providerDeadline)
             {
+                RateLimitingLog.LogProviderRateLimitReceived(_logger, input.TenantId, EmbeddingRateLimitRetryAfter.NormalizeSeconds(ex.RetryAfterSeconds));
                 DateTimeOffset effective = await rateLimiter.ReportProviderRateLimitedAsync(providerDeadline).ConfigureAwait(false);
                 throw new EmbeddingRateLimitException(input.TenantId, effective);
             }

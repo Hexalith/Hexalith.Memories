@@ -15,6 +15,7 @@ using Dapr.Workflow;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Actors;
+using Hexalith.Memories.Server.Admission;
 using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Server.Cases;
 using Hexalith.Memories.Server.Consistency;
@@ -32,6 +33,7 @@ using Hexalith.Memories.Telemetry;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -127,6 +129,28 @@ internal static class GraphEndpoints
             }
 
             int clampedDepth = Math.Clamp(depth, 0, 10);
+            if (httpContext.RequestServices.GetService<WorkAdmission>() is { } admission)
+            {
+                WorkAdmissionLease? lease;
+                try
+                {
+                    lease = await admission.TryAcquireAsync(tenantId, WorkKind.Interactive, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (WorkAdmissionHttp.IsUnavailable(ex))
+                {
+                    scope.MarkValidationError(WorkAdmissionHttp.UnavailableCode);
+                    return WorkAdmissionHttp.Unavailable(httpContext);
+                }
+
+                if (lease is null)
+                {
+                    scope.MarkValidationError(WorkAdmissionHttp.BusyCode);
+                    return WorkAdmissionHttp.Busy(httpContext);
+                }
+
+                httpContext.Response.RegisterForDisposeAsync(lease);
+            }
+
             try
             {
                 TraversalResult result = await traversalService.TraverseAsync(

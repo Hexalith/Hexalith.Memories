@@ -260,26 +260,52 @@ public sealed class EmbeddingProviderFailureIntegrationTests : IAsyncLifetime
         const string probe = "Cooldown restart canary.";
         DateTimeOffset notBefore = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 40);
         fake.SetEmbedFaultPlan(new EmbeddingProviderFaultPlan(HttpStatusCode.TooManyRequests, 1, requiredInput: probe, retryAt: notBefore));
-        string id = await driver.PostInlineIngestionAsync(tenant, caseId, $"file:///deadline-{unique}.txt", probe, token);
+        string sourceUri = $"file:///deadline-{unique}.txt";
+        string controlSourceUri = $"file:///ollama-control-{unique}.txt";
+        string id = await driver.PostInlineIngestionAsync(tenant, caseId, sourceUri, probe, token);
         IEmbeddingRateLimiterActor limiter = fixture.CreateEmbeddingRateLimiterActorProxy(tenant);
         _ = await WaitForRateLimiterStateAsync(limiter, state => state.ProviderNotBeforeUtc == notBefore);
         (await limiter.ReportProviderRateLimitedAsync(DateTimeOffset.UtcNow.AddSeconds(2))).ShouldBe(notBefore);
         await using var pressure = new TenantAdmissionPressure(fixture.CreateWorkQuotaActorProxy(tenant));
         await pressure.SaturateWhileRunningAsync(id, token);
-        string other = await driver.PostInlineIngestionAsync(control, controlCase, $"file:///ollama-control-{unique}.txt",
+        string other = await driver.PostInlineIngestionAsync(control, controlCase, controlSourceUri,
             "Control tenant proceeds.", token);
 
         await fixture.RestartMemoriesWorkerAsync(token);
         DateTimeOffset readyAt = DateTimeOffset.UtcNow;
         readyAt.ShouldBeLessThan(notBefore, "the worker must finish restarting inside the provider wait");
-        _ = await driver.WaitForWorkflowRuntimeStatusAsync(control, other, "Completed", cancellationToken: token);
-        _ = await driver.WaitForWorkflowRuntimeStatusAsync(tenant, id, "Completed", cancellationToken: token);
+        string controlWorkflowJson = await driver.WaitForWorkflowRuntimeStatusAsync(control, other, "Completed", cancellationToken: token);
+        string primaryWorkflowJson = await driver.WaitForWorkflowRuntimeStatusAsync(tenant, id, "Completed", cancellationToken: token);
+        string controlUnitId = IngestionIntegrationTestDriver.TryExtractMemoryUnitId(controlWorkflowJson) ?? other;
+        string primaryUnitId = IngestionIntegrationTestDriver.TryExtractMemoryUnitId(primaryWorkflowJson) ?? id;
+        MemoryUnit controlIndexed = await driver.WaitForMemoryUnitAsync(control, controlCase, controlUnitId, unit => unit.Status == MemoryUnitStatus.Indexed);
+        MemoryUnit primaryIndexed = await driver.WaitForMemoryUnitAsync(tenant, caseId, primaryUnitId, unit => unit.Status == MemoryUnitStatus.Indexed);
+        FailedUnitsPage primaryFailed = await driver.WaitForFailedUnitsPageAsync(tenant, caseId, page => page.TotalCount == 0);
+        (DateTimeOffset durableTimerUtc, DateTimeOffset durableTimerResumedUtc) = await fixture.ReadProviderCooldownTimerAsync(notBefore.UtcTicks, token);
+        durableTimerUtc.ShouldBe(notBefore);
+        durableTimerResumedUtc.ShouldBeGreaterThanOrEqualTo(notBefore);
         DateTimeOffset[] attempts = fake.GetEmbedAttemptTimes(probe);
-        TestContext.Current.TestOutputHelper?.WriteLine($"provider=ollama notBefore={notBefore:O} workerReady={readyAt:O} observedRetries={string.Join(",", attempts.Select(static time => time.ToString("O")))} outcome=completed");
         attempts.Length.ShouldBeGreaterThanOrEqualTo(2);
         attempts[0].ShouldBeLessThan(notBefore);
         attempts[1].ShouldBeGreaterThanOrEqualTo(notBefore);
         attempts[1].ShouldBeLessThanOrEqualTo(notBefore.AddSeconds(5));
+        await TenantAdmissionPressure.RecordProviderTimingReceiptAsync(
+            provider: "ollama",
+            retryAfterKind: "http-date",
+            durableTimerUtc: durableTimerUtc,
+            durableTimerResumedUtc: durableTimerResumedUtc,
+            notBeforeUtc: notBefore,
+            workerReadyUtc: readyAt,
+            initialCallUtc: attempts[0],
+            observedRetryUtc: attempts[1],
+            primaryWorkflowOutcome: "Completed",
+            primaryUnitOutcome: primaryIndexed.Status.ToString(),
+            primaryFailedUnits: primaryFailed.TotalCount,
+            controlWorkflowOutcome: "Completed",
+            controlUnitOutcome: controlIndexed.Status.ToString(),
+            token: token);
+        TestContext.Current.TestOutputHelper?.WriteLine(
+            $"provider=ollama retryAfterKind=http-date durableTimer={durableTimerUtc:O} durableTimerResumed={durableTimerResumedUtc:O} notBefore={notBefore:O} workerReady={readyAt:O} observedRetries={string.Join(",", attempts.Select(static time => time.ToString("O")))} primaryOutcome=Completed/{primaryIndexed.Status} controlOutcome=Completed/{controlIndexed.Status}");
     }
 
     [Fact]

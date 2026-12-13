@@ -878,6 +878,218 @@ public sealed class WorkAdmissionQuotaTests
         System.Text.Json.JsonSerializer.Deserialize<DeploymentReservation>(System.Text.Json.JsonSerializer.Serialize(populatedDeploy)).ShouldBe(populatedDeploy);
     }
 
+    [Fact]
+    public async Task InteractiveOffersRespectRunningDurableSlotsAndBatchStartDeduplicatesRepeatedWorkIds()
+    {
+        FakeTimeProvider clock = new();
+        IOptions<WorkAdmissionOptions> limits = Options.Create(Limits());
+        ActorHost globalHost = ActorHost.CreateForTest<DeploymentWorkQuotaActor>(new ActorTestOptions { ActorId = new ActorId("deployment") });
+        DeploymentWorkQuotaActor deployment = new(globalHost, limits, clock);
+        _ = SubstituteActorState<DeploymentReservation>(deployment);
+        IActorProxyFactory proxies = Substitute.For<IActorProxyFactory>();
+        proxies.CreateActorProxy<IDeploymentWorkQuotaActor>(Arg.Any<ActorId>(), Arg.Any<string>(), Arg.Any<ActorProxyOptions?>()).Returns(deployment);
+        ActorHost tenantHost = ActorHost.CreateForTest<TenantWorkQuotaActor>(new ActorTestOptions { ActorId = new ActorId("partition-one") });
+        TenantWorkQuotaActor tenant = new(tenantHost, proxies, limits, clock);
+        IActorStateManager tenantState = SubstituteActorState<WorkReservation>(tenant);
+
+        // Duplicate workId in StartWorkflowBatchAsync must count as a single reservation/running slot.
+        WorkReservation?[] batch = await tenant.StartWorkflowBatchAsync(
+            "wf-batch",
+            ["dup-1", "dup-1", "second-2"],
+            [WorkKind.Repair, WorkKind.Repair, WorkKind.Ingestion],
+            [null, null, null]);
+        batch.Length.ShouldBe(3);
+        WorkReservation dupStarted = batch[0].ShouldNotBeNull();
+        dupStarted.Running.ShouldBeTrue();
+        batch[1].ShouldBe(dupStarted);
+        WorkReservation ingestionStarted = batch[2].ShouldNotBeNull();
+        ingestionStarted.Running.ShouldBeTrue();
+
+        // Fill the remaining interactive running slot so TenantRunning (3) = 2 durable + 1 interactive.
+        DateTimeOffset deadline = clock.GetUtcNow().AddSeconds(5);
+        WorkReservation?[] firstInteractive = await tenant.ReserveInteractiveAsync([new("q-1", "f-q1", deadline)]);
+        firstInteractive[0].ShouldNotBeNull().Running.ShouldBeTrue();
+
+        // With 2 durable + 1 interactive already at TenantRunning (3), a 4th interactive offer must not stage/save a doomed intent.
+        tenantState.ClearReceivedCalls();
+        InteractiveWorkDecisions refused = await tenant.ExchangeInteractiveAsync([], [new("q-overflow", "f-q2", deadline)]);
+        refused.Reserved.ShouldBe([null]);
+        await tenantState.DidNotReceive().SaveStateAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task TokenizedCoordinatorReleasesFreshConflictReservationsWithoutReleasingActiveWorkflowAndSkipsBusyRefusalForScheduledRepeat()
+    {
+        const string tenantId = "tenant-1";
+        (TenantWorkQuotaActor owner, _, _) = CreateOwners();
+        using Hexalith.Memories.Server.Tests.EventStoreIntegration.EventStoreWebAppFactory factory = new();
+        Hexalith.Memories.Server.EventStoreIntegration.IMemoriesCommandStore commandStore = Substitute.For<Hexalith.Memories.Server.EventStoreIntegration.IMemoriesCommandStore>();
+        Hexalith.Memories.Server.Ingestion.IIngestionWorkflowScheduler scheduler = Substitute.For<Hexalith.Memories.Server.Ingestion.IIngestionWorkflowScheduler>();
+        factory.MemoriesCommandStore = commandStore;
+        factory.IngestionWorkflowSchedulerOverride = scheduler;
+        factory.ConfigurationOverrides["EventStoreIntegration:Routing:PreflightDedupEnabled"] = "true";
+
+        Hexalith.Memories.Server.Serialization.StoredTenantRegistryEntry activeEntry = new Hexalith.Memories.Server.Tenants.TenantRegistryEntry(
+            new TenantInfo(tenantId, tenantId, TenantStatus.Active, DateTimeOffset.UtcNow),
+            WorkflowInstanceId: null);
+        factory.DaprClient.GetStateAsync<Hexalith.Memories.Server.Serialization.StoredTenantRegistryEntry?>(
+                "statestore",
+                $"tenant-registry-{tenantId}",
+                Arg.Any<Dapr.Client.ConsistencyMode?>(),
+                Arg.Any<IReadOnlyDictionary<string, string>?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<Hexalith.Memories.Server.Serialization.StoredTenantRegistryEntry?>(activeEntry));
+
+        using HttpClient client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
+            "Bearer",
+            Hexalith.Memories.Server.Tests.Authentication.ServerTestBearerToken.Create(tenants: [tenantId]));
+        factory.ActorProxyFactory.CreateActorProxy<ITenantWorkQuotaActor>(
+                Arg.Is<ActorId>(id => id.GetId() == WorkAdmission.Partition(tenantId)),
+                nameof(TenantWorkQuotaActor),
+                Arg.Any<ActorProxyOptions?>())
+            .Returns(owner);
+        scheduler.ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
+            .Returns(call => call.ArgAt<string>(0));
+
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        IngestionInput payload = new()
+        {
+            TenantId = tenantId,
+            CaseId = "case-1",
+            SourceUri = "file:///doc.txt",
+            ContentBytes = "hello"u8.ToArray(),
+            ContentType = "text/plain",
+            SourceType = SourceType.File,
+            IngestedBy = "user-1",
+            IdempotencyToken = "tok-1",
+        };
+
+        // 1. Fresh token rejected with 409 conflict releases the fresh reservation immediately.
+        string? observedUnitId = null;
+        commandStore.AcceptIdempotentAsync(
+                tenantId,
+                Arg.Do<Hexalith.Memories.EventStore.Domain.Commands.AcceptMemoryUnitIngestionCommand>(cmd => observedUnitId = cmd.MemoryUnitId),
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<string?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(Hexalith.Memories.Server.EventStoreIntegration.CommandAcceptanceResult.Rejected("op-conflict", isConflict: true));
+        using HttpResponseMessage firstConflict = await System.Net.Http.Json.HttpClientJsonExtensions.PostAsJsonAsync(client, "/api/v1/ingest", payload, MemoriesJsonContext.Options, ct);
+        firstConflict.StatusCode.ShouldBe(System.Net.HttpStatusCode.Conflict);
+        string derivedId = observedUnitId.ShouldNotBeNull();
+        (await owner.GetOutstandingAsync()).ShouldBeEmpty();
+
+        // 2. Active reservation already in TenantWorkQuotaActor is NOT released when a concurrent conflicting payload gets 409.
+        WorkReservation active = (await owner.ReserveAsync(derivedId, WorkKind.Ingestion, derivedId)).ShouldNotBeNull();
+        using HttpResponseMessage secondConflict = await System.Net.Http.Json.HttpClientJsonExtensions.PostAsJsonAsync(client, "/api/v1/ingest", payload, MemoriesJsonContext.Options, ct);
+        secondConflict.StatusCode.ShouldBe(System.Net.HttpStatusCode.Conflict);
+        (await owner.FindAsync(derivedId)).ShouldBe(active);
+        (await owner.ReleaseAsync(active.WorkId, active.Fence)).ShouldBeTrue();
+
+        // 3. Scheduled repeat in preflight dedup succeeds under pending-queue saturation without taking another slot.
+        WorkReservation saturating = (await owner.ReserveAsync("other-pending", WorkKind.Ingestion, "other-pending")).ShouldNotBeNull();
+        factory.RedisDatabase.StringGetAsync(
+                Arg.Is<StackExchange.Redis.RedisKey>(key => key.ToString().StartsWith("ingest-reserve:", StringComparison.Ordinal)),
+                Arg.Any<StackExchange.Redis.CommandFlags>())
+            .Returns((StackExchange.Redis.RedisValue)derivedId);
+        commandStore.AcceptIdempotentAsync(
+                tenantId,
+                Arg.Any<Hexalith.Memories.EventStore.Domain.Commands.AcceptMemoryUnitIngestionCommand>(),
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<string?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(Hexalith.Memories.Server.EventStoreIntegration.CommandAcceptanceResult.Accepted("op-1"));
+        using HttpResponseMessage repeatAccepted = await System.Net.Http.Json.HttpClientJsonExtensions.PostAsJsonAsync(client, "/api/v1/ingest", payload, MemoriesJsonContext.Options, ct);
+        repeatAccepted.StatusCode.ShouldBe(System.Net.HttpStatusCode.Accepted);
+        (await owner.GetOutstandingAsync()).ShouldBe([saturating]);
+    }
+
+    [Fact]
+    public async Task TraverseSearchAndSingleReIngestEnforceWorkAdmissionAndPreserveValidationPrecedence()
+    {
+        const string tenantId = "tenant-a";
+        using Hexalith.Memories.Server.Tests.EventStoreIntegration.EventStoreWebAppFactory factory = new();
+        Hexalith.Memories.Server.Ingestion.IFailedUnitsRegistry failedRegistry = Substitute.For<Hexalith.Memories.Server.Ingestion.IFailedUnitsRegistry>();
+        Hexalith.Memories.Server.Ingestion.IIngestionWorkflowScheduler scheduler = Substitute.For<Hexalith.Memories.Server.Ingestion.IIngestionWorkflowScheduler>();
+        factory.FailedUnitsRegistryOverride = failedRegistry;
+        factory.IngestionWorkflowSchedulerOverride = scheduler;
+
+        Hexalith.Memories.Server.Serialization.StoredTenantRegistryEntry activeEntry = new Hexalith.Memories.Server.Tenants.TenantRegistryEntry(
+            new TenantInfo(tenantId, tenantId, TenantStatus.Active, DateTimeOffset.UtcNow),
+            WorkflowInstanceId: null);
+        factory.DaprClient.GetStateAsync<Hexalith.Memories.Server.Serialization.StoredTenantRegistryEntry?>(
+                "statestore",
+                $"tenant-registry-{tenantId}",
+                Arg.Any<Dapr.Client.ConsistencyMode?>(),
+                Arg.Any<IReadOnlyDictionary<string, string>?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<Hexalith.Memories.Server.Serialization.StoredTenantRegistryEntry?>(activeEntry));
+
+        using HttpClient client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
+            "Bearer",
+            Hexalith.Memories.Server.Tests.Authentication.ServerTestBearerToken.Create(tenants: [tenantId]));
+
+        // Configure tenant quota actor to refuse interactive offers.
+        ITenantWorkQuotaActor refusingTenant = Substitute.For<ITenantWorkQuotaActor>();
+        refusingTenant.ReserveInteractiveAsync(Arg.Any<InteractiveWorkReserve[]>())
+            .Returns(call => new WorkReservation?[call.Arg<InteractiveWorkReserve[]>().Length]);
+        refusingTenant.ExchangeInteractiveAsync(Arg.Any<InteractiveWorkRelease[]>(), Arg.Any<InteractiveWorkReserve[]>())
+            .Returns(call => new InteractiveWorkDecisions(
+                Array.ConvertAll(call.Arg<InteractiveWorkRelease[]>(), static _ => true),
+                new WorkReservation?[call.Arg<InteractiveWorkReserve[]>().Length]));
+        factory.ActorProxyFactory.CreateActorProxy<ITenantWorkQuotaActor>(Arg.Any<ActorId>(), nameof(TenantWorkQuotaActor), Arg.Any<ActorProxyOptions?>())
+            .Returns(refusingTenant);
+
+        CancellationToken ct = TestContext.Current.CancellationToken;
+
+        // 1. Invalid search parameter returns 400 before acquiring interactive capacity.
+        using HttpResponseMessage invalidSearch = await client.GetAsync($"/api/v1/search?tenantId={tenantId}&axis=invalid", ct);
+        invalidSearch.StatusCode.ShouldBe(System.Net.HttpStatusCode.BadRequest);
+        await refusingTenant.DidNotReceive().ReserveInteractiveAsync(Arg.Any<InteractiveWorkReserve[]>());
+        await refusingTenant.DidNotReceive().ExchangeInteractiveAsync(Arg.Any<InteractiveWorkRelease[]>(), Arg.Any<InteractiveWorkReserve[]>());
+
+        // 2. Invalid traverse parameter returns 400 before acquiring interactive capacity.
+        using HttpResponseMessage invalidTraverse = await client.GetAsync($"/api/v1/tenants/{tenantId}/traverse", ct);
+        invalidTraverse.StatusCode.ShouldBe(System.Net.HttpStatusCode.BadRequest);
+        await refusingTenant.DidNotReceive().ReserveInteractiveAsync(Arg.Any<InteractiveWorkReserve[]>());
+        await refusingTenant.DidNotReceive().ExchangeInteractiveAsync(Arg.Any<InteractiveWorkRelease[]>(), Arg.Any<InteractiveWorkReserve[]>());
+
+        // 3. Valid traverse request under interactive saturation returns 429 WORK_ADMISSION_BUSY with Retry-After.
+        using HttpResponseMessage busyTraverse = await client.GetAsync($"/api/v1/tenants/{tenantId}/traverse?startNodeId=unit-1", ct);
+        busyTraverse.StatusCode.ShouldBe(System.Net.HttpStatusCode.TooManyRequests);
+        busyTraverse.Headers.RetryAfter.ShouldNotBeNull();
+        string traverseBody = await busyTraverse.Content.ReadAsStringAsync(ct);
+        traverseBody.ShouldContain(WorkAdmissionHttp.BusyCode);
+
+        // 4. Single-unit re-ingest maps WorkAdmissionRefusedException to 429 WORK_ADMISSION_BUSY after restoring claim.
+        Hexalith.Memories.Server.Ingestion.FailedUnitRecord failedUnit = new(
+            tenantId,
+            "case-1",
+            "unit-1",
+            "https://example.test/doc.txt",
+            SourceType.Url,
+            "operator",
+            "text/plain",
+            "embedding",
+            "EMBEDDING_FAILED",
+            "failed",
+            0,
+            null,
+            DateTimeOffset.UtcNow);
+        failedRegistry.GetAsync(tenantId, "unit-1", Arg.Any<CancellationToken>()).Returns(failedUnit);
+        failedRegistry.RemoveAsync(tenantId, "case-1", "unit-1", failedUnit.SourceUri, Arg.Any<CancellationToken>()).Returns(true);
+        scheduler.ScheduleFailedRetryAsync(failedUnit, Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<string>(new WorkAdmissionRefusedException()));
+        using HttpResponseMessage busyReIngest = await client.PostAsync($"/api/v1/tenants/{tenantId}/cases/case-1/memory-units/unit-1/re-ingest", content: null, ct);
+        busyReIngest.StatusCode.ShouldBe(System.Net.HttpStatusCode.TooManyRequests);
+        busyReIngest.Headers.RetryAfter.ShouldNotBeNull();
+        (await busyReIngest.Content.ReadAsStringAsync(ct)).ShouldContain(WorkAdmissionHttp.BusyCode);
+        await failedRegistry.Received(1).RestoreAsync(failedUnit, Arg.Any<CancellationToken>());
+    }
+
     private static WorkflowState CreateIngestionWorkflowState(string instanceId, string tenantId, WorkflowRuntimeStatus status, bool includePayload)
     {
         JsonDaprSerializer serializer = new(MemoriesJsonContext.Options);

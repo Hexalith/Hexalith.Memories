@@ -41,8 +41,12 @@ public class ConsistencyRepairWorkflowTests
 
         ConsistencyRepairResult result = await new ConsistencyRepairWorkflow().RunAsync(context, new ConsistencyRepairInput(TestTenantId));
         result.RepairedCount.ShouldBe(0);
+        result.UnrepairableCount.ShouldBe(0);
         result.Actions.ShouldNotBeEmpty();
-        result.Actions.ShouldAllBe(action => !action.Succeeded && action.FailureReason!.Contains(WorkAdmissionHttp.BusyCode, StringComparison.Ordinal));
+        result.Actions.ShouldAllBe(action =>
+            action.Applied == ConsistencyRepairRecommendation.NoOp
+            && !action.Succeeded
+            && action.FailureReason!.Contains(WorkAdmissionHttp.BusyCode, StringComparison.Ordinal));
         await context.DidNotReceive().CallActivityAsync<RepairActionRecord>(
             nameof(RepairUnitActivity), Arg.Any<RepairUnitInput>(), Arg.Any<WorkflowTaskOptions>());
     }

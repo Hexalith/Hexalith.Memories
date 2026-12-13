@@ -529,6 +529,56 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         await WaitForAggregateHealthAsync(token).ConfigureAwait(false);
     }
 
+    /// <summary>Reads the content-free durable workflow timer waiting and resumed timestamps from the Memories worker logs.</summary>
+    internal async Task<(DateTimeOffset DurableTimerUtc, DateTimeOffset DurableTimerResumedUtc)> ReadProviderCooldownTimerAsync(
+        long expectedNotBeforeUtcTicks,
+        CancellationToken token)
+    {
+        _ = _app ?? throw new InvalidOperationException("The fixture is not running.");
+        string waitingPrefix = $"EmbeddingCooldownWaiting notBeforeUtcTicks={expectedNotBeforeUtcTicks} ";
+        string resumedPrefix = $"EmbeddingCooldownResumed notBeforeUtcTicks={expectedNotBeforeUtcTicks} observedUtcTicks=";
+
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+        budget.CancelAfter(TimeSpan.FromSeconds(10));
+        while (true)
+        {
+            bool sawWaiting = false;
+            long? resumedTicks = null;
+            foreach (CapturedLogEntry entry in _logProvider.GetEntriesSince(0))
+            {
+                string content = entry.Message;
+                if (content.Contains(waitingPrefix, StringComparison.Ordinal))
+                {
+                    sawWaiting = true;
+                }
+
+                int idx = content.IndexOf(resumedPrefix, StringComparison.Ordinal);
+                if (idx >= 0)
+                {
+                    int start = idx + resumedPrefix.Length;
+                    int end = start;
+                    while (end < content.Length && char.IsAsciiDigit(content[end]))
+                    {
+                        end++;
+                    }
+
+                    if (end > start
+                        && long.TryParse(content.AsSpan(start, end - start), System.Globalization.CultureInfo.InvariantCulture, out long parsed))
+                    {
+                        resumedTicks = parsed;
+                    }
+                }
+            }
+
+            if (sawWaiting && resumedTicks is { } observed)
+            {
+                return (new DateTimeOffset(expectedNotBeforeUtcTicks, TimeSpan.Zero), new DateTimeOffset(observed, TimeSpan.Zero));
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(100), budget.Token).ConfigureAwait(false);
+        }
+    }
+
     /// <summary>Restarts the full topology and reconnects all clients.</summary>
     /// <returns>The elapsed warm-restart duration.</returns>
     public async Task<TimeSpan> RestartTopologyAsync()

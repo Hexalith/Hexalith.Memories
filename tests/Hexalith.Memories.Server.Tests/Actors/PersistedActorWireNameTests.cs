@@ -20,7 +20,7 @@ public sealed class PersistedActorWireNameTests
 {
     [Theory]
     [InlineData(typeof(CorpusStatistics), "AverageDocumentLength", "DocumentCount", "LastRefreshedAt")]
-    [InlineData(typeof(RateLimitState), "CeilingPerMinute", "Remaining", "WindowStart")]
+    [InlineData(typeof(RateLimitState), "CeilingPerMinute", "ProviderNotBeforeUtc", "Remaining", "WindowStart")]
     [InlineData(typeof(CaseIngestionCounts), "Embedding", "Extracting", "Indexing", "Queued")]
     public void PersistedState_UsesExplicitExistingDataMemberNames(Type stateType, params string[] expectedNames)
     {
@@ -46,6 +46,7 @@ public sealed class PersistedActorWireNameTests
 
         JsonNode.DeepEquals(JsonNode.Parse(legacyJson), JsonNode.Parse(currentJson)).ShouldBeTrue();
         stateType.GetProperties()
+            .Where(static property => property.GetCustomAttribute<JsonIgnoreAttribute>()?.Condition != JsonIgnoreCondition.WhenWritingNull)
             .Select(property => property.GetCustomAttribute<JsonPropertyNameAttribute>().ShouldNotBeNull().Name)
             .Order(StringComparer.Ordinal)
             .ShouldBe(JsonNode.Parse(legacyJson).ShouldNotBeNull().AsObject().Select(property => property.Key).Order(StringComparer.Ordinal));

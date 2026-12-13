@@ -98,11 +98,8 @@ The web server and proxies can apply their own size limits to the encoded URL be
 
 #### Work admission responses
 
-- Search may return `429 WORK_ADMISSION_BUSY` with `Retry-After` before any
-  retrieval fan-out. Admission does not change successful query semantics.
-- Inline, URL and directory ingestion may return `429 WORK_ADMISSION_BUSY`
-  with `Retry-After`. A directory batch can retain some scheduled files.
-  Inspect the batch ID before retrying.
+- Search (`GET /api/v1/search`) and interactive graph traversal (`GET /api/v1/tenants/{tenantId}/traverse`) may return `429 WORK_ADMISSION_BUSY` (or `503 WORK_ADMISSION_UNAVAILABLE` when capacity owners cannot be reached) with `Retry-After` before any retrieval or traversal fan-out. Admission does not change successful query semantics.
+- Inline, URL, directory ingestion, and single-unit failed re-ingestion (`POST /api/v1/tenants/{tenantId}/cases/{caseId}/memory-units/{memoryUnitId}/re-ingest`) may return `429 WORK_ADMISSION_BUSY` with `Retry-After` (single-unit failed re-ingestion restores its failed-unit claim before returning `429` or `503 WORK_ADMISSION_UNAVAILABLE`). A directory batch can retain some scheduled files. Inspect the batch ID before retrying.
 - Inline and URL ingest may return `503 WORK_ADMISSION_UNAVAILABLE` when
   deployment capacity cannot be proved. The authorized `tenantId` query hint
   on ingestion status enables an exact ownership check when workflow state is
