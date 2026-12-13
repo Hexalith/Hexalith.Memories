@@ -9,7 +9,7 @@ after = []
 hitl = false
 risk = "low"
 v6_key = "35-1-measure-syntactic-search-latency"
-notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 35.1)"]
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 35.1)", "Story 34.28 10-min reference finding: single-threaded memories-vectors FT.PROFILE (~74% Redis CPU across 10 closed-loop clients) + shared Dapr statestore/BGSAVE keeps solo syntactic p95 >200 ms (~211-229 ms) even when mixed/solo fairness <=1.10 holds (coordinate with 35.13)."]
 
 [[entry]]
 id = 2
@@ -126,7 +126,7 @@ after = []
 hitl = false
 risk = "low"
 v6_key = "35-10-build-the-evidence-only-g6-matrix"
-notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 35.10)"]
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 35.10)", "Story 34.28 single-worker Aspire reference packet records SoloMeetsAbsoluteTarget, MeetsAbsoluteTarget, and MeetsRatioTarget truthfully without claiming Epic 35 NFR1/NFR13 latency/ratio qualification: single-threaded memories-vectors FT.PROFILE (~74% Redis CPU in solo) + shared Dapr statestore yields solo syntactic p95 >200 ms and mixed/solo ratios ~1.18-1.23 even while all admission, zero-refusal, throughput, and <=5,000 ms continuous eligibility bounds pass."]
 
 [[entry]]
 id = 11

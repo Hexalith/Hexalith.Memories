@@ -118,7 +118,13 @@ still open or awaiting confirmation at cutoff. Total queue wait is reported
 separately because it can include time when the unit had no capacity.
 
 The packet separates latency, refusals, outcomes, and peak pending and running
-occupancy by workload and class. It exports no tenant identifiers, reservation
+occupancy by workload and class. Each comparison row records the PRD p95 target
+and `1.10` mixed/solo ratio target alongside `SoloMeetsAbsoluteTarget`,
+`MeetsAbsoluteTarget`, and `MeetsRatioTarget` without claiming Epic 35 latency
+qualification; the reference assertion enforces zero interactive errors or
+refusals, background throughput (`> 1,000` B completions, `>= 250` C repairs, and
+all `120` C batch items), and the continuous `<= 5,000 ms` capacity-eligibility
+bound across all durable classes. It exports no tenant identifiers, reservation
 fences, URLs, credentials or query content from the trace. The trace is enabled
 only in the disposable Development profile and cannot establish multi-worker
 continuity or substitute for the separate restart tests. None of these runs
