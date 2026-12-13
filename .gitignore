@@ -222,9 +222,9 @@ PublishScripts/
 *.nuget.props
 *.nuget.targets
 
-# Story 28.1: local-only NuGet override config. Carries a trustedSigners <author> exception
-# for the isolated EventStore rebuild feed that must never land in the tracked, shared
-# NuGet.config (see spec-28-1-adopt-owner-approved-eventstore-runtime-identity.md). Never commit.
+# Story 28.1's EventStore proof-feed workaround is retired (DW-716); Memories restores the
+# published Hexalith.EventStore.* packages. This guard stays only so a leftover local
+# trusted-signer override from that workaround is never committed.
 tools/nuget-local-feeds/NuGet.local.config
 
 # Microsoft Azure Build Output
