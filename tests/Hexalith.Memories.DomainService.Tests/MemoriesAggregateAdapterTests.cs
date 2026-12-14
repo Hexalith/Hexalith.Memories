@@ -49,26 +49,44 @@ public sealed class MemoriesAggregateAdapterTests
     public async Task TenantDecisionsPreserveOriginalEventsAndRehydrateSnapshotTailAndAdminReplay()
     {
         var aggregate = new MemoriesTenantAggregateAdapter();
-        RegisterTenantCommand register = ProvisioningRegistration();
+        RegisterTenantCommand register = ProvisioningRegistration() with { GrantAppIds = ["app-a", "app-b"] };
         DomainResult first = await Process(aggregate, OperatorEnvelope(register), null);
         TenantProvisioningReceipt? receipt = JsonSerializer.Deserialize<TenantProvisioningReceipt>(first.ResultPayload!, Json);
         receipt.ShouldNotBeNull().Matches("tenant-a", "system:operator", 42, "attempt-1", TenantStatus.Provisioning).ShouldBeTrue();
         receipt.InitiatingIdentityFingerprint.ShouldBe(register.InitiatingIdentityFingerprint);
-        first.Events.ShouldHaveSingleItem().ShouldBeOfType<TenantRegisteredEvent>();
-        var snapshot = new MemoriesTenantAggregateState(); snapshot.Apply((TenantRegisteredEvent)first.Events[0]);
-        object provisioningState = new DomainServiceCurrentState(JsonSerializer.SerializeToElement(snapshot, Json), [], 1, 1);
+        receipt.GrantAppIds.ShouldBe(register.GrantAppIds);
+        TenantRegisteredEvent registration = first.Events.ShouldHaveSingleItem().ShouldBeOfType<TenantRegisteredEvent>();
+        registration.GrantAppIds.ShouldBe(register.GrantAppIds);
+        var snapshot = new MemoriesTenantAggregateState();
+        snapshot.Apply(registration);
+        JsonElement snapshotJson = JsonSerializer.SerializeToElement(snapshot, Json);
+        snapshotJson.TryGetProperty("grantAppIds", out _).ShouldBeFalse();
+        snapshotJson.GetRawText().ShouldNotContain("app-a");
+        snapshotJson.GetProperty("grantAppIdsFingerprint").GetString().ShouldBe(TenantProvisioningGrant.Fingerprint(register.GrantAppIds));
+        object provisioningState = new DomainServiceCurrentState(snapshotJson, [], 1, 1);
         DomainResult exactReplay = await Process(aggregate, OperatorEnvelope(register), provisioningState);
         exactReplay.IsNoOp.ShouldBeTrue();
         exactReplay.ResultPayload.ShouldBe(first.ResultPayload);
+        DomainResult conflictingReplay = await Process(
+            aggregate, OperatorEnvelope(register with { GrantAppIds = ["app-a"] }), provisioningState);
+        conflictingReplay.Events.ShouldBeEmpty();
+        conflictingReplay.ResultPayload.ShouldBe("false");
         var activate = new UpdateTenantLifecycleStatusCommand("tenant-a", TenantStatus.Active, Now)
         {
             InitiatingPrincipal = "system:operator",
             InitiatingIdentityFingerprint = new string('A', 64),
             OperatorArtifactRevision = 42,
             ProvisioningAttemptId = "attempt-1",
+            GrantAppIds = register.GrantAppIds,
         };
+        DomainResult conflictingActivation = await Process(
+            aggregate, OperatorEnvelope(activate with { GrantAppIds = ["app-b"] }), provisioningState);
+        conflictingActivation.Events.ShouldBeEmpty();
+        conflictingActivation.ResultPayload.ShouldBe("false");
         DomainResult active = await Process(aggregate, OperatorEnvelope(activate),
             JsonSerializer.SerializeToElement(provisioningState, Json));
+        JsonSerializer.Deserialize<TenantProvisioningReceipt>(active.ResultPayload!, Json)
+            .ShouldNotBeNull().GrantAppIds.ShouldBe(register.GrantAppIds);
         active.Events.ShouldHaveSingleItem().ShouldBeOfType<TenantLifecycleStatusUpdatedEvent>().Status.ShouldBe(TenantStatus.Active);
         EventEnvelope tail = Stored(active.Events[0], MemoriesDomain.Tenants, "tenant-a", 2);
         DomainResult duplicate = await Process(aggregate, OperatorEnvelope(register), new DomainServiceCurrentState(JsonSerializer.SerializeToElement(snapshot, Json), [tail], 1, 2));
@@ -83,6 +101,9 @@ public sealed class MemoriesAggregateAdapterTests
         replay.Status.ShouldBe(AggregateReconstructionStatus.Succeeded);
         using JsonDocument state = JsonDocument.Parse(replay.StateJson!);
         state.RootElement.GetProperty("tenantId").GetString().ShouldBe("tenant-a");
+        state.RootElement.TryGetProperty("grantAppIds", out _).ShouldBeFalse();
+        state.RootElement.GetRawText().ShouldNotContain("app-a");
+        state.RootElement.GetProperty("grantAppIdsFingerprint").GetString().ShouldBe(snapshot.GrantAppIdsFingerprint);
         Enum.Parse<TenantStatus>(state.RootElement.GetProperty("status").GetString()!, ignoreCase: true).ShouldBe(TenantStatus.Active);
     }
 
@@ -95,7 +116,7 @@ public sealed class MemoriesAggregateAdapterTests
     public async Task RegisterTenant_RequiresMatchingAuthenticatedGatewayActor(string scenario)
     {
         var aggregate = new MemoriesTenantAggregateAdapter();
-        RegisterTenantCommand register = ProvisioningRegistration();
+        RegisterTenantCommand register = ProvisioningRegistration() with { GrantAppIds = ["app-a"] };
         CommandEnvelope envelope = OperatorEnvelope(register);
         envelope = scenario switch
         {

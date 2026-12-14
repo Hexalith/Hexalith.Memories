@@ -32,6 +32,12 @@ public sealed record TenantRegistryEntry(
     /// <summary>Gets whether the latest attempt ended in a retryable provisioning failure.</summary>
     public bool? AllowProvisioningRetry { get; init; }
 
+    /// <summary>Gets the immutable grant evidence from the original registration receipt.</summary>
+    internal IReadOnlyList<string>? GrantAppIds { get; init; }
+
+    /// <summary>Gets the materialized grant, including an explicit empty grant.</summary>
+    internal IReadOnlyList<string>? MaterializedGrantAppIds { get; init; }
+
     /// <summary>Gets the invocation currently admitted to mutate provisioning resources.</summary>
     internal string? ProvisioningMutationToken { get; init; }
 

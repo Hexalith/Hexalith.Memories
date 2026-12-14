@@ -26,4 +26,8 @@ public sealed record TenantRegisteredEvent(
 
     /// <summary>Gets the owning provisioning workflow instance.</summary>
     public string? ProvisioningAttemptId { get; init; }
+
+    /// <summary>Gets the original app-ID grant evidence, if it was recorded.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? GrantAppIds { get; init; }
 }

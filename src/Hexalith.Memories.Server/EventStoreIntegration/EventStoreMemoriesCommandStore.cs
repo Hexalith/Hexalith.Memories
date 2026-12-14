@@ -116,11 +116,13 @@ internal sealed class EventStoreMemoriesCommandStore(
                 (RegisterTenantCommand register, { } committed) when committed.Matches(
                     tenantId, actorId, register.OperatorArtifactRevision, register.ProvisioningAttemptId, TenantStatus.Provisioning)
                     && committed.InitiatingIdentityFingerprint == register.InitiatingIdentityFingerprint
+                    && TenantProvisioningGrant.Matches(register.GrantAppIds, committed.GrantAppIds)
                     => committed,
                 (UpdateTenantLifecycleStatusCommand update, { } committed) when committed.Matches(
                     tenantId, update.InitiatingPrincipal ?? committed.InitiatingPrincipal,
                     update.OperatorArtifactRevision, update.ProvisioningAttemptId, update.Status)
                     && committed.InitiatingIdentityFingerprint == update.InitiatingIdentityFingerprint
+                    && TenantProvisioningGrant.Matches(update.GrantAppIds, committed.GrantAppIds)
                     => committed,
                 _ => null,
             };

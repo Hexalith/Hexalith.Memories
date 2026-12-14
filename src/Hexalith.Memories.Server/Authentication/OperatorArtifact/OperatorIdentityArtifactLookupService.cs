@@ -148,7 +148,8 @@ public sealed class OperatorIdentityArtifactLookupService : IOperatorIdentityArt
                 "Authenticated principal is not listed as an operator in the operator identity artifact.");
         }
 
-        return OperatorArtifactLookupResult<HumanOperatorResolution>.Success(resolution!);
+        return OperatorArtifactLookupResult<HumanOperatorResolution>.Success(
+            resolution! with { WorkloadsByAppId = artifactResult.Value.WorkloadsByAppId });
     }
 
     /// <inheritdoc />

@@ -5,6 +5,7 @@
 
 namespace Hexalith.Memories.Server.Tests.Activities.Tenants;
 
+using Dapr;
 using Dapr.Client;
 using Dapr.Workflow;
 
@@ -260,6 +261,127 @@ public sealed class TenantProvisioningMutationTests
         row().ProvisioningTerminalSeal.ShouldBe(TenantStatus.Failed);
     }
 
+    [Fact]
+    public async Task LostGrantAcknowledgmentsReconcileAndDoNotTouchAnotherTenant()
+    {
+        var authoritative = new InMemoryMemoriesCommandStore();
+        DaprClient dapr = Substitute.For<DaprClient>();
+        int lostAcknowledgments = 0;
+        Func<StoredTenantRegistryEntry> tenantRow = InstallRow(
+            dapr, await RegisterAsync(authoritative, TenantId, AttemptId, ["app-a"]), afterWrite: _ =>
+            {
+                if (++lostAcknowledgments <= 2)
+                {
+                    throw new DaprException("Acknowledgment lost");
+                }
+            });
+        Func<StoredTenantRegistryEntry> otherRow = InstallRow(
+            dapr, await RegisterAsync(authoritative, OtherTenant, OtherAttempt, ["control-app"]));
+        var registry = new TenantRegistryService(dapr, NullLogger<TenantRegistryService>.Instance, authoritative);
+        var materialize = new MaterializeTenantProvisioningGrantActivity(registry);
+        var verify = new VerifyTenantProvisioningGrantActivity(registry);
+        var remove = new RemoveTenantProvisioningGrantActivity(registry);
+        var input = new TenantProvisioningGrantInput(TenantId, AttemptId, Principal);
+        var otherInput = new TenantProvisioningGrantInput(OtherTenant, OtherAttempt, Principal);
+        WorkflowActivityContext context = CreateContext(AttemptId);
+        WorkflowActivityContext otherContext = CreateContext(OtherAttempt);
+
+        await Should.ThrowAsync<TenantProvisioningProjectionException>(() => UpdateStatusAsync(registry, TenantStatus.Active));
+        tenantRow().ProvisioningTerminalSeal.ShouldBeNull();
+        await materialize.RunAsync(otherContext, otherInput);
+        await verify.RunAsync(otherContext, otherInput);
+
+        dapr.ClearReceivedCalls();
+        await Should.ThrowAsync<InvalidOperationException>(() => materialize.RunAsync(context, otherInput));
+        await Should.ThrowAsync<InvalidOperationException>(() => verify.RunAsync(context, otherInput));
+        await Should.ThrowAsync<InvalidOperationException>(() => remove.RunAsync(context, otherInput));
+        dapr.ReceivedCalls().ShouldBeEmpty();
+
+        foreach (string foreignTenant in new[] { OtherTenant, "test" })
+        {
+            // "test" also matches the beginning of "provision-test-tenant-original".
+            var foreignInput = input with { TenantId = foreignTenant };
+            await Should.ThrowAsync<InvalidOperationException>(() => materialize.RunAsync(context, foreignInput));
+            await Should.ThrowAsync<InvalidOperationException>(() => verify.RunAsync(context, foreignInput));
+            await Should.ThrowAsync<InvalidOperationException>(() => remove.RunAsync(context, foreignInput));
+        }
+
+        dapr.ReceivedCalls().ShouldBeEmpty();
+
+        await Should.ThrowAsync<DaprException>(() => materialize.RunAsync(context, input));
+        tenantRow().MaterializedGrantAppIds.ShouldBe(["app-a"]);
+        await materialize.RunAsync(context, input);
+        await verify.RunAsync(context, input);
+        (await registry.HasProvisioningGrantMembershipAsync(TenantId, "app-a", CancellationToken.None)).ShouldBeTrue();
+        (await registry.HasProvisioningGrantMembershipAsync(TenantId, "App-a", CancellationToken.None)).ShouldBeFalse();
+        (await registry.HasProvisioningGrantMembershipAsync(OtherTenant, "app-a", CancellationToken.None)).ShouldBeFalse();
+
+        await Should.ThrowAsync<DaprException>(() => remove.RunAsync(context, input));
+        await remove.RunAsync(context, input);
+        await Should.ThrowAsync<InvalidOperationException>(() => materialize.RunAsync(context, input));
+        await Should.ThrowAsync<TenantProvisioningProjectionException>(() => UpdateStatusAsync(registry, TenantStatus.Active));
+        await UpdateStatusAsync(registry, TenantStatus.Failed);
+
+        tenantRow().GrantAppIds.ShouldBe(["app-a"]);
+        tenantRow().MaterializedGrantAppIds.ShouldBeNull();
+        tenantRow().Tenant.Status.ShouldBe(TenantStatus.Failed);
+        otherRow().MaterializedGrantAppIds.ShouldBe(["control-app"]);
+        otherRow().Tenant.Status.ShouldBe(TenantStatus.Provisioning);
+        (await registry.HasProvisioningGrantMembershipAsync(TenantId, "app-a", CancellationToken.None)).ShouldBeFalse();
+        (await registry.HasProvisioningGrantMembershipAsync(OtherTenant, "control-app", CancellationToken.None)).ShouldBeTrue();
+
+        const string replacement = "provision-test-tenant-replacement";
+        await registry.RegisterOrGetTenantEntryAsync(
+            TenantId, "Tenant", replacement, Principal, Fingerprint, Revision, AttemptId, CancellationToken.None, ["app-a"]);
+        await materialize.RunAsync(CreateContext(replacement), input with { WorkflowInstanceId = replacement });
+
+        await Should.ThrowAsync<InvalidOperationException>(() => materialize.RunAsync(context, input));
+        await Should.ThrowAsync<InvalidOperationException>(() => verify.RunAsync(context, input));
+        await Should.ThrowAsync<InvalidOperationException>(() => remove.RunAsync(context, input));
+        tenantRow().ProvisioningAttemptId.ShouldBe(replacement);
+        tenantRow().MaterializedGrantAppIds.ShouldBe(["app-a"]);
+        otherRow().MaterializedGrantAppIds.ShouldBe(["control-app"]);
+    }
+
+    [Fact]
+    public async Task GrantMaterializationRacingWithCompensationCannotRecreateTheGrant()
+    {
+        var authoritative = new InMemoryMemoriesCommandStore();
+        DaprClient dapr = Substitute.For<DaprClient>();
+        TaskCompletionSource reachedWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource resumeWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Func<StoredTenantRegistryEntry> row = InstallRow(
+            dapr, await RegisterAsync(authoritative, TenantId, AttemptId, ["app-a"]), beforeWrite: candidate =>
+            {
+                if (candidate.MaterializedGrantAppIds is null)
+                {
+                    return Task.CompletedTask;
+                }
+
+                reachedWrite.SetResult();
+                return resumeWrite.Task;
+            });
+        var registry = new TenantRegistryService(dapr, NullLogger<TenantRegistryService>.Instance, authoritative);
+        var input = new TenantProvisioningGrantInput(TenantId, AttemptId, Principal);
+        var context = CreateContext(AttemptId);
+        Task<bool> running = new MaterializeTenantProvisioningGrantActivity(registry).RunAsync(context, input);
+        try
+        {
+            await reachedWrite.Task.WaitAsync(TestContext.Current.CancellationToken);
+            await new RemoveTenantProvisioningGrantActivity(registry).RunAsync(context, input);
+            row().ProvisioningCompensationStarted.ShouldBe(true);
+        }
+        finally
+        {
+            resumeWrite.SetResult();
+        }
+
+        await Should.ThrowAsync<InvalidOperationException>(() => running);
+        await UpdateStatusAsync(registry, TenantStatus.Failed);
+        row().MaterializedGrantAppIds.ShouldBeNull();
+        row().GrantAppIds.ShouldBe(["app-a"]);
+    }
+
     private static Task UpdateStatusAsync(TenantRegistryService registry, TenantStatus status)
         => registry.UpdateTenantStatusAsync(TenantId, status, CancellationToken.None, AttemptId, Principal);
 
@@ -277,7 +399,8 @@ public sealed class TenantProvisioningMutationTests
         return observed;
     }
 
-    private static async Task<TenantRegistryEntry> RegisterAsync(InMemoryMemoriesCommandStore authoritative, string tenantId, string attemptId)
+    private static async Task<TenantRegistryEntry> RegisterAsync(
+        InMemoryMemoriesCommandStore authoritative, string tenantId, string attemptId, IReadOnlyList<string>? grantAppIds = null)
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
         var registration = new RegisterTenantCommand(tenantId, "Tenant", now)
@@ -286,29 +409,38 @@ public sealed class TenantProvisioningMutationTests
             InitiatingIdentityFingerprint = Fingerprint,
             OperatorArtifactRevision = Revision,
             ProvisioningAttemptId = attemptId,
+            GrantAppIds = grantAppIds,
         };
         (await authoritative.CommitTenantLifecycleAsync(tenantId, registration, Principal, CancellationToken.None)).ShouldNotBeNull();
         return new TenantRegistryEntry(new TenantInfo(tenantId, "Tenant", TenantStatus.Provisioning, now), attemptId, now, Principal, Revision)
         {
             InitiatingIdentityFingerprint = Fingerprint,
             ProvisioningAttemptId = attemptId,
+            GrantAppIds = grantAppIds,
             AllowProvisioningRetry = false,
         };
     }
 
     private static Func<StoredTenantRegistryEntry> InstallRow(
-        DaprClient dapr, TenantRegistryEntry initial, Func<StoredTenantRegistryEntry, bool>? allowWrite = null)
+        DaprClient dapr, TenantRegistryEntry initial, Func<StoredTenantRegistryEntry, bool>? allowWrite = null,
+        Func<StoredTenantRegistryEntry, Task>? beforeWrite = null, Action<StoredTenantRegistryEntry>? afterWrite = null)
     {
         string key = $"tenant-registry-{initial.Tenant.Id}";
         StoredTenantRegistryEntry row = initial;
         int revision = 0;
+        dapr.GetStateAsync<StoredTenantRegistryEntry?>("statestore", key, ConsistencyMode.Strong).Returns(_ => row);
         dapr.GetStateAndETagAsync<StoredTenantRegistryEntry?>("statestore", key, Arg.Any<ConsistencyMode?>())
             .Returns(_ => (row, revision.ToString(System.Globalization.CultureInfo.InvariantCulture)));
         dapr.TrySaveStateAsync("statestore", key, Arg.Any<StoredTenantRegistryEntry>(), Arg.Any<string>(),
                 Arg.Is<StateOptions>(options => options.Concurrency == ConcurrencyMode.FirstWrite))
-            .Returns(call =>
+            .Returns(async call =>
             {
                 StoredTenantRegistryEntry updated = call.Arg<StoredTenantRegistryEntry>();
+                if (beforeWrite is not null)
+                {
+                    await beforeWrite(updated);
+                }
+
                 if (call.ArgAt<string>(3) != revision.ToString(System.Globalization.CultureInfo.InvariantCulture)
                     || allowWrite?.Invoke(updated) == false)
                 {
@@ -317,6 +449,7 @@ public sealed class TenantProvisioningMutationTests
 
                 row = updated;
                 revision++;
+                afterWrite?.Invoke(updated);
                 return true;
             });
         dapr.ExecuteStateTransactionAsync("statestore", Arg.Is<IReadOnlyList<StateTransactionRequest>>(

@@ -187,7 +187,7 @@ Use authenticated Dapr workflow management to read the original workflow ID from
 Location. Read `properties["dapr.workflow.custom_status"]` from
 `GET /v1.0/workflows/dapr/{instanceId}` and decode the JSON string. A waiting run reports
 `AwaitingProjectionRetry:<phase>:<round>`, where the phase is `Initialize`, `Active`,
-`Failed`, or `CompensationFailed`. A pending slot lookup or an already approved reconciliation can
+`Failed`, `CompensationFailed`, or `RemoveGrant`. A pending slot lookup or an already approved reconciliation can
 also wait on `ReadMutation-<phase>-<mutation-round>` or
 `ReconcileMutation-<phase>-<mutation-round>`, where the phase identifies the terminal status or
 the pending compensation activity. [Dapr workflow API reference](https://v1-19.docs.dapr.io/reference/api/workflow_api/)

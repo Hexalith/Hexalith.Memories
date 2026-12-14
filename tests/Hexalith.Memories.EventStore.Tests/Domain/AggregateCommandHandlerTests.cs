@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.EventStore.Tests.Domain;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.EventStore.Domain;
 using Hexalith.Memories.EventStore.Domain.Aggregates;
 using Hexalith.Memories.EventStore.Domain.Commands;
 using Hexalith.Memories.EventStore.Domain.Events;
@@ -145,6 +146,7 @@ public sealed class AggregateCommandHandlerTests
             InitiatingIdentityFingerprint = new string('A', 64),
             OperatorArtifactRevision = 42,
             ProvisioningAttemptId = "attempt-1",
+            GrantAppIds = ["App-a", "app-b"],
         };
         TenantRegisteredEvent registered = MemoriesTenantAggregate.Handle(command, null)
             .Events.ShouldHaveSingleItem().ShouldBeOfType<TenantRegisteredEvent>();
@@ -159,6 +161,8 @@ public sealed class AggregateCommandHandlerTests
         state.TenantId.ShouldBe(command.TenantId);
         state.InitiatingPrincipal.ShouldBe(command.InitiatingPrincipal);
         state.OperatorArtifactRevision.ShouldBe(command.OperatorArtifactRevision);
+        registered.GrantAppIds.ShouldBe(command.GrantAppIds);
+        state.GrantAppIdsFingerprint.ShouldBe(TenantProvisioningGrant.Fingerprint(command.GrantAppIds));
     }
 
     [Fact]
@@ -188,10 +192,23 @@ public sealed class AggregateCommandHandlerTests
         state.TenantId.ShouldBe("tenant-1");
         state.InitiatingPrincipal.ShouldBeNull();
         state.OperatorArtifactRevision.ShouldBeNull();
+        state.GrantAppIdsFingerprint.ShouldBeNull();
     }
 
     [Fact]
-    public void TenantProvisioning_ExactFailedPredecessorOwnsRetryAndFencesOtherDecisions()
+    public void GrantEvidenceFingerprintSeparatesOrdinalMembersAndAbsentEvidence()
+    {
+        TenantProvisioningGrant.Fingerprint(null).ShouldBeNull();
+        TenantProvisioningGrant.Fingerprint([]).ShouldNotBeNullOrEmpty();
+        TenantProvisioningGrant.Fingerprint(["ab", "c"]).ShouldNotBe(TenantProvisioningGrant.Fingerprint(["a", "bc"]));
+        TenantProvisioningGrant.Fingerprint(["App"]).ShouldNotBe(TenantProvisioningGrant.Fingerprint(["app"]));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void TenantProvisioning_ExactFailedPredecessorOwnsRetryAndFencesOtherDecisions(bool recordedSet, bool hasMembers)
     {
         const string tenant = "tenant-1";
         const string principal = "system:operator";
@@ -201,6 +218,7 @@ public sealed class AggregateCommandHandlerTests
             InitiatingIdentityFingerprint = new string('A', 64),
             OperatorArtifactRevision = 42,
             ProvisioningAttemptId = "first",
+            GrantAppIds = recordedSet ? hasMembers ? ["App-a", "app-b"] : [] : null,
         };
         MemoriesDomainResult registration = MemoriesTenantAggregate.Handle(first, null);
         var state = new MemoriesTenantAggregateState();
@@ -208,20 +226,30 @@ public sealed class AggregateCommandHandlerTests
         MemoriesTenantAggregate.Handle(first with { ProvisioningAttemptId = "competing" }, state).ProvisioningReceipt.ShouldBeNull();
         MemoriesTenantAggregate.Handle(first with { InitiatingPrincipal = "system:other" }, state).ProvisioningReceipt.ShouldBeNull();
 
+        IReadOnlyList<string>? conflictingSet = recordedSet ? hasMembers ? ["app-a", "app-b"] : null : [];
+        MemoriesTenantAggregate.Handle(first with { GrantAppIds = conflictingSet }, state).ProvisioningReceipt.ShouldBeNull();
+        MemoriesTenantAggregate.Handle(first, state).ProvisioningReceipt.ShouldNotBeNull().GrantAppIds.ShouldBe(first.GrantAppIds);
+
         var terminal = new UpdateTenantLifecycleStatusCommand(tenant, TenantStatus.Failed, FixedNow)
         {
             InitiatingPrincipal = principal,
             InitiatingIdentityFingerprint = new string('A', 64),
             OperatorArtifactRevision = 42,
             ProvisioningAttemptId = "first",
+            GrantAppIds = first.GrantAppIds,
         };
+        MemoriesTenantAggregate.Handle(terminal with { GrantAppIds = conflictingSet }, state).ProvisioningReceipt.ShouldBeNull();
         state.Apply(MemoriesTenantAggregate.Handle(terminal, state).Events.Single().ShouldBeOfType<TenantLifecycleStatusUpdatedEvent>());
+        MemoriesTenantAggregate.Handle(terminal with { GrantAppIds = conflictingSet }, state).ProvisioningReceipt.ShouldBeNull();
+        MemoriesTenantAggregate.Handle(terminal, state).ProvisioningReceipt.ShouldNotBeNull().GrantAppIds.ShouldBe(first.GrantAppIds);
         var retry = first with { ExpectedPreviousProvisioningAttemptId = "first", ProvisioningAttemptId = "second" };
         MemoriesTenantAggregate.Handle(retry with { ExpectedPreviousProvisioningAttemptId = "older" }, state).ProvisioningReceipt.ShouldBeNull();
         MemoriesTenantAggregate.Handle(retry with { OperatorArtifactRevision = 43 }, state).ProvisioningReceipt.ShouldBeNull();
         MemoriesTenantAggregate.Handle(retry with { InitiatingIdentityFingerprint = new string('B', 64) }, state)
             .ProvisioningReceipt.ShouldBeNull();
+        MemoriesTenantAggregate.Handle(retry with { GrantAppIds = conflictingSet }, state).ProvisioningReceipt.ShouldBeNull();
         MemoriesDomainResult replacement = MemoriesTenantAggregate.Handle(retry, state);
+        replacement.ProvisioningReceipt.ShouldNotBeNull().GrantAppIds.ShouldBe(first.GrantAppIds);
         replacement.ProvisioningReceipt.ShouldNotBeNull().Matches(tenant, principal, 42, "second", TenantStatus.Provisioning).ShouldBeTrue();
         state.Apply(replacement.Events.Single().ShouldBeOfType<TenantLifecycleStatusUpdatedEvent>());
 

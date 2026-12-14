@@ -117,7 +117,8 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
         instanceId.ShouldNotBeNull();
         response.Headers.Location?.OriginalString.ShouldBe(MemoriesRoutes.TenantProvisionStatusLocation(TenantId, instanceId));
 
-        scheduledInput.ShouldBe(new TenantProvisioningWorkflowInput(
+        scheduledInput.ShouldNotBeNull().GrantAppIds.ShouldBeEmpty();
+        (scheduledInput with { GrantAppIds = null }).ShouldBe(new TenantProvisioningWorkflowInput(
             TenantId,
             "Provisioned tenant",
             384,
@@ -142,7 +143,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
         const string previousInstance = "provision-victim-tenant-failed";
         const long originalRevision = ArtifactRevision - 1;
         _factory.DaprClient.GetStateAsync<StoredTenantRegistryEntry?>(
-                "statestore", $"tenant-registry-{TenantId}", cancellationToken: Arg.Any<CancellationToken>())
+                "statestore", $"tenant-registry-{TenantId}", ConsistencyMode.Strong, cancellationToken: Arg.Any<CancellationToken>())
             .Returns(new StoredTenantRegistryEntry(new(TenantId, "A tenant", TenantStatus.Failed, DateTimeOffset.UtcNow),
                 null, InitiatingPrincipal: $"system:{AuthorizedSubject}", OperatorArtifactRevision: originalRevision)
             {
@@ -169,6 +170,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
             scheduled.ShouldNotBeNull();
             scheduled.ExpectedPreviousProvisioningAttemptId.ShouldBe(previousInstance);
             scheduled.RegistrationArtifactRevision.ShouldBe(originalRevision);
+            scheduled.GrantAppIds.ShouldBeNull();
             scheduled.InitiationEvidence.ShouldNotBeNull().OperatorArtifactRevision.ShouldBe(ArtifactRevision);
         }
         else
@@ -176,6 +178,140 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
             response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
             _workflowClient.ReceivedCalls().ShouldBeEmpty();
         }
+    }
+
+    [Fact]
+    public async Task PostTenants_UsesOneArtifactSnapshotAndSchedulesCanonicalMembership()
+    {
+        IOperatorIdentityArtifactReader reader = Substitute.For<IOperatorIdentityArtifactReader>();
+        OperatorIdentityArtifact artifact = CreateArtifact(DateTimeOffset.UtcNow, [ProvisioningOperator(AuthorizedSubject)]);
+        reader.GetCurrentAsync(Arg.Any<CancellationToken>()).Returns(
+            OperatorIdentityArtifactValidator.Validate(artifact, DateTimeOffset.UtcNow),
+            OperatorIdentityArtifactValidator.Validate(artifact with { Revision = ArtifactRevision + 1, Workloads = [] }, DateTimeOffset.UtcNow));
+        TenantProvisioningWorkflowInput? scheduled = null;
+        _workflowClient.ScheduleNewWorkflowAsync(
+                nameof(TenantProvisioningWorkflow), Arg.Any<string>(),
+                Arg.Do<TenantProvisioningWorkflowInput>(value => scheduled = value),
+                (DateTimeOffset?)null, Arg.Any<CancellationToken>())
+            .Returns(call => Task.FromResult(call.ArgAt<string>(1)));
+        using WebApplicationFactory<Program> host = CreateHost(services =>
+        {
+            services.RemoveAll<IOperatorIdentityArtifactReader>();
+            services.AddSingleton(reader);
+        });
+        using HttpClient client = CreateOperatorClient(host, AuthorizedSubject, tenantClaims: []);
+        using JsonContent content = JsonContent.Create(new TenantProvisioningInput(TenantId, "A tenant")
+        {
+            GrantAppIds = ["worker-b", "Worker-a", "worker-b"],
+        });
+
+        using HttpResponseMessage response = await PostTenantsAsync(client, content);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+        scheduled.ShouldNotBeNull().GrantAppIds.ShouldBe(["Worker-a", "worker-b"]);
+        scheduled.InitiationEvidence.ShouldNotBeNull().OperatorArtifactRevision.ShouldBe(ArtifactRevision);
+        await reader.Received(1).GetCurrentAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("worker-a")]
+    [InlineData("UNKNOWN-PRIVATE-APP")]
+    [InlineData("worker-*")]
+    [InlineData("worker-[ab]")]
+    [InlineData(null)]
+    public async Task PostTenants_RefusesInvalidGrantBeforeRegistryOrScheduling(string? appId)
+    {
+        ConfigureOperatorArtifact(_factory.DaprClient, AuthorizedSubject);
+        using WebApplicationFactory<Program> host = CreateHost();
+        using HttpClient client = CreateOperatorClient(host, AuthorizedSubject, tenantClaims: []);
+        using JsonContent content = JsonContent.Create(new TenantProvisioningInput(TenantId, "A tenant")
+        {
+            GrantAppIds = [appId!],
+        });
+
+        using HttpResponseMessage response = await PostTenantsAsync(client, content);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        ErrorResponse? error = await response.Content.ReadFromJsonAsync<ErrorResponse>();
+        error.ShouldBe(new ErrorResponse("INVALID_INPUT",
+            "The tenant provisioning grant is invalid.", "Select only enumerated, allowlisted app IDs."));
+        _factory.DaprClient.ReceivedCalls().ShouldNotContain(call =>
+            call.GetMethodInfo().Name.StartsWith("GetState", StringComparison.Ordinal));
+        AssertNoProvisioningSideEffects();
+    }
+
+    [Theory]
+    [InlineData(TenantStatus.Failed, true)]
+    [InlineData(TenantStatus.Failed, false)]
+    [InlineData(TenantStatus.Provisioning, false)]
+    public async Task PostTenants_RejectsConflictingKnownGrantBeforeScheduling(TenantStatus projectedStatus, bool historical)
+    {
+        ConfigureOperatorArtifact(_factory.DaprClient, AuthorizedSubject);
+        _factory.DaprClient.GetStateAsync<StoredTenantRegistryEntry?>(
+                "statestore", $"tenant-registry-{TenantId}", ConsistencyMode.Strong, cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(new StoredTenantRegistryEntry(new(TenantId, "A tenant", projectedStatus, DateTimeOffset.UtcNow),
+                null, InitiatingPrincipal: $"system:{AuthorizedSubject}", OperatorArtifactRevision: ArtifactRevision - 1)
+            {
+                ProvisioningAttemptId = "provision-victim-tenant-failed",
+                InitiatingIdentityFingerprint = ProvisioningInitiationEvidence.FingerprintIdentity(
+                    new(ServerTestBearerToken.Issuer, AuthorizedSubject)),
+                AllowProvisioningRetry = projectedStatus == TenantStatus.Failed,
+                GrantAppIds = historical ? null : ["worker-b"],
+            });
+        using WebApplicationFactory<Program> host = CreateHost();
+        using HttpClient client = CreateOperatorClient(host, AuthorizedSubject, tenantClaims: []);
+        using JsonContent content = JsonContent.Create(new TenantProvisioningInput(TenantId, "A tenant") { GrantAppIds = [] });
+
+        using HttpResponseMessage response = await PostTenantsAsync(client, content);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        ErrorResponse? error = await response.Content.ReadFromJsonAsync<ErrorResponse>();
+        error.ShouldBe(new ErrorResponse("INVALID_INPUT",
+            "The tenant provisioning grant conflicts with the original registration.", "Retry with the original grant selection."));
+        AssertNoProvisioningSideEffects();
+    }
+
+    [Theory]
+    [InlineData(TenantStatus.Provisioning, false)]
+    [InlineData(TenantStatus.Provisioning, true)]
+    [InlineData(TenantStatus.Active, false)]
+    [InlineData(TenantStatus.Active, true)]
+    public async Task PostTenants_ForeignOperatorGrantGuessesFollowTheSameDuplicatePath(
+        TenantStatus projectedStatus, bool reusedCanonicalPrincipal)
+    {
+        const string originalSubject = "original-operator";
+        string recordedPrincipal = reusedCanonicalPrincipal ? $"system:{AuthorizedSubject}" : $"system:{originalSubject}";
+        ConfigureOperatorArtifact(_factory.DaprClient, AuthorizedSubject);
+        _factory.DaprClient.GetStateAsync<StoredTenantRegistryEntry?>(
+                "statestore", $"tenant-registry-{TenantId}", ConsistencyMode.Strong, cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(new StoredTenantRegistryEntry(new(TenantId, "A tenant", projectedStatus, DateTimeOffset.UtcNow),
+                null, InitiatingPrincipal: recordedPrincipal, OperatorArtifactRevision: ArtifactRevision - 1)
+            {
+                ProvisioningAttemptId = "provision-victim-tenant-original",
+                InitiatingIdentityFingerprint = ProvisioningInitiationEvidence.FingerprintIdentity(
+                    new(ServerTestBearerToken.Issuer, originalSubject)),
+                GrantAppIds = ["worker-b"],
+            });
+        _workflowClient.ScheduleNewWorkflowAsync(
+                nameof(TenantProvisioningWorkflow), Arg.Any<string>(), Arg.Any<TenantProvisioningWorkflowInput>(),
+                (DateTimeOffset?)null, Arg.Any<CancellationToken>())
+            .Returns(call => Task.FromResult(call.ArgAt<string>(1)));
+        using WebApplicationFactory<Program> host = CreateHost();
+        using HttpClient client = CreateOperatorClient(host, AuthorizedSubject, tenantClaims: []);
+
+        foreach (string guess in new[] { "worker-b", "Worker-a" })
+        {
+            using JsonContent content = JsonContent.Create(new TenantProvisioningInput(TenantId, "A tenant") { GrantAppIds = [guess] });
+            using HttpResponseMessage response = await PostTenantsAsync(client, content);
+            response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+            response.Headers.Location.ShouldNotBeNull();
+        }
+
+        await _workflowClient.Received(2).ScheduleNewWorkflowAsync(
+            nameof(TenantProvisioningWorkflow), Arg.Any<string>(),
+            Arg.Is<TenantProvisioningWorkflowInput>(value => value.ExpectedPreviousProvisioningAttemptId == null),
+            (DateTimeOffset?)null, Arg.Any<CancellationToken>());
+        _commandStore.ReceivedCalls().ShouldBeEmpty();
     }
 
     [Theory]
@@ -848,6 +984,10 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
         Type[] activities =
         [
             typeof(InitializeTenantRegistryActivity),
+            typeof(ValidateTenantProvisioningGrantActivity),
+            typeof(MaterializeTenantProvisioningGrantActivity),
+            typeof(VerifyTenantProvisioningGrantActivity),
+            typeof(RemoveTenantProvisioningGrantActivity),
             typeof(ProvisionRediSearchActivity),
             typeof(ProvisionRedisVectorActivity),
             typeof(ProvisionFalkorDbActivity),
@@ -890,7 +1030,11 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
             revision: ArtifactRevision,
             publishedAtUtc: now.AddMinutes(-1),
             expiresAtUtc: now.AddHours(1),
-            workloads: [],
+            workloads:
+            [
+                new OperatorWorkloadEntry("Worker-a", "system:worker-a", false, []),
+                new OperatorWorkloadEntry("worker-b", "system:worker-b", false, []),
+            ],
             humanOperators: operators,
             channelRoutes: []);
 

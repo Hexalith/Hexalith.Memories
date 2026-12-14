@@ -42,6 +42,9 @@ public class TenantProvisioningWorkflowTests
 
         result.Status.ShouldBe(TenantStatus.Active);
         result.ErrorCode.ShouldBeNull();
+        _ = context.DidNotReceive().CallActivityAsync<bool>(nameof(ValidateTenantProvisioningGrantActivity), input);
+        _ = context.DidNotReceive().CallActivityAsync<bool>(Arg.Any<string>(), Arg.Any<TenantProvisioningGrantInput>(),
+            Arg.Any<WorkflowTaskOptions>());
 
         await context.Received().CallActivityAsync<TenantInfo>(
             nameof(InitializeTenantRegistryActivity),
@@ -456,6 +459,90 @@ public class TenantProvisioningWorkflowTests
                 payload.OperatorArtifactRevision == ArtifactRevision - 1
                 && payload.ExpectedPreviousProvisioningAttemptId == "failed-predecessor"),
             Arg.Any<WorkflowTaskOptions>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RunAsync_GrantProjectionFollowsCommittedRegistrationAndPrecedesActivation(bool empty)
+    {
+        TenantProvisioningWorkflowInput input = CreateInput() with { GrantAppIds = empty ? [] : ["app-a"] };
+        WorkflowContext context = CreateContext();
+        SetupHappyPath(context, input);
+        context.CallActivityAsync<bool>(nameof(ValidateTenantProvisioningGrantActivity), input).Returns(true);
+        var grantOwner = new TenantProvisioningGrantInput(input.TenantId, TestInstanceId, OperatorPrincipal);
+        context.CallActivityAsync<bool>(nameof(MaterializeTenantProvisioningGrantActivity), grantOwner, Arg.Any<WorkflowTaskOptions>())
+            .Returns(true);
+        context.CallActivityAsync<bool>(nameof(VerifyTenantProvisioningGrantActivity), grantOwner).Returns(true);
+
+        (await new TenantProvisioningWorkflow().RunAsync(context, input)).Status.ShouldBe(TenantStatus.Active);
+
+        Received.InOrder(() =>
+        {
+            _ = context.CallActivityAsync<bool>(nameof(ValidateTenantProvisioningGrantActivity), input);
+            _ = context.CallActivityAsync<TenantInfo>(nameof(InitializeTenantRegistryActivity),
+                Arg.Is<InitializeTenantRegistryInput>(payload => payload.GrantAppIds == input.GrantAppIds));
+            _ = context.CallActivityAsync<bool>(nameof(ProvisionRediSearchActivity), Arg.Any<TenantProvisioningInput>(), Arg.Any<WorkflowTaskOptions>());
+            _ = context.CallActivityAsync<bool>(nameof(MaterializeTenantProvisioningGrantActivity), grantOwner, Arg.Any<WorkflowTaskOptions>());
+            _ = context.CallActivityAsync<bool>(nameof(VerifyTenantActivity), Arg.Any<TenantProvisioningInput>());
+            _ = context.CallActivityAsync<bool>(nameof(VerifyTenantProvisioningGrantActivity), grantOwner);
+            _ = context.CallActivityAsync<bool>(nameof(UpdateTenantStatusActivity),
+                Arg.Is<TenantStatusUpdateInput>(payload => payload.Status == TenantStatus.Active));
+        });
+    }
+
+    [Fact]
+    public async Task RunAsync_RejectedGrantAuthorityStopsBeforeRegistration()
+    {
+        TenantProvisioningWorkflowInput input = CreateInput() with { GrantAppIds = ["private-app"] };
+        WorkflowContext context = CreateContext();
+        context.CallActivityAsync<bool>(nameof(ValidateTenantProvisioningGrantActivity), input).Returns(false);
+
+        TenantProvisioningResult result = await new TenantProvisioningWorkflow().RunAsync(context, input);
+
+        result.Status.ShouldBe(TenantStatus.Failed);
+        result.ErrorCode.ShouldBe("OPERATOR_FORBIDDEN");
+        result.Message.ShouldNotContain("private-app");
+        context.ReceivedCalls().Where(call => call.GetMethodInfo().Name == nameof(WorkflowContext.CallActivityAsync))
+            .ShouldHaveSingleItem().GetArguments()[0].ShouldBe(nameof(ValidateTenantProvisioningGrantActivity));
+    }
+
+    [Theory]
+    [InlineData(nameof(MaterializeTenantProvisioningGrantActivity))]
+    [InlineData(nameof(VerifyTenantProvisioningGrantActivity))]
+    public async Task RunAsync_ResumesExactGrantRemovalAfterLostAcknowledgment(string failedActivity)
+    {
+        TenantProvisioningWorkflowInput input = CreateInput() with { GrantAppIds = ["app-a"] };
+        WorkflowContext context = CreateContext();
+        SetupHappyPath(context, input);
+        context.CallActivityAsync<bool>(nameof(ValidateTenantProvisioningGrantActivity), input).Returns(true);
+        var grantOwner = new TenantProvisioningGrantInput(input.TenantId, TestInstanceId, OperatorPrincipal);
+        context.CallActivityAsync<bool>(failedActivity, grantOwner, Arg.Any<WorkflowTaskOptions>())
+            .Throws(CreateTaskFailedException(typeof(TenantProvisioningProjectionException), "The grant could not be confirmed."));
+        int removals = 0;
+        var lostResponse = CreateTaskFailedException(typeof(DaprException), "Dapr acknowledgment unavailable.");
+        context.CallActivityAsync<bool>(nameof(RemoveTenantProvisioningGrantActivity), grantOwner)
+            .Returns(_ => ++removals <= 3 ? Task.FromException<bool>(lostResponse) : Task.FromResult(true));
+        const string marker = "AwaitingProjectionRetry:RemoveGrant:1";
+        TaskCompletionSource<JsonElement> resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        context.WaitForExternalEventAsync<JsonElement>(RetryProjectionEvent, CancellationToken.None)
+            .Returns(Task.FromResult(JsonSerializer.SerializeToElement("AwaitingProjectionRetry:Active:1")), resume.Task);
+
+        Task<TenantProvisioningResult> running = new TenantProvisioningWorkflow().RunAsync(context, input);
+
+        running.IsCompleted.ShouldBeFalse();
+        context.Received(1).SetCustomStatus(marker);
+        _ = context.DidNotReceive().CallActivityAsync<bool>(nameof(UpdateTenantStatusActivity), Arg.Any<TenantStatusUpdateInput>());
+        resume.SetResult(JsonSerializer.SerializeToElement(marker));
+        TenantProvisioningResult result = await running;
+
+        result.Status.ShouldBe(TenantStatus.Failed);
+        result.Message.ShouldNotContain("app-a");
+        removals.ShouldBe(4);
+        _ = context.Received(1).CallActivityAsync<bool>(nameof(UpdateTenantStatusActivity),
+            new TenantStatusUpdateInput(input.TenantId, TenantStatus.Failed, TestInstanceId) { ActorId = OperatorPrincipal });
+        _ = context.DidNotReceive().CallActivityAsync<bool>(nameof(UpdateTenantStatusActivity),
+            Arg.Is<TenantStatusUpdateInput>(payload => payload.Status == TenantStatus.Active));
     }
 
     private static TenantProvisioningWorkflowInput CreateInput(

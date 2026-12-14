@@ -54,7 +54,8 @@ public sealed partial class InitializeTenantRegistryActivity : WorkflowActivity<
                 input.InitiatingIdentityFingerprint!,
                 input.OperatorArtifactRevision!.Value,
                 input.ExpectedPreviousProvisioningAttemptId,
-                CancellationToken.None)
+                CancellationToken.None,
+                input.GrantAppIds)
             .ConfigureAwait(false);
         LogTenantInitialized(_logger, input.TenantId);
         return entry.Tenant;

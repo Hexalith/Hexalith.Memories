@@ -23,6 +23,7 @@ public static class MemoriesTenantAggregate
         ArgumentException.ThrowIfNullOrWhiteSpace(command.DisplayName);
         if (!IsCanonicalProvisioningTenant(command.TenantId)
             || !IsIdentityFingerprint(command.InitiatingIdentityFingerprint)
+            || !TenantProvisioningGrant.IsCanonical(command.GrantAppIds)
             || !HasProvisioningAuthority(command.InitiatingPrincipal, command.OperatorArtifactRevision, command.ProvisioningAttemptId))
         {
             return MemoriesDomainResult.NoOp();
@@ -40,12 +41,14 @@ public static class MemoriesTenantAggregate
                     InitiatingIdentityFingerprint = command.InitiatingIdentityFingerprint,
                     OperatorArtifactRevision = revision,
                     ProvisioningAttemptId = attempt,
+                    GrantAppIds = command.GrantAppIds,
                 }]) with
                 {
                     ProvisioningReceipt = new(command.TenantId, principal, revision, attempt,
                         TenantStatus.Provisioning, command.DisplayName, command.RegisteredAt, AllowProvisioningRetry: false)
                     {
                         InitiatingIdentityFingerprint = command.InitiatingIdentityFingerprint,
+                        GrantAppIds = command.GrantAppIds,
                     },
                 }
                 : MemoriesDomainResult.NoOp();
@@ -55,6 +58,7 @@ public static class MemoriesTenantAggregate
             || state.InitiatingPrincipal != principal
             || state.InitiatingIdentityFingerprint != command.InitiatingIdentityFingerprint
             || state.OperatorArtifactRevision != revision
+            || state.GrantAppIdsFingerprint != TenantProvisioningGrant.Fingerprint(command.GrantAppIds)
             || string.IsNullOrWhiteSpace(state.ProvisioningAttemptId))
         {
             return MemoriesDomainResult.NoOp();
@@ -62,7 +66,7 @@ public static class MemoriesTenantAggregate
 
         if (state.Status == TenantStatus.Provisioning && state.ProvisioningAttemptId == attempt)
         {
-            return WithReceipt(MemoriesDomainResult.NoOp(), state, attempt, TenantStatus.Provisioning);
+            return WithReceipt(MemoriesDomainResult.NoOp(), state, attempt, TenantStatus.Provisioning, command.GrantAppIds);
         }
 
         if (!IsFailedProvisioning(state.Status)
@@ -79,7 +83,7 @@ public static class MemoriesTenantAggregate
                 NewProvisioningAttemptId = attempt,
                 AllowProvisioningRetry = false,
             },
-        ]), state, attempt, TenantStatus.Provisioning, allowProvisioningRetry: false);
+        ]), state, attempt, TenantStatus.Provisioning, command.GrantAppIds, allowProvisioningRetry: false);
     }
 
     /// <summary>Changes provisioning status only for the current attempt, with exact terminal replay.</summary>
@@ -107,7 +111,9 @@ public static class MemoriesTenantAggregate
 
         if (state.ProvisioningAttemptId != command.ProvisioningAttemptId
             || state.OperatorArtifactRevision != command.OperatorArtifactRevision
-            || state.InitiatingIdentityFingerprint != command.InitiatingIdentityFingerprint)
+            || state.InitiatingIdentityFingerprint != command.InitiatingIdentityFingerprint
+            || !TenantProvisioningGrant.IsCanonical(command.GrantAppIds)
+            || state.GrantAppIdsFingerprint != TenantProvisioningGrant.Fingerprint(command.GrantAppIds))
         {
             return MemoriesDomainResult.NoOp();
         }
@@ -129,7 +135,7 @@ public static class MemoriesTenantAggregate
         MemoriesDomainResult result = state.Status == command.Status
             ? MemoriesDomainResult.NoOp()
             : ChangeStatus(command, allowProvisioningRetry);
-        return WithReceipt(result, state, state.ProvisioningAttemptId, command.Status, allowProvisioningRetry);
+        return WithReceipt(result, state, state.ProvisioningAttemptId, command.Status, command.GrantAppIds, allowProvisioningRetry);
     }
 
     /// <summary>Checks that the tenant is canonical for EventStore and has its own provisioning registry key.</summary>
@@ -194,7 +200,7 @@ public static class MemoriesTenantAggregate
 
         if (state.Status == command.Status && state.DeletionSchedulingRollback == rollback)
         {
-            return WithReceipt(MemoriesDomainResult.NoOp(), state, state.ProvisioningAttemptId!, command.Status);
+            return WithReceipt(MemoriesDomainResult.NoOp(), state, state.ProvisioningAttemptId!, command.Status, command.GrantAppIds);
         }
 
         if (state.Status != TenantStatus.Deleting)
@@ -211,7 +217,7 @@ public static class MemoriesTenantAggregate
                     DeletionSchedulingRollback = rollback,
                 },
             ]),
-            state, state.ProvisioningAttemptId!, command.Status, allowProvisioningRetry);
+            state, state.ProvisioningAttemptId!, command.Status, command.GrantAppIds, allowProvisioningRetry);
     }
 
     private static MemoriesDomainResult ClaimDeletion(
@@ -226,7 +232,7 @@ public static class MemoriesTenantAggregate
                 && command.ExpectedDeletionWorkflowInstanceId == owner;
             if (exactReplay || confirmsCurrentOwner)
             {
-                return WithReceipt(MemoriesDomainResult.NoOp(), state, state.ProvisioningAttemptId!, TenantStatus.Deleting);
+                return WithReceipt(MemoriesDomainResult.NoOp(), state, state.ProvisioningAttemptId!, TenantStatus.Deleting, command.GrantAppIds);
             }
         }
 
@@ -244,7 +250,7 @@ public static class MemoriesTenantAggregate
                     NewDeletionWorkflowInstanceId = owner,
                 },
             ]),
-            state, state.ProvisioningAttemptId!, TenantStatus.Deleting, deletionOwner: owner);
+            state, state.ProvisioningAttemptId!, TenantStatus.Deleting, command.GrantAppIds, deletionOwner: owner);
     }
 
     private static MemoriesDomainResult ChangeStatus(UpdateTenantLifecycleStatusCommand command, bool? allowProvisioningRetry = null)
@@ -257,7 +263,8 @@ public static class MemoriesTenantAggregate
 
     private static MemoriesDomainResult WithReceipt(
         MemoriesDomainResult result, MemoriesTenantAggregateState state, string attemptId,
-        TenantStatus status, bool? allowProvisioningRetry = null, string? deletionOwner = null)
+        TenantStatus status, IReadOnlyList<string>? verifiedGrantAppIds,
+        bool? allowProvisioningRetry = null, string? deletionOwner = null)
         => result with
         {
             ProvisioningReceipt = new(state.TenantId, state.InitiatingPrincipal!, state.OperatorArtifactRevision!.Value,
@@ -266,6 +273,7 @@ public static class MemoriesTenantAggregate
             {
                 InitiatingIdentityFingerprint = state.InitiatingIdentityFingerprint,
                 DeletionWorkflowInstanceId = deletionOwner ?? state.DeletionWorkflowInstanceId,
+                GrantAppIds = verifiedGrantAppIds,
             },
         };
 }

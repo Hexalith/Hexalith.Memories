@@ -92,6 +92,16 @@ public sealed partial class TenantProvisioningWorkflow : Workflow<TenantProvisio
             maxRetryInterval: TimeSpan.FromSeconds(30));
         var compensationRetryOptions = new WorkflowTaskOptions(compensationRetryPolicy);
 
+        if (input.GrantAppIds is not null
+            && !await context.CallActivityAsync<bool>(nameof(ValidateTenantProvisioningGrantActivity), input))
+        {
+            return new TenantProvisioningResult(input.TenantId, TenantStatus.Failed,
+                "Tenant provisioning grant authority could not be verified.")
+            {
+                ErrorCode = "OPERATOR_FORBIDDEN",
+            };
+        }
+
         // Initialize tenant registry (atomic check-and-register)
         try
         {
@@ -108,6 +118,7 @@ public sealed partial class TenantProvisioningWorkflow : Workflow<TenantProvisio
                     BoundTenantId = evidence.BoundTenantId,
                     ExpectedPreviousProvisioningAttemptId = input.ExpectedPreviousProvisioningAttemptId,
                     InitiatingIdentityFingerprint = evidence.IdentityFingerprint,
+                    GrantAppIds = input.GrantAppIds,
                 },
                 phase: "Initialize",
                 provisionRetryPolicy);
@@ -137,13 +148,22 @@ public sealed partial class TenantProvisioningWorkflow : Workflow<TenantProvisio
         };
         LogProvisioningStarted(logger, input.TenantId, input.DisplayName, context.CurrentUtcDateTime);
 
-        // Provision backends with saga/compensation
+        // A missing set identifies historical durable inputs and preserves their activity sequence.
+        TenantProvisioningGrantInput? grantInput = input.GrantAppIds is null
+            ? null
+            : new(input.TenantId, workflowInstanceId, evidence.InitiatingPrincipal);
         List<string> completedBackends = [];
         try
         {
             await context.CallActivityAsync<bool>(
                 nameof(ProvisionRediSearchActivity), resourceInput, provisionRetryOptions);
             completedBackends.Add("syntactic");
+
+            if (grantInput is not null)
+            {
+                await context.CallActivityAsync<bool>(
+                    nameof(MaterializeTenantProvisioningGrantActivity), grantInput, provisionRetryOptions);
+            }
 
             await context.CallActivityAsync<bool>(
                 nameof(ProvisionRedisVectorActivity), resourceInput, provisionRetryOptions);
@@ -155,7 +175,10 @@ public sealed partial class TenantProvisioningWorkflow : Workflow<TenantProvisio
 
             // Verify all backends (no retry — verification is deterministic)
             await context.CallActivityAsync<bool>(nameof(VerifyTenantActivity), resourceInput);
-
+            if (grantInput is not null)
+            {
+                await context.CallActivityAsync<bool>(nameof(VerifyTenantProvisioningGrantActivity), grantInput);
+            }
         }
         catch (WorkflowTaskFailedException ex)
         {
@@ -171,6 +194,14 @@ public sealed partial class TenantProvisioningWorkflow : Workflow<TenantProvisio
             try
             {
                 LogCompensationStarted(logger, input.TenantId, string.Join(", ", completedBackends), context.CurrentUtcDateTime);
+
+                if (grantInput is not null)
+                {
+                    // Materialization may have committed even when its activity returned no acknowledgment.
+                    await ProjectWithRecoveryAsync<bool>(
+                        context, nameof(RemoveTenantProvisioningGrantActivity), grantInput,
+                        phase: "RemoveGrant", compensationRetryPolicy);
+                }
 
                 if (completedBackends.Contains("syntactic"))
                 {

@@ -16,6 +16,10 @@ public sealed record TenantProvisioningWorkflowInput(
     int VectorDimensions,
     ProvisioningInitiationEvidence? InitiationEvidence)
 {
+    /// <summary>Gets the canonical grant evidence, absent from historical workflow inputs.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? GrantAppIds { get; init; }
+
     /// <summary>Gets the Dapr workflow instance created for this authorization.</summary>
     public string? WorkflowInstanceId { get; init; }
 

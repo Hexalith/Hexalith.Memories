@@ -32,6 +32,10 @@ public sealed record TenantProvisioningReceipt(
     /// <summary>Gets the latest authoritative deletion workflow owner after the decision.</summary>
     public string? DeletionWorkflowInstanceId { get; init; }
 
+    /// <summary>Gets the original app-ID grant evidence, if it was recorded.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? GrantAppIds { get; init; }
+
     /// <summary>Tests the immutable owner and current status against the expected decision.</summary>
     public bool Matches(string tenantId, string? principal, long? revision, string? attemptId, TenantStatus status)
         => TenantId == tenantId

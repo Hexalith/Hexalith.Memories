@@ -50,7 +50,16 @@ public sealed class TenantProvisioningIntegrationTests(AspireIngestionPipelineFi
         }
 
         TenantStatus expectedStatus = seedNonemptyGraph ? TenantStatus.Failed : TenantStatus.Active;
-        TenantProvisioningResult result = await ProvisionAndReadResultAsync(tenantId, expectedStatus, ct);
+        string controlTenant = $"tenant-{Guid.NewGuid():N}";
+        IReadOnlyList<string> controlGrant = seedNonemptyGraph ? [AspireIngestionPipelineFixture.ProvisioningGrantAppId] : [];
+        await ProvisionAndReadResultAsync(controlTenant, TenantStatus.Active, ct, controlGrant);
+        TenantProvisioningResult result = await ProvisionAndReadResultAsync(
+            tenantId, expectedStatus, ct, [AspireIngestionPipelineFixture.ProvisioningGrantAppId]);
+
+        TenantRegistryEntry control = (await fixture.GetTenantRegistryEntryAsync(controlTenant, ct)).ShouldNotBeNull();
+        control.Tenant.Status.ShouldBe(TenantStatus.Active);
+        control.GrantAppIds.ShouldBe(controlGrant);
+        control.MaterializedGrantAppIds.ShouldBe(controlGrant);
 
         await AssertIndexPresenceAsync(tenantId, expected: !seedNonemptyGraph, ct);
         (await graphDb.KeyExistsAsync(tenantId)).ShouldBeTrue();
@@ -93,7 +102,8 @@ public sealed class TenantProvisioningIntegrationTests(AspireIngestionPipelineFi
         }
 
         int logStart = fixture.LogEntryCount;
-        TenantProvisioningResult result = await ProvisionAndReadResultAsync(tenantId, TenantStatus.Failed, ct);
+        TenantProvisioningResult result = await ProvisionAndReadResultAsync(
+            tenantId, TenantStatus.Failed, ct, [AspireIngestionPipelineFixture.ProvisioningGrantAppId]);
 
         result.Message.ShouldContain($"verification failed: RediSearch index '{syntacticIndex}' is not empty (contains 1 documents)");
         result.CompensatedAxes.ShouldNotBeNull().ShouldBe(["syntactic", "semantic", "graph"]);
@@ -118,6 +128,78 @@ public sealed class TenantProvisioningIntegrationTests(AspireIngestionPipelineFi
         }
 
         graphCompensated.ShouldBeTrue("the graph compensation activity should complete its FalkorDB query");
+    }
+
+    [Theory]
+    [InlineData("unknown-app")]
+    [InlineData("noncanonical")]
+    [InlineData("wrong-revision")]
+    [InlineData("wrong-operator")]
+    public async Task DirectStart_RefusesUnverifiedGrantBeforeRegistrationOrBackendWork(string scenario)
+    {
+        using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromMinutes(2));
+        CancellationToken ct = deadline.Token;
+        const string subject = "integration-test-provisioning-operator";
+        const string appId = AspireIngestionPipelineFixture.ProvisioningGrantAppId;
+        const string unknownApp = "unlisted-integration-workload";
+        string tenantId = $"tenant-{Guid.NewGuid():N}";
+        string instanceId = $"provision-{tenantId}-direct";
+        var evidence = new ProvisioningInitiationEvidence(
+            scenario == "wrong-operator" ? "system:other-operator" : $"system:{subject}",
+            scenario == "wrong-revision" ? 2 : 1,
+            OperatorLifecycleOperation.TenantProvisioning, tenantId)
+        {
+            Identity = new(AspireIngestionPipelineFixture.ServerDevIssuer, subject),
+        };
+        var input = new TenantProvisioningWorkflowInput(tenantId, "Direct-start canary", 384, evidence)
+        {
+            WorkflowInstanceId = instanceId,
+            GrantAppIds = scenario switch
+            {
+                "unknown-app" => [unknownApp],
+                "noncanonical" => [appId, appId],
+                _ => [appId],
+            },
+        };
+
+        using HttpClient dapr = fixture.CreateDaprSidecarClient(fixture.DaprSidecarHttpEndpoint);
+        using HttpResponseMessage started = await dapr.PostAsJsonAsync(
+            $"/v1.0/workflows/dapr/{nameof(TenantProvisioningWorkflow)}/start?instanceID={instanceId}", input, ct);
+        started.StatusCode.ShouldBe(HttpStatusCode.Accepted, await started.Content.ReadAsStringAsync(ct));
+
+        TenantProvisioningResult rejected;
+        while (true)
+        {
+            using HttpResponseMessage response = await dapr.GetAsync($"/v1.0/workflows/dapr/{instanceId}", ct);
+            if (response.IsSuccessStatusCode)
+            {
+                JsonElement state = await response.Content.ReadFromJsonAsync<JsonElement>(ct);
+                string runtimeStatus = state.GetProperty("runtimeStatus").GetString().ShouldNotBeNull();
+                runtimeStatus.ShouldNotBe("FAILED", state.ToString());
+                runtimeStatus.ShouldNotBe("TERMINATED", state.ToString());
+                if (runtimeStatus == "COMPLETED")
+                {
+                    string output = state.GetProperty("properties").GetProperty("dapr.workflow.output").GetString().ShouldNotBeNull();
+                    output.ShouldNotContain(unknownApp);
+                    output.ShouldNotContain(appId);
+                    rejected = JsonSerializer.Deserialize<TenantProvisioningResult>(output, MemoriesJsonContext.Options)
+                        .ShouldNotBeNull();
+                    break;
+                }
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(250), ct);
+        }
+
+        rejected.Status.ShouldBe(TenantStatus.Failed);
+        rejected.ErrorCode.ShouldBe("OPERATOR_FORBIDDEN");
+        (await fixture.GetTenantRegistryEntryAsync(tenantId, ct)).ShouldBeNull();
+        await AssertIndexPresenceAsync(tenantId, expected: false, ct);
+        (await fixture.FalkorDbConnection.GetDatabase().KeyExistsAsync(tenantId).WaitAsync(ct)).ShouldBeFalse();
+
+        // The authorized start can still claim the same identifier in EventStore.
+        await ProvisionAndReadResultAsync(tenantId, TenantStatus.Active, ct, [appId]);
     }
 
     [Fact]
@@ -208,12 +290,14 @@ public sealed class TenantProvisioningIntegrationTests(AspireIngestionPipelineFi
     }
 
     private async Task<TenantProvisioningResult> ProvisionAndReadResultAsync(
-        string tenantId, TenantStatus expectedStatus, CancellationToken ct)
+        string tenantId, TenantStatus expectedStatus, CancellationToken ct, IReadOnlyList<string> grantAppIds)
     {
         string bearer = AspireIngestionPipelineFixture.MintProvisioningOperatorBearer();
         using var start = new HttpRequestMessage(HttpMethod.Post, MemoriesRoutes.Tenants)
         {
-            Content = JsonContent.Create(new TenantProvisioningInput(tenantId, "Provisioning canary"), options: MemoriesJsonContext.Options),
+            Content = JsonContent.Create(
+                new TenantProvisioningInput(tenantId, "Provisioning canary") { GrantAppIds = grantAppIds },
+                options: MemoriesJsonContext.Options),
         };
         start.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
         using HttpResponseMessage accepted = await fixture.MemoriesClient.SendAsync(start, ct);
@@ -233,6 +317,8 @@ public sealed class TenantProvisioningIntegrationTests(AspireIngestionPipelineFi
                 {
                     status.GetProperty("workflowName").GetString().ShouldBe("TenantProvisioningWorkflow");
                     status.GetProperty("provisioningStatus").GetString().ShouldBe(expectedStatus.ToString().ToLowerInvariant());
+                    status.TryGetProperty("grantAppIds", out _).ShouldBeFalse();
+                    status.ToString().ShouldNotContain(AspireIngestionPipelineFixture.ProvisioningGrantAppId);
                     break;
                 }
             }
@@ -251,6 +337,8 @@ public sealed class TenantProvisioningIntegrationTests(AspireIngestionPipelineFi
         entry.WorkflowInstanceId.ShouldBeNull();
         entry.InitiatingPrincipal.ShouldStartWith("system:");
         entry.OperatorArtifactRevision.ShouldNotBeNull().ShouldBeGreaterThan(0L);
+        entry.GrantAppIds.ShouldBe(grantAppIds);
+        entry.MaterializedGrantAppIds.ShouldBe(expectedStatus == TenantStatus.Active ? grantAppIds : null);
 
         using HttpClient daprClient = AspireIngestionPipelineFixture.CreateDaprSidecarClient(
             fixture.DaprSidecarHttpEndpoint, fixture.DaprApiToken);

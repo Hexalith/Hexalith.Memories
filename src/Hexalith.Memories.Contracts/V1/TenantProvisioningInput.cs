@@ -10,4 +10,7 @@ public sealed record TenantProvisioningInput(string TenantId, string DisplayName
 {
     /// <summary>Gets the number of vector dimensions for the semantic index. Defaults to 768.</summary>
     public int VectorDimensions { get; init; } = 768;
+
+    /// <summary>Gets the optional app IDs selected for the tenant's internal-caller grant.</summary>
+    public IReadOnlyList<string>? GrantAppIds { get; init; }
 }

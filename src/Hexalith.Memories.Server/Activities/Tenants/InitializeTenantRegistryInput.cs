@@ -18,6 +18,10 @@ public sealed record InitializeTenantRegistryInput(
     string? InitiatingPrincipal = null,
     long? OperatorArtifactRevision = null)
 {
+    /// <summary>Gets the canonical grant evidence, absent from historical workflow inputs.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? GrantAppIds { get; init; }
+
     /// <summary>Gets the stable fingerprint of the exact operator identity authorized at initiation.</summary>
     public string? InitiatingIdentityFingerprint { get; init; }
 

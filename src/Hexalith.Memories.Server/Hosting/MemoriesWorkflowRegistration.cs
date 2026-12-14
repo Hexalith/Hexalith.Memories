@@ -105,6 +105,10 @@ internal static class MemoriesWorkflowRegistration
             options.RegisterActivity<DeleteRedisVectorIndexActivity>();
             options.RegisterActivity<DeleteFalkorDbGraphActivity>();
             options.RegisterActivity<InitializeTenantRegistryActivity>();
+            options.RegisterActivity<ValidateTenantProvisioningGrantActivity>();
+            options.RegisterActivity<MaterializeTenantProvisioningGrantActivity>();
+            options.RegisterActivity<VerifyTenantProvisioningGrantActivity>();
+            options.RegisterActivity<RemoveTenantProvisioningGrantActivity>();
             options.RegisterActivity<UpdateTenantStatusActivity>();
             options.RegisterActivity<ReconcileTenantProvisioningMutationActivity>();
             options.RegisterActivity<RemoveTenantRegistryActivity>();
