@@ -29,6 +29,9 @@ public sealed record HumanOperatorResolution(
     int RevocationMaxAgeSeconds,
     DateTimeOffset LoadedAtUtc)
 {
+    /// <summary>Gets the compiled ordinal workload index from the same authorized snapshot.</summary>
+    internal IReadOnlyDictionary<string, WorkloadIdentityResolution>? WorkloadsByAppId { get; init; }
+
     /// <summary>Gets the earliest UTC instant at which this resolution expires: <c>min(LoadedAtUtc + RevocationMaxAgeSeconds, ExpiresAtUtc)</c>.</summary>
     public DateTimeOffset FreshUntilUtc
     {

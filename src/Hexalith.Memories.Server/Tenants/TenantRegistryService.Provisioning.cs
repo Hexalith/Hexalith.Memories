@@ -8,6 +8,8 @@ namespace Hexalith.Memories.Server.Tenants;
 using Dapr.Client;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.EventStore.Domain;
+using Hexalith.Memories.EventStore.Domain.Aggregates;
 using Hexalith.Memories.Server.Serialization;
 
 public sealed partial class TenantRegistryService
@@ -137,6 +139,108 @@ public sealed partial class TenantRegistryService
         && entry.Tenant.Status == TenantStatus.Provisioning
         && entry.WorkflowInstanceId == instanceId
         && entry.ProvisioningAttemptId == instanceId;
+
+    /// <summary>Materializes the committed grant for the exact in-flight provisioning owner.</summary>
+    internal async Task MaterializeProvisioningGrantAsync(
+        string tenantId, string instanceId, string principal, CancellationToken ct)
+    {
+        string stateKey = GetTenantStateKey(tenantId);
+        for (int attempt = 0; attempt < MaxStatusUpdateRetries; attempt++)
+        {
+            (TenantRegistryEntry? entry, string etag) = await GetStoredEntryAndETagAsync(
+                stateKey, ct, ConsistencyMode.Strong).ConfigureAwait(false);
+            RequireProvisioningGrantOwner(entry, tenantId, instanceId, principal, isCompensation: false);
+            if (TenantProvisioningGrant.Matches(entry.GrantAppIds, entry.MaterializedGrantAppIds)
+                || await TryWriteProvisioningRowAsync(
+                    stateKey, entry with { MaterializedGrantAppIds = entry.GrantAppIds }, etag, ct).ConfigureAwait(false))
+            {
+                return;
+            }
+        }
+
+        throw new TenantProvisioningProjectionException("The provisioning grant projection could not be confirmed.");
+    }
+
+    /// <summary>Verifies the entire committed grant against a fresh exact-owner registry read.</summary>
+    internal async Task VerifyProvisioningGrantAsync(
+        string tenantId, string instanceId, string principal, CancellationToken ct)
+    {
+        TenantRegistryEntry? entry = await GetTenantEntryForProvisioningAsync(tenantId, ct).ConfigureAwait(false);
+        RequireProvisioningGrantOwner(entry, tenantId, instanceId, principal, isCompensation: false);
+        RequireProvisioningGrantForStatus(entry, TenantStatus.Active);
+    }
+
+    /// <summary>Fences materialization, removes the owned grant, and verifies its absence.</summary>
+    internal async Task RemoveProvisioningGrantAsync(
+        string tenantId, string instanceId, string principal, CancellationToken ct)
+    {
+        string stateKey = GetTenantStateKey(tenantId);
+        for (int attempt = 0; attempt <= MaxStatusUpdateRetries; attempt++)
+        {
+            (TenantRegistryEntry? entry, string etag) = await GetStoredEntryAndETagAsync(
+                stateKey, ct, ConsistencyMode.Strong).ConfigureAwait(false);
+            RequireProvisioningGrantOwner(entry, tenantId, instanceId, principal, isCompensation: true);
+            if (entry.ProvisioningCompensationStarted == true && entry.MaterializedGrantAppIds is null)
+            {
+                return;
+            }
+
+            if (attempt < MaxStatusUpdateRetries)
+            {
+                // Both changes share the grant's ETag, so no late creation can survive this fence.
+                _ = await TryWriteProvisioningRowAsync(stateKey, entry with
+                {
+                    ProvisioningCompensationStarted = true,
+                    MaterializedGrantAppIds = null,
+                }, etag, ct).ConfigureAwait(false);
+            }
+        }
+
+        throw new TenantProvisioningProjectionException("The provisioning grant removal could not be confirmed.");
+    }
+
+    /// <summary>Reads exact materialized membership for one tenant and app ID without a cache.</summary>
+    internal async Task<bool> HasProvisioningGrantMembershipAsync(string tenantId, string appId, CancellationToken ct)
+    {
+        if (!MemoriesTenantAggregate.IsCanonicalProvisioningTenant(tenantId)
+            || !TenantProvisioningGrant.IsEnumeratedAppId(appId))
+        {
+            return false;
+        }
+
+        TenantRegistryEntry? entry = await GetTenantEntryForProvisioningAsync(tenantId, ct).ConfigureAwait(false);
+        return entry?.Tenant.Id == tenantId
+            && entry.MaterializedGrantAppIds?.Contains(appId, StringComparer.Ordinal) == true;
+    }
+
+    private static void RequireProvisioningGrantOwner(
+        [System.Diagnostics.CodeAnalysis.NotNull] TenantRegistryEntry? entry,
+        string tenantId, string instanceId, string principal, bool isCompensation)
+    {
+        if (!OwnsProvisioningAttempt(entry, tenantId, instanceId)
+            || string.IsNullOrWhiteSpace(principal) || entry.InitiatingPrincipal != principal
+            || entry.ProvisioningTerminalSeal is not null
+            || (!isCompensation && (entry.ProvisioningCompensationStarted == true
+                || entry.GrantAppIds is null || !TenantProvisioningGrant.IsCanonical(entry.GrantAppIds))))
+        {
+            throw new InvalidOperationException("PROVISIONING_IDENTITY_MISMATCH");
+        }
+    }
+
+    private static void RequireProvisioningGrantForStatus(TenantRegistryEntry entry, TenantStatus status)
+    {
+        bool confirmed = status == TenantStatus.Active
+            ? entry.ProvisioningCompensationStarted != true
+                && TenantProvisioningGrant.IsCanonical(entry.GrantAppIds)
+                && TenantProvisioningGrant.Matches(entry.GrantAppIds, entry.MaterializedGrantAppIds)
+            : entry.MaterializedGrantAppIds is null
+                && (entry.GrantAppIds is null || entry.Tenant.Status != TenantStatus.Provisioning
+                    || entry.ProvisioningCompensationStarted == true);
+        if (!confirmed)
+        {
+            throw new TenantProvisioningProjectionException("The provisioning grant state could not be confirmed.");
+        }
+    }
 
     private static void RequireResolvedProvisioningMutation(TenantRegistryEntry entry)
     {

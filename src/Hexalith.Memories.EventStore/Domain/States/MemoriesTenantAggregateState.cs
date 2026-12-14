@@ -29,6 +29,9 @@ public sealed class MemoriesTenantAggregateState
     /// <summary>Gets the first recorded provisioning artifact revision, if available.</summary>
     public long? OperatorArtifactRevision { get; private set; }
 
+    /// <summary>Gets the fingerprint of the original grant evidence, if it was recorded.</summary>
+    public string? GrantAppIdsFingerprint { get; private set; }
+
     /// <summary>Gets the latest provisioning workflow, including after a terminal transition.</summary>
     public string? ProvisioningAttemptId { get; private set; }
 
@@ -67,6 +70,7 @@ public sealed class MemoriesTenantAggregateState
         InitiatingPrincipal = @event.InitiatingPrincipal;
         InitiatingIdentityFingerprint = @event.InitiatingIdentityFingerprint;
         OperatorArtifactRevision = @event.OperatorArtifactRevision;
+        GrantAppIdsFingerprint = TenantProvisioningGrant.Fingerprint(@event.GrantAppIds);
         ProvisioningAttemptId = @event.ProvisioningAttemptId;
         RegisteredAt = @event.RegisteredAt;
         Status = TenantStatus.Provisioning;

@@ -40,6 +40,7 @@ internal sealed class WireContractSnapshot(JsonSerializerOptions options)
             typeof(TraversalResult),
             typeof(ErrorResponse),
             typeof(MemoryUnitStatus),
+            typeof(TenantProvisioningInput),
             typeof(TenantProvisioningWorkflowStatus),
             typeof(IngestionAcceptedResponse),
             typeof(UrlIngestionRequest),

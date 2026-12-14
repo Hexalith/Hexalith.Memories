@@ -27,6 +27,7 @@ using Hexalith.Memories.IntegrationTests.Telemetry.Infrastructure;
 using Hexalith.Memories.Server.Actors;
 using Hexalith.Memories.Server.Admission;
 using Hexalith.Memories.Server.Authentication.OperatorArtifact;
+using Hexalith.Memories.Server.Serialization;
 using Hexalith.Memories.Server.Tenants;
 using Hexalith.Memories.Telemetry;
 using Hexalith.Memories.TestHelpers.Process;
@@ -44,6 +45,9 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
     private const string StateStoreName = "statestore";
     private const string TenantRegistryIndexKey = "tenant-registry-index";
     private const string ProvisioningOperatorSubject = "integration-test-provisioning-operator";
+
+    /// <summary>The allowlisted workload used to verify persisted provisioning grants.</summary>
+    internal const string ProvisioningGrantAppId = "integration-grant-workload";
     private const string OperatorSecretStoreType = "secretstores.local.file";
     internal const string OpenBaoRecoveryTenantId = "tenant-openbao-recovery";
     internal const string OpenBaoRuntimeCanarySecretName = "story29-runtime-canary";
@@ -2345,11 +2349,11 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         HttpClient client = _daprStateClient
             ?? throw new InvalidOperationException("DAPR state client is unavailable before the topology has started.");
-        (TenantRegistryEntry? entry, _) = await GetDaprStateAsync<TenantRegistryEntry>(
+        (StoredTenantRegistryEntry? entry, _) = await GetDaprStateAsync<StoredTenantRegistryEntry>(
             client,
             $"tenant-registry-{tenantId}",
             cancellationToken).ConfigureAwait(false);
-        return entry;
+        return entry is null ? null : PersistenceModelMapper.ToContract(entry);
     }
 
     /// <summary>Starts the stopped FalkorDB resource in place and waits for backend and API recovery.</summary>
@@ -2537,7 +2541,7 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
             publishedAtUtc.AddDays(1),
             new OperatorPrincipalIdentity(ServerDevIssuer, "integration-test-artifact-writer"),
             new OperatorArtifactReviewRecord("34.44", "integration-tests", publishedAtUtc, "Provision integration-test tenants."),
-            Workloads: [],
+            Workloads: [new OperatorWorkloadEntry(ProvisioningGrantAppId, "system:integration-grant-workload", false, [])],
             HumanOperators:
             [
                 new OperatorHumanPrincipalEntry(

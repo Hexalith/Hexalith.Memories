@@ -31,6 +31,10 @@ public sealed record RegisterTenantCommand(
     /// <summary>Gets the failed provisioning attempt this workflow expects to replace.</summary>
     public string? ExpectedPreviousProvisioningAttemptId { get; init; }
 
+    /// <summary>Gets the original app-ID grant evidence, if it was recorded.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? GrantAppIds { get; init; }
+
     /// <inheritdoc/>
     public static string Domain => MemoriesDomain.Tenants;
 

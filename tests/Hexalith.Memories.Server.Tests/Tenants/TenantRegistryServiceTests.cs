@@ -1409,6 +1409,80 @@ public class TenantRegistryServiceTests
             => sink.Add((logLevel, eventId, formatter(state, exception)));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RegisterOrGetTenantEntryAsync_ProjectsOnlyTheCommittedGrantAfterRegistrationResponseLoss(bool isReplacement)
+    {
+        const string tenant = "acme";
+        const string firstAttempt = "wf-1";
+        const string replacementAttempt = "wf-2";
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        string attempt = isReplacement ? replacementAttempt : firstAttempt;
+        string? predecessor = isReplacement ? firstAttempt : null;
+        IReadOnlyList<string> grant = ["app-a", "app-b"];
+        var store = new InMemoryMemoriesCommandStore();
+        var registration = new RegisterTenantCommand(tenant, "Acme", DateTimeOffset.UtcNow)
+        {
+            InitiatingPrincipal = OperatorPrincipal,
+            InitiatingIdentityFingerprint = OperatorIdentityFingerprint,
+            OperatorArtifactRevision = OperatorArtifactRevision,
+            ProvisioningAttemptId = firstAttempt,
+            GrantAppIds = grant,
+        };
+        (await store.CommitTenantLifecycleAsync(tenant, registration, OperatorPrincipal, ct)).ShouldNotBeNull();
+        StoredTenantRegistryEntry? projected = null;
+        if (isReplacement)
+        {
+            var failure = new UpdateTenantLifecycleStatusCommand(tenant, TenantStatus.Failed, DateTimeOffset.UtcNow)
+            {
+                InitiatingPrincipal = OperatorPrincipal,
+                InitiatingIdentityFingerprint = OperatorIdentityFingerprint,
+                OperatorArtifactRevision = OperatorArtifactRevision,
+                ProvisioningAttemptId = firstAttempt,
+                GrantAppIds = grant,
+            };
+            (await store.CommitTenantLifecycleAsync(tenant, failure, OperatorPrincipal, ct)).ShouldNotBeNull();
+            projected = new StoredTenantRegistryEntry(new(tenant, "Acme", TenantStatus.Failed, registration.RegisteredAt),
+                null, InitiatingPrincipal: OperatorPrincipal, OperatorArtifactRevision: OperatorArtifactRevision)
+            {
+                InitiatingIdentityFingerprint = OperatorIdentityFingerprint,
+                ProvisioningAttemptId = firstAttempt,
+                AllowProvisioningRetry = true,
+                GrantAppIds = grant,
+            };
+
+            // EventStore committed the replacement but the registry transaction did not run.
+            (await store.CommitTenantLifecycleAsync(tenant, registration with
+            {
+                ProvisioningAttemptId = replacementAttempt,
+                ExpectedPreviousProvisioningAttemptId = firstAttempt,
+            }, OperatorPrincipal, ct)).ShouldNotBeNull();
+        }
+
+        DaprClient dapr = Substitute.For<DaprClient>();
+        dapr.GetStateAndETagAsync<StoredTenantRegistryEntry?>("statestore", "tenant-registry-acme", cancellationToken: ct)
+            .Returns((projected, isReplacement ? "etag-1" : string.Empty));
+        TenantRegistryService registry = CreateService(dapr, store);
+
+        (await Should.ThrowAsync<InvalidOperationException>(() => registry.RegisterOrGetTenantEntryAsync(
+                tenant, "Acme", attempt, OperatorPrincipal, OperatorIdentityFingerprint, OperatorArtifactRevision,
+                predecessor, ct, ["app-a"]))).Message.ShouldBe("PROVISIONING_IDENTITY_MISMATCH");
+        await dapr.DidNotReceive().ExecuteStateTransactionAsync("statestore",
+            Arg.Any<IReadOnlyList<StateTransactionRequest>>(), metadata: null!, cancellationToken: ct);
+
+        TenantRegistryEntry recovered = await registry.RegisterOrGetTenantEntryAsync(
+            tenant, "Acme", attempt, OperatorPrincipal, OperatorIdentityFingerprint, OperatorArtifactRevision, predecessor, ct, grant);
+
+        recovered.ProvisioningAttemptId.ShouldBe(attempt);
+        recovered.GrantAppIds.ShouldBe(grant);
+        recovered.MaterializedGrantAppIds.ShouldBeNull();
+        await dapr.Received(1).ExecuteStateTransactionAsync("statestore",
+            Arg.Is<IReadOnlyList<StateTransactionRequest>>(requests =>
+                Deserialize<StoredTenantRegistryEntry>(requests[0]).GrantAppIds!.SequenceEqual(grant, StringComparer.Ordinal)),
+            metadata: null!, cancellationToken: ct);
+    }
+
     private static TenantRegistryEntry CreateEntry(
         string tenantId,
         string displayName,

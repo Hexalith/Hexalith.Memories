@@ -110,11 +110,17 @@ The web server and proxies can apply their own size limits to the encoded URL be
 
 `POST /api/v1/tenants` checks operator authority before parsing the request body. A valid artifact that denies the caller yields `403 OPERATOR_FORBIDDEN`. An unavailable or invalid artifact yields `503 OPERATOR_AUTHORITY_UNAVAILABLE`. A human entry with `OperatorScoped = false` invalidates the artifact.
 
+The optional `grantAppIds` array selects exact app IDs from the workload allowlist in the same artifact that authorized the operator. Matching is case-sensitive. Unknown IDs and patterns return `400 INVALID_INPUT`. An omitted or empty array grants no membership. A retry of a failed provisioning preserves the committed selection and refuses a different selection before scheduling. Provisioning verifies the materialized grant before activation, and compensation removes it while preserving the original registration evidence.
+
+If compensation cannot confirm grant removal, the workflow reports `AwaitingProjectionRetry:RemoveGrant:<round>` in its Dapr custom status. After the state store recovers, use that exact marker to resume the original attempt. [Provisioning recovery](./tenant-onboarding-offboarding.md#recover-an-interrupted-provisioning-projection)
+
 The initiating operator can use the `Location` from the 202 response with its bearer. The status route verifies current provisioning authority and matches the exact tenant, workflow instance, issuer, subject, and canonical principal in the durable workflow input. This permits polling before registry initialization and after completion. A completed run can report the tenant provisioning outcome as well as the Dapr runtime status. Matching tenant claims continue to authorize existing status reads, including completed legacy workflows.
 
 ### Drain legacy provisioning before rollout
 
 Legacy in-flight provisioning histories carry no durable operator evidence. Drain them with the old version while it can finish provisioning or compensation.
+
+Keep grant-bearing requests paused throughout a mixed-version rollout. Use the same procedure to drain existing provisioning workflows and retire every worker that lacks grant validation before reopening provisioning.
 
 1. Pause `POST /api/v1/tenants` at each ingress serving the old version. Set `EventStoreIntegration:Routing:AutoProvisionRoutedTenants` to `false` for any old-version replica that starts during the drain. Keep the existing workers and Dapr sidecars available.
 2. Run the workflow inventory for every Dapr app ID and namespace that could have scheduled provisioning. Use either command for the deployment mode. Use the deployment's Dapr API credentials when token enforcement is enabled. The inventory must include pending instances and all pages. [Dapr workflow CLI reference](https://v1-18.docs.dapr.io/reference/cli/dapr-workflow/)

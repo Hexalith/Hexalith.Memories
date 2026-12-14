@@ -12,6 +12,7 @@ using System.Text.Json;
 using Dapr.Client;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.EventStore.Domain;
 using Hexalith.Memories.EventStore.Domain.Aggregates;
 using Hexalith.Memories.EventStore.Domain.Commands;
 using Hexalith.Memories.EventStore.Domain.Results;
@@ -71,7 +72,8 @@ public sealed partial class TenantRegistryService
         string initiatingIdentityFingerprint,
         long operatorArtifactRevision,
         string? expectedPreviousProvisioningAttemptId,
-        CancellationToken ct)
+        CancellationToken ct,
+        IReadOnlyList<string>? grantAppIds = null)
     {
         if (!ProvisioningInitiationEvidence.IsValidOperator(initiatingPrincipal, operatorArtifactRevision)
             || !MemoriesTenantAggregate.IsIdentityFingerprint(initiatingIdentityFingerprint)
@@ -91,7 +93,7 @@ public sealed partial class TenantRegistryService
             if (existing is not null)
             {
                 RequireProvisioningInitializationOwner(existing, tenantId, initiatingPrincipal, initiatingIdentityFingerprint, operatorArtifactRevision,
-                    workflowInstanceId, expectedPreviousProvisioningAttemptId);
+                    workflowInstanceId, expectedPreviousProvisioningAttemptId, grantAppIds);
             }
             else if (expectedPreviousProvisioningAttemptId is not null)
             {
@@ -108,11 +110,13 @@ public sealed partial class TenantRegistryService
                     OperatorArtifactRevision = operatorArtifactRevision,
                     ProvisioningAttemptId = workflowInstanceId,
                     ExpectedPreviousProvisioningAttemptId = expectedPreviousProvisioningAttemptId,
+                    GrantAppIds = grantAppIds,
                 },
                 initiatingPrincipal,
                 ct).ConfigureAwait(false);
             if (!MatchesProvisioningReceipt(receipt, tenantId, initiatingPrincipal, initiatingIdentityFingerprint,
                     operatorArtifactRevision, workflowInstanceId, TenantStatus.Provisioning, allowProvisioningRetry: false)
+                || !TenantProvisioningGrant.Matches(grantAppIds, receipt.GrantAppIds)
                 || receipt.DeletionWorkflowInstanceId != existing?.DeletionWorkflowInstanceId)
             {
                 throw new InvalidOperationException("PROVISIONING_IDENTITY_MISMATCH");
@@ -143,6 +147,7 @@ public sealed partial class TenantRegistryService
                 InitiatingIdentityFingerprint = initiatingIdentityFingerprint,
                 DeletionWorkflowInstanceId = receipt.DeletionWorkflowInstanceId,
                 AllowProvisioningRetry = false,
+                GrantAppIds = receipt.GrantAppIds,
             };
             if (!indexed)
             {
@@ -277,6 +282,7 @@ public sealed partial class TenantRegistryService
                 else
                 {
                     RequireProvisioningStatusOwner(entry, tenantId, status, workflowInstanceId, actorId);
+                    RequireProvisioningGrantForStatus(entry, status);
                     if (entry.Tenant.Status == TenantStatus.Provisioning && entry.ProvisioningTerminalSeal is null)
                     {
                         TenantRegistryEntry pendingEntry = entry with { ProvisioningTerminalSeal = status };
@@ -293,6 +299,7 @@ public sealed partial class TenantRegistryService
                         }
 
                         RequireProvisioningStatusOwner(entry, tenantId, status, workflowInstanceId, actorId);
+                        RequireProvisioningGrantForStatus(entry, status);
                         if (entry.Tenant.Status == TenantStatus.Provisioning && entry.ProvisioningTerminalSeal != status)
                         {
                             throw new TenantProvisioningProjectionException("The provisioning terminal seal could not be confirmed.");
@@ -819,7 +826,8 @@ public sealed partial class TenantRegistryService
         string identityFingerprint,
         long revision,
         string attemptId,
-        string? expectedPredecessor)
+        string? expectedPredecessor,
+        IReadOnlyList<string>? grantAppIds)
     {
         if (entry.Tenant.Id != tenantId)
         {
@@ -837,6 +845,7 @@ public sealed partial class TenantRegistryService
         if (entry.InitiatingPrincipal != principal
             || entry.InitiatingIdentityFingerprint != identityFingerprint
             || entry.OperatorArtifactRevision != revision
+            || !TenantProvisioningGrant.Matches(entry.GrantAppIds, grantAppIds)
             || string.IsNullOrWhiteSpace(entry.ProvisioningAttemptId))
         {
             throw new InvalidOperationException("PROVISIONING_IDENTITY_MISMATCH");
@@ -846,7 +855,8 @@ public sealed partial class TenantRegistryService
             && entry.ProvisioningAttemptId == expectedPredecessor
             && entry.ProvisioningAttemptId != attemptId
             && entry.ProvisioningMutationToken is null
-            && entry.ProvisioningTerminalSeal is null;
+            && entry.ProvisioningTerminalSeal is null
+            && entry.MaterializedGrantAppIds is null;
         if (!replaysCurrent && !replacesFailure)
         {
             throw new InvalidOperationException("TENANT_ALREADY_EXISTS");
@@ -881,12 +891,14 @@ public sealed partial class TenantRegistryService
                 InitiatingIdentityFingerprint = entry.InitiatingIdentityFingerprint,
                 OperatorArtifactRevision = entry.OperatorArtifactRevision,
                 ProvisioningAttemptId = entry.ProvisioningAttemptId,
+                GrantAppIds = entry.GrantAppIds,
             },
             actorId,
             ct).ConfigureAwait(false);
         return MatchesProvisioningReceipt(
             receipt, command.TenantId, entry.InitiatingPrincipal, entry.InitiatingIdentityFingerprint,
             entry.OperatorArtifactRevision, entry.ProvisioningAttemptId, command.Status, allowProvisioningRetry)
+            && TenantProvisioningGrant.Matches(entry.GrantAppIds, receipt.GrantAppIds)
             ? receipt
             : null;
     }

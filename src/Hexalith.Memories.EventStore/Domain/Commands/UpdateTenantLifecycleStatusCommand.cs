@@ -38,6 +38,10 @@ public sealed record UpdateTenantLifecycleStatusCommand(
     /// <summary>Gets whether a failed workflow schedule should restore the pre-deletion status.</summary>
     public bool IsDeletionSchedulingRollback { get; init; }
 
+    /// <summary>Gets the original app-ID grant evidence, if it was recorded.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? GrantAppIds { get; init; }
+
     /// <inheritdoc/>
     public static string Domain => MemoriesDomain.Tenants;
 

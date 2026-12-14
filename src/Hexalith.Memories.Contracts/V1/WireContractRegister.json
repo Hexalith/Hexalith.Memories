@@ -220,6 +220,12 @@
       "axesUsed": {"member": "AxesUsed", "shape": "array<string>", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 13, "introducedIn": "1.0"},
       "evidencePacket": {"member": "EvidencePacket", "shape": "object:EvidencePacket", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 14, "introducedIn": "1.0"}
     },
+    "TenantProvisioningInput": {
+      "tenantId": {"member": "TenantId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.5"},
+      "displayName": {"member": "DisplayName", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.5"},
+      "vectorDimensions": {"member": "VectorDimensions", "shape": "number:int32", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.5"},
+      "grantAppIds": {"member": "GrantAppIds", "shape": "array<string>", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 3, "introducedIn": "1.5"}
+    },
     "TenantProvisioningWorkflowStatus": {
       "workflowName": {"member": "WorkflowName","shape": "string","nullable": false,"presence": "always","requiredOnRead": false,"order": 0,"introducedIn": "1.4"},
       "exists": {"member": "Exists","shape": "boolean","nullable": false,"presence": "always","requiredOnRead": false,"order": 1,"introducedIn": "1.4"},

@@ -15,6 +15,7 @@ using Dapr.Workflow;
 using Grpc.Core;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.EventStore.Domain;
 using Hexalith.Memories.EventStore.Domain.Aggregates;
 using Hexalith.Memories.Server.Actors;
 using Hexalith.Memories.Server.Authentication;
@@ -210,19 +211,49 @@ internal static partial class TenantLifecycleEndpoints
                 }
 
                 HumanOperatorResolution resolution = authority.Value!;
+                if (input.GrantAppIds is { } selected && selected.Any(appId =>
+                    !TenantProvisioningGrant.IsEnumeratedAppId(appId)
+                    || resolution.WorkloadsByAppId?.ContainsKey(appId) != true))
+                {
+                    scope.MarkValidationError("INVALID_INPUT");
+                    return Results.BadRequest(ErrorResults.InvalidInput(
+                        "The tenant provisioning grant is invalid.", "Select only enumerated, allowlisted app IDs."));
+                }
+
+                IReadOnlyList<string>? grantAppIds = input.GrantAppIds is { } requested
+                    ? requested.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray()
+                    : null;
                 string instanceId = $"provision-{input.TenantId}-{Guid.NewGuid():N}";
                 try
                 {
-                    TenantRegistryEntry? existing = await registry.GetTenantEntryAsync(input.TenantId, cancellationToken);
+                    TenantRegistryEntry? existing = await registry.GetTenantEntryForProvisioningAsync(input.TenantId, cancellationToken);
                     bool retry = existing is not null && MemoriesTenantAggregate.IsFailedProvisioning(existing.Tenant.Status);
-                    if (retry && (existing!.Tenant.Id != input.TenantId
-                        || existing.InitiatingPrincipal != resolution.CanonicalPrincipal
-                        || existing.InitiatingIdentityFingerprint != ProvisioningInitiationEvidence.FingerprintIdentity(resolution.Identity)
-                        || existing.AllowProvisioningRetry != true
+                    bool ownsRegistration = existing is not null
+                        && existing.Tenant.Id == input.TenantId
+                        && existing.InitiatingPrincipal == resolution.CanonicalPrincipal
+                        && existing.InitiatingIdentityFingerprint == ProvisioningInitiationEvidence.FingerprintIdentity(resolution.Identity);
+                    if (retry && (!ownsRegistration
+                        || existing!.AllowProvisioningRetry != true
                         || string.IsNullOrWhiteSpace(existing.ProvisioningAttemptId)
                         || existing.OperatorArtifactRevision is not >= 1))
                     {
                         return RejectOperatorAuthority(scope, OperatorArtifactDiagnosticCode.UnknownIdentity, httpContext, authenticationOptions.Value);
+                    }
+
+                    // Omitted requests confer zero privileges. A retry of legacy evidence keeps its
+                    // original absence, while a new registration records an empty set.
+                    if (grantAppIds is null && (!retry || existing!.GrantAppIds is not null))
+                    {
+                        grantAppIds = [];
+                    }
+
+                    if (ownsRegistration && (retry || existing!.GrantAppIds is not null)
+                        && !TenantProvisioningGrant.Matches(existing!.GrantAppIds, grantAppIds))
+                    {
+                        scope.MarkValidationError("INVALID_INPUT");
+                        return Results.BadRequest(ErrorResults.InvalidInput(
+                            "The tenant provisioning grant conflicts with the original registration.",
+                            "Retry with the original grant selection."));
                     }
 
                     TenantProvisioningWorkflowInput workflowInput = new(
@@ -236,6 +267,7 @@ internal static partial class TenantLifecycleEndpoints
                         })
                     {
                         WorkflowInstanceId = instanceId,
+                        GrantAppIds = grantAppIds,
                         ExpectedPreviousProvisioningAttemptId = retry ? existing!.ProvisioningAttemptId : null,
                         RegistrationArtifactRevision = retry ? existing!.OperatorArtifactRevision : null,
                     };
