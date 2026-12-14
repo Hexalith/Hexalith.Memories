@@ -82,6 +82,9 @@ public static class MemoriesRoutes
     /// <summary>Single tenant route (<c>GET</c> / <c>PATCH</c> / <c>DELETE</c> at <c>/api/v1/tenants/{tenantId}</c>).</summary>
     public const string Tenant = "/api/v1/tenants/{tenantId}";
 
+    /// <summary>Operator-authorized tenant grant amendment route (PATCH).</summary>
+    public const string TenantGrant = "/api/v1/tenants/{tenantId}/grant";
+
     /// <summary>Tenant embedding-config route (<c>GET</c> / <c>PUT</c> at <c>/api/v1/tenants/{tenantId}/embedding-config</c>).</summary>
     public const string TenantEmbeddingConfig = "/api/v1/tenants/{tenantId}/embedding-config";
 

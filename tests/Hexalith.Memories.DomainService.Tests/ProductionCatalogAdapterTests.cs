@@ -33,7 +33,7 @@ public sealed class ProductionCatalogAdapterTests
         MethodInfo factory = source.SourceType.GetMethod("Create", BindingFlags.Public | BindingFlags.Static, Type.EmptyTypes).ShouldNotBeNull();
         var actual = factory.Invoke(null, null).ShouldBeAssignableTo<IEnumerable<IDeclaredIdempotencyIntentAdapter>>().ShouldNotBeNull().ToArray();
 
-        actual.Length.ShouldBe(7);
+        actual.Length.ShouldBe(8);
         foreach (IDeclaredIdempotencyIntentAdapter adapter in actual)
         {
             adapter.GetType().GetGenericTypeDefinition().ShouldBe(typeof(DeclaredIdempotencyIntentAdapter<>));
@@ -46,7 +46,7 @@ public sealed class ProductionCatalogAdapterTests
             .Select(RouteCatalogCodec.ComputeDeclarationDigest).Order(StringComparer.Ordinal)
             .ShouldBe(actual.Select(adapter => RouteCatalogCodec.ComputeDeclarationDigest(adapter.Declaration.Route)).Order(StringComparer.Ordinal));
         IReadOnlyList<RouteOperationContract> operations = CompiledRouteCatalogDeclarations.ReadOperations(owners);
-        operations.Count.ShouldBe(7);
+        operations.Count.ShouldBe(8);
         foreach (RouteOperationContract operation in operations)
         {
             operation.Ingress.ShouldBe("internal");

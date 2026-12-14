@@ -296,6 +296,41 @@ public sealed class MemoriesAggregateAdapterTests
             : "The Memories command or replayed state does not match its authenticated aggregate scope.");
     }
 
+    [Fact]
+    public async Task AmendmentRequiresGatewayPrincipalAndTenantAndReplaysOriginalReceipt()
+    {
+        var adapter = new MemoriesTenantAggregateAdapter();
+        var legacy = new MemoriesTenantAggregateState();
+        legacy.Apply(new TenantRegisteredEvent("tenant-a", "Synthetic", Now));
+        legacy.Apply(new TenantLifecycleStatusUpdatedEvent("tenant-a", TenantStatus.Active, Now));
+        JsonElement snapshot = JsonSerializer.SerializeToElement(legacy, Json);
+        string[] members = Enumerable.Range(0, 5000).Select(i => $"worker-{i:D5}").ToArray();
+        var command = new AmendTenantGrantCommand("tenant-a", new("id-1", 0, members, []), null,
+            "system:operator", new string('A', 64), 7);
+        CommandEnvelope envelope = OperatorEnvelope(command);
+        object source = new DomainServiceCurrentState(snapshot, [], 2, 2);
+        await AssertScopeRefusal(() => Process(adapter, envelope with { TenantId = "tenant-b" }, source));
+        await AssertScopeRefusal(() => Process(adapter, envelope with { UserId = "system:other" }, source),
+            "The tenant command does not match the authenticated operator.");
+        await AssertScopeRefusal(() => Process(adapter, envelope with { Extensions = null }, source),
+            "The tenant command does not match the authenticated operator.");
+        DomainResult committed = await Process(adapter, envelope, source);
+        TenantGrantAmendedEvent receipt = committed.Events.ShouldHaveSingleItem().ShouldBeOfType<TenantGrantAmendedEvent>();
+        receipt.Confirms(command).ShouldBeTrue();
+        EventEnvelope tail = Stored(receipt, MemoriesDomain.Tenants, "tenant-a", 3);
+        DomainResult replay = await Process(adapter, envelope, new DomainServiceCurrentState(snapshot, [tail], 2, 3));
+        replay.Events.ShouldBeEmpty();
+        replay.ResultPayload.ShouldBe(committed.ResultPayload);
+        JsonSerializer.Serialize(receipt, Json).Length.ShouldBeGreaterThan(65_536);
+        replay.ResultPayload!.Length.ShouldBeLessThan(256);
+        TenantGrantReceipt compact = JsonSerializer.Deserialize<TenantGrantReceipt>(replay.ResultPayload!, Json).ShouldNotBeNull();
+        compact.Verify(command with { OperatorArtifactRevision = 8 }).ShouldNotBeNull().Amendment.OperatorArtifactRevision.ShouldBe(7);
+        (compact with { OperatorArtifactRevision = 6 }).Verify(command).ShouldBeNull();
+        legacy.Apply(receipt);
+        object folded = new DomainServiceCurrentState(JsonSerializer.SerializeToElement(legacy, Json), [], 3, 3);
+        (await Process(adapter, envelope, folded)).ResultPayload.ShouldBe(committed.ResultPayload);
+    }
+
     private static async Task AssertScopeRefusal(Func<Task<DomainResult>> action, string reason = "The Memories command or replayed state does not match its authenticated aggregate scope.")
     {
         Exception failure = await Should.ThrowAsync<Exception>(action);

@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.EventStoreIntegration;
 
 using Hexalith.Memories.EventStore.Domain.Commands;
+using Hexalith.Memories.EventStore.Domain.Events;
 using Hexalith.Memories.EventStore.Domain.Results;
 
 /// <summary>Submits authoritative Memories domain commands to Hexalith.EventStore.</summary>
@@ -24,6 +25,11 @@ public interface IMemoriesCommandStore
         string actorId,
         CancellationToken cancellationToken)
         where TCommand : IMemoriesCommandContract;
+
+    /// <summary>Commits one authenticated grant amendment and returns a verified receipt or null for explicit refusal. Unverified results throw.</summary>
+    Task<TenantGrantAmendedEvent?> CommitGrantAmendmentAsync(
+        AmendTenantGrantCommand command, CancellationToken cancellationToken)
+        => throw new NotSupportedException();
 
     /// <summary>Commits a bound tenant lifecycle command.</summary>
     /// <returns>The authoritative receipt, or null for a definitive refusal.</returns>

@@ -290,6 +290,17 @@ internal static partial class TenantLifecycleEndpoints
             }
         });
 
+        app.MapPatch(MemoriesRoutes.TenantGrant, AmendGrantAsync)
+            .WithName(TenantAuthorizationMiddleware.GrantAmendmentEndpointName)
+            .AddEndpointFilter(EndpointTelemetryFilter.For(new EndpointTelemetryDescriptor(
+                AccessTelemetryLog.OperationTenantLifecycle, MemoriesActivitySource.TenantLifecycle, 7506, 7516)
+            {
+                // A tenant-free caller cannot attribute rejected probes to a tenant.
+                TenantIdResolver = static _ => null,
+                ConfigureActivity = static (_, invocation, scope) => invocation.HttpContext.Features.Set(scope),
+                QueryParamsFactory = static _ => CreateAuditQueryParams("tenant-grant-amendment"),
+            }));
+
         app.MapGet(MemoriesRoutes.TenantProvisionStatus, (
             IDaprWorkflowClient workflowClient,
             TenantStatusGuard tenantGuard,

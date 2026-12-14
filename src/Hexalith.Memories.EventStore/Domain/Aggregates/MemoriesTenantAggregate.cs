@@ -86,6 +86,29 @@ public static class MemoriesTenantAggregate
         ]), state, attempt, TenantStatus.Provisioning, command.GrantAppIds, allowProvisioningRetry: false);
     }
 
+    /// <summary>Serializes amendments against lifecycle status, revision and exact predecessor evidence.</summary>
+    public static MemoriesDomainResult Handle(AmendTenantGrantCommand command, MemoriesTenantAggregateState? state)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        if (state?.Status != TenantStatus.Active || state.TenantId != command.TenantId || !command.IsValid())
+        {
+            return MemoriesDomainResult.NoOp();
+        }
+
+        if (state.LatestGrantAmendment is { } latest && latest.Confirms(command))
+        {
+            return MemoriesDomainResult.NoOp() with { GrantReceipt = latest };
+        }
+
+        if (!state.CanAmend(command))
+        {
+            return MemoriesDomainResult.NoOp();
+        }
+
+        var receipt = new TenantGrantAmendedEvent(command, state.GrantRevision + 1, command.ResultingAppIds());
+        return MemoriesDomainResult.Success([receipt]) with { GrantReceipt = receipt };
+    }
+
     /// <summary>Changes provisioning status only for the current attempt, with exact terminal replay.</summary>
     public static MemoriesDomainResult Handle(UpdateTenantLifecycleStatusCommand command, MemoriesTenantAggregateState? state)
     {

@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.Serialization;
 using System.Text.Json.Serialization;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.EventStore.Domain.Events;
 using Hexalith.Memories.Server.Tenants;
 
 /// <summary>Durable tenant registry entry including workflow ownership.</summary>
@@ -35,6 +36,10 @@ internal sealed record StoredTenantRegistryEntry(
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? MaterializedGrantAppIds { get; init; }
+
+    /// <summary>Gets the last verified amendment, independent of the provisioning evidence.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TenantGrantAmendedEvent? LatestGrantAmendment { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ProvisioningMutationToken { get; init; }

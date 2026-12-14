@@ -15,6 +15,7 @@ using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore.Domain;
 using Hexalith.Memories.EventStore.Domain.Commands;
+using Hexalith.Memories.EventStore.Domain.Events;
 using Hexalith.Memories.EventStore.Domain.Results;
 using Hexalith.Memories.Server.Tenants;
 
@@ -75,35 +76,8 @@ internal sealed class EventStoreMemoriesCommandStore(
         CancellationToken cancellationToken)
         where TCommand : IMemoriesCommandContract
     {
-        string messageId = BaUlid.New(UlidOptions).ToString();
-        SubmitCommandResponse response;
-        try
-        {
-            response = await SubmitRawAsync(
-                tenantId, command, actorId, messageId, idempotencyKey: null, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is HttpRequestException or TimeoutException
-            || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
-            || (ex is EventStoreGatewayException gatewayError && IsUncertainLifecycleCommit(gatewayError)))
-        {
-            throw new TenantProvisioningProjectionException("The EventStore tenant lifecycle commit could not be confirmed.");
-        }
-
-        // The gateway exposes a result payload only after it has verified the matched command's durable
-        // Completed status. Accepted correlations and status-only reconciliation cannot prove ownership.
-        if (response.MessageId != messageId || response.CorrelationId != messageId)
-        {
-            return null;
-        }
-
-        // The gateway can also omit the reason when the status read fails after dispatch.
-        if (response.ResultPayloadOmissionReason is not null || response.ResultPayload is null)
-        {
-            throw new TenantProvisioningProjectionException("EventStore did not confirm the tenant lifecycle result.");
-        }
-
-        // An explicit no-op refusal is false. Only a structured result can establish ownership.
-        if (response.ResultPayload is not { ValueKind: JsonValueKind.Object } result)
+        JsonElement? payload = await CommitLifecycleAsync(tenantId, command, actorId, cancellationToken).ConfigureAwait(false);
+        if (payload is not { ValueKind: JsonValueKind.Object } result)
         {
             return null;
         }
@@ -131,6 +105,66 @@ internal sealed class EventStoreMemoriesCommandStore(
         {
             return null;
         }
+    }
+
+    /// <inheritdoc/>
+    public async Task<TenantGrantAmendedEvent?> CommitGrantAmendmentAsync(
+        AmendTenantGrantCommand command, CancellationToken cancellationToken)
+    {
+        JsonElement? payload = await CommitLifecycleAsync(
+            command.TenantId, command, command.InitiatingPrincipal, cancellationToken).ConfigureAwait(false);
+        if (payload is { ValueKind: JsonValueKind.False })
+        {
+            return null;
+        }
+
+        try
+        {
+            if (payload?.Deserialize<TenantGrantReceipt>(ReceiptOptions)?.Verify(command) is { } receipt)
+            {
+                return receipt;
+            }
+        }
+        catch (JsonException)
+        {
+            // A malformed result cannot establish an aggregate refusal.
+        }
+
+        throw new TenantProvisioningProjectionException("The grant decision could not be verified.");
+    }
+
+    private async Task<JsonElement?> CommitLifecycleAsync<TCommand>(
+        string tenantId, TCommand command, string actorId, CancellationToken cancellationToken)
+        where TCommand : IMemoriesCommandContract
+    {
+        string messageId = BaUlid.New(UlidOptions).ToString();
+        SubmitCommandResponse response;
+        try
+        {
+            response = await SubmitRawAsync(
+                tenantId, command, actorId, messageId, idempotencyKey: null, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TimeoutException
+            || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+            || (ex is EventStoreGatewayException gatewayError && IsUncertainLifecycleCommit(gatewayError)))
+        {
+            throw new TenantProvisioningProjectionException("The EventStore tenant lifecycle commit could not be confirmed.");
+        }
+
+        // The gateway exposes a result payload only after it has verified the matched command's durable
+        // Completed status. Accepted correlations and status-only reconciliation cannot prove ownership.
+        if (response.MessageId != messageId || response.CorrelationId != messageId)
+        {
+            return null;
+        }
+
+        // The gateway can also omit the reason when the status read fails after dispatch.
+        if (response.ResultPayloadOmissionReason is not null || response.ResultPayload is null)
+        {
+            throw new TenantProvisioningProjectionException("EventStore did not confirm the tenant lifecycle result.");
+        }
+
+        return response.ResultPayload;
     }
 
     /// <inheritdoc/>

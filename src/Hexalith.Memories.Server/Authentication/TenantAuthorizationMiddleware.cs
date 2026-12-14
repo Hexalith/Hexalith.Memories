@@ -18,6 +18,9 @@ public sealed class TenantAuthorizationMiddleware(
     RequestDelegate next,
     ILogger<TenantAuthorizationMiddleware> logger)
 {
+    /// <summary>Names the PATCH endpoint that performs its own operator-only authorization.</summary>
+    internal const string GrantAmendmentEndpointName = "MemoriesTenantGrantAmendment";
+
     /// <summary>Names the exact endpoint authorized to check tenant-free provisioning status.</summary>
     internal const string ProvisioningStatusEndpointName = "MemoriesTenantProvisionStatus";
 
@@ -31,6 +34,8 @@ public sealed class TenantAuthorizationMiddleware(
 
         string? tenantId = GetTenantId(context);
         if (!string.IsNullOrWhiteSpace(tenantId)
+            && !(HttpMethods.IsPatch(context.Request.Method)
+                && context.GetEndpoint()?.Metadata.GetMetadata<IEndpointNameMetadata>()?.EndpointName == GrantAmendmentEndpointName)
             && !IsTenantFreeProvisioningStatus(context, authenticationOptions.Value.TenantClaimName)
             && !TenantAuthorizationEndpointFilter.TryAuthorizeTenant(
                 context,

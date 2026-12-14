@@ -5,12 +5,46 @@
 
 namespace Hexalith.Memories.EventStore.Domain.States;
 
+using System.Collections.Immutable;
+
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.EventStore.Domain.Commands;
 using Hexalith.Memories.EventStore.Domain.Events;
 
 /// <summary>Folded Memories tenant lifecycle aggregate state.</summary>
 public sealed class MemoriesTenantAggregateState
 {
+    /// <summary>Gets consumed IDs, including decisions preceding the latest snapshot.</summary>
+    public ImmutableHashSet<string> AmendmentIds { get; private set; } = ImmutableHashSet.Create<string>(StringComparer.Ordinal);
+
+    /// <summary>Gets the most recent committed live grant, separate from the registration.</summary>
+    public TenantGrantAmendedEvent? LatestGrantAmendment { get; private set; }
+
+    /// <summary>Gets the current live grant revision.</summary>
+    public long GrantRevision => LatestGrantAmendment?.Revision ?? 0;
+
+    /// <summary>Checks tenant ownership, revision and exact predecessor for a new decision or event fold.</summary>
+    internal bool CanAmend(AmendTenantGrantCommand command)
+        => Status == TenantStatus.Active && TenantId == command.TenantId
+            && command.Change.ExpectedRevision == GrantRevision
+            && !AmendmentIds.Contains(command.Change.AmendmentId)
+            && TenantProvisioningGrant.Fingerprint(command.PreviousAppIds) == (LatestGrantAmendment is { } latest
+                ? TenantProvisioningGrant.Fingerprint(latest.AppIds)
+                : GrantAppIdsFingerprint);
+
+    /// <summary>Applies an authorized amendment without changing registration evidence.</summary>
+    public void Apply(TenantGrantAmendedEvent @event)
+    {
+        ArgumentNullException.ThrowIfNull(@event);
+        if (@event.Amendment is not { } command || !@event.Confirms(command) || !CanAmend(command))
+        {
+            throw new InvalidOperationException("The amendment does not match the tenant grant history.");
+        }
+
+        LatestGrantAmendment = @event;
+        AmendmentIds = AmendmentIds.Add(command.Change.AmendmentId);
+    }
+
     /// <summary>Gets the tenant identifier.</summary>
     public string TenantId { get; private set; } = string.Empty;
 

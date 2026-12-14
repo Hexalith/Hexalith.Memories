@@ -96,6 +96,8 @@ internal static class MemoriesWorkflowRegistration
             options.RegisterActivity<PersistFailedUnitActivity>();
             options.RegisterActivity<UpdateCaseIngestionCounterActivity>();
 
+            options.RegisterWorkflow<TenantGrantAmendmentWorkflow>();
+            options.RegisterActivity<AmendTenantGrantActivity>();
             options.RegisterWorkflow<TenantProvisioningWorkflow>();
             options.RegisterActivity<ProvisionRediSearchActivity>();
             options.RegisterActivity<ProvisionRedisVectorActivity>();

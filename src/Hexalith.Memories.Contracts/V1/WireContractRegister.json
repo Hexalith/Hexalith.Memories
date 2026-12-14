@@ -220,6 +220,15 @@
       "axesUsed": {"member": "AxesUsed", "shape": "array<string>", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 13, "introducedIn": "1.0"},
       "evidencePacket": {"member": "EvidencePacket", "shape": "object:EvidencePacket", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 14, "introducedIn": "1.0"}
     },
+    "TenantGrantAmendmentInput": {
+      "amendmentId": {"member": "AmendmentId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 0, "introducedIn": "1.6"},
+      "expectedRevision": {"member": "ExpectedRevision", "shape": "number:int64", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 1, "introducedIn": "1.6"},
+      "add": {"member": "Add", "shape": "array<string>", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 2, "introducedIn": "1.6"},
+      "remove": {"member": "Remove", "shape": "array<string>", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 3, "introducedIn": "1.6"}
+    },
+    "TenantGrantAmendmentResult": {
+      "revision": {"member": "Revision", "shape": "number:int64", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.6"}
+    },
     "TenantProvisioningInput": {
       "tenantId": {"member": "TenantId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.5"},
       "displayName": {"member": "DisplayName", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.5"},
@@ -511,7 +520,9 @@
       "TENANT_DELETING": {"identity": "TENANT_DELETING", "shape": "string", "introducedIn": "1.0"},
       "TENANT_FAILED": {"identity": "TENANT_FAILED", "shape": "string", "introducedIn": "1.0"},
       "TENANT_FORBIDDEN": {"identity": "TENANT_FORBIDDEN", "shape": "string", "introducedIn": "1.0"},
+      "TENANT_GRANT_CONFLICT": {"identity": "TENANT_GRANT_CONFLICT", "shape": "string", "introducedIn": "1.6"},
       "TENANT_ID_INVALID": {"identity": "TENANT_ID_INVALID", "shape": "string", "introducedIn": "1.0"},
+      "TENANT_NOT_ACTIVE": {"identity": "TENANT_NOT_ACTIVE", "shape": "string", "introducedIn": "1.6"},
       "TENANT_NOT_FOUND": {"identity": "TENANT_NOT_FOUND", "shape": "string", "introducedIn": "1.0"},
       "TENANT_PROVISIONING": {"identity": "TENANT_PROVISIONING", "shape": "string", "introducedIn": "1.0"},
       "TENANT_UNAVAILABLE": {"identity": "TENANT_UNAVAILABLE", "shape": "string", "introducedIn": "1.0"},

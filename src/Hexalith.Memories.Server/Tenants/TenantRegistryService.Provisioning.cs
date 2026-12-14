@@ -230,7 +230,8 @@ public sealed partial class TenantRegistryService
     private static void RequireProvisioningGrantForStatus(TenantRegistryEntry entry, TenantStatus status)
     {
         bool confirmed = status == TenantStatus.Active
-            ? entry.ProvisioningCompensationStarted != true
+            ? entry.LatestGrantAmendment is null
+                && entry.ProvisioningCompensationStarted != true
                 && TenantProvisioningGrant.IsCanonical(entry.GrantAppIds)
                 && TenantProvisioningGrant.Matches(entry.GrantAppIds, entry.MaterializedGrantAppIds)
             : entry.MaterializedGrantAppIds is null

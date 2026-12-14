@@ -83,6 +83,149 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
         ActivitySource.AddActivityListener(_listener);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task GrantPatch_AuthorizesBeforeParsingAndDoesNotExemptOtherRoutes(bool permitted, bool tenantClaim)
+    {
+        OperatorHumanPrincipalEntry human = new(ServerTestBearerToken.Issuer, AuthorizedSubject,
+            $"system:{AuthorizedSubject}", true,
+            [permitted ? OperatorLifecycleOperation.GrantAmendment : OperatorLifecycleOperation.TenantProvisioning]);
+        SetArtifactJson(_factory.DaprClient, OperatorIdentityArtifactJson.Serialize(CreateArtifact(DateTimeOffset.UtcNow, [human])));
+        using WebApplicationFactory<Program> host = CreateHost();
+        using HttpClient client = CreateOperatorClient(host, AuthorizedSubject, tenantClaim ? [TenantId] : []);
+        using var malformed = new StringContent("{", Encoding.UTF8, "application/json");
+        using HttpResponseMessage response = await client.PatchAsync(
+            $"/api/v1/tenants/{TenantId}/grant", malformed, TestContext.Current.CancellationToken);
+        response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        response.Headers.Contains("X-Grant-Revision").ShouldBeFalse();
+        (await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).ShouldNotContain(TenantId);
+        _activities.Where(item => item.OperationName == MemoriesActivitySource.TenantLifecycle)
+            .ShouldHaveSingleItem().GetTagItem(MemoriesActivitySource.TagTenantId).ShouldBe(RejectedTenant);
+        _factory.DaprClient.ReceivedCalls().ShouldNotContain(call =>
+            call.GetMethodInfo().Name.StartsWith("GetState", StringComparison.Ordinal));
+        using HttpClient tenantFree = CreateOperatorClient(host, AuthorizedSubject, []);
+        using HttpResponseMessage unrelated = await tenantFree.PatchAsJsonAsync(
+            $"/api/v1/tenants/{TenantId}", new { displayName = "Changed" }, TestContext.Current.CancellationToken);
+        unrelated.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        _workflowClient.ReceivedCalls().ShouldBeEmpty();
+        _commandStore.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GrantPatch_RejectsInvalidDeltasAndNonActiveTenantsWithoutDispatch()
+    {
+        SetArtifactJson(_factory.DaprClient, OperatorIdentityArtifactJson.Serialize(CreateArtifact(DateTimeOffset.UtcNow,
+            [new(ServerTestBearerToken.Issuer, AuthorizedSubject, $"system:{AuthorizedSubject}", true,
+                [OperatorLifecycleOperation.GrantAmendment])])));
+        using WebApplicationFactory<Program> host = CreateHost();
+        using HttpClient client = CreateOperatorClient(host, AuthorizedSubject, []);
+        string path = $"/api/v1/tenants/{TenantId}/grant";
+        TenantGrantAmendmentInput change = new("id", 0, ["Worker-a"], []);
+        TenantGrantAmendmentInput[] invalid =
+        [
+            change with { Add = ["*"] },
+            change with { Add = ["worker-a"] },
+            change with { Remove = ["unknown"] },
+            change with { Remove = ["Worker-a"] },
+            change with { Add = ["Worker-a", "Worker-a"] },
+            change with { Add = [] },
+            change with { ExpectedRevision = -1 },
+            change with { AmendmentId = "" },
+        ];
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        foreach (var item in invalid)
+        {
+            using HttpResponseMessage response = await client.PatchAsJsonAsync(path, item, ct);
+            response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+            (await response.Content.ReadAsStringAsync(ct)).ShouldNotContain("Worker-a");
+        }
+
+        foreach (TenantStatus status in Enum.GetValues<TenantStatus>().Where(value => value != TenantStatus.Active))
+        {
+            _factory.DaprClient.GetStateAsync<StoredTenantRegistryEntry?>(
+                "statestore", $"tenant-registry-{TenantId}", ConsistencyMode.Strong, cancellationToken: Arg.Any<CancellationToken>())
+                .Returns(new StoredTenantRegistryEntry(new(TenantId, "A tenant", status, DateTimeOffset.UtcNow), null));
+            using HttpResponseMessage response = await client.PatchAsJsonAsync(path, change, ct);
+            response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+            response.Headers.Contains("X-Grant-Revision").ShouldBeFalse();
+        }
+
+        _workflowClient.ReceivedCalls().ShouldBeEmpty();
+        _commandStore.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("body", 0)]
+    [InlineData("initial-read", 1)]
+    [InlineData("final-read", 2)]
+    [InlineData("unconfirmed", 2)]
+    [InlineData("refused", 2)]
+    public async Task GrantPatch_WithholdsRevisionAfterAuthorityExpiresOrOutcomeIsUncertain(string scenario, int expectedReads)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        DateTimeOffset now = clock.GetUtcNow();
+        var identity = new OperatorPrincipalIdentity(ServerTestBearerToken.Issuer, AuthorizedSubject);
+        string json = OperatorIdentityArtifactJson.Serialize(CreateArtifact(now,
+            [new(identity.Issuer, identity.Subject, $"system:{AuthorizedSubject}", true,
+                [OperatorLifecycleOperation.GrantAmendment])]));
+        ValidatedOperatorIdentityArtifact snapshot = OperatorIdentityArtifactValidator.ParseAndValidate(json, now).Value.ShouldNotBeNull();
+        HumanOperatorResolution human = snapshot.HumanOperatorsByIdentity[identity] with { WorkloadsByAppId = snapshot.WorkloadsByAppId };
+        var lookup = Substitute.For<IOperatorIdentityArtifactLookup>();
+        lookup.AuthorizeHumanLifecycleOperationAsync(
+            Arg.Any<ClaimsPrincipal>(), OperatorLifecycleOperation.GrantAmendment, Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                if (scenario == "body")
+                {
+                    clock.Advance(TimeSpan.FromSeconds(60));
+                }
+
+                return OperatorArtifactLookupResult<HumanOperatorResolution>.Success(human);
+            });
+        int reads = 0;
+        _factory.DaprClient.GetStateAsync<StoredTenantRegistryEntry?>(
+            "statestore", $"tenant-registry-{TenantId}", ConsistencyMode.Strong, cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                reads++;
+                if ((scenario == "initial-read" && reads == 1) || (scenario == "final-read" && reads == 2))
+                {
+                    clock.Advance(TimeSpan.FromSeconds(60));
+                }
+
+                return new StoredTenantRegistryEntry(new(TenantId, "A tenant", TenantStatus.Active, now), null);
+            });
+
+        TenantGrantWorkflowInput? scheduled = null;
+        _workflowClient.ScheduleNewWorkflowAsync(nameof(TenantGrantAmendmentWorkflow), Arg.Any<string>(),
+            Arg.Do<TenantGrantWorkflowInput>(value => scheduled = value), (DateTimeOffset?)null, Arg.Any<CancellationToken>())
+            .Returns(call => call.ArgAt<string>(1));
+        _workflowClient.WaitForWorkflowCompletionAsync(Arg.Any<string>(), true, Arg.Any<CancellationToken>())
+            .Returns(call => CreateWorkflowState(call.ArgAt<string>(0), nameof(TenantGrantAmendmentWorkflow),
+                WorkflowRuntimeStatus.Completed, scheduled,
+                scenario == "unconfirmed" ? TenantGrantOutcome.Unconfirmed : TenantGrantOutcome.Refused));
+        using WebApplicationFactory<Program> host = CreateHost(services =>
+        {
+            services.AddSingleton<TimeProvider>(clock);
+            services.AddSingleton(lookup);
+        });
+        using HttpClient client = CreateOperatorClient(host, AuthorizedSubject, []);
+        using HttpResponseMessage response = await client.PatchAsJsonAsync($"/api/v1/tenants/{TenantId}/grant",
+            new TenantGrantAmendmentInput("change", 0, ["Worker-a"], []), TestContext.Current.CancellationToken);
+        reads.ShouldBe(expectedReads);
+        (scheduled is not null).ShouldBe(expectedReads == 2);
+        response.StatusCode.ShouldBe(scenario == "refused" ? HttpStatusCode.Conflict : HttpStatusCode.ServiceUnavailable);
+        response.Headers.Contains("X-Grant-Revision").ShouldBe(scenario == "refused");
+        string body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        body.ShouldContain(scenario switch
+        {
+            "refused" => "TENANT_GRANT_CONFLICT",
+            "unconfirmed" => "DAPR_UNAVAILABLE",
+            _ => "OPERATOR_AUTHORITY_UNAVAILABLE",
+        });
+    }
+
     [Fact]
     public async Task PostTenants_ConformingOperator_SchedulesOnlyServerDerivedAuthority()
     {
@@ -923,13 +1066,18 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
     }
 
     private static WorkflowState CreateWorkflowState(
-        string instanceId, string name, WorkflowRuntimeStatus status, TenantProvisioningWorkflowInput? input)
+        string instanceId, string name, WorkflowRuntimeStatus status, object? input, TenantGrantOutcome? grantOutcome = null)
     {
         JsonDaprSerializer serializer = new();
         Type metadataType = Type.GetType("Dapr.Workflow.Client.WorkflowMetadata, Dapr.Workflow", throwOnError: true)!;
         DateTime now = DateTime.UtcNow;
         object metadata = Activator.CreateInstance(metadataType, instanceId, name, status, now, now, serializer)!;
         metadataType.GetProperty("SerializedInput")!.SetValue(metadata, serializer.Serialize(input));
+        if (grantOutcome is { } outcome)
+        {
+            metadataType.GetProperty("SerializedOutput")!.SetValue(metadata, serializer.Serialize(outcome));
+        }
+
         return (WorkflowState)Activator.CreateInstance(typeof(WorkflowState),
             BindingFlags.Instance | BindingFlags.NonPublic, binder: null, args: [metadata], culture: null)!;
     }
