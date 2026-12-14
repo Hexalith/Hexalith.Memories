@@ -4,7 +4,7 @@
 
 This document publishes the canonical invocable surface of the Memories Server — every `/api/v1/*` REST route plus the Dapr pub/sub delivery and subscription-discovery operations — in one operator-facing place so an external Dapr access-control policy (`accesscontrol.memories.yaml`) can be verified against real operation paths instead of an unverified `/process` placeholder.
 
-Origin: MEM-3 (Parties consumer integration intake, Sprint Change Proposal 2026-05-27). The routes below already exist in code (58 minimal-API endpoints in the Server host, a pub/sub controller, and the framework-emitted subscription handler); this contract **publishes** them as the ACL-verifiable surface and **guards** them against drift. **Full OpenAPI/Swagger document emission stays explicitly deferred** — see [Deferred: OpenAPI document generation](#deferred-openapi-document-generation) below.
+Origin: MEM-3 (Parties consumer integration intake, Sprint Change Proposal 2026-05-27). The routes below already exist in code (59 minimal-API endpoints in the Server host, a pub/sub controller, and the framework-emitted subscription handler); this contract **publishes** them as the ACL-verifiable surface and **guards** them against drift. **Full OpenAPI/Swagger document emission stays explicitly deferred** — see [Deferred: OpenAPI document generation](#deferred-openapi-document-generation) below.
 
 > **Code is the source of truth.** Every route in this document is mirrored from the authoritative source file named in its section. A structure-aware drift-guard test (see [Automated enforcement](#automated-enforcement)) fails the build if a mapped endpoint is added without documenting it, or if a documented route diverges from code.
 
@@ -23,7 +23,7 @@ This satisfies "method, path, and Dapr operation semantics" (AC2): the table giv
 
 ## REST `/api/v1/*` operation surface
 
-All 58 routes below are minimal-API endpoints mapped in `src/Hexalith.Memories.Server/Program.cs` (`app.MapGet/Post/Put/Delete/Patch`). There are no `MapGroup`/route-group prefixes; each path is the full template. The drift-guard test derives this list from the source, so a newly added endpoint that is not documented here fails the build.
+All 59 routes below are minimal-API endpoints mapped in `src/Hexalith.Memories.Server/Program.cs` (`app.MapGet/Post/Put/Delete/Patch`). There are no `MapGroup`/route-group prefixes; each path is the full template. The drift-guard test derives this list from the source, so a newly added endpoint that is not documented here fails the build.
 
 For the directory submission and status routes, see the allowlist, batch scheduling, and
 recovery contract in [Directory Ingestion Operations](./directory-ingestion.md).
@@ -44,6 +44,7 @@ recovery contract in [Directory Ingestion Operations](./directory-ingestion.md).
 | Tenants | `GET /api/v1/tenants` | List tenants. |
 | Tenants | `GET /api/v1/tenants/{tenantId}` | Read a tenant. |
 | Tenants | `GET /api/v1/tenants/{tenantId}/configuration` | Read the resolved tenant configuration. |
+| Tenants | `PATCH /api/v1/tenants/{tenantId}/grant` | Amend an Active tenant's workload grant as a tenant-free operator with `GrantAmendment`. |
 | Tenants | `PATCH /api/v1/tenants/{tenantId}` | Update the tenant display name. |
 | Tenants | `DELETE /api/v1/tenants/{tenantId}` | Start tenant deletion. |
 | Tenants | `GET /api/v1/tenants/{tenantId}/deletion-status/{instanceId}` | Read tenant-deletion workflow status. |
@@ -105,6 +106,35 @@ The web server and proxies can apply their own size limits to the encoded URL be
   on ingestion status enables an exact ownership check when workflow state is
   missing. A retained reservation then yields `503 INGESTION_HANDOFF_UNCONFIRMED`.
   It does not independently confirm EventStore acceptance.
+
+## Tenant grant amendments
+
+Send JSON such as `{"amendmentId":"change-42","expectedRevision":0,"add":["worker-a"],"remove":[]}`.
+Use a unique ID per tenant (1–64 ASCII letters, digits, hyphens or underscores).
+Both lists are required, disjoint and duplicate-free. Supply at least one change.
+App IDs must match the current operator allowlist exactly, including case, for both lists.
+Revision zero covers the original grant or a tenant with no recorded grant.
+
+A 200 response returns the verified `revision`. An authorized revision conflict
+returns 409 with `X-Grant-Revision` when the current projection is available.
+Review the conflicting decision before submitting a new amendment with a new ID.
+After a timeout, lost response or 503, retry the same tenant, operator, ID,
+revision and delta. The bounded wait can expire while the workflow continues.
+An exact retry verifies the latest committed decision without another event.
+A stale retry cannot overwrite a subsequent change. Reusing an earlier amendment ID
+at the current revision also returns 409.
+
+Revoking the original operator or withdrawing an affected workload from the
+allowlist after commit prevents projection. Another operator cannot take over.
+Use the reviewed operator process to restore the original identity, principal,
+`GrantAmendment` permission and allowlist entries before an identical retry.
+Leave the amendment pending if restoration is not approved.
+
+The PATCH handler protects each workflow binding with ASP.NET Core Data Protection.
+All Server replicas and workflow workers must share a persistent, access-controlled
+key ring and application discriminator. Retain the issuing keys across deployments
+and rotation for as long as an attempt can resume. A missing key prevents that
+attempt from projecting the grant.
 
 ## Tenant provisioning authorization
 
@@ -193,7 +223,7 @@ A structure-aware drift-guard test protects this contract:
 [`tests/Hexalith.Memories.Server.Tests/Deployment/RouteSurfaceContractTests.cs`](../../tests/Hexalith.Memories.Server.Tests/Deployment/RouteSurfaceContractTests.cs). It runs on every build in the Docker-free Server test project and enforces:
 
 - **Forward tie (code → exact row), the core sync guard:** every registered application HTTP method and route pattern from the Production Server endpoint data source must be unique and appear exactly once as the normalized Method + path cell in the exact REST table.
-- **Count tie:** the number of registered application `/api/v1/*` routes (currently **58**, excluding the separate Dapr health probe) must equal the REST table's data-row count — defending against silent omission, duplicate rows, and phantom rows.
+- **Count tie:** the number of registered application `/api/v1/*` routes (currently **59**, excluding the separate Dapr health probe) must equal the REST table's data-row count — defending against silent omission, duplicate rows, and phantom rows.
 - **Pub/sub constant tie (bidirectional):** the exact two-row pub/sub table is tied to `MapSubscribeHandler()`, `EventIngestionController.PubSubName`, `TopicEnvVar`, `[Route("events")]`, and `[HttpPost("ingest")]`.
 - **Health constant tie:** the exact three-row health table binds each path cell to its adjacent `HealthEndpointPaths.Health` / `.Alive` / `.Ready` constant cell.
 - **`/process` negative tie:** inspects registered native Server endpoints and recursively scans production C# and Razor route declarations. The owning section also records the dedicated EventStore SDK route.
@@ -205,7 +235,7 @@ A structure-aware drift-guard test protects this contract:
 
 ## Deferred: OpenAPI document generation
 
-AC2 permits "an OpenAPI document **or** a maintained route-surface doc". The repository has **no** OpenAPI/Swagger setup today (`AddOpenApi`, `MapOpenApi`, `AddSwaggerGen`, `UseSwagger`, Swashbuckle, and `Microsoft.AspNetCore.OpenApi` are all absent; no `openapi.json` exists). Standing up OpenAPI generation for 58 minimal-API endpoints plus the pub/sub controller is a larger, separable effort and is **explicitly deferred**. This story delivers the maintained route-surface contract and its drift guard only. The deferral is recorded as `MEM-3-OPENAPI` in [`../../_bmad-output/implementation-artifacts/deferred-work.md`](../../_bmad-output/implementation-artifacts/deferred-work.md); no follow-up story id is assigned yet.
+AC2 permits "an OpenAPI document **or** a maintained route-surface doc". The repository has **no** OpenAPI/Swagger setup today (`AddOpenApi`, `MapOpenApi`, `AddSwaggerGen`, `UseSwagger`, Swashbuckle, and `Microsoft.AspNetCore.OpenApi` are all absent; no `openapi.json` exists). Standing up OpenAPI generation for 59 minimal-API endpoints plus the pub/sub controller is a larger, separable effort and is **explicitly deferred**. This story delivers the maintained route-surface contract and its drift guard only. The deferral is recorded as `MEM-3-OPENAPI` in [`../../_bmad-output/implementation-artifacts/deferred-work.md`](../../_bmad-output/implementation-artifacts/deferred-work.md); no follow-up story id is assigned yet.
 
 ## References
 
@@ -217,7 +247,7 @@ AC2 permits "an OpenAPI document **or** a maintained route-surface doc". The rep
 - [`../dev/mcp-server.md`](../dev/mcp-server.md) — MCP `/mcp` transport surface and the four agent tools.
 - [`../dev/health-checks.md`](../dev/health-checks.md) — health-probe semantics and tag conventions.
 - [`../dev/public-surface-stability.md`](../dev/public-surface-stability.md) — companion Story 18.1 contract (host project / assembly / namespace name stability).
-- `src/Hexalith.Memories.Server/Program.cs` plus `Endpoints/*Endpoints.cs` — the 58 `/api/v1/*` `app.MapX` route registrations; `MapDefaultEndpoints()`; middleware order `UseCloudEvents()` → `MapControllers()` → `MapSubscribeHandler()`.
+- `src/Hexalith.Memories.Server/Program.cs` plus `Endpoints/*Endpoints.cs` — the 59 `/api/v1/*` `app.MapX` route registrations; `MapDefaultEndpoints()`; middleware order `UseCloudEvents()` → `MapControllers()` → `MapSubscribeHandler()`.
 - `src/Hexalith.Memories.EventStore/EventIngestionController.cs` — `[Route("events")]`, `[HttpPost("ingest")]`, `PubSubName`, `TopicEnvVar`.
 - `src/Hexalith.Memories.ServiceDefaults/Health/HealthEndpointPaths.cs` — `/health`, `/alive`, `/ready` path constants.
 - `src/Hexalith.Memories.Mcp/Program.cs` — `MapMcp("/mcp").RequireAuthorization()` and the MCP host `MapDefaultEndpoints()`.

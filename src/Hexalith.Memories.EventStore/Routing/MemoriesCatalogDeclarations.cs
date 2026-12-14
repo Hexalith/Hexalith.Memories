@@ -9,7 +9,7 @@ using Hexalith.Memories.EventStore.Domain.Commands;
 
 namespace Hexalith.Memories.EventStore.Routing;
 
-/// <summary>The seven existing internal service commands; no REST or MCP operation is added.</summary>
+/// <summary>The existing internal service commands; no REST or MCP operation is added.</summary>
 public static class MemoriesCatalogDeclarations
 {
 #if HEXALITH_DEVELOPMENT_CATALOG_SOURCE
@@ -28,6 +28,7 @@ public static class MemoriesCatalogDeclarations
     public static IReadOnlyList<CommandIntentDeclaration> Commands { get; } = [
         Command<RegisterTenantCommand>(),
         Command<UpdateTenantLifecycleStatusCommand>(),
+        Command<AmendTenantGrantCommand>(),
         Command<CreateCaseCommand>(),
         Command<DeleteCaseCommand>(),
         Command<RequestAnnotationCommand>(),

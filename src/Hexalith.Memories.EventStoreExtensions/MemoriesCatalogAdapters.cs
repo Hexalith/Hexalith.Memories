@@ -11,12 +11,13 @@ namespace Hexalith.Memories.EventStoreExtensions;
 /// <summary>Typed local policy adapters owned by the existing Memories command contracts.</summary>
 public static class MemoriesCatalogAdapters
 {
-    /// <summary>Creates the exact seven internal command adapters without enabling hosted admission.</summary>
+    /// <summary>Creates the exact internal command adapters without enabling hosted admission.</summary>
     /// <exception cref="NotSupportedException">The selected EventStore packages do not expose canonical payload hashing.</exception>
 #if HEXALITH_DEVELOPMENT_CATALOG_SOURCE
     public static IReadOnlyList<IDeclaredIdempotencyIntentAdapter> Create() => [
         Adapter<RegisterTenantCommand>(),
         Adapter<UpdateTenantLifecycleStatusCommand>(),
+        Adapter<AmendTenantGrantCommand>(),
         Adapter<CreateCaseCommand>(),
         Adapter<DeleteCaseCommand>(),
         Adapter<RequestAnnotationCommand>(),

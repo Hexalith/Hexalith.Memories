@@ -11,6 +11,9 @@ using Hexalith.Memories.EventStore.Domain.Events;
 /// <summary>Represents the events emitted by a pure Memories aggregate command handler.</summary>
 public sealed record MemoriesDomainResult(IReadOnlyList<IMemoriesEventPayload> Events)
 {
+    /// <summary>Gets the committed amendment on either a new decision or its exact replay.</summary>
+    public TenantGrantAmendedEvent? GrantReceipt { get; init; }
+
     /// <summary>Gets the exact provisioning state accepted by the owning aggregate, when applicable.</summary>
     public TenantProvisioningReceipt? ProvisioningReceipt { get; init; }
 

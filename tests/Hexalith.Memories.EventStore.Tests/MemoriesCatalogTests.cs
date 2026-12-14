@@ -12,10 +12,10 @@ public class MemoriesCatalogTests
 {
 #if HEXALITH_DEVELOPMENT_CATALOG_SOURCE
     [Fact]
-    public void ExistingSevenCommandsRemainInternalWithTheirActualClrIdentities()
+    public void ExistingEightCommandsRemainInternalWithTheirActualClrIdentities()
     {
-        MemoriesCatalogDeclarations.Commands.Count.ShouldBe(7);
-        MemoriesCatalogDeclarations.Operations.Count.ShouldBe(7);
+        MemoriesCatalogDeclarations.Commands.Count.ShouldBe(8);
+        MemoriesCatalogDeclarations.Operations.Count.ShouldBe(8);
         foreach (var operation in MemoriesCatalogDeclarations.Operations)
         {
             operation.Ingress.ShouldBe("internal");
@@ -26,14 +26,14 @@ public class MemoriesCatalogTests
 #endif
 
     [Fact]
-    public void DeclarationInventoryKeepsAllSevenCommandTypesAndUniqueProcessRoutes()
+    public void DeclarationInventoryKeepsAllEightCommandTypesAndUniqueProcessRoutes()
     {
-        Type[] expectedTypes = [typeof(RegisterTenantCommand), typeof(UpdateTenantLifecycleStatusCommand),
+        Type[] expectedTypes = [typeof(RegisterTenantCommand), typeof(UpdateTenantLifecycleStatusCommand), typeof(AmendTenantGrantCommand),
             typeof(CreateCaseCommand), typeof(DeleteCaseCommand), typeof(RequestAnnotationCommand), typeof(DeleteMemoryUnitCommand),
             typeof(AcceptMemoryUnitIngestionCommand)];
-        MemoriesCatalogDeclarations.Commands.Count.ShouldBe(7);
-        MemoriesCatalogDeclarations.Routes.Count.ShouldBe(7);
-        MemoriesCatalogDeclarations.Routes.Select(route => route.RouteId).Distinct(StringComparer.Ordinal).Count().ShouldBe(7);
+        MemoriesCatalogDeclarations.Commands.Count.ShouldBe(8);
+        MemoriesCatalogDeclarations.Routes.Count.ShouldBe(8);
+        MemoriesCatalogDeclarations.Routes.Select(route => route.RouteId).Distinct(StringComparer.Ordinal).Count().ShouldBe(8);
         MemoriesCatalogDeclarations.Commands.Select(command => command.Route.Execution!.HandlerType)
             .ShouldBe(expectedTypes.Select(type => type.FullName));
         foreach (var route in MemoriesCatalogDeclarations.Routes)
@@ -49,7 +49,7 @@ public class MemoriesCatalogTests
     {
 #if HEXALITH_DEVELOPMENT_CATALOG_SOURCE
         var adapters = MemoriesCatalogAdapters.Create();
-        adapters.Count.ShouldBe(7);
+        adapters.Count.ShouldBe(8);
         adapters.Select(adapter => adapter.Declaration.Route.Execution!.HandlerType).ShouldBe(
             MemoriesCatalogDeclarations.Commands.Select(command => command.Route.Execution!.HandlerType));
 

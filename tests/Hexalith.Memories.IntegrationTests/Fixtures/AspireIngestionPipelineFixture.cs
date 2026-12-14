@@ -44,6 +44,7 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
 {
     private const string StateStoreName = "statestore";
     private const string TenantRegistryIndexKey = "tenant-registry-index";
+    private const string GrantOperatorSubject = "integration-test-grant-operator";
     private const string ProvisioningOperatorSubject = "integration-test-provisioning-operator";
 
     /// <summary>The allowlisted workload used to verify persisted provisioning grants.</summary>
@@ -313,6 +314,10 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
     /// <summary>Mints the tenant-claim-free fixture bearer authorized for provisioning.</summary>
     internal static string MintProvisioningOperatorBearer()
         => MintServerBearer(ProvisioningOperatorSubject, tenantId: null, lifetime: null);
+
+    /// <summary>Mints the fixture's amendment-only operator, optionally with a forbidden tenant claim.</summary>
+    internal static string MintGrantOperatorBearer(string? tenantId = null)
+        => MintServerBearer(GrantOperatorSubject, tenantId, lifetime: null);
 
     private static string MintServerBearer(string subject, string? tenantId, TimeSpan? lifetime)
     {
@@ -2550,6 +2555,12 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
                     OperatorIdentityArtifact.CanonicalSystemPrincipalPrefix + ProvisioningOperatorSubject,
                     OperatorScoped: true,
                     [OperatorLifecycleOperation.TenantProvisioning]),
+                new OperatorHumanPrincipalEntry(
+                    ServerDevIssuer,
+                    GrantOperatorSubject,
+                    OperatorIdentityArtifact.CanonicalSystemPrincipalPrefix + GrantOperatorSubject,
+                    OperatorScoped: true,
+                    [OperatorLifecycleOperation.GrantAmendment]),
             ],
             ChannelRoutes: []);
         string secretPath = Path.GetFullPath(Path.Combine(tempDirectory, "operator-secrets.json"));

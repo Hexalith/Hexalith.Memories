@@ -42,6 +42,24 @@ internal sealed class InMemoryMemoriesCommandStore : IMemoriesCommandStore
     }
 
     /// <inheritdoc/>
+    public Task<TenantGrantAmendedEvent?> CommitGrantAmendmentAsync(
+        AmendTenantGrantCommand command, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_tenants)
+        {
+            _tenants.TryGetValue(command.TenantId, out MemoriesTenantAggregateState? state);
+            MemoriesDomainResult decision = MemoriesTenantAggregate.Handle(command, state);
+            if (decision.Events.SingleOrDefault() is TenantGrantAmendedEvent committed)
+            {
+                state!.Apply(committed);
+            }
+
+            return Task.FromResult(decision.GrantReceipt);
+        }
+    }
+
+    /// <inheritdoc/>
     public Task<TenantProvisioningReceipt?> CommitTenantLifecycleAsync<TCommand>(
         string tenantId,
         TCommand command,

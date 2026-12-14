@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Tenants;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.EventStore.Domain.Events;
 
 /// <summary>Internal tenant registry state persisted in DAPR, including workflow ownership for in-flight provisioning.</summary>
 /// <param name="Tenant">The tenant and its lifecycle status.</param>
@@ -37,6 +38,9 @@ public sealed record TenantRegistryEntry(
 
     /// <summary>Gets the materialized grant, including an explicit empty grant.</summary>
     internal IReadOnlyList<string>? MaterializedGrantAppIds { get; init; }
+
+    /// <summary>Gets the last verified amendment, independent of the provisioning evidence.</summary>
+    internal TenantGrantAmendedEvent? LatestGrantAmendment { get; init; }
 
     /// <summary>Gets the invocation currently admitted to mutate provisioning resources.</summary>
     internal string? ProvisioningMutationToken { get; init; }

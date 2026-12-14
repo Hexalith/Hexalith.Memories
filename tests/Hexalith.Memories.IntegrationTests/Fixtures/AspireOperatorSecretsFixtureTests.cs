@@ -21,7 +21,7 @@ using Shouldly;
 public sealed class AspireOperatorSecretsFixtureTests
 {
     [Fact]
-    public async Task WriteOperatorSecretsComponent_AuthorizesOnlyTheTenantFreeProvisioningOperator()
+    public async Task WriteOperatorSecretsComponent_SeparatesProvisioningAndGrantAmendmentAuthority()
     {
         DirectoryInfo temp = Directory.CreateTempSubdirectory("memories-operator-secrets-");
         try
@@ -38,9 +38,19 @@ public sealed class AspireOperatorSecretsFixtureTests
             ValidatedOperatorIdentityArtifact artifact = validation.Value.ShouldNotBeNull();
             artifact.Revision.ShouldBe(1L);
             artifact.RevocationMaxAgeSeconds.ShouldBe(60);
-            artifact.WorkloadsByAppId.ShouldBeEmpty();
+            WorkloadIdentityResolution workload = artifact.WorkloadsByAppId.Values.ShouldHaveSingleItem();
+            workload.AppId.ShouldBe(AspireIngestionPipelineFixture.ProvisioningGrantAppId);
+            workload.CanonicalPrincipal.ShouldBe("system:integration-grant-workload");
+            workload.OperatorScoped.ShouldBeFalse();
+            workload.AllowedLifecycleOperations.ShouldBeEmpty();
             artifact.RoutesByChannel.ShouldBeEmpty();
-            artifact.HumanOperatorsByIdentity.ShouldHaveSingleItem();
+            artifact.HumanOperatorsByIdentity.Count.ShouldBe(2);
+            JsonWebToken grantBearer = new(AspireIngestionPipelineFixture.MintGrantOperatorBearer());
+            grantBearer.Claims.Any(claim => claim.Type == "tenant_id").ShouldBeFalse();
+            HumanOperatorResolution amendment = artifact.HumanOperatorsByIdentity[new(grantBearer.Issuer, grantBearer.Subject)];
+            amendment.OperatorScoped.ShouldBeTrue();
+            amendment.CanonicalPrincipal.ShouldBe("system:integration-test-grant-operator");
+            amendment.AllowedLifecycleOperations.ShouldHaveSingleItem().ShouldBe(OperatorLifecycleOperation.GrantAmendment);
 
             string bearer = AspireIngestionPipelineFixture.MintProvisioningOperatorBearer();
             TokenValidationResult validatedBearer = await new JsonWebTokenHandler().ValidateTokenAsync(

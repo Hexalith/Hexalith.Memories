@@ -17,9 +17,11 @@ using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore.Domain;
 using Hexalith.Memories.EventStore.Domain.Commands;
+using Hexalith.Memories.EventStore.Domain.Events;
 using Hexalith.Memories.EventStore.Domain.Results;
 using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Hosting;
+using Hexalith.Memories.Server.Tenants;
 using Hexalith.Memories.Server.Tests.Hosting;
 
 using Microsoft.AspNetCore.Builder;
@@ -27,6 +29,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.JsonWebTokens;
 
+using NSubstitute;
 using Shouldly;
 
 /// <summary>Exercises the gateway proof and the provisioning receipt through the real command adapter.</summary>
@@ -116,6 +119,70 @@ public sealed class TenantProvisioningGrantReceiptTests
         }
 
         capture.CallCount.ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData("exact")]
+    [InlineData("tenant")]
+    [InlineData("base")]
+    [InlineData("principal")]
+    [InlineData("projection")]
+    [InlineData("revision")]
+    [InlineData("correlation")]
+    [InlineData("rotated")]
+    [InlineData("tampered")]
+    [InlineData("refused")]
+    public async Task GrantReceiptMustMatchTheBoundDecision(string scenario)
+    {
+        var command = new AmendTenantGrantCommand("tenant-a", new("id", 1, [], ["worker"]), ["worker"],
+            "system:grant", new string('A', 64), 7);
+        var gateway = NSubstitute.Substitute.For<IEventStoreGatewayClient>();
+        var proofs = NSubstitute.Substitute.For<IEventStoreGatewayBoundCommandProofSource>();
+        proofs.IssueAsync(Arg.Any<BoundWorkloadCommandRequest>(), Arg.Any<CancellationToken>()).Returns("proof");
+        gateway.SubmitBoundWorkloadCommandAsync(Arg.Any<BoundWorkloadCommandRequest>(), "proof", Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var bound = call.Arg<BoundWorkloadCommandRequest>();
+                bound.PrincipalId.ShouldBe(command.InitiatingPrincipal);
+                bound.Command.Tenant.ShouldBe(command.TenantId);
+                bound.Command.Payload.Deserialize<AmendTenantGrantCommand>(JsonSerializerOptions.Web)
+                    .ShouldNotBeNull().Matches(command).ShouldBeTrue();
+                var receipt = new TenantGrantAmendedEvent(command, 2, []);
+                receipt = scenario switch
+                {
+                    "tenant" => receipt with { Amendment = command with { TenantId = "tenant-b" } },
+                    "base" => receipt with { Amendment = command with { PreviousAppIds = [] } },
+                    "principal" => receipt with { Amendment = command with { InitiatingPrincipal = "system:other" } },
+                    "projection" => receipt with { AppIds = ["worker"] },
+                    "revision" => receipt with { Revision = 3 },
+                    "rotated" => receipt with { Amendment = command with { OperatorArtifactRevision = 6 } },
+                    _ => receipt,
+                };
+                TenantGrantReceipt compact = TenantGrantReceipt.From(receipt);
+                if (scenario == "tampered")
+                {
+                    compact = compact with { Digest = new string('A', 64) };
+                }
+
+                return new SubmitCommandResponse(bound.Command.MessageId!,
+                    scenario == "refused" ? JsonSerializer.SerializeToElement(false)
+                        : JsonSerializer.SerializeToElement(compact, JsonSerializerOptions.Web),
+                    scenario == "correlation" ? "wrong" : bound.Command.MessageId);
+            });
+        var store = new EventStoreMemoriesCommandStore(gateway, proofs);
+        Task<TenantGrantAmendedEvent?> commit = store.CommitGrantAmendmentAsync(command, TestContext.Current.CancellationToken);
+        if (scenario is "exact" or "rotated")
+        {
+            (await commit).ShouldNotBeNull().Amendment.OperatorArtifactRevision.ShouldBe(scenario == "rotated" ? 6 : 7);
+        }
+        else if (scenario == "refused")
+        {
+            (await commit).ShouldBeNull();
+        }
+        else
+        {
+            await Should.ThrowAsync<TenantProvisioningProjectionException>(() => commit);
+        }
     }
 }
 #endif

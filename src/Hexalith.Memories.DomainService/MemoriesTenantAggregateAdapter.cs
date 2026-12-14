@@ -23,6 +23,15 @@ public sealed class MemoriesTenantAggregateAdapter : ScopedMemoriesAggregate<Mem
         RequireAuthenticatedActor(envelope, command.InitiatingPrincipal);
         return ToSdkResult(MemoriesTenantAggregate.Handle(command, state), explicitRefusal: true);
     }
+
+    /// <summary>Requires the gateway-verified operator and matching tenant stream for grant changes.</summary>
+    public static DomainResult Handle(AmendTenantGrantCommand command, MemoriesTenantAggregateState? state, CommandEnvelope envelope)
+    {
+        MemoriesCommandScope.Validate(command, command.TenantId, envelope, state is null || state.TenantId == envelope.TenantId);
+        RequireAuthenticatedActor(envelope, command.InitiatingPrincipal);
+        return new TenantGrantDomainResult(MemoriesTenantAggregate.Handle(command, state));
+    }
+
     /// <summary>Delegates tenant lifecycle changes.</summary>
     public static DomainResult Handle(UpdateTenantLifecycleStatusCommand command, MemoriesTenantAggregateState? state, CommandEnvelope envelope)
     {

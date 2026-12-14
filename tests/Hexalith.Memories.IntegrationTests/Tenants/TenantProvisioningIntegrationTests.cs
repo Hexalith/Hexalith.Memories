@@ -30,6 +30,94 @@ using StackExchange.Redis;
 [Trait("Category", "Integration")]
 public sealed class TenantProvisioningIntegrationTests(AspireIngestionPipelineFixture fixture)
 {
+    [Fact]
+    public async Task GrantAmendmentDispatch_VerifiesExactRetriesAndPreservesTheOtherTenant()
+    {
+        using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromMinutes(3));
+        CancellationToken ct = deadline.Token;
+        const string app = AspireIngestionPipelineFixture.ProvisioningGrantAppId;
+        string tenant = $"tenant-{Guid.NewGuid():N}";
+        string other = $"tenant-{Guid.NewGuid():N}";
+        // Modern POST normalizes missing grants to []. Replay a pre-grant workflow input instead.
+        string instanceId = $"provision-{tenant}-legacy";
+        const string creator = "integration-test-provisioning-operator";
+        var legacy = new TenantProvisioningWorkflowInput(tenant, "Legacy", 384,
+            new ProvisioningInitiationEvidence($"system:{creator}", 1, OperatorLifecycleOperation.TenantProvisioning, tenant)
+            {
+                Identity = new(AspireIngestionPipelineFixture.ServerDevIssuer, creator),
+            })
+        {
+            WorkflowInstanceId = instanceId,
+        };
+        using HttpClient dapr = fixture.CreateDaprSidecarClient(fixture.DaprSidecarHttpEndpoint);
+        using HttpResponseMessage start = await dapr.PostAsJsonAsync(
+            $"/v1.0/workflows/dapr/{nameof(TenantProvisioningWorkflow)}/start?instanceID={instanceId}", legacy, ct);
+        start.StatusCode.ShouldBe(HttpStatusCode.Accepted, await start.Content.ReadAsStringAsync(ct));
+        while ((await fixture.GetTenantRegistryEntryAsync(tenant, ct))?.Tenant.Status != TenantStatus.Active)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(250), ct);
+        }
+
+        await ProvisionAndReadResultAsync(other, TenantStatus.Active, ct, [app]);
+        string bearer = AspireIngestionPipelineFixture.MintGrantOperatorBearer();
+        TenantGrantAmendmentInput add = new("amend-1", 0, [app], []);
+        TenantGrantAmendmentInput remove = new("amend-2", 1, [], [app]);
+
+        await PatchAsync(tenant, AspireIngestionPipelineFixture.MintProvisioningOperatorBearer(), add, HttpStatusCode.Forbidden);
+        await PatchAsync(other, AspireIngestionPipelineFixture.MintGrantOperatorBearer(other),
+            remove with { ExpectedRevision = 0 }, HttpStatusCode.Forbidden);
+        await PatchAsync(tenant, bearer, add with { Add = ["*"] }, HttpStatusCode.BadRequest);
+        await PatchAsync(tenant, bearer, add with { Remove = ["unknown"] }, HttpStatusCode.BadRequest);
+        (await fixture.GetTenantRegistryEntryAsync(tenant, ct)).ShouldNotBeNull().MaterializedGrantAppIds.ShouldBeNull();
+
+        await PatchAsync(tenant, bearer, add, HttpStatusCode.OK);
+        await PatchAsync(tenant, bearer, add, HttpStatusCode.OK);
+        TenantRegistryEntry granted = (await fixture.GetTenantRegistryEntryAsync(tenant, ct)).ShouldNotBeNull();
+        granted.MaterializedGrantAppIds.ShouldBe([app]);
+        granted.LatestGrantAmendment.ShouldNotBeNull().Revision.ShouldBe(1);
+        granted.LatestGrantAmendment.Amendment.InitiatingPrincipal.ShouldBe("system:integration-test-grant-operator");
+        await PatchAsync(tenant, bearer, remove, HttpStatusCode.OK);
+        await PatchAsync(tenant, bearer, add, HttpStatusCode.Conflict);
+        await PatchAsync(tenant, bearer, add with { ExpectedRevision = 2 }, HttpStatusCode.Conflict);
+
+        TenantRegistryEntry revoked = (await fixture.GetTenantRegistryEntryAsync(tenant, ct)).ShouldNotBeNull();
+        revoked.GrantAppIds.ShouldBeNull();
+        revoked.MaterializedGrantAppIds.ShouldNotBeNull().ShouldBeEmpty();
+        revoked.LatestGrantAmendment.ShouldNotBeNull().Revision.ShouldBe(2);
+        revoked.InitiatingPrincipal.ShouldBe("system:integration-test-provisioning-operator");
+        TenantRegistryEntry control = (await fixture.GetTenantRegistryEntryAsync(other, ct)).ShouldNotBeNull();
+        control.GrantAppIds.ShouldBe([app]);
+        control.MaterializedGrantAppIds.ShouldBe([app]);
+        control.LatestGrantAmendment.ShouldBeNull();
+
+        async Task PatchAsync(string subject, string token, TenantGrantAmendmentInput change, HttpStatusCode expected)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Patch, $"/api/v1/tenants/{subject}/grant")
+            {
+                Content = JsonContent.Create(change, options: MemoriesJsonContext.Options),
+            };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using HttpResponseMessage response = await fixture.MemoriesClient.SendAsync(request, ct);
+            string body = await response.Content.ReadAsStringAsync(ct);
+            response.StatusCode.ShouldBe(expected, body);
+            body.ShouldNotContain(app);
+            if (expected == HttpStatusCode.OK)
+            {
+                JsonSerializer.Deserialize<TenantGrantAmendmentResult>(body, MemoriesJsonContext.Options)
+                    .ShouldNotBeNull().Revision.ShouldBe(change.ExpectedRevision + 1);
+            }
+            else if (expected == HttpStatusCode.Conflict)
+            {
+                response.Headers.GetValues("X-Grant-Revision").ShouldHaveSingleItem().ShouldBe("2");
+            }
+            else
+            {
+                response.Headers.Contains("X-Grant-Revision").ShouldBeFalse();
+            }
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
