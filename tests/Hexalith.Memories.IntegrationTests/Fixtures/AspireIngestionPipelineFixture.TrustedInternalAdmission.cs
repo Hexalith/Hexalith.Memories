@@ -531,6 +531,3 @@ public sealed partial class AspireIngestionPipelineFixture
         => $"      - appId: {appId}\n        namespace: default\n        trustDomain: public\n        defaultAction: deny\n        operations:\n"
             + string.Join('\n', paths.Select(path => $"          - name: {path}\n            httpVerb: [{verb}]\n            action: allow"));
 }
-
-[CollectionDefinition(nameof(TrustedInternalAdmissionIntegrationCollection), DisableParallelization = true)]
-public sealed class TrustedInternalAdmissionIntegrationCollection;

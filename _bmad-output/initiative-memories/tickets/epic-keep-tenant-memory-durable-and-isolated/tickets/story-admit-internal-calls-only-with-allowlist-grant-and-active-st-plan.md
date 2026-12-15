@@ -197,6 +197,11 @@ BASH
 - After the review fixes, `run-with-temp bash TestResults/story-34.9/verify.sh discover review-final-discovery` reported 2880 Server and 575 Integration test methods with the same pinned Debug package discovery lane.
 - `STORY349_SKIP_GATEWAY_PREBUILD=true UseHexalithProjectReferences=true run-with-temp bash TestResults/story-34.9/verify.sh focused review-final` passed 217 Server cases and 10 Integration cases, all executed without skips. The normal Aspire launch built the referenced Gateway. The Server lane included `TenantProvisioningOperatorAuthorityTests` and verified that an unusable read origin prevents scheduling. The live lane rechecked native committed-state admission, tenant isolation, rejected credentials and tenant-bound provisioning verification.
 
+### Pre-push Release verification
+
+- The first `python3 references/Hexalith.Builds/check.py` run exposed a missing source link in `Hexalith.Memories.Integration.NightlyTests`. Add the shared admission fixture partial to that project and keep the live test's collection definition in its owning project.
+- `dotnet build tests/Hexalith.Memories.Integration.NightlyTests/Hexalith.Memories.Integration.NightlyTests.csproj -c Release -m:1 -p:UseHexalithProjectReferences=false` passed in the patched checkout. `DiffEngine_Disabled=true dotnet exec tests/Hexalith.Memories.Integration.NightlyTests/bin/Release/net11.0/Hexalith.Memories.Integration.NightlyTests.dll -list full -noLogo` discovered the same 51 test methods on the original baseline and the patched tree.
+
 ## Dev Notes
 
 ### Historical Context Classification
@@ -262,6 +267,8 @@ The historical isolation-checker scripts referenced in CONTRIBUTING are absent i
 - `tests/Hexalith.Memories.Server.Tests/Tenants/TenantProvisioningOperatorAuthorityTests.cs`
 - `tests/Hexalith.Memories.IntegrationTests/Tenants/TrustedInternalAdmissionIntegrationTests.cs`
 - `tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixture*.cs`
+- `tests/Hexalith.Memories.IntegrationTests/Fixtures/TrustedInternalAdmissionIntegrationCollection.cs`
+- `tests/Hexalith.Memories.Integration.NightlyTests/Hexalith.Memories.Integration.NightlyTests.csproj`
 - `docs/operations/route-surface.md`
 
 ### File List
@@ -288,8 +295,10 @@ The historical isolation-checker scripts referenced in CONTRIBUTING are absent i
 - `src/Hexalith.Memories.Server/Program.cs`
 - `src/Hexalith.Memories.Server/Workflows/TenantProvisioningWorkflow.cs`
 - `src/Hexalith.Memories.Server/Workflows/TenantProvisioningWorkflowInput.cs`
+- `tests/Hexalith.Memories.Integration.NightlyTests/Hexalith.Memories.Integration.NightlyTests.csproj`
 - `tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixture.TrustedInternalAdmission.cs`
 - `tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixture.cs`
+- `tests/Hexalith.Memories.IntegrationTests/Fixtures/TrustedInternalAdmissionIntegrationCollection.cs`
 - `tests/Hexalith.Memories.IntegrationTests/Tenants/TrustedInternalAdmissionIntegrationTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Authentication/TrustedInternalAdmissionTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/EventStoreIntegration/CommittedTenantAdmissionReaderTests.cs`
@@ -323,6 +332,8 @@ The historical isolation-checker scripts referenced in CONTRIBUTING are absent i
 - C4 passed using `uv run _bmad/method/scripts/tickets.py --project-root "$PWD" find 34.9` and confirmed the exact ticket and plan join.
 - C6 passed with no outstanding required checkpoint and a disposition for each of the four independent lenses' findings.
 
+2026-12-15 · Pre-push build repair, ticket 9. C1 matched the cumulative 30/30 paths. C2 records the comparable Release discovery of the newly affected Nightly test assembly below. C3 and C4 retain the built plan joined to v7 ticket 9. C6 has no outstanding required checkpoint.
+
 ## Change Log
 
 | Date | Phase | Change | Test count | File List reconciliation |
@@ -331,3 +342,4 @@ The historical isolation-checker scripts referenced in CONTRIBUTING are absent i
 | 2026-12-15 | dev-story | Implemented the committed-stream admission gate, sealed local verification dispatch, and isolated Aspire fixture. | Debug xUnit test methods using the discovery command above. Server 2869 → 2879, phase +10 and cumulative +10. Integration 574 → 575, phase +1 and cumulative +1. | matched 27/27 against `ec5e505b574b55356d3a66bf34e29c38ab5a8ee9`, using `git diff --name-status --no-renames -z "$baseline" --` and `git ls-files --others --exclude-standard -z`. |
 | 2026-12-15 | code-review | Four-lens review, targeted patches, independent native verification, and final readiness audit. | Debug xUnit test methods from pinned package discovery. Server 2879 → 2879, phase +0 and cumulative +10. Integration 575 → 575, phase +0 and cumulative +1. Executed 135 focused Server and 10 Integration cases with zero skips, plus the default-environment live case. | matched 27/27 against `ec5e505b574b55356d3a66bf34e29c38ab5a8ee9`, using `git diff --name-status --no-renames -z "$baseline" --` and `git ls-files --others --exclude-standard -z`. |
 | 2026-12-15 | code-review | Reran the committed candidate, reviewed it through four lenses, fixed committed-read configuration and denial paths, and repeated native runtime verification. | Debug xUnit test methods from `run-with-temp bash TestResults/story-34.9/verify.sh discover review-final-discovery`. Server 2879 → 2880, phase +1 and cumulative +11. Integration 575 → 575, phase +0 and cumulative +1. Executed 217 focused Server and 10 Integration cases with zero skips. | matched 28/28 against `ec5e505b574b55356d3a66bf34e29c38ab5a8ee9`, using `git diff --name-status --no-renames -z "$baseline" --` and `git ls-files --others --exclude-standard -z`. |
+| 2026-12-15 | code-review | Repair the shared admission fixture link in the Nightly project and keep the live-only collection in the Integration assembly. | Release xUnit Nightly discovery using the exact command under Pre-push Release verification. Original baseline and repaired tree both discovered the same 51 methods, cumulative +0. The immediate pre-repair candidate produced no assembly due to CS0103. Integration still has the same 575 discovered methods, phase +0 and cumulative +1. | matched 30/30 against `ec5e505b574b55356d3a66bf34e29c38ab5a8ee9`, using `git diff --name-status --no-renames -z "$baseline" --` and `git ls-files --others --exclude-standard -z`. |
