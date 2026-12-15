@@ -88,6 +88,13 @@ public sealed class TrustedInternalAdmissionIntegrationTests
             await ShouldDenyAsync(denied, allowedCase, restrictedCase, ct);
         }
 
+        using (var delegated = new HttpRequestMessage(HttpMethod.Get, allowedPath))
+        {
+            delegated.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "unvalidated-test-bearer");
+            using HttpResponseMessage denied = await allowlisted.SendAsync(delegated, ct);
+            await ShouldDenyAsync(denied, allowedCase, restrictedCase, ct);
+        }
+
         using (var forgedMetadata = new HttpRequestMessage(HttpMethod.Get, allowedPath))
         {
             forgedMetadata.Headers.TryAddWithoutValidation("dapr-caller-app-id", fixture.TrustedCallerAppId);
@@ -191,6 +198,10 @@ public sealed class TrustedInternalAdmissionIntegrationTests
                     workflow.ProvisioningStatus.ShouldBe(TenantStatus.Active, content);
                     return;
                 }
+            }
+            else if (status.StatusCode is not (HttpStatusCode.NotFound or HttpStatusCode.ServiceUnavailable))
+            {
+                status.IsSuccessStatusCode.ShouldBeTrue($"Provisioning status returned {(int)status.StatusCode}. {content}");
             }
 
             await Task.Delay(TimeSpan.FromMilliseconds(300), cancellationToken);

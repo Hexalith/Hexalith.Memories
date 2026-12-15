@@ -66,7 +66,7 @@ internal sealed class TrustedInternalTransport(IConfiguration configuration, Dap
         if (!IsEnrolled || !TenantProvisioningGrant.IsEnumeratedAppId(_worker)
             || !TenantProvisioningGrant.IsEnumeratedAppId(_namespace)
             || string.IsNullOrWhiteSpace(_sidecarApiToken) || _sidecarApiToken == _channelToken
-            || !MatchesReceiverToken(_appToken) || !IsLoopbackEndpoint(_httpEndpoint) || !IsLoopbackEndpoint(_grpcEndpoint))
+            || !MatchesReceiverToken(_appToken) || !IsLoopbackHttpOrigin(_httpEndpoint) || !IsLoopbackEndpoint(_grpcEndpoint))
         {
             return null;
         }
@@ -101,6 +101,12 @@ internal sealed class TrustedInternalTransport(IConfiguration configuration, Dap
             && CryptographicOperations.FixedTimeEquals(
                 SHA256.HashData(Encoding.UTF8.GetBytes(_channelToken)),
                 SHA256.HashData(Encoding.UTF8.GetBytes(candidate)));
+
+    // The EventStore authoritative reader uses a bare HTTP origin for its local Dapr connection.
+    private static bool IsLoopbackHttpOrigin(string endpoint)
+        => Uri.TryCreate(endpoint, UriKind.Absolute, out Uri? address)
+            && address.IsLoopback && address.Scheme == Uri.UriSchemeHttp && address.AbsolutePath == "/"
+            && address.UserInfo.Length == 0 && address.Query.Length == 0 && address.Fragment.Length == 0;
 
     private static bool IsLoopbackEndpoint(string endpoint)
         => Uri.TryCreate(endpoint, UriKind.Absolute, out Uri? address)

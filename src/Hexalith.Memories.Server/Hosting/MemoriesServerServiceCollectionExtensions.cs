@@ -59,6 +59,8 @@ using StackExchange.Redis;
 /// <summary>Registers the Memories Server composition-root services.</summary>
 internal static class MemoriesServerServiceCollectionExtensions
 {
+    private const string DefaultGatewayWorkload = "memories";
+
     /// <summary>Registers the services, workflows, actors, health checks, JSON options, and EventStore integration.</summary>
     /// <param name="builder">The web application builder.</param>
     /// <returns>The web application builder.</returns>
@@ -583,7 +585,7 @@ internal static class MemoriesServerServiceCollectionExtensions
         // deployments only need configuration when the gateway is reached directly.
         builder.Services.AddEventStoreWorkloadAssertionIssuer(builder.Configuration, options =>
         {
-            if (string.IsNullOrWhiteSpace(options.Workload)) { options.Workload = "memories"; }
+            if (string.IsNullOrWhiteSpace(options.Workload)) { options.Workload = DefaultGatewayWorkload; }
         });
         (Uri baseAddress, string appId) = ResolveGatewayRouting(builder.Configuration);
         IHttpClientBuilder gateway = builder.Services.AddEventStoreGatewayClient(options => options.BaseAddress = baseAddress)
@@ -630,11 +632,22 @@ internal static class MemoriesServerServiceCollectionExtensions
     internal static IHttpClientBuilder AddMemoriesTenantAdmissionReader(this WebApplicationBuilder builder)
     {
         const string readGatewayAppId = "EventStore:Gateway:AppId";
-        if (builder.Configuration.GetValue<bool>("TrustedInternalAdmission:Enabled")
-            && builder.Configuration[readGatewayAppId] is null)
+        const string gatewayWorkload = "Authentication:WorkloadIssuer:Workload";
+        if (builder.Configuration.GetValue<bool>("TrustedInternalAdmission:Enabled"))
         {
-            builder.Configuration.AddInMemoryCollection(
-                [KeyValuePair.Create<string, string?>(readGatewayAppId, ResolveGatewayRouting(builder.Configuration).AppId)]);
+            var defaults = new Dictionary<string, string?>(StringComparer.Ordinal);
+            if (builder.Configuration[readGatewayAppId] is null)
+            {
+                defaults[readGatewayAppId] = ResolveGatewayRouting(builder.Configuration).AppId;
+            }
+
+            // The SDK binds stream-read proofs to the configured issuer workload.
+            if (string.IsNullOrWhiteSpace(builder.Configuration[gatewayWorkload]))
+            {
+                defaults[gatewayWorkload] = DefaultGatewayWorkload;
+            }
+
+            builder.Configuration.AddInMemoryCollection(defaults);
         }
 
         return builder.Services.AddEventStoreGatewayAuthoritativeEventStreamReader(

@@ -12,9 +12,11 @@ using System.Security.Cryptography;
 using Dapr.Client;
 using Dapr.Workflow;
 
+using Hexalith.EventStore.Client.Gateway;
 using Hexalith.EventStore.Client.Streams;
 using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Streams;
+using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore.Domain.Events;
 using Hexalith.Memories.Server.Activities.Tenants;
@@ -52,7 +54,7 @@ public sealed class TrustedInternalAdmissionTests
         DefaultHttpContext request = Request();
         request.User = Bearer(Tenant);
         var delegated = (ClaimsIdentity)request.User.Identity!;
-        delegated.AddClaim(new Claim("tenants", $"[\"{Tenant}\"]"));
+        delegated.AddClaim(new Claim("tenants", $" \t [\"{Tenant}\"]"));
         delegated.AddClaim(new Claim("tid", Tenant));
         request.Request.Headers.Authorization = "Bearer independently-validated";
         DaprClient dapr = LocalDapr();
@@ -79,6 +81,8 @@ public sealed class TrustedInternalAdmissionTests
     [InlineData("non-active", 1)]
     [InlineData("missing-source", 1)]
     [InlineData("unverified-source", 1)]
+    [InlineData("source-timeout", 1)]
+    [InlineData("unvalidated-delegation", 0)]
     [InlineData("delegation-conflict", 0)]
     [InlineData("raw-delegation-conflict", 0)]
     [InlineData("delegation-array-conflict", 0)]
@@ -128,6 +132,9 @@ public sealed class TrustedInternalAdmissionTests
             case "unverified-source":
                 stream = stream with { NativeProof = null };
                 break;
+            case "unvalidated-delegation":
+                request.Request.Headers.Authorization = "Bearer unvalidated";
+                break;
             case "delegation-conflict":
                 request.User = Bearer(Tenant, "tenant-b");
                 request.Request.Headers.Authorization = "Bearer independently-validated";
@@ -164,6 +171,12 @@ public sealed class TrustedInternalAdmissionTests
         }
 
         IAuthoritativeEventStreamReader source = Source(stream);
+        if (failure == "source-timeout")
+        {
+            source.ReadAsync(Arg.Any<AggregateIdentity>(), Arg.Any<CancellationToken>())
+                .Returns(_ => Task.FromException<AuthoritativeStreamReadResult>(new OperationCanceledException()));
+        }
+
         var middleware = new TrustedInternalAdmissionMiddleware(_ => throw new InvalidOperationException("Handler dispatched"));
 
         await middleware.InvokeAsync(request, Transport(dapr), Gate(source, artifact), _authentication);
@@ -181,14 +194,17 @@ public sealed class TrustedInternalAdmissionTests
     }
 
     [Theory]
-    [InlineData(null, "legacy-gateway")]
-    [InlineData("read-gateway", "read-gateway")]
-    public async Task CompatibilityBearerAndGatewayConfigurationArePreserved(string? readGateway, string expectedGateway)
+    [InlineData(null, "legacy-gateway", null, "memories")]
+    [InlineData("read-gateway", "read-gateway", Worker, Worker)]
+    public async Task CompatibilityBearerAndGatewayConfigurationArePreserved(
+        string? readGateway, string expectedGateway, string? workload, string expectedWorkload)
     {
         DefaultHttpContext request = Request();
         request.User = Bearer(Tenant);
+        int dispatched = 0;
         var middleware = new TrustedInternalAdmissionMiddleware(context =>
         {
+            dispatched++;
             TrustedInternalAdmissionMiddleware.GetPrincipal(context).ShouldBeNull();
             context.User.FindFirstValue("sub").ShouldBe("delegated-user");
             return Task.CompletedTask;
@@ -205,6 +221,7 @@ public sealed class TrustedInternalAdmissionTests
         request.Request.Headers.Remove("dapr-callee-app-id");
         await middleware.InvokeAsync(request, Transport(LocalDapr()), Gate(source), _authentication);
 
+        dispatched.ShouldBe(3);
         source.ReceivedCalls().ShouldBeEmpty();
 
         using var proofKey = RSA.Create(2048);
@@ -217,20 +234,32 @@ public sealed class TrustedInternalAdmissionTests
             ["EventStoreIntegration:CommandGateway:Audience"] = "legacy-audience",
             ["DAPR_HTTP_ENDPOINT"] = "http://localhost:3500/",
             ["DAPR_API_TOKEN"] = "sidecar-token",
-            ["Authentication:WorkloadIssuer:Workload"] = Worker,
+            ["Authentication:WorkloadIssuer:Workload"] = workload,
             ["Authentication:WorkloadJwtBearer:Issuer"] = "https://fixture.memories.test/workload",
             ["Authentication:WorkloadJwtBearer:Audience"] = "legacy-audience",
             ["Authentication:WorkloadJwtBearer:SigningKey"] = "fixture-signing-key-with-at-least-32-bytes",
             ["Authentication:BoundStreamRead:PrivateKey"] = Convert.ToBase64String(proofKey.ExportPkcs8PrivateKey()),
         });
-        var capture = new MemoriesGatewayCapturingHandler { CustomResponse = _ => new(HttpStatusCode.Forbidden) };
+        string? proof = null;
+        var capture = new MemoriesGatewayCapturingHandler
+        {
+            CustomResponse = request =>
+            {
+                proof = request.Headers.GetValues(BoundStreamReadProof.HeaderName).Single();
+                return new(HttpStatusCode.Forbidden);
+            },
+        };
         builder.AddMemoriesTenantAdmissionReader().ConfigurePrimaryHttpMessageHandler(() => capture);
         await using ServiceProvider services = builder.Services.BuildServiceProvider();
         _ = await services.GetRequiredService<IAuthoritativeEventStreamReader>().ReadAsync(
             new(Tenant, "memories-tenants", Tenant), TestContext.Current.CancellationToken);
         capture.AppId.ShouldBe(expectedGateway);
         capture.SidecarToken.ShouldBe("sidecar-token");
-        new JsonWebToken(capture.Assertion.ShouldNotBeNull()).Audiences.ShouldBe(["legacy-audience"]);
+        var assertion = new JsonWebToken(capture.Assertion.ShouldNotBeNull());
+        assertion.Audiences.ShouldBe(["legacy-audience"]);
+        assertion.GetClaim(EventStoreWorkloadAuthenticationDefaults.CallerClaimType).Value.ShouldBe(expectedWorkload);
+        BoundStreamReadProof.Verify(proof, new(Tenant, "memories-tenants", Tenant), expectedWorkload,
+            Convert.ToBase64String(proofKey.ExportSubjectPublicKeyInfo()), DateTimeOffset.UtcNow).ShouldBeTrue();
     }
 
     [Theory]
@@ -242,8 +271,10 @@ public sealed class TrustedInternalAdmissionTests
     [InlineData("rollback", true)]
     [InlineData("foreign-instance", false)]
     [InlineData("foreign-tenant", false)]
-    [InlineData("wrong-committed-owner", false)]
+    [InlineData("wrong-committed-attempt", false)]
+    [InlineData("wrong-committed-principal", false)]
     [InlineData("unsealed", false)]
+    [InlineData("nonoperator-workload", false)]
     [InlineData("unenumerated-operation", false)]
     [InlineData("unproven-ordinary-active-grant", true)]
     public async Task ProvisioningExceptionRequiresSealedRuntimeAndExactOperation(string scenario, bool expected)
@@ -268,13 +299,17 @@ public sealed class TrustedInternalAdmissionTests
             "deleting" => Stream(Registration([Worker]), Status(TenantStatus.Active), deleting),
             "rollback" => Stream(Registration([Worker]), Status(TenantStatus.Active), deleting,
                 Status(TenantStatus.Active) with { DeletionSchedulingRollback = true }),
-            "wrong-committed-owner" => Stream(Registration([]) with { ProvisioningAttemptId = "other-attempt" }),
+            "wrong-committed-attempt" => Stream(Registration([]) with { ProvisioningAttemptId = "other-attempt" }),
+            "wrong-committed-principal" => Stream(Registration([]) with { InitiatingPrincipal = "system:other-operator" }),
             "unproven-ordinary-active-grant" => Stream(Registration([Worker]), Status(TenantStatus.Active)),
             _ => Stream(Registration([])),
         };
-        IOperatorIdentityArtifactLookup artifact = scenario == "unenumerated-operation"
-            ? Artifact(OperatorLifecycleOperation.TenantProvisioning)
-            : Artifact(OperatorLifecycleOperation.TenantVerification);
+        IOperatorIdentityArtifactLookup artifact = scenario switch
+        {
+            "nonoperator-workload" => Artifact(),
+            "unenumerated-operation" => Artifact(OperatorLifecycleOperation.TenantProvisioning),
+            _ => Artifact(OperatorLifecycleOperation.TenantVerification),
+        };
         TrustedInternalProvisioningAdmission activityAdmission = new(
             Transport(LocalDapr()), protection, Gate(Source(stream), artifact));
 

@@ -48,7 +48,8 @@ internal sealed class CommittedTenantAdmissionReader(Func<IAuthoritativeEventStr
 
             return Fold(stream, tenantId, cancellationToken);
         }
-        catch (Exception exception) when (exception is JsonException or HttpRequestException or InvalidOperationException)
+        catch (Exception exception) when (exception is JsonException or HttpRequestException or InvalidOperationException
+            || exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             return null;
         }

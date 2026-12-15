@@ -304,9 +304,10 @@ public sealed partial class AspireIngestionPipelineFixture
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            // Let the daemon finish creating the named container before cleanup can remove it.
+            // Give the daemon a bounded window to finish creating the named container before cleanup.
+            using var createTimeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
             await RunProcessCommandAsync("docker", $"create --pull=never --name {container} --entrypoint /{binaries[0]} {image}",
-                CancellationToken.None);
+                createTimeout.Token);
             foreach (string binary in binaries)
             {
                 string destination = Path.Combine(root, binary);

@@ -89,6 +89,7 @@ internal sealed class TrustedInternalAdmissionMiddleware(RequestDelegate next)
 
     private static bool MatchesDelegatedTenant(string value, string tenantId)
     {
+        value = value.TrimStart();
         if (!value.StartsWith('['))
         {
             return value.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)

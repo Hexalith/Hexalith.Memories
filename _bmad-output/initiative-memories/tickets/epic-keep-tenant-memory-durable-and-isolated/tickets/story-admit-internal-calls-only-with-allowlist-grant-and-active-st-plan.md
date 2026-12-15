@@ -75,6 +75,8 @@ Before a trusted workload accesses tenant data, verify the authenticated app aga
 - 2026-12-15, new to draft. Ticket finder joined this plan to Story 34.9. Recorded the fetched base and discovery counts.
 - 2026-12-15, draft to ready-for-dev. The maintainer approved the draft and requested implementation in this session. The create-story ledger records the discovery baseline.
 - 2026-12-15, ready-for-dev to in-progress. Started the approved implementation after inspecting the pinned Aspire baseline and recording its observed resource state.
+- 2026-12-15, built to in-review. Independently reran the committed candidate from the same fetched base and opened a second review pass for the verified findings below.
+- 2026-12-15, in-review to built. Reconciled all 28 files after the follow-up patches and verified the final Server and Dapr/EventStore test lanes.
 
 ## Review Triage Log
 
@@ -103,6 +105,25 @@ Before a trusted workload accesses tenant data, verify the authenticated app aga
 | Verification Gap Reviewer | Deletion claim and successful scheduling rollback lack ordinary-admission coverage | medium | patch | Existing integration revokes membership while the status stays `Active`. Exercise the same grant during `Deleting` and after the committed rollback. |
 | Intent Alignment Auditor | Universal workload rollout versus explicitly enrolled operations | false | reject | The approved task list chooses the exact case-list GET and verification activity. Other operations do not acquire a trusted workload principal from this change. The policy applies wherever this story enrolls it. |
 | Intent Alignment Auditor | Live and focused tests exercise different layers of the gate | false | reject | Live tests exercise real enrolled dispatch and data isolation. Focused tests assert the canonical operation context, the exact stream identities, and the foreign runtime boundary. The combined evidence is recorded at each acceptance row. |
+| Independent Blind Hunter | Quota enforcement follows the authority read | low | reject | The approved transport restricts the endpoint to qualified workload callers. Per-workload quotas require a separate capacity policy. |
+| Independent Blind Hunter | A source timeout can escape the sanitized denial | medium | patch | Map dependency cancellation to denial when the caller's token remains active. Preserve actual request cancellation. |
+| Independent Blind Hunter | Leading whitespace in a JSON delegation claim causes a false denial | medium | patch | Trim leading whitespace before selecting the parser and exercise that form in the positive delegation case. |
+| Independent Blind Hunter | Disabling enrollment with sealed work outstanding triggers compensation | medium | patch | Document that enabling and disabling both require a fresh topology or a drain. |
+| Independent Blind Hunter | Docker container creation lacks a deadline | medium | patch | Bound creation of the uniquely named fixture container and keep its existing cleanup path. |
+| Independent Blind Hunter | Dynamic fixture ports have a gap between reservation and binding | low | reject | Readiness fails setup when an owned peer exits during startup. The independent runtime run showed no collision. |
+| Independent Blind Hunter | Native fixture process output is discarded | low | reject | Startup checks report the failed peer and exit status. Retaining full control-plane logs requires a separate diagnostic and retention decision. |
+| Independent Blind Hunter | Process termination errors could interrupt fixture teardown | low | reject | The fixture owns the children under the same local identity and handles the exit race. No other termination failure occurred in the reviewed runs. |
+| Independent Blind Hunter | Provisioning poll hides terminal HTTP failures | low | patch | Report terminal HTTP status and body immediately and continue polling when the status is temporarily unavailable. |
+| Independent Blind Hunter | No live cross-app workflow dispatch test | low | reject | The focused production-activity test checks a foreign runtime context before accessing the registry. The live test covers permitted local dispatch and a committed provisioning attempt. |
+| Independent Edge Case Hunter | Worker authentication accepted HTTP origins that the native reader rejects | medium | patch | Validate the native reader's HTTP origin shape before the Server seals and schedules provisioning. The hosted regression proves the response and zero scheduling. |
+| Independent Edge Case Hunter | The command assertion defaults to a workload ID absent from the reader proof configuration | medium | patch | Supply the existing `memories` default to the reader when the enrolled host omits the setting. The test verifies both the assertion and the resource proof. |
+| Independent Edge Case Hunter | Transient loss of admission authority follows workflow compensation | medium | reject, outside retry scope | The verification activity fails closed before registry access. Provisioning already owns compensation after failed verification. Changing its retry policy would alter the approved lifecycle behavior. |
+| Independent Edge Case Hunter | Replay compatibility depends on drained enrollment changes | medium | patch | Record the drain condition and preserve the original workflow sequence and optional proof for old inputs. |
+| Independent Verification Gap Reviewer | A committed principal mismatch lacked independent coverage | medium | patch | Deny the same sealed worker, tenant and runtime attempt when the committed initiating principal differs. |
+| Independent Verification Gap Reviewer | Failed verification proof issuance lacked a scheduling check | medium | patch | Exercise invalid local read origins through the enrolled tenant endpoint and assert sanitized unavailability and zero workflow or command calls. |
+| Independent Verification Gap Reviewer | Rejected bearer could be treated as absent delegation without failing tests | medium | patch | Cover rejected credentials in the focused middleware matrix and the live case-list request. |
+| Independent Verification Gap Reviewer | Bearer compatibility assertions could pass without continuation dispatch | medium | patch | Count continuation dispatches for the disabled, non-enrolled route and direct bearer paths. |
+| Independent Intent Alignment Auditor | Workload authority is qualified for two enrolled operations | false | reject | The approved scope binds the exact case-list GET and read-only provisioning verification. The case-list authorizer consumes the canonical workload context, and its read service consumes the authorized tenant. Provisioning compensation stays with the existing parent workflow. |
 
 ## Design Notes
 
@@ -170,6 +191,12 @@ BASH
 - `STORY349_ONLY_INTEGRATION=true STORY349_SKIP_GATEWAY_PREBUILD=true UseHexalithProjectReferences=true run-with-temp bash TestResults/story-34.9/verify.sh focused review-final-runtime` passed 10 Integration cases, with zero skipped. The normal Aspire launch built the referenced Gateway. The test read committed native EventStore prefixes, dispatched provisioning in Dapr, and verified the cross-tenant, unavailable-stream and stale-registry denials.
 - The focused Linux runtime command also passed the live case with `DAPR_API_TOKEN_MODE`, `DAPR_API_TOKEN`, and `APP_API_TOKEN` unset (`review-default-live` receipt). The fixture supplied its own tokens and the digest-pinned Dapr binary. The final review-patch run passed all 80 `AspireIngestionPipelineFixtureTests`.
 
+### Follow-up thorough review execution
+
+- The independent rerun of committed candidate `69c8d4b1eee65afbe535e3cbffd48da5966f7325` passed 135 Server cases and 10 Integration cases. The four follow-up review lenses and their individual dispositions are recorded above.
+- After the review fixes, `run-with-temp bash TestResults/story-34.9/verify.sh discover review-final-discovery` reported 2880 Server and 575 Integration test methods with the same pinned Debug package discovery lane.
+- `STORY349_SKIP_GATEWAY_PREBUILD=true UseHexalithProjectReferences=true run-with-temp bash TestResults/story-34.9/verify.sh focused review-final` passed 217 Server cases and 10 Integration cases, all executed without skips. The normal Aspire launch built the referenced Gateway. The Server lane included `TenantProvisioningOperatorAuthorityTests` and verified that an unusable read origin prevents scheduling. The live lane rechecked native committed-state admission, tenant isolation, rejected credentials and tenant-bound provisioning verification.
+
 ## Dev Notes
 
 ### Historical Context Classification
@@ -205,9 +232,11 @@ Category 1 covers the registered verification activity. The live test dispatched
 
 **Surfaces:** Enrolled case-list HTTP admission, exact committed tenant stream and lifecycle verification before registry access.
 
-**Tests** `Hexalith.Memories.Server.Tests.Authentication.TrustedInternalAdmissionTests`, `Hexalith.Memories.Server.Tests.EventStoreIntegration.CommittedTenantAdmissionReaderTests`, and `Hexalith.Memories.IntegrationTests.Tenants.TrustedInternalAdmissionIntegrationTests` ran through native xUnit class filters using the commands under Development execution.
+**Tests:** `Hexalith.Memories.Server.Tests.Authentication.TrustedInternalAdmissionTests`, `Hexalith.Memories.Server.Tests.EventStoreIntegration.CommittedTenantAdmissionReaderTests`, `Hexalith.Memories.Server.Tests.Tenants.TenantProvisioningOperatorAuthorityTests`, and `Hexalith.Memories.IntegrationTests.Tenants.TrustedInternalAdmissionIntegrationTests`.
 
-**Result** The isolated live test observed a valid mTLS case-list response scoped to tenant A, refused cross-tenant delegation and invocation, rejected spoofed caller metadata and a direct hop carrying the shared fixture token, and refused a missing stream even though the fixture registry said `Active`. It committed the grant withdrawal through EventStore, restored the pre-withdrawal materialized grant with a state-store ETag, and observed sanitized denial with both case projections and the other tenant's registry unchanged. In the focused Server test, denied HTTP calls never dispatched a handler, and the production activity did not read or mutate the registry for foreign runtime evidence.
+**Command:** `STORY349_SKIP_GATEWAY_PREBUILD=true UseHexalithProjectReferences=true run-with-temp bash TestResults/story-34.9/verify.sh focused review-final`. The runner builds both test assemblies and invokes the xUnit classes through `dotnet exec ... -class ...`.
+
+**Result:** The isolated live test observed a valid mTLS case-list response scoped to tenant A, refused cross-tenant delegation and invocation, rejected unvalidated credentials, and refused a missing stream while the fixture registry said `Active`. It committed grant withdrawal through EventStore, restored the pre-withdrawal materialized grant with a state-store ETag, and observed sanitized denial with both case projections and the other tenant's registry unchanged. In the focused Server tests, denied HTTP calls never dispatched a handler, and foreign runtime evidence could not reach the registry or command store.
 
 The historical isolation-checker scripts referenced in CONTRIBUTING are absent in this main revision.
 
@@ -230,6 +259,7 @@ The historical isolation-checker scripts referenced in CONTRIBUTING are absent i
 - `src/Hexalith.Memories.AppHost/TrustedInternalAdmissionFixture.cs`
 - `tests/Hexalith.Memories.Server.Tests/Authentication/TrustedInternal*.cs`
 - `tests/Hexalith.Memories.Server.Tests/EventStoreIntegration/CommittedTenantAdmissionReaderTests.cs`
+- `tests/Hexalith.Memories.Server.Tests/Tenants/TenantProvisioningOperatorAuthorityTests.cs`
 - `tests/Hexalith.Memories.IntegrationTests/Tenants/TrustedInternalAdmissionIntegrationTests.cs`
 - `tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixture*.cs`
 - `docs/operations/route-surface.md`
@@ -263,6 +293,7 @@ The historical isolation-checker scripts referenced in CONTRIBUTING are absent i
 - `tests/Hexalith.Memories.IntegrationTests/Tenants/TrustedInternalAdmissionIntegrationTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Authentication/TrustedInternalAdmissionTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/EventStoreIntegration/CommittedTenantAdmissionReaderTests.cs`
+- `tests/Hexalith.Memories.Server.Tests/Tenants/TenantProvisioningOperatorAuthorityTests.cs`
 
 ## Local Review Readiness Audit
 
@@ -284,6 +315,14 @@ The historical isolation-checker scripts referenced in CONTRIBUTING are absent i
 - C4 passed with the exact Story 34.9 and ticket 9 plan join from the v7 ticket finder.
 - C6 passed with recorded dispositions for every lens finding and no outstanding required checkpoint.
 
+2026-12-15 · Follow-up audit of actual `in-review` and prospective `built` for v7 ticket 9.
+
+- C1 matched 28/28 paths against the original baseline. The follow-up adds the existing provisioning operator test file to the reviewed scope and File List.
+- C2 passed with the appended `code-review` row, comparable Debug package discovery and the 217 Server and 10 Integration cases executed in the final tree.
+- C3 passed for the plan-owned v7 transition with all six tasks complete.
+- C4 passed using `uv run _bmad/method/scripts/tickets.py --project-root "$PWD" find 34.9` and confirmed the exact ticket and plan join.
+- C6 passed with no outstanding required checkpoint and a disposition for each of the four independent lenses' findings.
+
 ## Change Log
 
 | Date | Phase | Change | Test count | File List reconciliation |
@@ -291,3 +330,4 @@ The historical isolation-checker scripts referenced in CONTRIBUTING are absent i
 | 2026-12-15 | create-story | Draft plan and reconcile fetched base. | Debug xUnit test methods, Server 2869 and Integration 574. Phase and cumulative delta +0 for each. Ran the discovery commands above in a disposable archive of HEAD with Builds `acefd8f54695ad722e0a339881a90906c9dc173d`. | matched 1/1 against `ec5e505b574b55356d3a66bf34e29c38ab5a8ee9`, using `git diff --name-status --no-renames -z "$baseline" --` and `git ls-files --others --exclude-standard -z`. |
 | 2026-12-15 | dev-story | Implemented the committed-stream admission gate, sealed local verification dispatch, and isolated Aspire fixture. | Debug xUnit test methods using the discovery command above. Server 2869 → 2879, phase +10 and cumulative +10. Integration 574 → 575, phase +1 and cumulative +1. | matched 27/27 against `ec5e505b574b55356d3a66bf34e29c38ab5a8ee9`, using `git diff --name-status --no-renames -z "$baseline" --` and `git ls-files --others --exclude-standard -z`. |
 | 2026-12-15 | code-review | Four-lens review, targeted patches, independent native verification, and final readiness audit. | Debug xUnit test methods from pinned package discovery. Server 2879 → 2879, phase +0 and cumulative +10. Integration 575 → 575, phase +0 and cumulative +1. Executed 135 focused Server and 10 Integration cases with zero skips, plus the default-environment live case. | matched 27/27 against `ec5e505b574b55356d3a66bf34e29c38ab5a8ee9`, using `git diff --name-status --no-renames -z "$baseline" --` and `git ls-files --others --exclude-standard -z`. |
+| 2026-12-15 | code-review | Reran the committed candidate, reviewed it through four lenses, fixed committed-read configuration and denial paths, and repeated native runtime verification. | Debug xUnit test methods from `run-with-temp bash TestResults/story-34.9/verify.sh discover review-final-discovery`. Server 2879 → 2880, phase +1 and cumulative +11. Integration 575 → 575, phase +0 and cumulative +1. Executed 217 focused Server and 10 Integration cases with zero skips. | matched 28/28 against `ec5e505b574b55356d3a66bf34e29c38ab5a8ee9`, using `git diff --name-status --no-renames -z "$baseline" --` and `git ls-files --others --exclude-standard -z`. |

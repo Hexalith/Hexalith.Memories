@@ -31,7 +31,7 @@ Read-only grant verification within tenant provisioning uses the same workload c
 
 The opt-in fixture runs on Linux with Docker, the Dapr CLI, and the repository's .NET SDK. It extracts the native sidecars from the digest-pinned Dapr 1.19.3 image and generates its own scoped Dapr tokens. [Focused fixture command](../../_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-admit-internal-calls-only-with-allowlist-grant-and-active-st-plan.md#focused-linux-runtime-check)
 
-Any future enrollment starts with a fresh topology or after prior provisioning attempts have drained. A worker that might resume an attempt after a restart or on another replica needs the same persistent Data Protection key ring and application discriminator as the worker that sealed it. Cached authority expiry belongs to Story 34.43.
+Enable or disable enrollment in a fresh topology or after pending provisioning attempts have drained. Configure `DAPR_HTTP_ENDPOINT` as a bare loopback HTTP origin for the native EventStore reader. A worker that might resume an attempt after a restart or on another replica needs the same persistent Data Protection key ring and application discriminator as the worker that sealed it. Cached authority expiry belongs to Story 34.43.
 
 ## REST `/api/v1/*` operation surface
 
