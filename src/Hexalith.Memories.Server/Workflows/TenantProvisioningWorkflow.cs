@@ -177,7 +177,9 @@ public sealed partial class TenantProvisioningWorkflow : Workflow<TenantProvisio
             await context.CallActivityAsync<bool>(nameof(VerifyTenantActivity), resourceInput);
             if (grantInput is not null)
             {
-                await context.CallActivityAsync<bool>(nameof(VerifyTenantProvisioningGrantActivity), grantInput);
+                await context.CallActivityAsync<bool>(
+                    nameof(VerifyTenantProvisioningGrantActivity),
+                    grantInput with { VerificationProof = input.GrantVerificationProof });
             }
         }
         catch (WorkflowTaskFailedException ex)

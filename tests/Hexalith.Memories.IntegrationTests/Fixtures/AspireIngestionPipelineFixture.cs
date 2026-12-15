@@ -40,7 +40,7 @@ using Microsoft.IdentityModel.Tokens;
 using StackExchange.Redis;
 
 /// <summary>Starts the full Aspire topology for end-to-end ingestion workflow tests.</summary>
-public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
+public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
 {
     private const string StateStoreName = "statestore";
     private const string TenantRegistryIndexKey = "tenant-registry-index";
@@ -166,13 +166,15 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
     /// <param name="beforeClientSetup">Optional test callback after the initial Memories health gate on each topology start.</param>
     /// <param name="captureMcpTrace">Whether to collect span links from the MCP and Memories sidecars.</param>
     /// <param name="googleHttpEndpoint">Required loopback endpoint for the scripted Google HTTP fixture.</param>
+    /// <param name="trustedAdmission">Whether to enroll the isolated mTLS and committed tenant read fixture.</param>
     internal AspireIngestionPipelineFixture(
         EmbeddingProviderTestMode providerMode,
         EmbeddingProviderSecret? embeddingProviderSecret,
         bool allowPrivateHosts = true,
         Func<DistributedApplication, CancellationToken, Task>? beforeClientSetup = null,
         bool captureMcpTrace = false,
-        Uri? googleHttpEndpoint = null)
+        Uri? googleHttpEndpoint = null,
+        bool trustedAdmission = false)
     {
         if (providerMode == EmbeddingProviderTestMode.GoogleHttpFake && googleHttpEndpoint?.IsLoopback != true)
         {
@@ -180,12 +182,14 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         }
 
         _googleHttpEndpoint = googleHttpEndpoint;
+        _enableTrustedAdmission = trustedAdmission;
         _providerMode = providerMode;
         _embeddingProviderSecret = embeddingProviderSecret;
         _allowPrivateHosts = allowPrivateHosts;
         _beforeClientSetup = beforeClientSetup;
         _captureMcpTrace = captureMcpTrace;
-        _daprTokenMode = Environment.GetEnvironmentVariable(DaprApiTokenConfiguration.ModeVariable);
+        _daprTokenMode = trustedAdmission ? DaprApiTokenConfiguration.EnabledMode
+            : Environment.GetEnvironmentVariable(DaprApiTokenConfiguration.ModeVariable);
         if (string.Equals(_daprTokenMode, DaprApiTokenConfiguration.EnabledMode, StringComparison.OrdinalIgnoreCase))
         {
             DaprApiToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
@@ -319,11 +323,16 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
     internal static string MintGrantOperatorBearer(string? tenantId = null)
         => MintServerBearer(GrantOperatorSubject, tenantId, lifetime: null);
 
-    private static string MintServerBearer(string subject, string? tenantId, TimeSpan? lifetime)
+    private static string MintServerBearer(
+        string subject,
+        string? tenantId,
+        TimeSpan? lifetime,
+        bool eventStoreGlobalAdministrator = false,
+        string? signingKey = null)
     {
         DateTime now = DateTime.UtcNow;
         DateTime expires = now.Add(lifetime ?? TimeSpan.FromMinutes(10));
-        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(ServerDevSigningKey));
+        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(signingKey ?? ServerDevSigningKey));
         var credentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
 
         var claims = new Dictionary<string, object>(StringComparer.Ordinal)
@@ -333,6 +342,11 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         if (!string.IsNullOrWhiteSpace(tenantId))
         {
             claims["tenant_id"] = tenantId;
+        }
+
+        if (eventStoreGlobalAdministrator)
+        {
+            claims["global_admin"] = true;
         }
 
         var descriptor = new SecurityTokenDescriptor
@@ -1564,14 +1578,18 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         Uri endpoint = ResolveDaprSidecarHttpEndpoint(
             sidecarResourceName,
             _logProvider.GetEntriesSince(_topologyLogStartIndex));
-        return CreateDaprSidecarClient(endpoint);
+        return sidecarResourceName == "memories-dapr-cli"
+            ? CreateDaprSidecarClient(endpoint, _trustedWorkerApiToken ?? DaprApiToken)
+            : CreateDaprSidecarClient(endpoint, DaprApiToken);
     }
 
     /// <summary>Creates an authenticated direct client for a sidecar in this fixture.</summary>
     /// <param name="endpoint">The IPv4-loopback daprd HTTP endpoint.</param>
     /// <returns>A client using this fixture's token when enabled.</returns>
     internal HttpClient CreateDaprSidecarClient(Uri endpoint)
-        => CreateDaprSidecarClient(endpoint, DaprApiToken);
+        => CreateDaprSidecarClient(endpoint, endpoint == DaprSidecarHttpEndpoint
+            ? _trustedWorkerApiToken ?? DaprApiToken
+            : DaprApiToken);
 
     /// <summary>Creates a direct application client, leaving bearer authentication to the caller.</summary>
     /// <param name="endpoint">The local application endpoint allocated by the fixture.</param>
@@ -1616,7 +1634,7 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
     private void ReconnectPrimaryDaprClients(Uri endpoint)
         => ReconnectPrimaryDaprClients(
             endpoint,
-            CreateDaprSidecarClient,
+            address => CreateDaprSidecarClient(address, _trustedWorkerApiToken ?? DaprApiToken),
             static () => new HttpClientHandler { AllowAutoRedirect = false },
             static (options, handler) => new ActorProxyFactory(options, handler));
 
@@ -1684,7 +1702,7 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
                 HttpEndpoint = endpoint.ToString(),
                 RequestTimeout = TimeSpan.FromSeconds(30),
                 JsonSerializerOptions = MemoriesJsonContext.Options,
-                DaprApiToken = DaprApiToken ?? string.Empty,
+                DaprApiToken = _trustedWorkerApiToken ?? DaprApiToken ?? string.Empty,
             };
             nextActorHttpMessageHandler = createActorHandler();
             nextActorProxyFactory = createActorProxyFactory(nextActorOptions, nextActorHttpMessageHandler);
@@ -1755,7 +1773,7 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
             _fakeEmbeddingScope = EnvVarScope.Set(
                 "Memories__Testing__UseFakeEmbedding",
                 _providerMode == EmbeddingProviderTestMode.GoogleFake ? "true" : "false");
-            _inMemoryCommandStoreScope = EnvVarScope.Set("Memories__Testing__UseInMemoryCommandStore", "true");
+            _inMemoryCommandStoreScope = EnvVarScope.Set("Memories__Testing__UseInMemoryCommandStore", _enableTrustedAdmission ? "false" : "true");
             _daprAppIdScope = EnvVarScope.Set("MEMORIES_DAPR_APP_ID", _daprAppId);
             _redisVolumeNameScope = EnvVarScope.Set("MEMORIES_REDIS_VOLUME_NAME", _redisVolumeName);
             _falkorVolumeNameScope = EnvVarScope.Set("MEMORIES_FALKOR_VOLUME_NAME", _falkorVolumeName);
@@ -1778,6 +1796,11 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
 
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             cts.CancelAfter(TopologyStartupTimeout);
+            if (_enableTrustedAdmission)
+            {
+                await PrepareTrustedAdmissionAsync(cts.Token).ConfigureAwait(false);
+            }
+
             await StartTopologyAsync(cts.Token).ConfigureAwait(false);
         }
         catch (Exception startupException)
@@ -1827,6 +1850,9 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         [
             new("topology", () => DisposeTopologyAsync(CancellationToken.None)),
             new("dapr-trace-capture", DisposeDaprTraceCaptureAsync),
+            .. (_enableTrustedAdmission
+                ? new[] { new KeyValuePair<string, Func<Task>?>("trusted-admission-processes", DisposeTrustedAdmissionAsync) }
+                : []),
             new(
                 "environment-scopes",
                 () =>
@@ -2533,7 +2559,8 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
     internal static string WriteOperatorSecretsComponent(
         string tempDirectory,
         string daprAppId,
-        DateTimeOffset publishedAtUtc)
+        DateTimeOffset publishedAtUtc,
+        IReadOnlyList<OperatorWorkloadEntry>? trustedWorkloads = null)
     {
         string componentDirectory = Path.Combine(tempDirectory, "operator-secrets-component");
         OpenBaoProtectedFileSystem.CreateDirectory(componentDirectory);
@@ -2546,7 +2573,11 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
             publishedAtUtc.AddDays(1),
             new OperatorPrincipalIdentity(ServerDevIssuer, "integration-test-artifact-writer"),
             new OperatorArtifactReviewRecord("34.44", "integration-tests", publishedAtUtc, "Provision integration-test tenants."),
-            Workloads: [new OperatorWorkloadEntry(ProvisioningGrantAppId, "system:integration-grant-workload", false, [])],
+            Workloads:
+            [
+                new OperatorWorkloadEntry(ProvisioningGrantAppId, "system:integration-grant-workload", false, []),
+                .. trustedWorkloads ?? [],
+            ],
             HumanOperators:
             [
                 new OperatorHumanPrincipalEntry(
@@ -2748,16 +2779,33 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
                         [DaprApiTokenConfiguration.ScopedDaprTokenKey] = DaprApiToken,
                         [DaprApiTokenConfiguration.ScopedAppTokenKey] = AppApiToken,
                     });
+                    if (_trustedAdmissionConfiguration is not null)
+                    {
+                        initialConfiguration.AddInMemoryCollection(_trustedAdmissionConfiguration);
+                    }
+
                     settings.Configuration = initialConfiguration;
                 },
                 cancellationToken)
             .ConfigureAwait(false);
-        ConfigureGatewayTestAuthentication(_builder.Resources.Single(resource => resource.Name == "eventstore"));
+        IResource gateway = _builder.Resources.Single(resource => resource.Name == "eventstore");
+        ConfigureGatewayTestAuthentication(gateway);
         IResource memories = _builder.Resources.Single(resource => resource.Name == "memories");
         string operatorSecretsPath = WriteOperatorSecretsComponent(
             Path.GetDirectoryName(_tempDaprConfigPath)!,
             _daprAppId,
-            DateTimeOffset.UtcNow);
+            DateTimeOffset.UtcNow,
+            _enableTrustedAdmission
+                ? [
+                    new OperatorWorkloadEntry(TrustedCallerAppId, "system:fixture-case-reader", false, []),
+                    new OperatorWorkloadEntry(_daprAppId, "system:fixture-tenant-worker", true,
+                        [OperatorLifecycleOperation.TenantVerification]),
+                ]
+                : null);
+        if (_enableTrustedAdmission)
+        {
+            ConfigureTrustedAdmissionGateway(gateway, memories);
+        }
         IDaprSidecarResource serverSidecar = memories.Annotations.OfType<DaprSidecarAnnotation>().Single().Sidecar;
         IResourceBuilder<IDaprSidecarResource> sidecarBuilder = _builder.CreateResourceBuilder(serverSidecar);
         IResourceBuilder<IDaprComponentResource> operatorSecrets = sidecarBuilder.ApplicationBuilder.AddDaprComponent(
@@ -2783,6 +2831,7 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         }));
         ConfigureOwnedDaprPorts(_builder.Resources, _daprTraceConfigs);
         ConfigureOwnedBackendPorts(_builder.Resources);
+        UseTrustedFixtureRedisPort(_builder.Resources);
         ParameterResource accessSeedParameter = _builder.Resources
             .OfType<ParameterResource>()
             .Single(resource => resource.Name == "openbao-access-telemetry-seeds");
@@ -2807,7 +2856,9 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
             _ = logging.SetMinimumLevel(LogLevel.Warning);
             _ = logging.AddFilter((category, level) =>
             {
-                if (IsMemoriesServerCategory(category))
+                if (IsMemoriesServerCategory(category)
+                    || (_enableTrustedAdmission && category is "Hexalith.Memories.AppHost.Resources.eventstore"
+                        or "Hexalith.Memories.AppHost.Resources.eventstore-dapr-cli"))
                 {
                     return level >= LogLevel.Information;
                 }
@@ -2830,6 +2881,15 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
             .WaitForResourceHealthyAsync("memories", cancellationToken)
             .WaitAsync(ResourceHealthyTimeout, cancellationToken)
             .ConfigureAwait(false);
+
+        if (_enableTrustedAdmission)
+        {
+            using HttpClient readiness = _app.CreateHttpClient("eventstore");
+            await ActivateTrustedFixtureWriterProtocolAsync(readiness, cancellationToken).ConfigureAwait(false);
+            await WaitForEndpointAsync(
+                readiness, "/ready", [HttpStatusCode.OK], EndpointReadyTimeout, EndpointPollInterval,
+                logStartIndex, cancellationToken).ConfigureAwait(false);
+        }
 
         if (_beforeClientSetup is not null)
         {
@@ -2854,7 +2914,7 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         // application token that daprd would attach when forwarding a request to the app.
         if (AppApiToken is not null)
         {
-            MemoriesClient.DefaultRequestHeaders.Add("dapr-api-token", AppApiToken);
+            MemoriesClient.DefaultRequestHeaders.Add("dapr-api-token", _trustedReceiverToken ?? AppApiToken);
         }
 
         // The AppHost resource-health wait above is the backend readiness gate. Use the liveness
@@ -3392,6 +3452,7 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         string arguments,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         using Process process = new();
         process.StartInfo.FileName = fileName;
         process.StartInfo.Arguments = arguments;
@@ -3408,7 +3469,25 @@ public sealed class AspireIngestionPipelineFixture : IAsyncLifetime
         Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
         Task<string> stderrTask = process.StandardError.ReadToEndAsync();
 
-        await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            try
+            {
+                process.Kill(entireProcessTree: true);
+            }
+            catch (InvalidOperationException) when (process.HasExited)
+            {
+                // The command exited before termination was needed.
+            }
+
+            await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+            await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
+            throw;
+        }
 
         string stdout = (await stdoutTask.ConfigureAwait(false)).Trim();
         string stderr = (await stderrTask.ConfigureAwait(false)).Trim();

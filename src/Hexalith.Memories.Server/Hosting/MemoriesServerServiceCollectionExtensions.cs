@@ -13,6 +13,7 @@ using Dapr.Client;
 
 using Hexalith.EventStore.Client.Gateway;
 using Hexalith.EventStore.Client.Registration;
+using Hexalith.EventStore.Client.Streams;
 using Hexalith.EventStore.DomainService;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.Memories.EventStore.Domain;
@@ -102,6 +103,12 @@ internal static class MemoriesServerServiceCollectionExtensions
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<IOperatorIdentityArtifactReader, DaprOperatorIdentityArtifactReader>();
         builder.Services.AddSingleton<IOperatorIdentityArtifactLookup, OperatorIdentityArtifactLookupService>();
+        builder.AddMemoriesTenantAdmissionReader();
+        builder.Services.AddTransient<CommittedTenantAdmissionReader>(static services => new(
+            services.GetRequiredService<IAuthoritativeEventStreamReader>));
+        builder.Services.AddTransient<TrustedInternalAdmission>();
+        builder.Services.AddSingleton<TrustedInternalTransport>();
+        builder.Services.AddTransient<TrustedInternalProvisioningAdmission>();
         builder.Services.TryAddSingleton<IOperatorArtifactPublicationStore, ReadOnlyOperatorArtifactPublicationStore>();
         builder.Services.AddSingleton<IOperatorIdentityArtifactPublisher, OperatorIdentityArtifactPublisher>();
         // Story 21.2: authoritative case/memory-unit/tenant mutations are accepted by the EventStore
@@ -121,6 +128,10 @@ internal static class MemoriesServerServiceCollectionExtensions
         builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             .AddJwtBearer();
         builder.Services.AddAuthorizationBuilder()
+            .AddPolicy(TrustedInternalAdmissionMiddleware.PolicyName, policy => policy.RequireAssertion(context =>
+                context.User.Identities.Any(identity => identity.IsAuthenticated)
+                || (context.Resource is HttpContext httpContext
+                    && TrustedInternalAdmissionMiddleware.GetPrincipal(httpContext) is not null)))
             .SetFallbackPolicy(new AuthorizationPolicyBuilder()
                 .RequireAuthenticatedUser()
                 .Build());
@@ -578,12 +589,12 @@ internal static class MemoriesServerServiceCollectionExtensions
         IHttpClientBuilder gateway = builder.Services.AddEventStoreGatewayClient(options => options.BaseAddress = baseAddress)
 #if HEXALITH_EVENTSTORE_MULTI_DOMAIN_WORKLOAD
             .AddEventStoreGatewayMultiDomainWorkloadTransport([MemoriesDomain.Tenants, MemoriesDomain.Cases, MemoriesDomain.MemoryUnits],
-                builder.Configuration["EventStore:CommandGateway:Audience"] ?? builder.Configuration["EventStoreIntegration:CommandGateway:Audience"] ?? "eventstore")
+                ResolveGatewayAudience(builder.Configuration))
 #else
             // The catalog package exposes only fixed-domain authority. Keep the package
             // build valid and fail closed for case/unit operations until owner publication.
             .AddEventStoreGatewayWorkloadTransport(MemoriesDomain.Tenants,
-                builder.Configuration["EventStore:CommandGateway:Audience"] ?? builder.Configuration["EventStoreIntegration:CommandGateway:Audience"] ?? "eventstore")
+                ResolveGatewayAudience(builder.Configuration))
 #endif
             ;
         _ = gateway.AddEventStoreDaprServiceInvocation(appId,
@@ -614,6 +625,25 @@ internal static class MemoriesServerServiceCollectionExtensions
         }
 #endif
     }
+
+    /// <summary>Registers native tenant reads with the command gateway's defaults.</summary>
+    internal static IHttpClientBuilder AddMemoriesTenantAdmissionReader(this WebApplicationBuilder builder)
+    {
+        const string readGatewayAppId = "EventStore:Gateway:AppId";
+        if (builder.Configuration.GetValue<bool>("TrustedInternalAdmission:Enabled")
+            && builder.Configuration[readGatewayAppId] is null)
+        {
+            builder.Configuration.AddInMemoryCollection(
+                [KeyValuePair.Create<string, string?>(readGatewayAppId, ResolveGatewayRouting(builder.Configuration).AppId)]);
+        }
+
+        return builder.Services.AddEventStoreGatewayAuthoritativeEventStreamReader(
+            MemoriesDomain.Tenants, ResolveGatewayAudience(builder.Configuration));
+    }
+
+    private static string ResolveGatewayAudience(IConfiguration configuration)
+        => configuration["EventStore:CommandGateway:Audience"]
+            ?? configuration["EventStoreIntegration:CommandGateway:Audience"] ?? "eventstore";
 
     private static (Uri Address, string AppId) ResolveGatewayRouting(IConfiguration configuration)
     {

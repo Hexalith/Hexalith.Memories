@@ -58,6 +58,17 @@ public sealed partial class TenantAuthorizationEndpointFilter(
             return false;
         }
 
+        if (TrustedInternalAdmissionMiddleware.GetPrincipal(context) is { } workload)
+        {
+            if (workload.TenantId != tenantId)
+            {
+                result = Deny(context, surface, logger, "WorkloadTenantMismatch");
+                return false;
+            }
+
+            return CaptureAuthorizedTenant(context, tenantId!);
+        }
+
         ClaimsPrincipal user = context.User;
         if (user.Identity?.IsAuthenticated != true)
         {
@@ -72,6 +83,11 @@ public sealed partial class TenantAuthorizationEndpointFilter(
             return false;
         }
 
+        return CaptureAuthorizedTenant(context, tenantId!);
+    }
+
+    private static bool CaptureAuthorizedTenant(HttpContext context, string tenantId)
+    {
         if (context.Items.TryGetValue(AuthorizedTenantAccessor.HttpContextItemKey, out object? existingTenant))
         {
             if (existingTenant is string capturedTenant

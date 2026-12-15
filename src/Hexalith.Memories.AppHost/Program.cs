@@ -33,6 +33,7 @@ OpenBaoDevelopmentProfile.EnsureAllowed(
     builder.Environment.IsDevelopment());
 builder.Services.AddHostedService<OpenBaoSessionLifetimeGuard>();
 
+TrustedInternalAdmissionFixture? trustedAdmissionFixture = null;
 if (!isStandalone)
 {
     // The test fixture inserts its pair via settings.Configuration. Do not bind
@@ -41,6 +42,8 @@ if (!isStandalone)
         .Providers.OfType<MemoryConfigurationProvider>().Reverse()];
     (daprApiToken, appApiToken) = DaprApiTokenConfiguration.ResolveInProcess(
         ReadFixtureConfiguration, initialEnvironmentNames);
+    trustedAdmissionFixture = TrustedInternalAdmissionFixture.Read(
+        builder, ReadFixtureConfiguration, daprApiToken, appApiToken);
 
     string? ReadFixtureConfiguration(string key)
     {
@@ -55,6 +58,8 @@ if (!isStandalone)
         return null;
     }
 }
+
+using var trustedAdmissionFixtureLifetime = trustedAdmissionFixture;
 
 // Story 5.4 AC3 — the standalone AppHost still accepts DAPR_API_TOKEN_MODE and the legacy token
 // variables. DCP receives neither value as a default. Only the Dapr applications and
@@ -89,7 +94,9 @@ string daprAppId = ResolveDaprAppId();
 string redisConfigPath = ResolveRedisConfigPath();
 string redisVolumeName = ResolveRedisVolumeName();
 string falkorVolumeName = ResolveFalkorVolumeName();
+const string eventStoreAppId = "eventstore";
 GeneratedDaprComponentPaths daprComponentPaths = EnsureDaprComponentFiles(daprAppId);
+trustedAdmissionFixture?.AllowGatewayStateStore(daprComponentPaths.StateStore, daprAppId, eventStoreAppId);
 string openBaoConfigurationPath = OpenBaoDevelopmentProfile.WriteConfiguration(daprComponentPaths.ComponentsDirectory);
 
 IResourceBuilder<ContainerResource> openBao = builder
@@ -136,8 +143,10 @@ openBao.OnBeforeResourceStarted((resource, @event, cancellationToken) =>
     return Task.CompletedTask;
 });
 
-string? daprPlacementHostAddress = ResolveOptionalEnvironmentValue("MEMORIES_DAPR_PLACEMENT_HOST_ADDRESS");
-string? daprSchedulerHostAddress = ResolveOptionalEnvironmentValue("MEMORIES_DAPR_SCHEDULER_HOST_ADDRESS");
+string? daprPlacementHostAddress = trustedAdmissionFixture?.PlacementAddress
+    ?? ResolveOptionalEnvironmentValue("MEMORIES_DAPR_PLACEMENT_HOST_ADDRESS");
+string? daprSchedulerHostAddress = trustedAdmissionFixture?.SchedulerAddress
+    ?? ResolveOptionalEnvironmentValue("MEMORIES_DAPR_SCHEDULER_HOST_ADDRESS");
 
 // Story 6.4: make Redis durability explicit instead of relying on image defaults.
 // The redis/redis-stack image auto-loads /redis-stack.conf from its /entrypoint.sh, so a
@@ -173,6 +182,7 @@ redis.OnBeforeResourceStarted((resource, @event, startCancellationToken) =>
                 daprComponentPaths.AccessTelemetryConfig,
                 $"{host}:{port}",
                 daprComponentPaths.DaprAppId);
+            trustedAdmissionFixture?.AllowGatewayStateStore(daprComponentPaths.StateStore, daprAppId, eventStoreAppId);
             return WaitForRedisPingAsync(host, port, redisReadinessTimeout, cancellationToken);
         },
         @event.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping);
@@ -283,16 +293,20 @@ EndpointReference falkordbEndpoint = falkordb.GetEndpoint("falkordb");
 // builders, mirroring the "memories" resource's own wiring below, so each Redis-backed component keeps
 // exactly one owner. CommunityToolkit.Aspire.Hosting.Dapr reads component references only from the
 // sidecar resource, so the project resources carry none.
-IResourceBuilder<ProjectResource> eventStoreGateway = builder
-    .AddHexalithEventStoreGatewayProject()
+#pragma warning disable CS0618 // The isolated test launches the SDK's real project with normal Aspire build defaults.
+IResourceBuilder<ProjectResource> eventStoreGatewayProject = trustedAdmissionFixture is null
+    ? builder.AddHexalithEventStoreGatewayProject()
+    : builder.AddProject(eventStoreAppId, RepositoryProjectPaths.GetReferencedModuleProjectPath(
+        "Hexalith.EventStore", "src", "Hexalith.EventStore", "Hexalith.EventStore.csproj"), launchProfileName: "http");
+#pragma warning restore CS0618
+IResourceBuilder<ProjectResource> eventStoreGateway = eventStoreGatewayProject
     .WithDaprSidecar(sidecar =>
     {
-        ScopeDaprTokens(sidecar.Resource);
-        _ = sidecar.WithOptions(CreateDaprSidecarOptions(
-            appId: "eventstore",
+        ConfigureDaprSidecar(sidecar, CreateDaprSidecarOptions(
+            appId: eventStoreAppId,
             httpPort: 3501,
             grpcPort: 50002,
-            configPath: daprConfigPath,
+            configPath: trustedAdmissionFixture?.GatewayConfig ?? daprConfigPath,
             placementHostAddress: daprPlacementHostAddress,
             schedulerHostAddress: daprSchedulerHostAddress));
         _ = sidecar.WithReference(stateStore);
@@ -300,6 +314,29 @@ IResourceBuilder<ProjectResource> eventStoreGateway = builder
     })
     .WaitFor(redis);
 ScopeDaprTokens(eventStoreGateway.Resource);
+
+IResourceBuilder<ProjectResource>? admissionDomainService = null;
+if (trustedAdmissionFixture is not null)
+{
+    string domainProject = Path.Combine(RepositoryRootLocator.Resolve(), "src",
+        "Hexalith.Memories.DomainService", "Hexalith.Memories.DomainService.csproj");
+#pragma warning disable CS0618 // Aspire 17 deprecates AddProject; keep the staged project model until a Project v2 migration.
+    IResourceBuilder<ProjectResource> domainService = builder
+        .AddProject(TrustedInternalAdmissionFixture.DomainAppId, domainProject, launchProfileName: "http")
+#pragma warning restore CS0618
+        .WithDaprSidecar(sidecar => ConfigureDaprSidecar(sidecar, CreateDaprSidecarOptions(
+            appId: TrustedInternalAdmissionFixture.DomainAppId,
+            httpPort: 3700,
+            grpcPort: 50102,
+            configPath: trustedAdmissionFixture.DomainConfig,
+            placementHostAddress: daprPlacementHostAddress,
+            schedulerHostAddress: daprSchedulerHostAddress)))
+        .WaitFor(redis)
+        .WithHttpHealthCheck("/alive");
+    ScopeDaprTokens(domainService.Resource);
+    trustedAdmissionFixture.ConfigureDomainService(domainService);
+    admissionDomainService = RandomizeProjectHttpEndpointIfRequested(domainService);
+}
 
 // Memories Server with DAPR sidecar
 // DAPR sidecar manages connections to Redis/FalkorDB via component config
@@ -311,14 +348,15 @@ IResourceBuilder<ProjectResource> server = builder
 #pragma warning restore CS0618
     .WithDaprSidecar(sidecar =>
     {
-        ScopeDaprTokens(sidecar.Resource);
-        _ = sidecar.WithOptions(CreateDaprSidecarOptions(
+        ConfigureDaprSidecar(sidecar, CreateDaprSidecarOptions(
                 appId: daprAppId,
                 httpPort: 3500,
                 grpcPort: 50001,
-                configPath: daprConfigPath,
+                configPath: trustedAdmissionFixture?.ReceiverConfig ?? daprConfigPath,
                 placementHostAddress: daprPlacementHostAddress,
-                schedulerHostAddress: daprSchedulerHostAddress));
+                schedulerHostAddress: daprSchedulerHostAddress),
+            trustedAdmissionFixture?.ReceiverChannelToken,
+            trustedAdmissionFixture?.WorkerApiToken);
         _ = sidecar.WithReference(stateStore);
         _ = sidecar.WithReference(pubSub);
         _ = sidecar.WithReference(secretStore);
@@ -337,7 +375,8 @@ IResourceBuilder<ProjectResource> server = builder
     .WaitFor(openBao)
     .WaitFor(secretStore)
     .WaitFor(conversationLlm);
-ScopeDaprTokens(server.Resource);
+ScopeDaprTokens(server.Resource, trustedAdmissionFixture?.ReceiverChannelToken, trustedAdmissionFixture?.WorkerApiToken);
+trustedAdmissionFixture?.ConfigureReceiver(server.Resource, daprAppId);
 server.OnBeforeResourceStarted(async (_, @event, cancellationToken) =>
 {
     // Start the probe deadline only after the container starts. Aspire can report Running before
@@ -392,12 +431,11 @@ IResourceBuilder<ProjectResource> accessTelemetryClock = builder
 #pragma warning restore CS0618
     .WithDaprSidecar(sidecar =>
     {
-        ScopeDaprTokens(sidecar.Resource);
-        _ = sidecar.WithOptions(CreateDaprSidecarOptions(
+        ConfigureDaprSidecar(sidecar, CreateDaprSidecarOptions(
             appId: "memories-access-telemetry-clock",
             httpPort: 3800,
             grpcPort: 50301,
-            configPath: accessTelemetryClockDaprConfigPath,
+            configPath: trustedAdmissionFixture?.PeerConfig ?? accessTelemetryClockDaprConfigPath,
             placementHostAddress: daprPlacementHostAddress,
             schedulerHostAddress: daprSchedulerHostAddress));
         _ = sidecar.WithReference(accessTelemetrySecrets);
@@ -424,12 +462,11 @@ IResourceBuilder<ProjectResource> accessTelemetry = builder
 #pragma warning restore CS0618
     .WithDaprSidecar(sidecar =>
     {
-        ScopeDaprTokens(sidecar.Resource);
-        _ = sidecar.WithOptions(CreateDaprSidecarOptions(
+        ConfigureDaprSidecar(sidecar, CreateDaprSidecarOptions(
             appId: "memories-access-telemetry",
             httpPort: 3700,
             grpcPort: 50201,
-            configPath: accessTelemetryLifecycleDaprConfigPath,
+            configPath: trustedAdmissionFixture?.PeerConfig ?? accessTelemetryLifecycleDaprConfigPath,
             placementHostAddress: daprPlacementHostAddress,
             schedulerHostAddress: daprSchedulerHostAddress));
         _ = sidecar.WithReference(accessTelemetryStore);
@@ -481,12 +518,11 @@ IResourceBuilder<ProjectResource> mcp = builder
 #pragma warning restore CS0618
     .WithDaprSidecar(sidecar =>
     {
-        ScopeDaprTokens(sidecar.Resource);
-        _ = sidecar.WithOptions(CreateDaprSidecarOptions(
+        ConfigureDaprSidecar(sidecar, CreateDaprSidecarOptions(
                 appId: "memories-mcp",
                 httpPort: 3600,
                 grpcPort: 50101,
-                configPath: daprConfigPath,
+                configPath: trustedAdmissionFixture?.PeerConfig ?? daprConfigPath,
                 placementHostAddress: daprPlacementHostAddress,
                 schedulerHostAddress: daprSchedulerHostAddress));
     })
@@ -505,6 +541,11 @@ mcp = security is null
     : mcp.WithJwtBearerSecurity(security);
 
 _ = mcp;
+
+if (trustedAdmissionFixture is not null && admissionDomainService is not null)
+{
+    trustedAdmissionFixture.ConfigureCatalog(eventStoreGateway, admissionDomainService, server);
+}
 
 DistributedApplication app = builder.Build();
 try
@@ -972,7 +1013,23 @@ static string ResolveFalkorVolumeName()
         : configured.Trim();
 }
 
-void ScopeDaprTokens(IResource resource)
+void ConfigureDaprSidecar(
+    IResourceBuilder<IDaprSidecarResource> sidecar,
+    DaprSidecarOptions options,
+    ParameterResource? receiverToken = null,
+    ParameterResource? workerApiToken = null)
+{
+    ScopeDaprTokens(sidecar.Resource, receiverToken, workerApiToken);
+    if (trustedAdmissionFixture is not null)
+    {
+        trustedAdmissionFixture.ConfigureSidecar(sidecar.Resource);
+        options = options with { RuntimePath = trustedAdmissionFixture.RuntimePath };
+    }
+
+    _ = sidecar.WithOptions(options);
+}
+
+void ScopeDaprTokens(IResource resource, ParameterResource? receiverToken = null, ParameterResource? workerApiToken = null)
 {
     if (daprApiTokenParameter is null || appApiTokenParameter is null)
     {
@@ -983,8 +1040,8 @@ void ScopeDaprTokens(IResource resource)
     // dapr CLI executable. This also scopes what the CLI forwards to daprd.
     resource.Annotations.Add(new EnvironmentCallbackAnnotation(context =>
     {
-        context.EnvironmentVariables[DaprApiTokenConfiguration.DaprTokenVariable] = daprApiTokenParameter;
-        context.EnvironmentVariables[DaprApiTokenConfiguration.AppTokenVariable] = appApiTokenParameter;
+        context.EnvironmentVariables[DaprApiTokenConfiguration.DaprTokenVariable] = workerApiToken ?? daprApiTokenParameter;
+        context.EnvironmentVariables[DaprApiTokenConfiguration.AppTokenVariable] = receiverToken ?? appApiTokenParameter;
     }));
 }
 

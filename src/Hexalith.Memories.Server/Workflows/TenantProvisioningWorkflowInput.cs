@@ -20,6 +20,10 @@ public sealed record TenantProvisioningWorkflowInput(
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? GrantAppIds { get; init; }
 
+    /// <summary>Gets the Server-issued proof for read-only grant verification by the enrolled worker.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? GrantVerificationProof { get; init; }
+
     /// <summary>Gets the Dapr workflow instance created for this authorization.</summary>
     public string? WorkflowInstanceId { get; init; }
 

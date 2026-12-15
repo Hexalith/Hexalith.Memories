@@ -15,6 +15,10 @@ using Hexalith.Memories.EventStore.Domain.Aggregates;
 /// <param name="InitiatingPrincipal">The operator recorded in the registration evidence.</param>
 internal sealed record TenantProvisioningGrantInput(string TenantId, string WorkflowInstanceId, string InitiatingPrincipal)
 {
+    /// <summary>Gets the Server-sealed admission evidence, present only for the enrolled verification activity.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? VerificationProof { get; init; }
+
     /// <summary>Rejects a delivery from another workflow before accessing the registry.</summary>
     internal void RequireWorkflowOwner(WorkflowActivityContext context)
     {
