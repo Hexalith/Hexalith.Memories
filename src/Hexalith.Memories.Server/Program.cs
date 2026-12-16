@@ -63,6 +63,7 @@ app.Use(async (context, next) =>
     await next(context);
 });
 app.UseAuthentication();
+app.UseMiddleware<TrustedInternalAdmissionMiddleware>();
 app.UseAuthorization();
 app.UseMiddleware<TenantAuthorizationMiddleware>();
 app.UseRateLimiter();

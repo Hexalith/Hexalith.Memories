@@ -13,6 +13,7 @@ using Dapr.Client;
 
 using Hexalith.EventStore.Client.Gateway;
 using Hexalith.EventStore.Client.Registration;
+using Hexalith.EventStore.Client.Streams;
 using Hexalith.EventStore.DomainService;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.Memories.EventStore.Domain;
@@ -58,6 +59,8 @@ using StackExchange.Redis;
 /// <summary>Registers the Memories Server composition-root services.</summary>
 internal static class MemoriesServerServiceCollectionExtensions
 {
+    private const string DefaultGatewayWorkload = "memories";
+
     /// <summary>Registers the services, workflows, actors, health checks, JSON options, and EventStore integration.</summary>
     /// <param name="builder">The web application builder.</param>
     /// <returns>The web application builder.</returns>
@@ -102,6 +105,12 @@ internal static class MemoriesServerServiceCollectionExtensions
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<IOperatorIdentityArtifactReader, DaprOperatorIdentityArtifactReader>();
         builder.Services.AddSingleton<IOperatorIdentityArtifactLookup, OperatorIdentityArtifactLookupService>();
+        builder.AddMemoriesTenantAdmissionReader();
+        builder.Services.AddTransient<CommittedTenantAdmissionReader>(static services => new(
+            services.GetRequiredService<IAuthoritativeEventStreamReader>));
+        builder.Services.AddTransient<TrustedInternalAdmission>();
+        builder.Services.AddSingleton<TrustedInternalTransport>();
+        builder.Services.AddTransient<TrustedInternalProvisioningAdmission>();
         builder.Services.TryAddSingleton<IOperatorArtifactPublicationStore, ReadOnlyOperatorArtifactPublicationStore>();
         builder.Services.AddSingleton<IOperatorIdentityArtifactPublisher, OperatorIdentityArtifactPublisher>();
         // Story 21.2: authoritative case/memory-unit/tenant mutations are accepted by the EventStore
@@ -121,6 +130,10 @@ internal static class MemoriesServerServiceCollectionExtensions
         builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             .AddJwtBearer();
         builder.Services.AddAuthorizationBuilder()
+            .AddPolicy(TrustedInternalAdmissionMiddleware.PolicyName, policy => policy.RequireAssertion(context =>
+                context.User.Identities.Any(identity => identity.IsAuthenticated)
+                || (context.Resource is HttpContext httpContext
+                    && TrustedInternalAdmissionMiddleware.GetPrincipal(httpContext) is not null)))
             .SetFallbackPolicy(new AuthorizationPolicyBuilder()
                 .RequireAuthenticatedUser()
                 .Build());
@@ -572,18 +585,18 @@ internal static class MemoriesServerServiceCollectionExtensions
         // deployments only need configuration when the gateway is reached directly.
         builder.Services.AddEventStoreWorkloadAssertionIssuer(builder.Configuration, options =>
         {
-            if (string.IsNullOrWhiteSpace(options.Workload)) { options.Workload = "memories"; }
+            if (string.IsNullOrWhiteSpace(options.Workload)) { options.Workload = DefaultGatewayWorkload; }
         });
         (Uri baseAddress, string appId) = ResolveGatewayRouting(builder.Configuration);
         IHttpClientBuilder gateway = builder.Services.AddEventStoreGatewayClient(options => options.BaseAddress = baseAddress)
 #if HEXALITH_EVENTSTORE_MULTI_DOMAIN_WORKLOAD
             .AddEventStoreGatewayMultiDomainWorkloadTransport([MemoriesDomain.Tenants, MemoriesDomain.Cases, MemoriesDomain.MemoryUnits],
-                builder.Configuration["EventStore:CommandGateway:Audience"] ?? builder.Configuration["EventStoreIntegration:CommandGateway:Audience"] ?? "eventstore")
+                ResolveGatewayAudience(builder.Configuration))
 #else
             // The catalog package exposes only fixed-domain authority. Keep the package
             // build valid and fail closed for case/unit operations until owner publication.
             .AddEventStoreGatewayWorkloadTransport(MemoriesDomain.Tenants,
-                builder.Configuration["EventStore:CommandGateway:Audience"] ?? builder.Configuration["EventStoreIntegration:CommandGateway:Audience"] ?? "eventstore")
+                ResolveGatewayAudience(builder.Configuration))
 #endif
             ;
         _ = gateway.AddEventStoreDaprServiceInvocation(appId,
@@ -614,6 +627,36 @@ internal static class MemoriesServerServiceCollectionExtensions
         }
 #endif
     }
+
+    /// <summary>Registers native tenant reads with the command gateway's defaults.</summary>
+    internal static IHttpClientBuilder AddMemoriesTenantAdmissionReader(this WebApplicationBuilder builder)
+    {
+        const string readGatewayAppId = "EventStore:Gateway:AppId";
+        const string gatewayWorkload = "Authentication:WorkloadIssuer:Workload";
+        if (builder.Configuration.GetValue<bool>("TrustedInternalAdmission:Enabled"))
+        {
+            var defaults = new Dictionary<string, string?>(StringComparer.Ordinal);
+            if (builder.Configuration[readGatewayAppId] is null)
+            {
+                defaults[readGatewayAppId] = ResolveGatewayRouting(builder.Configuration).AppId;
+            }
+
+            // The SDK binds stream-read proofs to the configured issuer workload.
+            if (string.IsNullOrWhiteSpace(builder.Configuration[gatewayWorkload]))
+            {
+                defaults[gatewayWorkload] = DefaultGatewayWorkload;
+            }
+
+            builder.Configuration.AddInMemoryCollection(defaults);
+        }
+
+        return builder.Services.AddEventStoreGatewayAuthoritativeEventStreamReader(
+            MemoriesDomain.Tenants, ResolveGatewayAudience(builder.Configuration));
+    }
+
+    private static string ResolveGatewayAudience(IConfiguration configuration)
+        => configuration["EventStore:CommandGateway:Audience"]
+            ?? configuration["EventStoreIntegration:CommandGateway:Audience"] ?? "eventstore";
 
     private static (Uri Address, string AppId) ResolveGatewayRouting(IConfiguration configuration)
     {

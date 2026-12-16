@@ -32,7 +32,9 @@ public sealed class TenantAuthorizationMiddleware(
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        string? tenantId = GetTenantId(context);
+        string? tenantId = TrustedInternalAdmissionMiddleware.GetPrincipal(context) is not null
+            ? context.Request.RouteValues["tenantId"] as string
+            : GetTenantId(context);
         if (!string.IsNullOrWhiteSpace(tenantId)
             && !(HttpMethods.IsPatch(context.Request.Method)
                 && context.GetEndpoint()?.Metadata.GetMetadata<IEndpointNameMetadata>()?.EndpointName == GrantAmendmentEndpointName)

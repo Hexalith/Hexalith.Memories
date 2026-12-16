@@ -128,6 +128,7 @@ internal static partial class TenantLifecycleEndpoints
         app.MapPost(MemoriesRoutes.Tenants, async (
             IDaprWorkflowClient workflowClient,
             TenantRegistryService registry,
+            TrustedInternalProvisioningAdmission trustedVerification,
             IOperatorIdentityArtifactLookup operatorLookup,
             IOptions<MemoriesServerAuthenticationOptions> authenticationOptions,
             ILogger<AccessTelemetryCategory> auditLogger,
@@ -271,6 +272,19 @@ internal static partial class TenantLifecycleEndpoints
                         ExpectedPreviousProvisioningAttemptId = retry ? existing!.ProvisioningAttemptId : null,
                         RegistrationArtifactRevision = retry ? existing!.OperatorArtifactRevision : null,
                     };
+                    if (trustedVerification.IsEnrolled && grantAppIds is not null)
+                    {
+                        string? proof = await trustedVerification.SealStartAsync(
+                            input.TenantId, instanceId, resolution.CanonicalPrincipal, cancellationToken);
+                        if (proof is null)
+                        {
+                            scope.MarkValidationError("DAPR_UNAVAILABLE");
+                            return ErrorResults.DaprUnavailableResult();
+                        }
+
+                        workflowInput = workflowInput with { GrantVerificationProof = proof };
+                    }
+
                     await workflowClient.ScheduleNewWorkflowAsync(
                         nameof(TenantProvisioningWorkflow), instanceId, workflowInput, startTime: null, cancellationToken);
                 }

@@ -28,6 +28,7 @@ using Hexalith.Memories.EventStore;
 using Hexalith.Memories.EventStore.Domain.Commands;
 using Hexalith.Memories.EventStore.Domain.Results;
 using Hexalith.Memories.Server.Activities.Tenants;
+using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Server.Authentication.OperatorArtifact;
 using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Serialization;
@@ -42,6 +43,7 @@ using Hexalith.Memories.Telemetry;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -274,6 +276,46 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
             WorkflowInstanceId = instanceId,
         });
         _workflowClient.ReceivedCalls().ShouldHaveSingleItem();
+    }
+
+    [Theory]
+    [InlineData("https://localhost:3500/")]
+    [InlineData("http://localhost:3500/sidecar")]
+    [InlineData("http://localhost:3500/?endpoint=metadata")]
+    public async Task PostTenants_EnrolledWorkerWithInvalidReadOrigin_DoesNotSchedule(string endpoint)
+    {
+        ConfigureOperatorArtifact(_factory.DaprClient, AuthorizedSubject);
+        _factory.DaprClient.GetMetadataAsync(Arg.Any<CancellationToken>()).Returns(
+            new DaprMetadata("memories", [], new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["daprRuntimeVersion"] = "1.19.3",
+            }, []));
+        const string appToken = "test-receiver-channel-token-00000001";
+        IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["TrustedInternalAdmission:Enabled"] = "true",
+            ["TrustedInternalAdmission:WorkerAppId"] = "memories",
+            ["TrustedInternalAdmission:Namespace"] = "default",
+            ["TrustedInternalAdmission:ReceiverChannelToken"] = appToken,
+            ["APP_API_TOKEN"] = appToken,
+            ["DAPR_API_TOKEN"] = "local-sidecar-token",
+            ["DAPR_HTTP_ENDPOINT"] = endpoint,
+        }).Build();
+        using WebApplicationFactory<Program> host = CreateHost(services =>
+        {
+            services.RemoveAll<TrustedInternalTransport>();
+            services.AddSingleton(new TrustedInternalTransport(configuration, _factory.DaprClient));
+        });
+        using HttpClient client = CreateOperatorClient(host, AuthorizedSubject, tenantClaims: []);
+        using JsonContent content = JsonContent.Create(new TenantProvisioningInput(TenantId, "A tenant"));
+
+        using HttpResponseMessage response = await PostTenantsAsync(client, content);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        (await response.Content.ReadFromJsonAsync<ErrorResponse>(MemoriesJsonContext.Options, TestContext.Current.CancellationToken))
+            .ShouldNotBeNull().Code.ShouldBe("DAPR_UNAVAILABLE");
+        _workflowClient.ReceivedCalls().ShouldBeEmpty();
+        _commandStore.ReceivedCalls().ShouldBeEmpty();
     }
 
     [Theory]

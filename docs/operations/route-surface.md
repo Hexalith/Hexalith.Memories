@@ -21,6 +21,18 @@ The Server also enforces application-layer security on `/api/v1/*`: Story 20.1 a
 
 This satisfies "method, path, and Dapr operation semantics" (AC2): the table gives method + path, and the two bullets above give the Dapr operation mapping for each.
 
+### Trusted workload admission
+
+`GET /api/v1/tenants/{tenantId}/cases` is the enrolled workload operation. Enrollment requires a qualified Dapr 1.19 runtime at patch 1.19.3 or later, mTLS with a deny-by-default invocation policy, and a receiver-exclusive application token on the local sidecar-to-Server channel. Configure the receiver ACL with the intended workload identities, namespace, method, and route. The Server derives the caller from receiving-sidecar metadata after verifying the protected channel and requires the exact enrolled endpoint. This endpoint check also covers descendant paths that match a Dapr ACL prefix. Direct bearer clients continue to use their validated tenant claim. [Dapr 1.19.3 ACL path matching](https://github.com/dapr/dapr/blob/v1.19.3/pkg/config/acl_trie.go#L47-L72)
+
+The Server resolves the workload's canonical `system:*` principal from the operator artifact and requires an explicit app-ID grant plus committed `Active` status from a verified `memories-tenants` EventStore prefix. It preserves any validated delegated bearer subject and refuses a delegated tenant conflict. Invalid identity, absent membership, non-Active state, or unavailable stream proof produces a sanitized `403 TENANT_FORBIDDEN` before the case handler runs. The application-token middleware rejects an invalid or missing token on a protected hop with `401`.
+
+Read-only grant verification within tenant provisioning uses the same workload checks. The enrolled worker uses a dedicated local Dapr API token and a Dapr workflow access policy that confines verification dispatch to its own app. The local worker may verify its exact committed `Provisioning` attempt when the operator artifact grants `TenantVerification` and the Server-sealed start binds the Dapr runtime instance, worker, and tenant. The isolated test topology supplies the enrollment and bound stream-read credentials. [Dapr workflow access policies](https://v1-19.docs.dapr.io/operations/security/workflow-access-policy/)
+
+The opt-in fixture runs on Linux with Docker, the Dapr CLI, and the repository's .NET SDK. It extracts the native sidecars from the digest-pinned Dapr 1.19.3 image and generates its own scoped Dapr tokens. [Focused fixture command](../../_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-admit-internal-calls-only-with-allowlist-grant-and-active-st-plan.md#focused-linux-runtime-check)
+
+Enable or disable enrollment in a fresh topology or after pending provisioning attempts have drained. Configure `DAPR_HTTP_ENDPOINT` as a bare loopback HTTP origin for the native EventStore reader. A worker that might resume an attempt after a restart or on another replica needs the same persistent Data Protection key ring and application discriminator as the worker that sealed it. Cached authority expiry belongs to Story 34.43.
+
 ## REST `/api/v1/*` operation surface
 
 All 59 routes below are minimal-API endpoints mapped in `src/Hexalith.Memories.Server/Program.cs` (`app.MapGet/Post/Put/Delete/Patch`). There are no `MapGroup`/route-group prefixes; each path is the full template. The drift-guard test derives this list from the source, so a newly added endpoint that is not documented here fails the build.

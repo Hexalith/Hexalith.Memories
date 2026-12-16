@@ -96,7 +96,9 @@ internal static class CasesEndpoints
             int effectiveLimit = Math.Clamp(limit ?? 100, 1, 500);
             List<Case> cases = await caseService.ListCasesAsync(tenantId, effectiveLimit, cancellationToken, exactName: name);
             return Results.Ok(cases);
-        });
+        })
+            .WithMetadata(TrustedInternalAdmissionMiddleware.CaseList)
+            .RequireAuthorization(TrustedInternalAdmissionMiddleware.PolicyName);
 
         app.MapGet(MemoriesRoutes.Case, async (
             string tenantId,
