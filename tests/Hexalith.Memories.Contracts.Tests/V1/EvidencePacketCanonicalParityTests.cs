@@ -83,6 +83,29 @@ public sealed class EvidencePacketCanonicalParityTests
         handle.Handle.ShouldStartWith("ep:v2:");
     }
 
+    /// <summary>Checks REST packet bytes before normalization can hide a missing property.</summary>
+    [Fact]
+    public void V1Writer_ShouldEmitExplicitNullsInRawPacketJson()
+    {
+        foreach ((EvidencePacket packet, string expectedJson, _) in EvidencePacketCanonicalFixtures.RestExplicitNullPackets())
+        {
+            JsonSerializer.Serialize(packet, MemoriesJsonContext.RestOptions).ShouldBe(expectedJson);
+        }
+    }
+
+    /// <summary>Checks historical omission reads and the shared writer's compatibility output.</summary>
+    [Fact]
+    public void V1Reader_ShouldAcceptHistoricalPacketsWithOmittedFields()
+    {
+        foreach ((EvidencePacket packet, string expectedJson, string historicalJson) in EvidencePacketCanonicalFixtures.RestExplicitNullPackets())
+        {
+            EvidencePacket? historicalPacket = JsonSerializer.Deserialize<EvidencePacket>(historicalJson, MemoriesJsonContext.RestOptions);
+            historicalPacket.ShouldNotBeNull();
+            JsonSerializer.Serialize(historicalPacket, MemoriesJsonContext.RestOptions).ShouldBe(expectedJson);
+            JsonSerializer.Serialize(packet, MemoriesJsonContext.Options).ShouldBe(historicalJson);
+        }
+    }
+
     private static EvidencePacket Resolve(string fixtureName) => fixtureName switch
     {
         nameof(EvidencePacketCanonicalFixtures.HybridCompletePacket) => EvidencePacketCanonicalFixtures.HybridCompletePacket(),

@@ -225,6 +225,77 @@ public sealed class WireContractRegisterTests
             ]);
     }
 
+    /// <summary>Exercises the one-way REST presence migration and rejects a coordinated omission.</summary>
+    /// <param name="scenario">The historical or live change being evaluated.</param>
+    [Theory]
+    [InlineData("migration")]
+    [InlineData("rollback")]
+    [InlineData("coordinated")]
+    [InlineData("omitDefault")]
+    [InlineData("required")]
+    [InlineData("outsidePacket")]
+    public void RequiresExplicitRestNullsAndOnlyMigratesHistoricalPacketOmissions(string scenario)
+    {
+        const string packetOwner = nameof(EvidencePacketFreshness);
+        const string fieldName = "ageSeconds";
+        WireContractRegister prior = new WireContractSnapshot(MemoriesJsonContext.Options).Observe(typeof(EvidencePacketFreshness));
+        WireContractSnapshot snapshot = new(MemoriesJsonContext.RestOptions);
+        WireContractRegister current = snapshot.Observe(typeof(EvidencePacketFreshness));
+        WireContractField historicalField = prior.Fields[packetOwner][fieldName];
+        WireContractField explicitNullField = current.Fields[packetOwner][fieldName];
+
+        historicalField.Presence.ShouldBe("omitNull");
+        explicitNullField.Presence.ShouldBe("always");
+
+        switch (scenario)
+        {
+            case "migration":
+                snapshot.VerifyAdditiveReadCompatibility(prior);
+                WireContractRegisterGuard.Compare(current, current, prior).ShouldBeEmpty();
+                break;
+            case "rollback":
+                WireContractRegisterGuard.Compare(prior, prior, current).ShouldBe(
+                    [
+                        "EvidencePacketFreshness.ageSeconds: expected REST Evidence Packet presence (AD-12) 'always', observed 'omitNull'.",
+                        "EvidencePacketFreshness.expiresAt: expected REST Evidence Packet presence (AD-12) 'always', observed 'omitNull'.",
+                        "EvidencePacketFreshness.lastCheckedAt: expected REST Evidence Packet presence (AD-12) 'always', observed 'omitNull'.",
+                        "EvidencePacketFreshness.producedAt: expected REST Evidence Packet presence (AD-12) 'always', observed 'omitNull'.",
+                        "Historical EvidencePacketFreshness.ageSeconds: expected presence 'always', observed 'omitNull'.",
+                        "Historical EvidencePacketFreshness.expiresAt: expected presence 'always', observed 'omitNull'.",
+                        "Historical EvidencePacketFreshness.lastCheckedAt: expected presence 'always', observed 'omitNull'.",
+                        "Historical EvidencePacketFreshness.producedAt: expected presence 'always', observed 'omitNull'.",
+                    ], ignoreOrder: true);
+                break;
+            case "coordinated":
+                current.Fields[packetOwner][fieldName] = explicitNullField with { Presence = "omitNull" };
+                WireContractRegisterGuard.Compare(current, current, prior).ShouldBe(
+                    ["EvidencePacketFreshness.ageSeconds: expected REST Evidence Packet presence (AD-12) 'always', observed 'omitNull'."]);
+                break;
+            case "omitDefault":
+                prior.Fields[packetOwner][fieldName] = historicalField with { Presence = "omitDefault" };
+                WireContractRegisterGuard.Compare(current, current, prior).ShouldBe(
+                    ["Historical EvidencePacketFreshness.ageSeconds: expected presence 'omitDefault', observed 'always'."]);
+                break;
+            case "required":
+                prior.Fields[packetOwner][fieldName] = historicalField with { RequiredOnRead = true };
+                WireContractRegisterGuard.Compare(current, current, prior).ShouldBe(
+                    [
+                        "Historical EvidencePacketFreshness.ageSeconds: expected presence 'omitNull', observed 'always'.",
+                        "Historical EvidencePacketFreshness.ageSeconds: expected required on read 'True', observed 'False'.",
+                    ]);
+                break;
+            case "outsidePacket":
+                const string otherOwner = nameof(WireContractFixture);
+                prior.Fields.Add(otherOwner, prior.Fields[packetOwner]);
+                current.Fields.Add(otherOwner, current.Fields[packetOwner]);
+                _ = prior.Fields.Remove(packetOwner);
+                _ = current.Fields.Remove(packetOwner);
+                WireContractRegisterGuard.Compare(current, current, prior).ShouldContain(
+                    "Historical WireContractFixture.ageSeconds: expected presence 'omitNull', observed 'always'.");
+                break;
+        }
+    }
+
     /// <summary>Checks additive field registration and reads payloads with old and new metadata.</summary>
     [Fact]
     public void RegisteredOptionalFieldIsCompatibleWithEarlierPayloads()
@@ -420,7 +491,7 @@ public sealed class WireContractRegisterTests
         Should.Throw<JsonException>(() => JsonSerializer.Deserialize(olderPayload, reader, options))
             .Message.ShouldBe("A note is required by the reader.");
         Should.Throw<InvalidOperationException>(() => snapshot.VerifyAdditiveReadCompatibility(prior))
-            .Message.ShouldBe($"Wire contract WireContractFixture.note cannot establish backward reads: {reader.Name} has unsupported custom deserialization validation for additive fields.");
+            .Message.ShouldBe($"Wire contract WireContractFixture.note cannot establish backward reads: {reader.Name} has unsupported custom deserialization validation for changed fields.");
     }
 
     /// <summary>Rejects an additive reader that accepts the populated old payload but loses compatibility with an older omission.</summary>

@@ -220,6 +220,33 @@ public static class MemoriesJsonContext
     /// <summary>Gets the shared serializer options for Memories V1 wire contracts.</summary>
     public static JsonSerializerOptions Options { get; } = CreateOptions();
 
+    /// <summary>Gets the V1 REST serializer options, which write absent Evidence Packet fields as explicit nulls.</summary>
+    public static JsonSerializerOptions RestOptions { get; } = new(Options)
+    {
+        TypeInfoResolver = Options.TypeInfoResolver!.WithAddedModifier(WriteExplicitEvidenceNulls),
+    };
+
+    private static void WriteExplicitEvidenceNulls(JsonTypeInfo info)
+    {
+        Type type = info.Type;
+        if (info.Kind != JsonTypeInfoKind.Object
+            || type.Assembly != typeof(EvidencePacket).Assembly
+            || type.Namespace != typeof(EvidencePacket).Namespace
+            || !type.Name.StartsWith(nameof(EvidencePacket), StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        foreach (JsonPropertyInfo property in info.Properties)
+        {
+            if (property.Get is not null && property.IsGetNullable)
+            {
+                // Assigning ShouldSerialize clears the framework's null-omission rule for this metadata instance.
+                property.ShouldSerialize = null;
+            }
+        }
+    }
+
     private static JsonSerializerOptions CreateOptions()
         => new(JsonSerializerDefaults.Web)
         {

@@ -1,6 +1,6 @@
 {
   "formatVersion": 1,
-  "fieldPresencePolicy": "AD-12 requires explicit nulls. Existing omitNull and omitDefault entries record live exceptions pending Story 34.34.",
+  "fieldPresencePolicy": "AD-12 requires explicit nulls for nullable Evidence Packet fields in V1 REST. Other field presence rules are recorded as observed.",
   "fields": {
     "AxisExplanation": {
       "normalizationMethod": {"member": "NormalizationMethod", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 0, "introducedIn": "1.0"},
@@ -25,32 +25,32 @@
       "state": {"member": "State", "shape": "string:enum:EvidencePacketState", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 5, "introducedIn": "1.0"},
       "omittedDetails": {"member": "OmittedDetails", "shape": "object:EvidencePacketOmittedDetails", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 6, "introducedIn": "1.0"},
       "recovery": {"member": "Recovery", "shape": "array<object:EvidencePacketRecoveryAction>", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 7, "introducedIn": "1.0"},
-      "metadata": {"member": "Metadata", "shape": "object:EvidencePacketMetadata", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 8, "introducedIn": "1.0"}
+      "metadata": {"member": "Metadata", "shape": "object:EvidencePacketMetadata", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 8, "introducedIn": "1.0"}
     },
     "EvidencePacketAxisEvidence": {
       "axis": {"member": "Axis", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.0"},
-      "score": {"member": "Score", "shape": "number:float64", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 1, "introducedIn": "1.0"},
-      "normalizationMethod": {"member": "NormalizationMethod", "shape": "string", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 2, "introducedIn": "1.0"},
-      "description": {"member": "Description", "shape": "string", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 3, "introducedIn": "1.0"}
+      "score": {"member": "Score", "shape": "number:float64", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.0"},
+      "normalizationMethod": {"member": "NormalizationMethod", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.0"},
+      "description": {"member": "Description", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 3, "introducedIn": "1.0"}
     },
     "EvidencePacketBenchmarkEvidence": {
-      "hybridNdcg10": {"member": "HybridNdcg10", "shape": "number:float64", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 0, "introducedIn": "1.0"},
-      "syntacticNdcg10": {"member": "SyntacticNdcg10", "shape": "number:float64", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 1, "introducedIn": "1.0"},
-      "semanticNdcg10": {"member": "SemanticNdcg10", "shape": "number:float64", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 2, "introducedIn": "1.0"},
-      "graphNdcg10": {"member": "GraphNdcg10", "shape": "number:float64", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 3, "introducedIn": "1.0"},
-      "threshold": {"member": "Threshold", "shape": "number:float64", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 4, "introducedIn": "1.0"},
-      "thresholdPassed": {"member": "ThresholdPassed", "shape": "boolean", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 5, "introducedIn": "1.0"},
-      "corpusId": {"member": "CorpusId", "shape": "string", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 6, "introducedIn": "1.0"},
-      "runId": {"member": "RunId", "shape": "string", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 7, "introducedIn": "1.0"},
-      "runAt": {"member": "RunAt", "shape": "string:date-time", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 8, "introducedIn": "1.0"},
-      "perQuery": {"member": "PerQuery", "shape": "array<object:EvidencePacketBenchmarkQuery>", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 9, "introducedIn": "1.0"},
-      "evidenceUri": {"member": "EvidenceUri", "shape": "string", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 10, "introducedIn": "1.0"}
+      "hybridNdcg10": {"member": "HybridNdcg10", "shape": "number:float64", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.0"},
+      "syntacticNdcg10": {"member": "SyntacticNdcg10", "shape": "number:float64", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.0"},
+      "semanticNdcg10": {"member": "SemanticNdcg10", "shape": "number:float64", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.0"},
+      "graphNdcg10": {"member": "GraphNdcg10", "shape": "number:float64", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 3, "introducedIn": "1.0"},
+      "threshold": {"member": "Threshold", "shape": "number:float64", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 4, "introducedIn": "1.0"},
+      "thresholdPassed": {"member": "ThresholdPassed", "shape": "boolean", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 5, "introducedIn": "1.0"},
+      "corpusId": {"member": "CorpusId", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 6, "introducedIn": "1.0"},
+      "runId": {"member": "RunId", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 7, "introducedIn": "1.0"},
+      "runAt": {"member": "RunAt", "shape": "string:date-time", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 8, "introducedIn": "1.0"},
+      "perQuery": {"member": "PerQuery", "shape": "array<object:EvidencePacketBenchmarkQuery>", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 9, "introducedIn": "1.0"},
+      "evidenceUri": {"member": "EvidenceUri", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 10, "introducedIn": "1.0"}
     },
     "EvidencePacketBenchmarkQuery": {
       "queryId": {"member": "QueryId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.0"},
-      "hybridNdcg10": {"member": "HybridNdcg10", "shape": "number:float64", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 1, "introducedIn": "1.0"},
-      "bestSingleAxisNdcg10": {"member": "BestSingleAxisNdcg10", "shape": "number:float64", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 2, "introducedIn": "1.0"},
-      "thresholdPassed": {"member": "ThresholdPassed", "shape": "boolean", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 3, "introducedIn": "1.0"}
+      "hybridNdcg10": {"member": "HybridNdcg10", "shape": "number:float64", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.0"},
+      "bestSingleAxisNdcg10": {"member": "BestSingleAxisNdcg10", "shape": "number:float64", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.0"},
+      "thresholdPassed": {"member": "ThresholdPassed", "shape": "boolean", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 3, "introducedIn": "1.0"}
     },
     "EvidencePacketEvidence": {
       "evidenceStrength": {"member": "EvidenceStrength", "shape": "string:enum:EvidencePacketEvidenceStrength", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.0"},
@@ -58,7 +58,7 @@
       "axesUsed": {"member": "AxesUsed", "shape": "array<string>", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.0"},
       "unavailableAxes": {"member": "UnavailableAxes", "shape": "array<string>", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 3, "introducedIn": "1.0"},
       "degraded": {"member": "Degraded", "shape": "boolean", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 4, "introducedIn": "1.0"},
-      "allEnabledAxesUnavailable": {"member": "AllEnabledAxesUnavailable", "shape": "boolean", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 5, "introducedIn": "1.0"},
+      "allEnabledAxesUnavailable": {"member": "AllEnabledAxesUnavailable", "shape": "boolean", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 5, "introducedIn": "1.0"},
       "axisEvidence": {"member": "AxisEvidence", "shape": "array<object:EvidencePacketAxisEvidence>", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 6, "introducedIn": "1.0"}
     },
     "EvidencePacketExpansionHandle": {
@@ -66,15 +66,15 @@
       "kind": {"member": "Kind", "shape": "string:enum:EvidencePacketRecoveryKind", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.0"},
       "targetDetailGroup": {"member": "TargetDetailGroup", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.0"},
       "tenantId": {"member": "TenantId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 3, "introducedIn": "1.0"},
-      "caseId": {"member": "CaseId", "shape": "string", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 4, "introducedIn": "1.0"},
+      "caseId": {"member": "CaseId", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 4, "introducedIn": "1.0"},
       "guidance": {"member": "Guidance", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 5, "introducedIn": "1.0"}
     },
     "EvidencePacketFreshness": {
       "state": {"member": "State", "shape": "string:enum:EvidencePacketFreshnessState", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.0"},
-      "producedAt": {"member": "ProducedAt", "shape": "string:date-time", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 1, "introducedIn": "1.0"},
-      "lastCheckedAt": {"member": "LastCheckedAt", "shape": "string:date-time", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 2, "introducedIn": "1.0"},
-      "expiresAt": {"member": "ExpiresAt", "shape": "string:date-time", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 3, "introducedIn": "1.0"},
-      "ageSeconds": {"member": "AgeSeconds", "shape": "number:int64", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 4, "introducedIn": "1.0"}
+      "producedAt": {"member": "ProducedAt", "shape": "string:date-time", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.0"},
+      "lastCheckedAt": {"member": "LastCheckedAt", "shape": "string:date-time", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.0"},
+      "expiresAt": {"member": "ExpiresAt", "shape": "string:date-time", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 3, "introducedIn": "1.0"},
+      "ageSeconds": {"member": "AgeSeconds", "shape": "number:int64", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 4, "introducedIn": "1.0"}
     },
     "EvidencePacketGraphSummary": {
       "available": {"member": "Available", "shape": "boolean", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.0"},
@@ -84,20 +84,20 @@
     },
     "EvidencePacketIngestionMetadata": {
       "stage": {"member": "Stage", "shape": "string:enum:EvidencePacketIngestionStage", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.0"},
-      "stageDetail": {"member": "StageDetail", "shape": "string", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 1, "introducedIn": "1.0"},
-      "updatedAt": {"member": "UpdatedAt", "shape": "string:date-time", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 2, "introducedIn": "1.0"},
-      "retryCount": {"member": "RetryCount", "shape": "number:int32", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 3, "introducedIn": "1.0"}
+      "stageDetail": {"member": "StageDetail", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.0"},
+      "updatedAt": {"member": "UpdatedAt", "shape": "string:date-time", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.0"},
+      "retryCount": {"member": "RetryCount", "shape": "number:int32", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 3, "introducedIn": "1.0"}
     },
     "EvidencePacketMcpSchema": {
       "toolName": {"member": "ToolName", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.0"},
       "schemaName": {"member": "SchemaName", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.0"},
       "schemaVersion": {"member": "SchemaVersion", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.0"},
-      "transport": {"member": "Transport", "shape": "string", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 3, "introducedIn": "1.0"}
+      "transport": {"member": "Transport", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 3, "introducedIn": "1.0"}
     },
     "EvidencePacketMetadata": {
-      "freshness": {"member": "Freshness", "shape": "object:EvidencePacketFreshness", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 0, "introducedIn": "1.0"},
-      "benchmark": {"member": "Benchmark", "shape": "object:EvidencePacketBenchmarkEvidence", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 1, "introducedIn": "1.0"},
-      "mcpSchema": {"member": "McpSchema", "shape": "object:EvidencePacketMcpSchema", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 2, "introducedIn": "1.0"}
+      "freshness": {"member": "Freshness", "shape": "object:EvidencePacketFreshness", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.0"},
+      "benchmark": {"member": "Benchmark", "shape": "object:EvidencePacketBenchmarkEvidence", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.0"},
+      "mcpSchema": {"member": "McpSchema", "shape": "object:EvidencePacketMcpSchema", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.0"}
     },
     "EvidencePacketOmittedDetails": {
       "omittedCount": {"member": "OmittedCount", "shape": "number:int32", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.0"},
@@ -117,12 +117,12 @@
       "query": {"member": "Query", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.0"},
       "totalCount": {"member": "TotalCount", "shape": "number:int64", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.0"},
       "returnedCount": {"member": "ReturnedCount", "shape": "number:int32", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.0"},
-      "hasIndexedMemoryUnits": {"member": "HasIndexedMemoryUnits", "shape": "boolean", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 3, "introducedIn": "1.0"},
-      "summary": {"member": "Summary", "shape": "string", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 4, "introducedIn": "1.0"}
+      "hasIndexedMemoryUnits": {"member": "HasIndexedMemoryUnits", "shape": "boolean", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 3, "introducedIn": "1.0"},
+      "summary": {"member": "Summary", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 4, "introducedIn": "1.0"}
     },
     "EvidencePacketScope": {
       "tenantId": {"member": "TenantId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.0"},
-      "caseId": {"member": "CaseId", "shape": "string", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 1, "introducedIn": "1.0"},
+      "caseId": {"member": "CaseId", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.0"},
       "isolationStatus": {"member": "IsolationStatus", "shape": "string:enum:EvidencePacketIsolationStatus", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.0"},
       "permissionsContext": {"member": "PermissionsContext", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 3, "introducedIn": "1.0"}
     },
@@ -132,13 +132,13 @@
       "sourceUri": {"member": "SourceUri", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.0"},
       "sourceType": {"member": "SourceType", "shape": "string:enum:SourceType", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 3, "introducedIn": "1.0"},
       "snippet": {"member": "Snippet", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 4, "introducedIn": "1.0"},
-      "score": {"member": "Score", "shape": "number:float64", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 5, "introducedIn": "1.0"},
-      "caseId": {"member": "CaseId", "shape": "string", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 6, "introducedIn": "1.0"},
-      "caseName": {"member": "CaseName", "shape": "string", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 7, "introducedIn": "1.0"},
+      "score": {"member": "Score", "shape": "number:float64", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 5, "introducedIn": "1.0"},
+      "caseId": {"member": "CaseId", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 6, "introducedIn": "1.0"},
+      "caseName": {"member": "CaseName", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 7, "introducedIn": "1.0"},
       "annotationsCount": {"member": "AnnotationsCount", "shape": "number:int32", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 8, "introducedIn": "1.0"},
-      "timestamp": {"member": "Timestamp", "shape": "string:date-time", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 9, "introducedIn": "1.0"},
-      "freshness": {"member": "Freshness", "shape": "object:EvidencePacketFreshness", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 10, "introducedIn": "1.0"},
-      "ingestion": {"member": "Ingestion", "shape": "object:EvidencePacketIngestionMetadata", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 11, "introducedIn": "1.0"}
+      "timestamp": {"member": "Timestamp", "shape": "string:date-time", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 9, "introducedIn": "1.0"},
+      "freshness": {"member": "Freshness", "shape": "object:EvidencePacketFreshness", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 10, "introducedIn": "1.0"},
+      "ingestion": {"member": "Ingestion", "shape": "object:EvidencePacketIngestionMetadata", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 11, "introducedIn": "1.0"}
     },
     "FusedScoredResult": {
       "memoryUnitId": {"member": "MemoryUnitId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 0, "introducedIn": "1.0"},

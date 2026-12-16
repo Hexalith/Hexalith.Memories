@@ -5,9 +5,17 @@
 
 namespace Hexalith.Memories.Server.Tests.Search;
 
+using System.Text.Json;
+
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Server.Hosting;
 using Hexalith.Memories.Server.Search;
+using Hexalith.Memories.ServiceDefaults;
 using Hexalith.Memories.TestHelpers.EvidencePackets;
+
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 
 using Shouldly;
 
@@ -203,6 +211,34 @@ public sealed class EvidencePacketServerMappingTests
 
         EvidencePacketCanonicalFixtures.Canonicalize(packet)
             .ShouldBe(EvidencePacketCanonicalFixtures.Canonicalize(EvidencePacketCanonicalFixtures.SingleCompletePacket()));
+    }
+
+    /// <summary>Checks the raw embedded packet through the production HTTP writer for each search envelope.</summary>
+    /// <param name="hybrid">Whether to write a hybrid search result.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HttpSearchWriter_ShouldEmitExplicitNullsInRawEmbeddedPacketJsonAsync(bool hybrid)
+    {
+        WebApplicationBuilder builder = WebApplication.CreateBuilder();
+        builder.AddServiceDefaults(configureRedisInstrumentation: false);
+        builder.AddMemoriesServerServices();
+        await using ServiceProvider services = builder.Services.BuildServiceProvider();
+
+        foreach ((EvidencePacket packet, string expectedJson, _) in EvidencePacketCanonicalFixtures.RestExplicitNullPackets())
+        {
+            await using MemoryStream body = new();
+            DefaultHttpContext context = new() { RequestServices = services };
+            context.Response.Body = body;
+            IResult result = hybrid
+                ? Results.Ok(EvidencePacketCanonicalFixtures.HybridComplete() with { EvidencePacket = packet })
+                : Results.Ok(EvidencePacketCanonicalFixtures.SingleComplete() with { EvidencePacket = packet });
+            await result.ExecuteAsync(context);
+
+            body.Position = 0;
+            using JsonDocument document = await JsonDocument.ParseAsync(body);
+            document.RootElement.GetProperty("evidencePacket").GetRawText().ShouldBe(expectedJson);
+        }
     }
 
     private static SearchResult BuildResult(int resultCount, long totalCount) => new()

@@ -8,6 +8,8 @@ namespace Hexalith.Memories.Contracts.Tests.V1;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
+using Hexalith.Memories.Contracts.V1;
+
 /// <summary>Compares one declared register with the observed wire data and with prior reservations.</summary>
 internal static class WireContractRegisterGuard
 {
@@ -40,6 +42,19 @@ internal static class WireContractRegisterGuard
         Difference(errors, "Register", "formatVersion", observed.FormatVersion, declared.FormatVersion);
         Difference(errors, "Register", "fieldPresencePolicy", observed.FieldPresencePolicy, declared.FieldPresencePolicy);
         ValidateEntries(declared, errors);
+        foreach ((string owner, Dictionary<string, WireContractField> fields) in declared.Fields)
+        {
+            if (!IsEvidencePacket(owner))
+            {
+                continue;
+            }
+
+            foreach ((string name, WireContractField field) in fields.Where(entry => entry.Value.Nullable))
+            {
+                Difference(errors, $"{owner}.{name}", "REST Evidence Packet presence (AD-12)", "always", field.Presence);
+            }
+        }
+
         CompareEntries(declared.Fields, observed.Fields, errors, CompareField);
         CompareEntries(declared.ClosedSets, observed.ClosedSets, errors, CompareValue);
         if (predecessor is not null)
@@ -49,6 +64,14 @@ internal static class WireContractRegisterGuard
 
         return errors;
     }
+
+    /// <summary>Identifies the permitted one-way write-presence change for an optional packet field.</summary>
+    internal static bool IsExplicitNullMigration(string owner, WireContractField prior, WireContractField current)
+        => IsEvidencePacket(owner)
+        && prior is { Nullable: true, RequiredOnRead: false, Presence: "omitNull" }
+        && current is { Nullable: true, RequiredOnRead: false, Presence: "always" };
+
+    private static bool IsEvidencePacket(string owner) => owner.StartsWith(nameof(EvidencePacket), StringComparison.Ordinal);
 
     private static void RejectDuplicateProperties(JsonElement element, string path)
     {
@@ -161,7 +184,11 @@ internal static class WireContractRegisterGuard
         }
 
         Difference(errors, "Predecessor register", "formatVersion", prior.FormatVersion, current.FormatVersion);
-        Difference(errors, "Predecessor register", "fieldPresencePolicy", prior.FieldPresencePolicy, current.FieldPresencePolicy);
+        if (prior.FieldPresencePolicy != "AD-12 requires explicit nulls. Existing omitNull and omitDefault entries record live exceptions pending Story 34.34."
+            || current.FieldPresencePolicy != WireContractSnapshot.ExplicitNullPolicy)
+        {
+            Difference(errors, "Predecessor register", "fieldPresencePolicy", prior.FieldPresencePolicy, current.FieldPresencePolicy);
+        }
 
         Version priorVersion = prior.Fields.Values.SelectMany(fields => fields.Values).Select(field => Version.Parse(field.IntroducedIn))
             .Concat(prior.ClosedSets.Values.SelectMany(set => set.Values).Select(value => Version.Parse(value.IntroducedIn)))
@@ -175,7 +202,10 @@ internal static class WireContractRegisterGuard
                 if (current.Fields.TryGetValue(owner, out Dictionary<string, WireContractField>? currentFields)
                     && currentFields.TryGetValue(name, out WireContractField? currentField))
                 {
-                    CompareField(errors, key, field, currentField);
+                    WireContractField expected = IsExplicitNullMigration(owner, field, currentField)
+                        ? field with { Presence = "always" }
+                        : field;
+                    CompareField(errors, key, expected, currentField);
                     Difference(errors, key, "introducedIn", field.IntroducedIn, currentField.IntroducedIn);
                 }
                 else

@@ -456,11 +456,11 @@ internal static class MemoriesServerServiceCollectionExtensions
 
         builder.Services.ConfigureHttpJsonOptions(options =>
         {
-            options.SerializerOptions.PropertyNamingPolicy = MemoriesJsonContext.Options.PropertyNamingPolicy;
+            options.SerializerOptions.PropertyNamingPolicy = MemoriesJsonContext.RestOptions.PropertyNamingPolicy;
             // Story 9.1: combine EventStore package's source-generated types so event subscription responses
             // serialize without falling back to reflection (AOT-safe path).
             options.SerializerOptions.TypeInfoResolver = System.Text.Json.Serialization.Metadata.JsonTypeInfoResolver.Combine(
-                MemoriesJsonContext.Options.TypeInfoResolver!,
+                MemoriesJsonContext.RestOptions.TypeInfoResolver!,
                 Hexalith.Memories.EventStore.EventStoreJsonContext.Default);
         });
 

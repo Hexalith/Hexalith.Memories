@@ -17,6 +17,30 @@ using Hexalith.Memories.Contracts.V1;
 /// </summary>
 public static class EvidencePacketCanonicalFixtures
 {
+    private const string RestPacketPrefix =
+        """{"scope":{"tenantId":"tenant-a","caseId":null,"isolationStatus":"authorized","permissionsContext":"tenant"},"""
+        + "\"result\":{\"query\":\"claim\",\"totalCount\":3,\"returnedCount\":2,\"hasIndexedMemoryUnits\":null,\"summary\":null},"
+        + "\"sources\":[{\"rank\":1,\"memoryUnitId\":\"mu-001\",\"sourceUri\":\"mem://mu-001\",\"sourceType\":\"file\",\"snippet\":\"Claim\",\"score\":0.75,\"caseId\":\"case-a\",\"caseName\":\"Case A\",\"annotationsCount\":0,\"timestamp\":null,"
+        + "\"freshness\":{\"state\":\"unknown\",\"producedAt\":null,\"lastCheckedAt\":null,\"expiresAt\":null,\"ageSeconds\":null},\"ingestion\":{\"stage\":\"completed\",\"stageDetail\":null,\"updatedAt\":null,\"retryCount\":null}},"
+        + """{"rank":2,"memoryUnitId":"mu-002","sourceUri":"mem://mu-002","sourceType":"file","snippet":"Claim","score":null,"caseId":null,"caseName":null,"annotationsCount":0,"timestamp":null,"freshness":null,"ingestion":null}],"""
+        + "\"evidence\":{\"evidenceStrength\":\"strong\",\"caveat\":\"Retrieval relevance\",\"axesUsed\":[\"semantic\"],\"unavailableAxes\":[],\"degraded\":false,\"allEnabledAxesUnavailable\":null,\"axisEvidence\":[{\"axis\":\"semantic\",\"score\":null,\"normalizationMethod\":null,\"description\":null}]},"
+        + "\"graph\":{\"available\":false,\"relatedPath\":[],\"edgeTypes\":[],\"gapMarkers\":[]},\"state\":\"pendingExpansion\","
+        + "\"omittedDetails\":{\"omittedCount\":1,\"estimatedTokensTotal\":200,\"reason\":\"tokenBudget\",\"fieldNames\":[],\"detailGroups\":[\"sources\"],\"expansionHandles\":[{\"handle\":\"ep:v2:fixture\",\"kind\":\"increaseTokenBudget\",\"targetDetailGroup\":\"sources\",\"tenantId\":\"tenant-a\",\"caseId\":null,\"guidance\":\"Increase the token budget.\"}]},"
+        + "\"recovery\":[],\"metadata\":";
+
+    private const string RestBenchmarkPrefix =
+        """{"hybridNdcg10":null,"syntacticNdcg10":null,"semanticNdcg10":null,"graphNdcg10":null,"threshold":null,"thresholdPassed":null,"corpusId":null,"runId":null,"runAt":null,"perQuery":""";
+
+    private const string HistoricalPacketPrefix =
+        """{"scope":{"tenantId":"tenant-a","isolationStatus":"authorized","permissionsContext":"tenant"},"""
+        + "\"result\":{\"query\":\"claim\",\"totalCount\":3,\"returnedCount\":2},"
+        + "\"sources\":[{\"rank\":1,\"memoryUnitId\":\"mu-001\",\"sourceUri\":\"mem://mu-001\",\"sourceType\":\"file\",\"snippet\":\"Claim\",\"score\":0.75,\"caseId\":\"case-a\",\"caseName\":\"Case A\",\"annotationsCount\":0,\"freshness\":{\"state\":\"unknown\"},\"ingestion\":{\"stage\":\"completed\"}},"
+        + """{"rank":2,"memoryUnitId":"mu-002","sourceUri":"mem://mu-002","sourceType":"file","snippet":"Claim","annotationsCount":0}],"""
+        + "\"evidence\":{\"evidenceStrength\":\"strong\",\"caveat\":\"Retrieval relevance\",\"axesUsed\":[\"semantic\"],\"unavailableAxes\":[],\"degraded\":false,\"axisEvidence\":[{\"axis\":\"semantic\"}]},"
+        + "\"graph\":{\"available\":false,\"relatedPath\":[],\"edgeTypes\":[],\"gapMarkers\":[]},\"state\":\"pendingExpansion\","
+        + "\"omittedDetails\":{\"omittedCount\":1,\"estimatedTokensTotal\":200,\"reason\":\"tokenBudget\",\"fieldNames\":[],\"detailGroups\":[\"sources\"],\"expansionHandles\":[{\"handle\":\"ep:v2:fixture\",\"kind\":\"increaseTokenBudget\",\"targetDetailGroup\":\"sources\",\"tenantId\":\"tenant-a\",\"guidance\":\"Increase the token budget.\"}]},"
+        + "\"recovery\":[]";
+
     /// <summary>Canonical authorized tenant/case scope used by the success-path fixtures.</summary>
     public static EvidencePacketScope AuthorizedScope { get; } =
         new("tenant-a", "case-a", EvidencePacketIsolationStatus.Authorized, "tenant-case");
@@ -156,6 +180,45 @@ public static class EvidencePacketCanonicalFixtures
     /// <returns>The canonical empty packet.</returns>
     public static EvidencePacket SingleEmptyPacket()
         => EvidencePacketMapper.FromSearchResult(SingleEmpty(), AuthorizedScope);
+
+    /// <summary>Builds packets and fixed raw JSON that cover nulls on every nullable REST packet field.</summary>
+    /// <returns>Packet inputs with their expected REST JSON and historical JSON with absent fields omitted.</returns>
+    public static IReadOnlyList<(EvidencePacket Packet, string Json, string HistoricalJson)> RestExplicitNullPackets()
+    {
+        EvidencePacketFreshness freshness = new(EvidencePacketFreshnessState.Unknown);
+        EvidencePacketBenchmarkEvidence benchmark = new(PerQuery: [new("q-001")]);
+        EvidencePacket packet = new(
+            TenantWideScope,
+            new("claim", 3, 2, null, null),
+            [
+                new(1, "mu-001", "mem://mu-001", SourceType.File, "Claim", 0.75, "case-a", "Case A", 0,
+                    Freshness: freshness, Ingestion: new(EvidencePacketIngestionStage.Completed)),
+                new(2, "mu-002", "mem://mu-002", SourceType.File, "Claim", null, null, null, 0),
+            ],
+            new(EvidencePacketEvidenceStrength.Strong, "Retrieval relevance", ["semantic"], [], false, null,
+                [new("semantic", null, null, null)]),
+            new(false, [], [], []),
+            EvidencePacketState.PendingExpansion,
+            new(1, 200, EvidencePacketOmissionReason.TokenBudget, [], ["sources"],
+                [new("ep:v2:fixture", EvidencePacketRecoveryKind.IncreaseTokenBudget, "sources", "tenant-a", null, "Increase the token budget.")]),
+            [],
+            new(freshness, benchmark, new("search", "evidencePacket", "1")));
+
+        return
+        [
+            (packet, RestPacketPrefix
+                + """{"freshness":{"state":"unknown","producedAt":null,"lastCheckedAt":null,"expiresAt":null,"ageSeconds":null},"benchmark":"""
+                + RestBenchmarkPrefix
+                + """[{"queryId":"q-001","hybridNdcg10":null,"bestSingleAxisNdcg10":null,"thresholdPassed":null}],"evidenceUri":null},"mcpSchema":{"toolName":"search","schemaName":"evidencePacket","schemaVersion":"1","transport":null}}}""",
+                HistoricalPacketPrefix + ",\"metadata\":{\"freshness\":{\"state\":\"unknown\"},\"benchmark\":{\"perQuery\":[{\"queryId\":\"q-001\"}]},\"mcpSchema\":{\"toolName\":\"search\",\"schemaName\":\"evidencePacket\",\"schemaVersion\":\"1\"}}}"),
+            (packet with { Metadata = new(Benchmark: benchmark with { PerQuery = null }) }, RestPacketPrefix
+                + """{"freshness":null,"benchmark":""" + RestBenchmarkPrefix + """null,"evidenceUri":null},"mcpSchema":null}}""",
+                HistoricalPacketPrefix + ",\"metadata\":{\"benchmark\":{}}}"),
+            (packet with { Metadata = new() }, RestPacketPrefix + """{"freshness":null,"benchmark":null,"mcpSchema":null}}""",
+                HistoricalPacketPrefix + ",\"metadata\":{}}"),
+            (packet with { Metadata = null }, RestPacketPrefix + "null}", HistoricalPacketPrefix + "}"),
+        ];
+    }
 
     /// <summary>
     /// Normalizes any Evidence Packet projection (record or raw JSON) into a canonical JSON string by

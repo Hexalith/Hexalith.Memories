@@ -8065,6 +8065,9 @@ So that a G5 byte-equality claim compares like with like.
 
 One null-preserving evidence serialization rule across current V1 producers is the independently demonstrable outcome. Its two criteria cover explicit nulls and the failing contract test. Seven evidence contract types omit nulls today; one shared contract test covers all of them. Story 34.33 reserves the wire names. This planning record supplies no G5 qualification credit.
 
+**Baseline correction, 2026-12-16 (Story 34.34).** At `2b6c4b61`, seven source files
+contained 40 nullable omission attributes across 13 Evidence Packet records.
+
 ##### Epic AC Verification
 
 Verified 2026-10-08 against `main` at `8c7c1e96`; source is unchanged from `0b59bba5`. Restated under the user's standing approval. The criteria are implementation intent, not current runtime claims.

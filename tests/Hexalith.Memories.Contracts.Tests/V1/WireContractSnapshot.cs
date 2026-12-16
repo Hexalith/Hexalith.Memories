@@ -21,7 +21,7 @@ internal sealed class WireContractSnapshot(JsonSerializerOptions options)
     /// <summary>The first V1 register revision.</summary>
     internal const string InitialVersion = "1.0";
     /// <summary>The target presence rule, separate from the observed serializer behavior.</summary>
-    internal const string ExplicitNullPolicy = "AD-12 requires explicit nulls. Existing omitNull and omitDefault entries record live exceptions pending Story 34.34.";
+    internal const string ExplicitNullPolicy = "AD-12 requires explicit nulls for nullable Evidence Packet fields in V1 REST. Other field presence rules are recorded as observed.";
 
     private readonly Dictionary<string, Dictionary<string, WireContractField>> _fields = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<string, WireContractValue>> _closedSets = new(StringComparer.Ordinal);
@@ -32,7 +32,7 @@ internal sealed class WireContractSnapshot(JsonSerializerOptions options)
     /// <summary>Captures the live DTO closure and the named vocabularies not represented by enum DTOs.</summary>
     internal static WireContractRegister Capture(string root, IReadOnlyList<WireContractRegister> predecessors)
     {
-        WireContractSnapshot snapshot = new(MemoriesJsonContext.Options);
+        WireContractSnapshot snapshot = new(MemoriesJsonContext.RestOptions);
         WireContractRegister contract = snapshot.Observe(
             typeof(EvidencePacket),
             typeof(SearchResult),
@@ -84,7 +84,7 @@ internal sealed class WireContractSnapshot(JsonSerializerOptions options)
         return new(1, ExplicitNullPolicy, _fields, _closedSets);
     }
 
-    /// <summary>Checks that a changed reader accepts a representative payload containing only historical members.</summary>
+    /// <summary>Checks that a changed reader accepts historical payloads after field additions or explicit-null migrations.</summary>
     internal void VerifyAdditiveReadCompatibility(WireContractRegister predecessor)
     {
         Dictionary<Type, string[]> additionsByType = [];
@@ -106,27 +106,22 @@ internal sealed class WireContractSnapshot(JsonSerializerOptions options)
             additionsByType.Add(type, additions);
         }
 
-        if (additionsByType.Count == 0)
-        {
-            return;
-        }
-
         foreach ((Type type, object example) in _examples.Where(entry => predecessor.Fields.ContainsKey(entry.Key.Name)))
         {
             JsonTypeInfo info = options.GetTypeInfo(type);
             JsonNode? payload = JsonSerializer.SerializeToNode(example, info);
-            SortedSet<string> removed = new(StringComparer.Ordinal);
+            SortedSet<string> affectedFields = new(StringComparer.Ordinal);
             List<(JsonObject Owner, string Type, string Name, bool Omit)> priorAbsences = [];
-            ProjectToPriorNames(type, payload, removed, priorAbsences);
-            if (removed.Count == 0)
+            ProjectToPriorNames(type, payload, affectedFields, priorAbsences);
+            if (affectedFields.Count == 0)
             {
                 continue;
             }
 
-            string affected = string.Join(", ", removed);
+            string affected = string.Join(", ", affectedFields);
             if (info.OnDeserializing is not null || info.OnDeserialized is not null)
             {
-                throw new InvalidOperationException($"Wire contract {affected} cannot establish backward reads: {type.Name} has unsupported custom deserialization validation for additive fields.");
+                throw new InvalidOperationException($"Wire contract {affected} cannot establish backward reads: {type.Name} has unsupported custom deserialization validation for changed fields.");
             }
 
             VerifyPayload("the populated prior payload");
@@ -170,7 +165,7 @@ internal sealed class WireContractSnapshot(JsonSerializerOptions options)
             }
         }
 
-        void ProjectToPriorNames(Type type, JsonNode? node, SortedSet<string> removed, List<(JsonObject Owner, string Type, string Name, bool Omit)> priorAbsences)
+        void ProjectToPriorNames(Type type, JsonNode? node, SortedSet<string> affectedFields, List<(JsonObject Owner, string Type, string Name, bool Omit)> priorAbsences)
         {
             if (node is null)
             {
@@ -189,7 +184,7 @@ internal sealed class WireContractSnapshot(JsonSerializerOptions options)
                         {
                             if (payload.Remove(name))
                             {
-                                _ = removed.Add($"{type.Name}.{name}");
+                                _ = affectedFields.Add($"{type.Name}.{name}");
                             }
                         }
                     }
@@ -204,6 +199,10 @@ internal sealed class WireContractSnapshot(JsonSerializerOptions options)
                                 if (!priorField.RequiredOnRead && priorField.Presence is "omitNull" or "omitDefault")
                                 {
                                     priorAbsences.Add((payload, type.Name, property.Name, true));
+                                    if (WireContractRegisterGuard.IsExplicitNullMigration(type.Name, priorField, _fields[type.Name][property.Name]))
+                                    {
+                                        _ = affectedFields.Add($"{type.Name}.{property.Name}");
+                                    }
                                 }
                                 else if (priorField.Nullable && priorField.Presence == "always")
                                 {
@@ -211,7 +210,7 @@ internal sealed class WireContractSnapshot(JsonSerializerOptions options)
                                 }
                             }
 
-                            ProjectToPriorNames(property.PropertyType, child, removed, priorAbsences);
+                            ProjectToPriorNames(property.PropertyType, child, affectedFields, priorAbsences);
                         }
                     }
 
@@ -219,14 +218,14 @@ internal sealed class WireContractSnapshot(JsonSerializerOptions options)
                 case JsonTypeInfoKind.Dictionary when node is JsonObject dictionary:
                     foreach ((_, JsonNode? value) in dictionary)
                     {
-                        ProjectToPriorNames(DictionaryArguments(type)[1], value, removed, priorAbsences);
+                        ProjectToPriorNames(DictionaryArguments(type)[1], value, affectedFields, priorAbsences);
                     }
 
                     break;
                 case JsonTypeInfoKind.Enumerable when node is JsonArray array:
                     foreach (JsonNode? item in array)
                     {
-                        ProjectToPriorNames(SequenceElement(type), item, removed, priorAbsences);
+                        ProjectToPriorNames(SequenceElement(type), item, affectedFields, priorAbsences);
                     }
 
                     break;
