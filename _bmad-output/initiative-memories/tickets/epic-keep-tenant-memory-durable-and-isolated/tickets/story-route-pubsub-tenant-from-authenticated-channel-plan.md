@@ -3,7 +3,7 @@ title: 'Route pub/sub tenant from the authenticated channel'
 type: feature
 ticket: 10
 created: '2026-12-16'
-status: built
+status: done
 baseline_revision: '8200767863b7aa853f4929a12f040d56d26f2428'
 route: full
 route_source: auto
@@ -84,6 +84,8 @@ context:
 - 2026-12-16. The branch synchronization captured the reviewed source in `206fef203815056c36db326b25c04f804cb417c8`. Reopened the worktree at that exact commit, reconciled it against the original baseline, and repeated verification from the synchronized source. The interrupted nightly attempt did not supply the final full-suite result.
 
 - 2026-12-16. `in-review` to `built`. The Local Review Readiness Audit checked the canonical v7 plan against ticket 34.10 and the original baseline. C1 matched the exact 54 changed paths against both lists, C2 reconciled all five comparable discovery units and the final Quick review row, C3 verified the attended workflow's `built` transition, C4 resolved the same live ticket, and C6 found no unresolved checkpoint table. All seven selected cases passed in the full nightly rerun at `206fef203815056c36db326b25c04f804cb417c8`.
+
+- 2026-12-16. `built` to `done`. The Local Review Readiness Audit passed for this plan. C1 matched 54/54 paths and statuses using `git diff --name-status --no-renames` from `82007678` to `2289ed1e` and from `5437f2ab^1` to `5437f2ab`. C2 matched the ordered ledger against native discovery logs for all four projects and the Python suite. C3 and C4 used `tickets.py find 34.10` to confirm the prior state and canonical plan, then `tickets.py mark 34.10 done` applied the transition. C6 found zero review-state checkpoint tables. The final review passed seven live Dapr cases with no skips and built the signed published-package candidate profile. On the merged checkout, `python3 references/Hexalith.Builds/check.py` passed the Release build and 7,147 cases across nine unit-test projects. The deployment evidence suite passed 105 cases. The GitHub push guard rejected the generated merge subject with `subject-empty, type-empty` before product tests ran. [PR #92](https://github.com/Hexalith/Hexalith.Memories/pull/92), [merge CI guard](https://github.com/Hexalith/Hexalith.Memories/actions/runs/49829106990/job/153531966653).
 
 ## Review Triage Log
 
