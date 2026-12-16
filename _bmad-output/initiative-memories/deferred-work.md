@@ -6556,3 +6556,11 @@ reopen-trigger: When DW-787 lifts the `deploy/` freeze or before any Epic 34 ope
 - source_plan: `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-require-operator-authority-to-start-tenant-provisioning-plan.md`
   summary: Qualify the CLI provisioning time target with an operator-authorized end-to-end run.
   evidence: The Aspire lane measures REST provisioning and recovery. The legacy 5.1 and PRD measurement starts with an operator issuing the supported CLI command and ends when the tenant is active. The Hexalith.McpCli owner and Platform Operations should reopen when the supported CLI flow can exercise the operator and tenant credentials together.
+
+- source_plan: `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-route-pubsub-tenant-from-authenticated-channel-plan.md`
+  summary: Acknowledge successful and duplicate deliveries with a Dapr-compatible success status while preserving the application receipt.
+  evidence: The baseline EventIngestionController returns application-specific `accepted` and `duplicate` statuses. The scoped Dapr 1.19.3 broker retried them under its finite inbound policy. Reopen with the event intake owner before Production activation or as part of Story 34.2's durable duplicate-delivery protocol.
+
+- source_plan: `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-route-pubsub-tenant-from-authenticated-channel-plan.md`
+  summary: Align the explicit Server published-host profile's default package cohort with the source API surface.
+  evidence: `dotnet build src/Hexalith.Memories.Server/Hexalith.Memories.Server.csproj -c Release -m:1 -p:HexalithUsePublishedSdkForHostedTests=true` fails on the fetched baseline against published 4.1.5 packages, including missing TenantGrantAmendedEvent and RoutedObservationSnapshot. The reviewed source also needs the new intake and app-token APIs. Signed matching candidate packages pass the same profile. Reopen when the package owners publish the matching cohorts.

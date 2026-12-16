@@ -43,6 +43,8 @@ internal static class ServerEventStoreIntegrationExtensions
         services.TryAddSingleton<ISearchIndexMaintenance, RedisSearchIndexMaintenanceAdapter>();
         services.TryAddSingleton<IEventIngestionTelemetry, EventIngestionTelemetryAdapter>();
 
+        services.AddSingleton(_ => PubSubTransportBinding.Load(configuration[PubSubTransportBinding.PathConfigurationKey]));
+        services.TryAddTransient<IPubSubDeliveryAdmission, PubSubDeliveryAdmission>();
         services.AddHostedService<RoutedTenantProvisioningStartupService>();
         services.AddHostedService<EventStoreRoutingConfigValidator>();
         services.AddHostedService<EventStoreObservationStartupActivator>();

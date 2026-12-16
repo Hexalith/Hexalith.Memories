@@ -47,6 +47,8 @@ internal sealed class TrustedInternalAdmissionFixture : IDisposable
         GatewayConfig = RequireFile(read, "GatewayConfig");
         DomainConfig = RequireFile(read, "DomainConfig");
         PeerConfig = RequireFile(read, "PeerConfig");
+        PubSubComponentPath = read(Section + "PubSubComponentPath");
+        PubSubBindingPath = read(Section + "PubSubBindingPath");
         PlacementAddress = read(Section + "PlacementAddress");
         SchedulerAddress = read(Section + "SchedulerAddress");
         _namespace = Require(read, "Namespace");
@@ -97,6 +99,12 @@ internal sealed class TrustedInternalAdmissionFixture : IDisposable
 
     /// <summary>Gets the common mTLS configuration for the rest of the fixture.</summary>
     internal string PeerConfig { get; }
+
+    /// <summary>Gets the optional scoped fixture-only broker component manifest.</summary>
+    internal string? PubSubComponentPath { get; }
+
+    /// <summary>Gets the corresponding application transport binding.</summary>
+    internal string? PubSubBindingPath { get; }
 
     /// <summary>Gets the fixture's isolated placement endpoint, when supplied.</summary>
     internal string? PlacementAddress { get; }
@@ -160,6 +168,12 @@ internal sealed class TrustedInternalAdmissionFixture : IDisposable
     internal void ConfigureReceiver(IResource resource, string appId)
         => resource.Annotations.Add(new EnvironmentCallbackAnnotation(context =>
         {
+            if (PubSubBindingPath is { } binding)
+            {
+                context.EnvironmentVariables["EventStoreIntegration__Routing__PubSubName"] = "memories-intake";
+                context.EnvironmentVariables["EventStoreIntegration__TransportBindingPath"] = binding;
+            }
+
             context.EnvironmentVariables["TrustedInternalAdmission__Enabled"] = "true";
             context.EnvironmentVariables["TrustedInternalAdmission__WorkerAppId"] = appId;
             context.EnvironmentVariables["TrustedInternalAdmission__Namespace"] = _namespace;

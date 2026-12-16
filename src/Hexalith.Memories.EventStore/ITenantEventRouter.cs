@@ -12,8 +12,9 @@ namespace Hexalith.Memories.EventStore;
 internal interface ITenantEventRouter
 {
     /// <summary>Resolves a routing outcome for the given envelope.</summary>
+    /// <param name="tenantId">The tenant admitted for this delivery.</param>
     /// <param name="envelope">The CloudEvents envelope.</param>
     /// <param name="cancellationToken">A cancellation token.</param>
     /// <returns>A typed resolution describing the routing outcome.</returns>
-    Task<TenantEventRouteResolution> ResolveAsync(CloudEventEnvelope envelope, CancellationToken cancellationToken);
+    Task<TenantEventRouteResolution> ResolveAsync(string tenantId, CloudEventEnvelope envelope, CancellationToken cancellationToken);
 }

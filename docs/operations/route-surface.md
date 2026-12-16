@@ -192,12 +192,12 @@ operator check.
 
 ## Pub/sub event-intake operation surface
 
-Hexalith domain modules **publish CloudEvents to DAPR** (to the configured pub/sub component and shared topic); they do **not** invoke the Memories REST ingestion routes for event streams. The Memories Server is the sidecar-managed subscriber. The pub/sub operation surface is:
+Hexalith modules publish CloudEvents through the scoped publisher on an enrolled Dapr channel. The Memories Server is the sidecar-managed subscriber. The pub/sub operation surface is:
 
 | Operation | Method + path | Authoritative source | Notes |
 | :--- | :--- | :--- | :--- |
-| Subscription discovery | `GET /dapr/subscribe` | `app.MapSubscribeHandler()` — `Program.cs` | Framework-emitted; advertises the topic + route `/events/ingest` on component `pubsub`. |
-| Pub/sub delivery | `POST /events/ingest` | `EventIngestionController` — `[Route("events")]` + `[HttpPost("ingest")]` | CloudEvents intake; content types `application/json`, `application/cloudevents+json`. Topic resolved from `MEMORIES_EVENTSTORE_TOPIC` on component `pubsub`. |
+| Subscription discovery | `GET /dapr/subscribe` | `app.MapSubscribeHandler()` — `Program.cs` | Framework-emitted; advertises `MEMORIES_EVENTSTORE_TOPIC` with `/events/ingest` on the enrolled component (`pubsub` by default). |
+| Pub/sub delivery | `POST /events/ingest` | `EventIngestionController` — `[Route("events")]` + `[HttpPost("ingest")]` | CloudEvents intake; content types `application/json`, `application/cloudevents+json`. Delivery requires the startup enrollment and dedicated receiver token. The protected channel maps to one candidate tenant. |
 
 The topic is resolved at startup from the `MEMORIES_EVENTSTORE_TOPIC` environment variable (constant `EventIngestionController.TopicEnvVar`); the component name `pubsub` is the constant `EventIngestionController.PubSubName`. Because delivery is a pub/sub operation rather than a service-invocation `method/*` operation, an ACL that allows or denies `method/*` operations does not control event delivery to `/events/ingest`.
 

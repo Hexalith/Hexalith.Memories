@@ -24,8 +24,16 @@ using Shouldly;
 using StackExchange.Redis;
 
 /// <summary>Retained-history event replay in the nightly Aspire lane.</summary>
-public sealed partial class BackupRestoreFidelityIntegrationTests
+[Collection(nameof(TrustedInternalAdmissionIntegrationCollection))]
+public sealed partial class BackupRestoreFidelityIntegrationTests : IAsyncLifetime
 {
+    public BackupRestoreFidelityIntegrationTests()
+        => _fixture = new(EmbeddingProviderTestMode.GoogleFake, embeddingProviderSecret: null, enrollPubSub: true, pubSubRestoreTenant: true);
+
+    public ValueTask InitializeAsync() => _fixture.InitializeAsync(TestContext.Current.CancellationToken);
+
+    public ValueTask DisposeAsync() => _fixture.DisposeAsync();
+
     /// <summary>Proves an exact broker replay remains a duplicate after a same-tenant data-plane restore.</summary>
     [Fact]
     [Trait("Category", "IntegrationSlow")]
@@ -48,7 +56,7 @@ public sealed partial class BackupRestoreFidelityIntegrationTests
         controlHashes.ShouldHaveSingleItem();
         controlEdges.ShouldHaveSingleItem();
 
-        using HttpClient broker = _fixture.CreateDaprSidecarClient(_fixture.DaprSidecarHttpEndpoint);
+        using HttpClient broker = _fixture.CreateScopedPublisherClient();
         await using DaprWorkflowClient workflows = CreateWorkflowClient();
         const string Subject = "claim-retained-replay";
         string eventId = $"evt-restore-{Guid.NewGuid():N}";
@@ -123,12 +131,13 @@ public sealed partial class BackupRestoreFidelityIntegrationTests
 
         // The publish API only confirms insertion into the broker. Correlate the delivery outcome by
         // Redis stream entry ID so an automatic redelivery of the original cannot satisfy the replay proof.
-        string[] workflowIdsBeforeReplay = await SnapshotWorkflowIdsAsync(workflows, token);
+        string[] workflowIdsBeforeReplay = await AspireIngestionPipelineFixture.SnapshotWorkflowIdsAsync(workflows, token);
         workflowIdsBeforeReplay.ShouldContain(workflowId);
-        StreamEntry originalDelivery = await ReadLatestBrokerEntryAsync(redis, token);
+        IDatabase brokerRedis = _fixture.PubSubBrokerObserver;
+        StreamEntry originalDelivery = await ReadLatestBrokerEntryAsync(brokerRedis, token);
         int replayLogStart = _fixture.LogEntryCount;
         await EventIngestionPipelineIntegrationTests.PublishCloudEventAsync(broker, envelope, token);
-        StreamEntry replayDelivery = await ReadLatestBrokerEntryAsync(redis, token);
+        StreamEntry replayDelivery = await ReadLatestBrokerEntryAsync(brokerRedis, token);
         replayDelivery.Id.ShouldNotBe(originalDelivery.Id);
         await WaitForBrokerDuplicateAsync(replayLogStart, replayDelivery.Id, eventId, token);
 
@@ -146,7 +155,7 @@ public sealed partial class BackupRestoreFidelityIntegrationTests
         afterReplay.ReadOutputAs<IngestionResult>().ShouldNotBeNull().MemoryUnitId.ShouldBe(first.MemoryUnitId);
         (await workflows.GetInstanceHistoryAsync(workflowId, token))
             .Select(static item => (item.EventId, item.EventType, item.Timestamp)).ShouldBe(history);
-        (await SnapshotWorkflowIdsAsync(workflows, token)).ShouldBe(workflowIdsBeforeReplay);
+        (await AspireIngestionPipelineFixture.SnapshotWorkflowIdsAsync(workflows, token)).ShouldBe(workflowIdsBeforeReplay);
 
         string nextId = $"evt-after-restore-{Guid.NewGuid():N}";
         string nextMarker = $"nextevent{Guid.NewGuid():N}";
@@ -212,20 +221,4 @@ public sealed partial class BackupRestoreFidelityIntegrationTests
 
         throw new TimeoutException($"Dapr did not report a duplicate subscriber response for event '{eventId}' on replay delivery '{deliveryId}'.");
     }
-
-    private static async Task<string[]> SnapshotWorkflowIdsAsync(DaprWorkflowClient workflows, CancellationToken token)
-    {
-        List<string> ids = [];
-        string? cursor = null;
-        do
-        {
-            WorkflowInstancePage page = await workflows.ListInstanceIdsAsync(cursor, cancellation: token);
-            ids.AddRange(page.InstanceIds);
-            cursor = page.ContinuationToken;
-        }
-        while (!string.IsNullOrEmpty(cursor));
-
-        return ids.Order(StringComparer.Ordinal).ToArray();
-    }
-
 }

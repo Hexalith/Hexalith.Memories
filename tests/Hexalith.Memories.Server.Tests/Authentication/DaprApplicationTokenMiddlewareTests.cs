@@ -128,7 +128,7 @@ public sealed class DaprApplicationTokenMiddlewareTests
     }
 
     [Fact]
-    public async Task DevelopmentEventStoreHost_WithInheritedAppToken_ExposesSubscriptionWithoutTokenHeader()
+    public async Task DevelopmentEventStoreHost_WithInheritedAppToken_OnlyExposesEmptyDiscoveryWithoutEnrollment()
     {
         using EnvironmentScope _ = new("inherited-eventstore-test-token");
         using var factory = new EventStoreWebAppFactory();
@@ -140,11 +140,7 @@ public sealed class DaprApplicationTokenMiddlewareTests
 
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         JsonElement subscriptions = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
-        subscriptions.EnumerateArray().ShouldContain(subscription =>
-            subscription.GetProperty("topic").GetString() == "memories-events"
-            && subscription.EnumerateObject().Any(property =>
-                string.Equals(property.Name, "pubsubname", StringComparison.OrdinalIgnoreCase)
-                && property.Value.GetString() == "pubsub"));
+        subscriptions.GetArrayLength().ShouldBe(0);
     }
 
     [Theory]

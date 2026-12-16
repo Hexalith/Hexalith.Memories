@@ -20,11 +20,13 @@ internal sealed class TrustedInternalAdmission(
         string tenantId,
         string? delegatedSubject,
         TrustedInternalProvisioningBinding? provisioning,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        long? requiredArtifactRevision = null)
     {
         OperatorArtifactLookupResult<WorkloadIdentityResolution> resolved =
             await artifacts.ResolveWorkloadAsync(authenticatedAppId, cancellationToken).ConfigureAwait(false);
-        if (!resolved.Succeeded || resolved.Value is not { } workload || workload.AppId != authenticatedAppId)
+        if (!resolved.Succeeded || resolved.Value is not { } workload || !string.Equals(workload.AppId, authenticatedAppId, StringComparison.Ordinal)
+            || (requiredArtifactRevision is { } revision && workload.ArtifactRevision != revision))
         {
             return null;
         }

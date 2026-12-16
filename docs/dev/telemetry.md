@@ -878,7 +878,7 @@ operator wants to split the backends in Grafana / Datadog.
 Three new instruments:
 
 - `memories.handlers.registered` — observable gauge; tags: `tenant_id`. Per-tenant count of
-  registered `SourceToTenantMap` sources. Observer reads `IOptionsMonitor<TenantEventRoutingOptions>`
+  registered `SourceToTenantMap` sources. A delivery contributes observations only after channel admission and only to a matching entry owned by the admitted tenant. Pub/sub refusals log EventId 9129 with a reason code and omit envelope values, tenant IDs and credentials. Observer reads `IOptionsMonitor<TenantEventRoutingOptions>`
   on every metric export (no Redis round-trip).
 - `memories.handlers.mismatches` — counter; tags: `tenant_id`, `severity`. Emitted by
   `HandlerMismatchDetector.DetectAsync` per detected mismatch. Low-cardinality by design:

@@ -12,7 +12,18 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
+
+using Dapr.Workflow;
+using Dapr.Workflow.Client;
+using Dapr.Workflow.Registration;
+
+using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Containers;
+
+using StackExchange.Redis;
 
 using Aspire.Hosting.ApplicationModel;
 
@@ -31,9 +42,71 @@ public sealed partial class AspireIngestionPipelineFixture
     private const string DaprImage = "daprio/dapr:1.19.3@sha256:06e325497e887fb2f410ac5f398dc8f48d54673a7a60d536ceaddf0fc56618fa";
     private const string SentryImage = "daprio/sentry:1.19.3@sha256:da43dbb534adbf32bf34e4b3be7bafd591ea5aa83f34e553aba7eec95a145eeb";
 
+    internal const string PubSubComponent = "memories-intake";
+    internal const string PubSubTopic = "memories-events";
+
+
     private readonly bool _enableTrustedAdmission;
+    private readonly bool _enrollPubSub;
+    private readonly bool _pubSubRestoreTenant;
+    private string? _pubSubCallerDirectory;
+    private string? _pubSubLauncher;
+    private string? _pubSubPeerConfig;
+    private string? _pubSubCredentials;
+    private IContainer? _pubSubBroker;
+    private ConnectionMultiplexer? _pubSubBrokerObserver;
+
+    /// <summary>Gets the fixture's stream-only broker observer.</summary>
+    internal IDatabase PubSubBrokerObserver => (_pubSubBrokerObserver
+        ?? throw new InvalidOperationException("The enrolled broker has not started.")).GetDatabase();
+
+    internal string? WorkerDaprApiToken => _trustedWorkerApiToken ?? DaprApiToken;
+
+    private string PubSubTenant => _pubSubRestoreTenant ? EventStoreRestoreTenantId : EventStoreMappedTenantId;
+
+    /// <summary>Creates a client for the isolated publisher; the receiver token never reaches this client.</summary>
+    internal HttpClient CreateScopedPublisherClient() => CreateTrustedInvocationClient(allowlisted: true);
+
+    internal DaprWorkflowClient CreateWorkflowClient()
+    {
+        Match? listener = GetLogEntriesSince(0)
+            .Where(entry => AspireIngestionPipelineFixture.IsExactDaprSidecarLogCategory(entry.Category, "memories-dapr-cli"))
+            .Select(entry => Regex.Match(entry.Message, @"API gRPC server is running on port (?<port>\d+)"))
+            .LastOrDefault(match => match.Success);
+        if (listener is null)
+        {
+            throw new InvalidOperationException("The fixture sidecar did not report its gRPC API port.");
+        }
+
+        int port = int.Parse(listener.Groups["port"].Value, CultureInfo.InvariantCulture);
+        var builder = new DaprWorkflowClientBuilder();
+        builder.UseGrpcEndpoint($"http://127.0.0.1:{port}");
+        if (WorkerDaprApiToken is { } apiToken)
+        {
+            builder.UseDaprApiToken(apiToken);
+        }
+
+        return builder.Build();
+    }
+
+    internal static async Task<string[]> SnapshotWorkflowIdsAsync(DaprWorkflowClient workflows, CancellationToken token)
+    {
+        List<string> ids = [];
+        string? cursor = null;
+        do
+        {
+            WorkflowInstancePage page = await workflows.ListInstanceIdsAsync(cursor, cancellation: token);
+            ids.AddRange(page.InstanceIds);
+            cursor = page.ContinuationToken;
+        }
+        while (!string.IsNullOrEmpty(cursor));
+
+        return ids.Order(StringComparer.Ordinal).ToArray();
+    }
+
     private readonly List<Process> _trustedProcesses = [];
     private readonly string _trustedCallerToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    private readonly string _unknownCallerToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private Dictionary<string, string?>? _trustedAdmissionConfiguration;
     private string? _trustedReceiverToken;
     private string? _trustedWorkerApiToken;
@@ -64,7 +137,7 @@ public sealed partial class AspireIngestionPipelineFixture
     {
         Uri endpoint = (allowlisted ? _trustedCallerEndpoint : _unknownCallerEndpoint)
             ?? throw new InvalidOperationException("The trusted invocation sidecar has not been started.");
-        return CreateDaprSidecarClient(endpoint, _trustedCallerToken);
+        return CreateDaprSidecarClient(endpoint, allowlisted ? _trustedCallerToken : _unknownCallerToken);
     }
 
     /// <summary>Builds the fixture invocation URL for the exact receiving app and tenant case list.</summary>
@@ -211,8 +284,117 @@ public sealed partial class AspireIngestionPipelineFixture
             [TrustedFixtureSection + "WorkloadSigningKey"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)),
         };
 
-        _trustedCallerEndpoint = await StartCallerAsync(TrustedCallerAppId, launcher, peerConfig, credentials, cancellationToken);
-        _unknownCallerEndpoint = await StartCallerAsync(UnknownCallerAppId, launcher, peerConfig, credentials, cancellationToken);
+        if (_enrollPubSub)
+        {
+            _pubSubCallerDirectory = Path.Combine(root, "pubsub");
+            Directory.CreateDirectory(_pubSubCallerDirectory);
+            _pubSubLauncher = launcher;
+            _pubSubPeerConfig = peerConfig;
+            _pubSubCredentials = credentials;
+            string writerPassword = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+            await StartPubSubBrokerAsync(writerPassword, cancellationToken);
+            string component = Path.Combine(_pubSubCallerDirectory, "pubsub.yaml");
+            await File.WriteAllTextAsync(component, $$"""
+                apiVersion: dapr.io/v1alpha1
+                kind: Component
+                metadata:
+                  name: {{PubSubComponent}}
+                spec:
+                  type: pubsub.redis
+                  version: v1
+                  metadata:
+                    - name: redisHost
+                      value: "127.0.0.1:{{_pubSubBroker!.GetMappedPublicPort(6379)}}"
+                    - name: redisUsername
+                      value: "sidecar"
+                    - name: redisPassword
+                      value: "{{writerPassword}}"
+                    - name: allowedTopics
+                      value: "{{PubSubTopic}}"
+                    - name: protectedTopics
+                      value: "{{PubSubTopic}}"
+                    - name: publishingScopes
+                      value: "{{TrustedCallerAppId}}={{PubSubTopic}};{{_daprAppId}}="
+                    - name: subscriptionScopes
+                      value: "{{TrustedCallerAppId}}=;{{_daprAppId}}={{PubSubTopic}}"
+                scopes:
+                  - {{TrustedCallerAppId}}
+                  - {{_daprAppId}}
+                """, cancellationToken);
+            File.SetUnixFileMode(component, UnixFileMode.UserRead);
+            string binding = Path.Combine(root, "pubsub-binding.json");
+            await File.WriteAllTextAsync(binding, JsonSerializer.Serialize(new
+            {
+                component = PubSubComponent,
+                topic = PubSubTopic,
+                publisher = TrustedCallerAppId,
+            }), cancellationToken);
+            File.SetUnixFileMode(binding, UnixFileMode.UserRead);
+            _trustedAdmissionConfiguration.Add(TrustedFixtureSection + "PubSubComponentPath", component);
+            _trustedAdmissionConfiguration.Add(TrustedFixtureSection + "PubSubBindingPath", binding);
+
+            await File.WriteAllTextAsync(Path.Combine(workflowPolicies, "pubsub-retry.yaml"), $$"""
+                apiVersion: dapr.io/v1alpha1
+                kind: Resiliency
+                metadata:
+                  name: memories-intake-retry
+                scopes:
+                  - {{_daprAppId}}
+                spec:
+                  policies:
+                    retries:
+                      delivery:
+                        policy: constant
+                        duration: 250ms
+                        maxRetries: 4
+                  targets:
+                    components:
+                      {{PubSubComponent}}:
+                        inbound:
+                          retry: delivery
+                """, cancellationToken);
+        }
+        else
+        {
+            _trustedCallerEndpoint = await StartCallerAsync(TrustedCallerAppId, launcher, peerConfig, credentials, cancellationToken);
+            _unknownCallerEndpoint = await StartCallerAsync(UnknownCallerAppId, launcher, peerConfig, credentials, cancellationToken);
+        }
+    }
+
+    private async Task StartPubSubBrokerAsync(string writerPassword, CancellationToken cancellationToken)
+    {
+        const string aclPath = "/tmp/memories-pubsub.acl";
+        string observerPassword = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        string redisAcl = $"""
+            user default off
+            user sidecar on #{PasswordHash(writerPassword)} ~{PubSubTopic} +@all -@admin -@dangerous +info
+            user observer on #{PasswordHash(observerPassword)} ~{PubSubTopic} +xrevrange +hello +ping +echo +info +select +client|setinfo +client|setname
+            """;
+        _pubSubBroker = new ContainerBuilder(RedisStackFixture.RedisStackImage)
+            .WithPortBinding(0, 6379)
+            .WithResourceMapping(Encoding.UTF8.GetBytes(redisAcl + "\n"), FilePath.Of(aclPath))
+            .WithEnvironment("REDIS_ARGS", $"--aclfile {aclPath}")
+            .WithWaitStrategy(Wait.ForUnixContainer().UntilInternalTcpPortIsAvailable(6379))
+            .Build();
+        await _pubSubBroker.StartAsync(cancellationToken);
+        _pubSubBrokerObserver = await ConnectionMultiplexer.ConnectAsync(new ConfigurationOptions
+        {
+            EndPoints = { { IPAddress.Loopback.ToString(), _pubSubBroker.GetMappedPublicPort(6379) } },
+            User = "observer",
+            Password = observerPassword,
+            AllowAdmin = false,
+        });
+
+        static string PasswordHash(string password)
+            => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(password)));
+    }
+
+    private async Task StartPubSubCallersAsync(CancellationToken cancellationToken)
+    {
+        _trustedCallerEndpoint = await StartCallerAsync(
+            TrustedCallerAppId, _pubSubLauncher!, _pubSubPeerConfig!, _pubSubCredentials!, cancellationToken, _pubSubCallerDirectory);
+        _unknownCallerEndpoint = await StartCallerAsync(
+            UnknownCallerAppId, _pubSubLauncher!, _pubSubPeerConfig!, _pubSubCredentials!, cancellationToken);
     }
 
     private void UseTrustedFixtureRedisPort(IEnumerable<IResource> resources)
@@ -377,7 +559,7 @@ public sealed partial class AspireIngestionPipelineFixture
                 await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken);
             }
 
-            throw new InvalidOperationException($"The isolated Dapr {peer.ProcessName} exited with code {peer.ExitCode}.");
+            throw new InvalidOperationException($"The isolated Dapr {Path.GetFileName(peer.StartInfo.FileName)} exited with code {peer.ExitCode}.");
         }
     }
 
@@ -387,6 +569,9 @@ public sealed partial class AspireIngestionPipelineFixture
         string privateKey = Convert.ToBase64String(rsa.ExportPkcs8PrivateKey());
         string publicKey = Convert.ToBase64String(rsa.ExportSubjectPublicKeyInfo());
         string signingKey = _trustedAdmissionConfiguration![TrustedFixtureSection + "WorkloadSigningKey"]!;
+        string[] commandDomains = _enrollPubSub && _pubSubRestoreTenant
+            ? [MemoriesDomain.Tenants, MemoriesDomain.Cases, MemoriesDomain.MemoryUnits]
+            : [MemoriesDomain.Tenants, MemoriesDomain.Cases];
         gateway.Annotations.Add(new EnvironmentCallbackAnnotation(context =>
         {
             ConfigureWorkloadAuthentication(context, signingKey, "eventstore", "eventstore");
@@ -396,9 +581,9 @@ public sealed partial class AspireIngestionPipelineFixture
             context.EnvironmentVariables[$"Authentication__BoundStreamRead__AllowedDomains__{_daprAppId}"] = MemoriesDomain.Tenants;
             context.EnvironmentVariables[$"Authentication__BoundStreamRead__PublicKeys__{_daprAppId}"] = publicKey;
             context.EnvironmentVariables[$"Authentication__BoundCommand__AllowedDomains__{_daprAppId}"] =
-                string.Join(',', MemoriesDomain.Tenants, MemoriesDomain.Cases);
+                string.Join(',', commandDomains);
 
-            foreach (string domain in new[] { MemoriesDomain.Tenants, MemoriesDomain.Cases })
+            foreach (string domain in commandDomains)
             {
                 string prefix = $"EventStore__DomainServices__Registrations__*|{domain}|v1__";
                 context.EnvironmentVariables[prefix + "AppId"] = "memories-admission-domain";
@@ -427,22 +612,24 @@ public sealed partial class AspireIngestionPipelineFixture
     }
 
     private async Task<Uri> StartCallerAsync(
-        string appId, string launcher, string config, string credentials, CancellationToken cancellationToken)
+        string appId, string launcher, string config, string credentials, CancellationToken cancellationToken,
+        string? componentDirectory = null)
     {
         int http = FreePort();
+        string apiToken = appId == TrustedCallerAppId ? _trustedCallerToken : _unknownCallerToken;
         var endpoint = new Uri($"http://127.0.0.1:{Port(http)}");
         var environment = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["NAMESPACE"] = "default",
-            ["DAPR_API_TOKEN"] = _trustedCallerToken,
+            ["DAPR_API_TOKEN"] = apiToken,
             ["DAPR_TRUST_ANCHORS"] = await File.ReadAllTextAsync(Path.Combine(credentials, "ca.crt"), cancellationToken),
             ["DAPR_CERT_CHAIN"] = await File.ReadAllTextAsync(Path.Combine(credentials, "issuer.crt"), cancellationToken),
             ["DAPR_CERT_KEY"] = await File.ReadAllTextAsync(Path.Combine(credentials, "issuer.key"), cancellationToken),
         };
         Process process = StartTrustedProcess(launcher,
-            ["--app-id", appId, "--dapr-http-port", Port(http), "--dapr-grpc-port", Port(FreePort()),
+            [.. componentDirectory is null ? [] : new[] { "--resources-path", componentDirectory }, "--app-id", appId, "--dapr-http-port", Port(http), "--dapr-grpc-port", Port(FreePort()),
                 "--dapr-internal-grpc-port", Port(FreePort()), "--config", config], environment);
-        using HttpClient readiness = CreateDaprSidecarClient(endpoint, _trustedCallerToken);
+        using HttpClient readiness = CreateDaprSidecarClient(endpoint, apiToken);
         while (!process.HasExited)
         {
             try
@@ -512,6 +699,11 @@ public sealed partial class AspireIngestionPipelineFixture
         }
 
         _trustedProcesses.Clear();
+        _pubSubBrokerObserver?.Dispose();
+        if (_pubSubBroker is not null)
+        {
+            await _pubSubBroker.DisposeAsync().ConfigureAwait(false);
+        }
     }
 
     private static int FreePort()

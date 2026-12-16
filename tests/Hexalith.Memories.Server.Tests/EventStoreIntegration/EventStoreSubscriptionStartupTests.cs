@@ -49,6 +49,8 @@ public sealed class EventStoreSubscriptionStartupTests
         using EnvVarScope component = EnvVarScope.Set(ComponentConfigurationVariable, "test-component");
         using var factory = new EventStoreWebAppFactory();
         factory.ConfigurationOverrides[DeclarativeConfigurationKey] = "false";
+        factory.EnrollChannel(expectedTopic, "test-component");
+        factory.ConfigurationOverrides.Remove("EventStoreIntegration:Routing:Topic");
 
         using HttpClient client = factory.CreateClient();
         JsonElement[]? subscriptions = await client.GetFromJsonAsync<JsonElement[]>("/dapr/subscribe", TestContext.Current.CancellationToken);
@@ -208,6 +210,19 @@ public sealed class EventStoreSubscriptionStartupTests
         {
             Should.NotThrow(() => EventStoreSubscriptionStartup.Validate(endpoints, "pubsub", "test-events", policies));
         }
+    }
+
+    [Theory]
+    [InlineData("Dapr:DeclarativeSubscriptions", "true", "PUBSUB_DECLARATIVE_SUBSCRIPTION_DENIED")]
+    [InlineData("Hexalith:Dapr:ApplicationTokenOverride", "", "PUBSUB_RECEIVER_TOKEN_REQUIRED")]
+    [InlineData("EventStoreIntegration:Routing:Topic", "MEMORIES-EVENTS", "PUBSUB_BINDING_MISMATCH")]
+    [InlineData("EventStoreIntegration:TransportBindingPath", "/missing-preflight-file", "PUBSUB_BINDING_UNREADABLE")]
+    public void EnrolledChannelRejectsUnsafeStartupConfiguration(string key, string value, string reason)
+    {
+        using var factory = new EventStoreWebAppFactory();
+        factory.EnrollChannel();
+        factory.ConfigurationOverrides[key] = value;
+        Should.Throw<InvalidOperationException>(() => factory.CreateClient()).Message.ShouldContain(reason);
     }
 
     private static Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program> WithSubscriptionFault(EventStoreWebAppFactory factory, string fault)

@@ -29,7 +29,7 @@ using Shouldly;
 /// normalization + controller outcome→HTTP mapping). AC7 asks for exactly this evidence.</summary>
 public sealed class CrossModuleEventIntakeE2ETests : System.IDisposable
 {
-    private readonly EventStoreWebAppFactory _factory = new();
+    private readonly EventStoreWebAppFactory _factory = EventStoreWebAppFactory.ForDelivery();
 
     private static string ModuleEnvelope(string id, string source, string type) => $$"""
         {
@@ -44,22 +44,19 @@ public sealed class CrossModuleEventIntakeE2ETests : System.IDisposable
         """;
 
     [Fact]
-    public async Task TwoHexalithModulePrefixes_PublishedToSharedTopic_AreAcceptedAndRoutedDistinctly()
+    public async Task TwoModuleSourcesOnOneChannelShareTheSameAdmittedTenant()
     {
-        // AC2 + AC7: two synthetic Hexalith modules (Tenants, Parties) publish to the SAME topic/endpoint and
-        // the shared sidecar routes each source prefix to its own configured tenant. Driven through the real
-        // /events/ingest HTTP surface — the router unit tests prove prefix matching, this proves the endpoint
-        // accepts and differentiates both module streams end-to-end.
+        // A single enrolled channel serves one tenant, even when the publisher emits several source prefixes.
         _factory.Router
             .ResolveAsync(
-                Arg.Is<CloudEventEnvelope>(e => e!.Source.StartsWith("hexalith/tenants", StringComparison.OrdinalIgnoreCase)),
+                Arg.Any<string>(), Arg.Is<CloudEventEnvelope>(e => e!.Source.StartsWith("hexalith/tenants", StringComparison.OrdinalIgnoreCase)),
                 Arg.Any<CancellationToken>())
-            .Returns(TenantEventRouteResolution.Accepted(new TenantEventRoute("tenant-events", "tenant-events:case", "Tenants")));
+            .Returns(TenantEventRouteResolution.Accepted(new TenantEventRoute("acme", "tenants-case", "Tenants")));
         _factory.Router
             .ResolveAsync(
-                Arg.Is<CloudEventEnvelope>(e => e!.Source.StartsWith("hexalith/parties", StringComparison.OrdinalIgnoreCase)),
+                Arg.Any<string>(), Arg.Is<CloudEventEnvelope>(e => e!.Source.StartsWith("hexalith/parties", StringComparison.OrdinalIgnoreCase)),
                 Arg.Any<CancellationToken>())
-            .Returns(TenantEventRouteResolution.Accepted(new TenantEventRoute("party-events", "party-events:case", "Parties")));
+            .Returns(TenantEventRouteResolution.Accepted(new TenantEventRoute("acme", "parties-case", "Parties")));
         _factory.PreflightDedup
             .TryReserveAsync(Arg.Any<string>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
             .Returns(PreflightReservationResult.Reserved);
@@ -79,12 +76,12 @@ public sealed class CrossModuleEventIntakeE2ETests : System.IDisposable
         parties.Status.ShouldBe(EventIngestionResponse.StatusAccepted);
         parties.InstanceId.ShouldNotBeNullOrEmpty();
 
-        // Distinct routes (different tenant + case) must produce distinct workflow instance ids — proof the
-        // shared topic did not collapse the two module streams into one.
+        // The separate aggregate types produce separate case and workflow IDs within the admitted tenant.
         parties.InstanceId.ShouldNotBe(tenants.InstanceId);
 
         await _factory.Scheduler.Received(2).ScheduleAsync(
-            Arg.Any<string>(), Arg.Any<Hexalith.Memories.Contracts.V1.IngestionInput>(), Arg.Any<CancellationToken>());
+            Arg.Any<string>(), Arg.Is<Hexalith.Memories.Contracts.V1.IngestionInput>(input => input.TenantId == "acme"),
+            Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -94,7 +91,7 @@ public sealed class CrossModuleEventIntakeE2ETests : System.IDisposable
         // (HTTP 500 would trigger an at-least-once retry storm), and the response status string must name the
         // diagnosable outcome so an operator can identify the missing route. No workflow may be scheduled.
         _factory.Router
-            .ResolveAsync(Arg.Any<CloudEventEnvelope>(), Arg.Any<CancellationToken>())
+            .ResolveAsync(Arg.Any<string>(), Arg.Any<CloudEventEnvelope>(), Arg.Any<CancellationToken>())
             .Returns(TenantEventRouteResolution.UnknownSource());
 
         using HttpClient client = _factory.CreateClient();
@@ -121,7 +118,7 @@ public sealed class CrossModuleEventIntakeE2ETests : System.IDisposable
         // must return non-2xx to drive DAPR retry rather than ACK/drop. The event must not reserve a dedup
         // key or schedule a workflow until a later retry resolves an active tenant route.
         _factory.Router
-            .ResolveAsync(Arg.Any<CloudEventEnvelope>(), Arg.Any<CancellationToken>())
+            .ResolveAsync(Arg.Any<string>(), Arg.Any<CloudEventEnvelope>(), Arg.Any<CancellationToken>())
             .Returns(TenantEventRouteResolution.TenantNotFound("tenant-events"));
 
         using HttpClient client = _factory.CreateClient();
@@ -149,7 +146,7 @@ public sealed class CrossModuleEventIntakeE2ETests : System.IDisposable
         // The HTTP boundary must therefore retry both lifecycle failures while preserving no-schedule/no-dedup
         // behavior before tenant routing is accepted.
         _factory.Router
-            .ResolveAsync(Arg.Any<CloudEventEnvelope>(), Arg.Any<CancellationToken>())
+            .ResolveAsync(Arg.Any<string>(), Arg.Any<CloudEventEnvelope>(), Arg.Any<CancellationToken>())
             .Returns(TenantEventRouteResolution.TenantDeleting("tenant-events"));
 
         using HttpClient client = _factory.CreateClient();
@@ -177,7 +174,7 @@ public sealed class CrossModuleEventIntakeE2ETests : System.IDisposable
         // delivery must be absorbed by preflight dedup — returning duplicate WITHOUT scheduling a second
         // workflow — so the shared-topic path produces exactly one memory unit per logical event.
         _factory.Router
-            .ResolveAsync(Arg.Any<CloudEventEnvelope>(), Arg.Any<CancellationToken>())
+            .ResolveAsync(Arg.Any<string>(), Arg.Any<CloudEventEnvelope>(), Arg.Any<CancellationToken>())
             .Returns(TenantEventRouteResolution.Accepted(new TenantEventRoute("tenant-events", "tenant-events:case", "Tenants")));
         _factory.PreflightDedup
             .TryReserveAsync(Arg.Any<string>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
@@ -211,7 +208,7 @@ public sealed class CrossModuleEventIntakeE2ETests : System.IDisposable
         // reservation succeeds. That scheduler conflict is an already-accepted duplicate, not a retry-driving
         // failure, so the HTTP boundary must return 200 duplicate and leave the reservation intact.
         _factory.Router
-            .ResolveAsync(Arg.Any<CloudEventEnvelope>(), Arg.Any<CancellationToken>())
+            .ResolveAsync(Arg.Any<string>(), Arg.Any<CloudEventEnvelope>(), Arg.Any<CancellationToken>())
             .Returns(TenantEventRouteResolution.Accepted(new TenantEventRoute("tenant-events", "tenant-events:case", "Tenants")));
         _factory.PreflightDedup
             .TryReserveAsync(Arg.Any<string>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())

@@ -338,6 +338,10 @@ if (trustedAdmissionFixture is not null)
     admissionDomainService = RandomizeProjectHttpEndpointIfRequested(domainService);
 }
 
+IDaprComponentResource receiverPubSub = trustedAdmissionFixture?.PubSubComponentPath is { } scopedPubSubPath
+    ? builder.AddDaprComponent("memories-intake", "pubsub.redis", new DaprComponentOptions { LocalPath = scopedPubSubPath }).Resource
+    : pubSub.Resource;
+
 // Memories Server with DAPR sidecar
 // DAPR sidecar manages connections to Redis/FalkorDB via component config
 // AppPort is intentionally omitted so Aspire Testing can auto-detect the
@@ -358,7 +362,7 @@ IResourceBuilder<ProjectResource> server = builder
             trustedAdmissionFixture?.ReceiverChannelToken,
             trustedAdmissionFixture?.WorkerApiToken);
         _ = sidecar.WithReference(stateStore);
-        _ = sidecar.WithReference(pubSub);
+        _ = sidecar.WithReference(builder.CreateResourceBuilder(receiverPubSub));
         _ = sidecar.WithReference(secretStore);
         _ = sidecar.WithReference(conversationLlm);
         _ = sidecar.WithReference(accessTelemetrySecrets);

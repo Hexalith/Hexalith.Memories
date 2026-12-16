@@ -585,23 +585,21 @@ public sealed class DaprAggregateCaseMappingStoreTests
             Topic = "events",
             SourceToTenantMap = { { "/claims", tenant } },
         });
-        ITenantStatusAccessor status = Substitute.For<ITenantStatusAccessor>();
-        status.GetStatusAsync(tenant, Arg.Any<CancellationToken>()).Returns(EventStoreTenantStatus.Active);
         ICaseCreationService cases = Substitute.For<ICaseCreationService>();
         cases.CreateCaseAsync(tenant, Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns("case-second");
         CloudEventEnvelope envelope = new("event", "/claims", "Company.Claims.ClaimSubmitted",
             Subject: "claim", Time: null, DataContentType: null, Data: JsonSerializer.SerializeToElement(new { }));
 
-        TenantEventRouter firstRouter = new(options, status, cases, routing);
-        (await firstRouter.ResolveAsync(envelope, token)).Route!.CaseId.ShouldBe("case-first");
+        TenantEventRouter firstRouter = new(options, cases, routing);
+        (await firstRouter.ResolveAsync(tenant, envelope, token)).Route!.CaseId.ShouldBe("case-first");
         _ = await cases.DidNotReceive().CreateCaseAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
 
         (await publishing.DeleteCaseMappingsAsync(tenant, "case-first", token)).ShouldBe(1);
         (await routing.TryAcquireCreationLockAsync(tenant, aggregate, lease, token)).ShouldBeFalse();
         clock.Advance(lease + TimeSpan.FromMilliseconds(1));
 
-        TenantEventRouter replacementRouter = new(options, status, cases, CreateStore(fake));
-        (await replacementRouter.ResolveAsync(envelope, token)).Route!.CaseId.ShouldBe("case-second");
+        TenantEventRouter replacementRouter = new(options, cases, CreateStore(fake));
+        (await replacementRouter.ResolveAsync(tenant, envelope, token)).Route!.CaseId.ShouldBe("case-second");
         _ = await cases.Received(1).CreateCaseAsync(tenant, Arg.Any<string>(), Arg.Any<CancellationToken>());
         (await routing.GetCaseIdAsync(tenant, aggregate, token)).ShouldBe("case-second");
     }

@@ -85,34 +85,32 @@ public sealed class DocumentationCompletenessTests
         environment[2].ShouldBe(["`PreflightDedupEnabled`", "`true`", "`true`", "Saves 1-3 s of embedding compute per at-least-once redelivery. Fails open on Redis outage. ADR 9.1-B."]);
         environment[3].ShouldBe(["`PreflightDedupTtl`", "`24h`", "**Must be ≥ DAPR resiliency max-duration + 10% buffer**", "See §7 TTL coupling."]);
 
-        envelope.Count.ShouldBe(7);
+        envelope.Count.ShouldBe(8);
         envelope[0].ShouldBe(["`id`", "**Yes**", "Drives idempotency — the existing `DedupKeyBuilder` hashes this as `sourceUri`. Must be globally unique per at-least-once semantics."]);
-        envelope[1].ShouldBe(["`source`", "**Yes**", "Publisher-supplied URI-reference. Matched longest-prefix (case-insensitive) against `SourceToTenantMap`."]);
+        envelope[1].ShouldBe(["`source`", "**Yes**", "Publisher-supplied URI-reference preserved as event metadata."]);
         envelope[2].ShouldBe(["`type`", "**Yes**", "Aggregate type extracted from the **second dotted segment** (e.g. `MyApp.Claims.ClaimSubmittedV2` → `Claims`). Falls back to the full type when no second segment exists."]);
         envelope[3].ShouldBe(["`subject`", "Optional", "Aggregate identifier. Absent values persist as `(unset)`. Exact-match filterable via the `cloudevent.subject` metadata field (AC #2, #4)."]);
         envelope[4].ShouldBe(["`time`", "Optional", "ISO-8601 publisher-supplied timestamp. Preserved verbatim; **never replaced with server time** (clock-skew risk)."]);
         envelope[5].ShouldBe(["`datacontenttype`", "Optional", "Defaults to `application/json` when absent."]);
         envelope[6].ShouldBe(["`data`", "**Yes**", "Event payload. Missing or null `data` returns `400 INVALID_CLOUDEVENT`."]);
+        envelope[7].ShouldBe(["`tenantid`", "Optional", "Structured extension, binary `ce-tenantid` header or native EventStore `metadata.tenantId` and flat native EventStore `data.tenantId`. For `SearchIndexEntryChanged` and `SearchIndexEntryRemoved`, `data.tenantId` is required. Every supplied declaration must match the admitted tenant ordinally. Duplicate or malformed declarations drop the delivery."]);
 
-        outcomes.Count.ShouldBe(10);
-        outcomes[0].ShouldBe(["Accepted — workflow scheduled", "200 + `accepted`", "No retry."]);
-        outcomes[1].ShouldBe(["Duplicate — preflight, workflow-level dedup, or deterministic workflow instance already exists", "200 + `duplicate`", "No retry."]);
-        outcomes[2].ShouldBe(["Unknown source", "200 + `unknown-source` + Warning log", "No retry (publisher never mapped)."]);
-        outcomes[3].ShouldBe(["Tenant not found", "500 + `tenant-not-found` + Warning log", "Retry; reaches DLT only if operators configure DAPR retry + dead-letter topics."]);
-        outcomes[4].ShouldBe(["Tenant deleting or unavailable", "500 + `tenant-deleting` + Warning log", "Retry; reaches DLT only if operators configure DAPR retry + dead-letter topics."]);
-        outcomes[5].ShouldBe(["Auto-create disabled", "200 + `auto-create-disabled`", "No retry (operator opted out)."]);
-        outcomes[6].ShouldBe(["Case cap exceeded", "200 + `case-cap-exceeded` + Warning log", "No retry."]);
-        outcomes[7].ShouldBe(["Tenant provisioning", "500", "Retries until tenant becomes active or retry budget exhausts."]);
-        outcomes[8].ShouldBe(["Malformed envelope (`id`/`source`/`type`/`data` missing)", "400 + `INVALID_CLOUDEVENT`", "Dead-letter topic (if configured); else dropped."]);
-        outcomes[9].ShouldBe(["Transient scheduling failure", "500 (preflight reservation released)", "DAPR retries on clean key."]);
+        outcomes.Count.ShouldBe(8);
+        outcomes[0].ShouldBe(["Accepted — workflow scheduled", "200 + `accepted`", "Dapr 1.19.3 retried this application status within the configured bound."]);
+        outcomes[1].ShouldBe(["Duplicate — preflight, workflow-level dedup, or deterministic workflow instance already exists", "200 + `duplicate`", "Dapr 1.19.3 retried this application status within the configured bound."]);
+        outcomes[2].ShouldBe(["Channel route absent or ambiguous, or tenant declaration invalid or mismatched", "200 + `DROP`", "No retry."]);
+        outcomes[3].ShouldBe(["Committed proof or artifact read unavailable, or ordinary workload admission refused", "200 + `RETRY`", "Bounded Dapr retry."]);
+        outcomes[4].ShouldBe(["Auto-create disabled", "200 + `auto-create-disabled`", "Dapr retries the application status within the configured bound."]);
+        outcomes[5].ShouldBe(["Case cap exceeded", "200 + `case-cap-exceeded` + Warning log", "Dapr retries the application status within the configured bound."]);
+        outcomes[6].ShouldBe(["Malformed envelope (`id`/`source`/`type`/`data` missing)", "400 + `INVALID_CLOUDEVENT`", "Dapr retries within the configured bound. A configured dead-letter topic receives exhausted deliveries."]);
+        outcomes[7].ShouldBe(["Transient scheduling failure", "500 (preflight reservation released)", "DAPR retries on clean key."]);
 
-        alerts.Count.ShouldBe(6);
-        alerts[0].ShouldBe(["`memories_eventstore_unknownsource_total{source=...}`", "EventId 9110", "Rate of increase > 0 for 5 min pages the subscriber team. Indicates publisher drift or a misconfigured `SourceToTenantMap`."]);
-        alerts[1].ShouldBe(["EventId 9111 / 9112 (tenant deleting/unavailable or missing)", "Warning", "Rate > 0 for 5 min warns operators to fix tenant rollout/registry state or inspect DAPR retry/DLT."]);
-        alerts[2].ShouldBe(["EventId 9121 (invalid-envelope)", "Error", "Rate > 5/min pages. Indicates a publisher is emitting malformed CloudEvents."]);
-        alerts[3].ShouldBe(["EventId 9120 (schedule-failed)", "Error", "Rate > 1/min pages. Transient DAPR sidecar / workflow runtime problem."]);
-        alerts[4].ShouldBe(["EventId 9105 (routing-config-unknown-tenant)", "Critical, startup", "Fail-fast crash — do not restart the pod without fixing config."]);
-        alerts[5].ShouldBe(["EventId 9114 (case-cap-exceeded)", "Warning", "Warn operator; likely aggregate-type cardinality misconfiguration (e.g. `type` encoded into an id)."]);
+        alerts.Count.ShouldBe(5);
+        alerts[0].ShouldBe(["EventId 9129 (pub/sub delivery refused)", "Warning", "Inspect the sanitized reason code for channel drift, tenant declarations or unavailable admission proof."]);
+        alerts[1].ShouldBe(["EventId 9121 (invalid-envelope)", "Error", "Rate > 5/min pages. Inspect publisher envelope formatting."]);
+        alerts[2].ShouldBe(["EventId 9120 (schedule-failed)", "Error", "Rate > 1/min pages. Inspect the Dapr workflow runtime."]);
+        alerts[3].ShouldBe(["EventId 9105 (routing-config-unknown-tenant)", "Critical, startup", "Fix the configured handler inventory tenant."]);
+        alerts[4].ShouldBe(["EventId 9114 (case-cap-exceeded)", "Warning", "Check aggregate-type cardinality and case provisioning."]);
     }
 
     [Fact]
@@ -128,19 +126,19 @@ public sealed class DocumentationCompletenessTests
 
         string route = document.GetSection("1.6 Route surface for Hexalith modules");
         route.ShouldContain("Hexalith modules", Case.Sensitive);
-        route.ShouldContain("hexalith/tenants", Case.Sensitive);
-        route.ShouldContain("hexalith/parties", Case.Sensitive);
+        route.ShouldContain("Hexalith.Tenants", Case.Sensitive);
+        route.ShouldContain("Hexalith.Platform", Case.Sensitive);
         route.ShouldContain("/dapr/subscribe", Case.Sensitive);
         route.ShouldContain("POST /events/ingest", Case.Sensitive);
-        route.ShouldContain("`/process` is not part of the Memories event-ingest surface", Case.Sensitive);
-        route.ShouldContain("shared-topic pattern", Case.Sensitive);
-        route.ShouldContain("separate Memories", Case.Sensitive);
-        route.ShouldContain("deployments per topic", Case.Sensitive);
+        route.ShouldContain("`/process` belongs to the domain service", Case.Sensitive);
+        route.ShouldContain("One subscription serves one tenant", Case.Sensitive);
+        route.ShouldContain("dedicated app token", Case.Sensitive);
+        route.ShouldContain("Deployments per topic", Case.Sensitive);
 
         document.GetSection("2.1 Aggregate-type extraction").ShouldContain("second dotted", Case.Insensitive);
         document.GetSection("2.2 Exact-match subject filtering").ShouldContain("cloudevent.subject", Case.Sensitive);
-        document.GetSection("4. Publisher trust & spoofing — deploy-time mitigations").ShouldContain("publishAllowedTopics", Case.Sensitive);
-        document.GetSection("5. Source-stability publisher contract").ShouldContain("opaque identifier", Case.Sensitive);
+        document.GetSection("4. Publisher trust & spoofing — deploy-time mitigations").ShouldContain("protected broker scope", Case.Sensitive);
+        document.GetSection("5. Source-stability publisher contract").ShouldContain("stable event identifier", Case.Sensitive);
         document.GetSection("7. Preflight TTL ↔ DAPR retry-policy alignment").ShouldContain("max-duration", Case.Sensitive);
 
         string workedExample = document.GetSection("10. Worked example — from publish to searchable memory");

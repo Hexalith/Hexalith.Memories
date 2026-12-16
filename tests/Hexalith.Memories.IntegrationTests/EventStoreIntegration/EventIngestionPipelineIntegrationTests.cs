@@ -8,8 +8,12 @@ namespace Hexalith.Memories.IntegrationTests.EventStoreIntegration;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+
+using Dapr.Workflow;
+using Dapr.Workflow.Client;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore;
@@ -19,54 +23,135 @@ using Shouldly;
 
 using StackExchange.Redis;
 
-/// <summary>End-to-end coverage for the Memories event-intake surface. Exercises both direct
-/// <c>POST /events/ingest</c> and Dapr pub/sub publish into the Memories subscription, then proves
-/// workflow completion, searchable persistence, subject filtering, and duplicate suppression against
-/// the Memories-owned Aspire Redis/FalkorDB topology. The tests do not publish through the EventStore
-/// gateway and do not qualify the EventStore-to-Memories path.</summary>
-[Collection("AspireIngestionPipeline")]
+/// <summary>Qualifies broker intake through a scoped publisher, authenticated callback and committed tenant proof.</summary>
+[Collection(nameof(TrustedInternalAdmissionIntegrationCollection))]
 [Trait("Category", "Integration")]
-public sealed partial class EventIngestionPipelineIntegrationTests
+public sealed partial class EventIngestionPipelineIntegrationTests : IAsyncLifetime
 {
-    /// <summary>The topic of the disposable Memories AppHost's Redis pub/sub component.</summary>
-    internal const string BrokerTopic = "memories-events";
+    internal const string BrokerTopic = AspireIngestionPipelineFixture.PubSubTopic;
 
-    private static readonly TimeSpan ActivationTimeout = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan FreshnessTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan WorkflowTimeout = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan SearchTimeout = TimeSpan.FromSeconds(30);
 
-    private readonly AspireIngestionPipelineFixture _fixture;
+    private readonly AspireIngestionPipelineFixture _fixture =
+        new(EmbeddingProviderTestMode.GoogleFake, embeddingProviderSecret: null, enrollPubSub: true);
 
-    public EventIngestionPipelineIntegrationTests(AspireIngestionPipelineFixture fixture) => _fixture = fixture;
+    public ValueTask InitializeAsync() => _fixture.InitializeAsync(TestContext.Current.CancellationToken);
 
-    private async Task EnsureTenantActiveAsync(string tenantId, string displayName)
+    public ValueTask DisposeAsync() => _fixture.DisposeAsync();
+
+    [Fact]
+    public async Task BrokerRefusesForeignDeclarationBeforeAnyTenantEffectAndOnlyAdmitsTheChannelTenant()
     {
-        using HttpResponseMessage provisionResponse = await _fixture.MemoriesClient
-            .PostAsJsonAsync(
-                "/api/v1/tenants",
-                new TenantProvisioningInput(tenantId, displayName),
-                MemoriesJsonContext.Options);
+        CancellationToken token = TestContext.Current.CancellationToken;
+        string admitted = await _fixture.ProvisionActiveTenantAsync(_fixture.EventStoreMappedTenantId, cancellationToken: token);
+        string other = await _fixture.ProvisionActiveTenantAsync(_fixture.EventStoreRestoreTenantId, cancellationToken: token);
+        using HttpClient broker = _fixture.CreateScopedPublisherClient();
+        using HttpClient unknown = _fixture.CreateTrustedInvocationClient(allowlisted: false);
+        using var untrustedHttp = new HttpClient { BaseAddress = _fixture.MemoriesClient.BaseAddress };
+        IDatabase redis = _fixture.RedisConnection.GetDatabase();
+        await using DaprWorkflowClient workflows = _fixture.CreateWorkflowClient();
+        RedisServerException rejectedWrite = await Should.ThrowAsync<RedisServerException>(
+            () => _fixture.PubSubBrokerObserver.StreamAddAsync(BrokerTopic, "probe", "denied"));
+        rejectedWrite.Message.ShouldContain("NOPERM");
 
-        provisionResponse.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+        string deniedEventId = $"evt-isolated-denied-{Guid.NewGuid():N}";
+        string eventId = $"evt-isolated-{Guid.NewGuid():N}";
+        string marker = $"isolated{Guid.NewGuid():N}";
+        const string Subject = "isolated-claim";
+        string envelope = BuildCloudEvent(_fixture.EventStoreRestoreSourcePrefix, eventId, Subject, marker);
+        string deniedOrdinary = BuildCloudEvent(_fixture.EventStoreRestoreSourcePrefix, deniedEventId, Subject, $"denied{Guid.NewGuid():N}");
+        string foreign = deniedOrdinary.Insert(1, $$""" "tenantid":"{{other}}", """);
+        string curatedId = $"curated-{Guid.NewGuid():N}";
+        string curated = CuratedEnvelope(admitted);
+        string foreignCurated = CuratedEnvelope(other);
 
-        Stopwatch timeout = Stopwatch.StartNew();
-        while (timeout.Elapsed < ActivationTimeout)
+        string CuratedEnvelope(string tenant) => $$"""
+            {"specversion":"1.0","id":"{{curatedId}}","source":"foreign-module","type":"SearchIndexEntryChanged",
+             "data":{"tenantId":"{{tenant}}","aggregateId":"{{curatedId}}","text":"curated control"} }
+            """;
+
+        string[] admittedBefore = Snapshot(admitted);
+        string[] otherBefore = Snapshot(other);
+        string[] workflowsBefore = await AspireIngestionPipelineFixture.SnapshotWorkflowIdsAsync(workflows, token);
+
+        using (var body = new StringContent(envelope, Encoding.UTF8, "application/cloudevents+json"))
+        using (HttpResponseMessage denied = await unknown.PostAsync(
+            $"/v1.0/publish/{AspireIngestionPipelineFixture.PubSubComponent}/{BrokerTopic}", body, token))
         {
-            using HttpResponseMessage tenantResponse = await _fixture.MemoriesClient.GetAsync($"/api/v1/tenants/{tenantId}");
-            if (tenantResponse.StatusCode == HttpStatusCode.OK)
-            {
-                TenantInfo? tenant = await tenantResponse.Content.ReadFromJsonAsync<TenantInfo>(MemoriesJsonContext.Options);
-                if (tenant?.Status == TenantStatus.Active)
-                {
-                    return;
-                }
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(500));
+            denied.IsSuccessStatusCode.ShouldBeFalse();
         }
 
-        false.ShouldBeTrue($"Tenant '{tenantId}' did not reach Active within {ActivationTimeout}.");
+        using (var body = new StringContent(envelope, Encoding.UTF8, "application/cloudevents+json"))
+        using (HttpResponseMessage denied = await broker.PostAsync(_fixture.TrustedInvocationPath("/events/ingest"), body, token))
+        {
+            denied.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        }
+
+        using (var body = new StringContent(envelope, Encoding.UTF8, "application/cloudevents+json"))
+        using (HttpResponseMessage denied = await untrustedHttp.PostAsync("/events/ingest", body, token))
+        {
+            denied.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        }
+
+        int logStart = _fixture.GetLogEntriesSince(0).Count;
+        await PublishCloudEventAsync(broker, foreign, token);
+        await PublishCloudEventAsync(broker, foreignCurated, token);
+        using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            deadline.CancelAfter(SearchTimeout);
+            while (_fixture.GetLogEntriesSince(logStart).Count(entry =>
+                entry.Message.Contains("tenant-declaration-mismatch", StringComparison.Ordinal)) < 2)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100), deadline.Token);
+            }
+        }
+
+        Snapshot(admitted).ShouldBe(admittedBefore);
+        Snapshot(other).ShouldBe(otherBefore);
+        (await AspireIngestionPipelineFixture.SnapshotWorkflowIdsAsync(workflows, token)).ShouldBe(workflowsBefore);
+        (await redis.KeyExistsAsync($"{admitted}:mu:{curatedId}")).ShouldBeFalse();
+        (await redis.KeyExistsAsync($"{other}:mu:{curatedId}")).ShouldBeFalse();
+
+        await PublishCloudEventAsync(broker, envelope, token);
+        SearchResult search = await WaitForSearchAsync(_fixture.MemoriesClient, admitted, marker, Subject, eventId, cancellationToken: token);
+        ScoredResult hit = search.Results.ShouldHaveSingleItem();
+        string instanceId = EventStoreDedupKey.Build(admitted, hit.CaseId.ShouldNotBeNull(), eventId);
+        await WaitForWorkflowCompletionAsync(admitted, instanceId);
+        string[] workflowsAfter = await AspireIngestionPipelineFixture.SnapshotWorkflowIdsAsync(workflows, token);
+        workflowsBefore.ShouldNotContain(instanceId);
+        workflowsAfter.ShouldContain(instanceId);
+        WorkflowState completed = await workflows.GetWorkflowStateAsync(instanceId, getInputsAndOutputs: true, token);
+        completed.RuntimeStatus.ShouldBe(WorkflowRuntimeStatus.Completed);
+        completed.ReadOutputAs<IngestionResult>().ShouldNotBeNull().MemoryUnitId.ShouldBe(hit.MemoryUnitId);
+        (await redis.KeyExistsAsync($"{admitted}:mu:{hit.MemoryUnitId}")).ShouldBeTrue();
+        Snapshot(admitted).ShouldNotBe(admittedBefore);
+        Snapshot(other).ShouldBe(otherBefore);
+
+        await PublishCloudEventAsync(broker, curated, token);
+        string curatedKey = $"{admitted}:mu:{curatedId}";
+        using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            deadline.CancelAfter(SearchTimeout);
+            while (!await redis.KeyExistsAsync(curatedKey).WaitAsync(deadline.Token))
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100), deadline.Token);
+            }
+        }
+
+        (await redis.HashGetAsync(curatedKey, "tenantId")).ToString().ShouldBe(admitted);
+        Snapshot(other).ShouldBe(otherBefore);
+
+        string[] Snapshot(string tenant)
+            => [.. _fixture.RedisConnection.GetServer(_fixture.RedisConnection.GetEndPoints()[0])
+                .Keys(pattern: $"*{tenant}*")
+                .Where(key => key.ToString().Contains(":case:", StringComparison.Ordinal)
+                    || key.ToString().Contains(":mu:", StringComparison.Ordinal)
+                    || key.ToString().Contains(":eventstore:", StringComparison.Ordinal)
+                    || key.ToString().Contains("dedup:", StringComparison.Ordinal))
+                .OrderBy(key => key.ToString(), StringComparer.Ordinal)
+                .Select(key => $"{key}={Convert.ToHexString(SHA256.HashData((byte[]?)redis.Execute("DUMP", key) ?? []))}")];
     }
 
     private async Task WaitForWorkflowCompletionAsync(string tenantId, string instanceId)
@@ -214,7 +299,7 @@ public sealed partial class EventIngestionPipelineIntegrationTests
     {
         using var content = new StringContent(envelope, Encoding.UTF8, "application/cloudevents+json");
         using HttpResponseMessage response = await daprClient.PostAsync(
-            $"/v1.0/publish/{EventIngestionController.PubSubName}/{BrokerTopic}", content, cancellationToken).ConfigureAwait(false);
+            $"/v1.0/publish/{AspireIngestionPipelineFixture.PubSubComponent}/{BrokerTopic}", content, cancellationToken).ConfigureAwait(false);
 
         response.StatusCode.ShouldBe(HttpStatusCode.NoContent);
     }

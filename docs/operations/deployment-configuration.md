@@ -149,7 +149,7 @@ These are the **AppHost defaults**. The canonical source is `src/Hexalith.Memori
 | `EnableKeycloak` | enabled unless set to `false` | `AppHost/Program.cs` via `HexalithEventStoreSecurityExtensions` | AppHost/local-dev switch. Set to `false` to skip the local `security` resource and use symmetric-key/env-var JWT fallback for MCP. |
 | `PUBSUB_REDIS_HOST` | `redis:6379` | legacy downstream-template contract retained in `deploy/dapr/components/pubsub.yaml` documentation | **Not consumed by the Story 26.1 production artifact.** The canonical component fixes the in-cluster Service name. |
 | `PUBSUB_REDIS_PASSWORD` | _(empty)_ | legacy downstream-template contract retained in `deploy/dapr/components/pubsub.yaml` documentation | **Not consumed by the Story 26.1 production artifact.** It references `redis-secret/password` through DAPR's Kubernetes secret store. |
-| `MEMORIES_EVENTSTORE_TOPIC` | `memories-events` (AppHost-injected convention; **required downstream** — see note) | `EventIngestionController.TopicEnvVar`; value injected by `AppHost/Program.cs` | **Env-only**; **required in a downstream overlay** — there is no runtime fallback (see note below). Mirrors config `EventStoreIntegration:Routing:Topic`. |
+| `MEMORIES_EVENTSTORE_TOPIC` | `memories-events` (AppHost-injected convention; required for enrollment) | `EventIngestionController.TopicEnvVar`; value injected by `AppHost/Program.cs` | Set for an enrolled downstream overlay or supply `EventStoreIntegration:Routing:Topic` in configuration. |
 | `ConnectionStrings__redis` | _(injected from the Redis endpoint by the AppHost)_ | `AppHost/Program.cs`; consumed in `Server/Program.cs` | **Env-only**. |
 | `ConnectionStrings__falkordb` | _(injected from the FalkorDB endpoint by the AppHost)_ | `AppHost/Program.cs`; consumed in `Server/Program.cs` | **Env-only**. |
 | `MEMORIES_DAPR_APP_ID` | `memories` (when unset) | `AppHost/Program.cs` (`ResolveDaprAppId`) | **Env-only**, optional override. |
@@ -163,8 +163,6 @@ Memories Server and the MCP host when `security` is enabled. When `EnableKeycloa
 and MCP host use their `Authentication__JwtBearer__*` environment variables or development
 appsettings fallback.
 
-> **`MEMORIES_EVENTSTORE_TOPIC` has no runtime default.** The `memories-events` value above is injected only by the AppHost (`src/Hexalith.Memories.AppHost/Program.cs`), which is absent in a downstream overlay. At runtime the topic is resolved purely from this environment variable — `EnvironmentTopicAttribute` for the `/dapr/subscribe` discovery probe, and the `EventStoreIntegration:Routing:Topic` config key for routing — and both resolve to `null` when neither is set, silently stopping event intake. A downstream operator **must** set `MEMORIES_EVENTSTORE_TOPIC` (reusing `memories-events` keeps it consistent with the AppHost-orchestrated deployment) or set `EventStoreIntegration:Routing:Topic` in configuration.
-
 ## Pub/sub event-intake deployment surface
 
 Hexalith modules publish domain events to Memories through Dapr pub/sub. The deployment-relevant surface:
@@ -173,12 +171,48 @@ Hexalith modules publish domain events to Memories through Dapr pub/sub. The dep
 | :------ | :---- | :------------------- |
 | Pub/sub component name | `pubsub` | `EventIngestionController.PubSubName`; `deploy/dapr/components/pubsub.yaml` `metadata.name`; `TenantEventRoutingOptions.PubSubName` (a validator forces config `EventStoreIntegration:Routing:PubSubName` to equal this). |
 | Topic env var | `MEMORIES_EVENTSTORE_TOPIC` | `EventIngestionController.TopicEnvVar` (default value `memories-events`). |
-| Source→tenant routing key | `EventStoreIntegration:Routing:SourceToTenantMap` | `TenantEventRoutingOptions.SourceToTenantMap` — a longest-prefix, case-insensitive `Dictionary<string,string>` (empty `{}` by default). |
-| Subscription-discovery route | `/dapr/subscribe` | Emitted by `MapSubscribeHandler()` in the Server host; advertises the topic resolved from `MEMORIES_EVENTSTORE_TOPIC` on component `pubsub`. |
+| Transport enrollment | `EventStoreIntegration:TransportBindingPath` | Path to the operator-mounted read-only JSON from `tools/validate_pubsub_channel.py`. |
+| Subscription-discovery route | `/dapr/subscribe` | Emitted by `MapSubscribeHandler()` in the Server host; advertises the configured component and topic after startup enrollment checks. |
 | Delivery route | `POST /events/ingest` | `EventIngestionController` (`[Route("events")]` + `[HttpPost("ingest")]`). |
 | Server sidecar ports (subscription + delivery) | `3500` (HTTP) / `50001` (gRPC) | See [Dapr sidecar ports](#dapr-sidecar-ports). Dapr reaches the Server through these to read `/dapr/subscribe` and deliver to `/events/ingest`. |
 
-For the deep routing semantics (CloudEvents envelope requirements, at-least-once + replay behaviour, publisher-trust mitigations, the full route surface) see [`../dev/eventstore-integration.md`](../dev/eventstore-integration.md) §1.3–§1.6. This document publishes only the *deployment-config* view and does not duplicate those semantics.
+### Enroll one channel
+
+Before enrollment or a scope change, provide the complete effective resources for the namespace
+as a Kubernetes JSON `List` and the protected Story 34.8 artifact payload through a restricted local
+file. Include workload templates, Dapr components, configurations, resiliency policies and any
+alternate ingress resources that could reach the receiver. Run:
+
+```bash
+python3 tools/validate_pubsub_channel.py \
+  --inventory effective-resources.json --artifact operator-artifact.json \
+  --namespace hexalith-memories --component pubsub --topic memories-events \
+  --publisher eventstore --subscriber memories > pubsub-channel.json
+```
+
+On success, mount `pubsub-channel.json` read-only and set `EventStoreIntegration__TransportBindingPath`
+to its absolute mount path. The file contains the component, topic and publisher only. The validator
+reports a reason code on refusal. The effective deployment must use a dedicated receiver
+`APP_API_TOKEN` secret reference, Dapr mTLS with deny-by-default invocation policy excluding the
+callback, and a bounded inbound retry policy for this component. Verify broker credentials and
+network access separately with a dedicated broker and exercise denied writes from outside the
+publisher scope. Keep direct broker write access closed.
+
+The preflight checks the effective component routes, the schema-v1 artifact shape and the exact channel row.
+Story 34.8 validates the protected artifact when the Server loads it, including its identity and authorization
+rules. The validator checks visible Secret references. During rollout, verify actual receiver-token custody
+without exporting the token. Review the receiver's ServiceAccount and the effective RoleBindings and
+ClusterRoleBindings for Secret read, list and watch access. Include the built-in Kubernetes secret store,
+every alternate Dapr secret store visible to other sidecars, and the external provider identities and secret
+aliases those stores use. Check who can mount the Secret or inspect the receiver pod through exec, debug
+containers or pod management permissions. Keep token read access with the receiver, its sidecar and the
+authorized Secret operator. Verify the input-binding inventory includes effective route overrides.
+
+Programmatic discovery returns no event subscription without enrollment. Remove declarative
+subscriptions to `/events/ingest`. Restart the Server and sidecar together after requalification.
+Use one subscribed topic and one tenant per deployment. Before switching authority, stop the
+publisher and drain or isolate old messages. The committed overlays require operator enrollment
+before Production intake. [Developer integration guide](../dev/eventstore-integration.md)
 
 ## Backend and dashboard ports (for completeness)
 
@@ -207,7 +241,7 @@ A structure-aware drift-guard test protects this contract:
   - `OTEL_EXPORTER_OTLP_ENDPOINT` and the Production-empty warning service `OtlpExporterWarningHostedService` — `src/Hexalith.Memories.ServiceDefaults/Extensions.cs`.
   - Sidecar ports `3500`, `50001`, `3600`, `50101`; topic value `memories-events`; `ConnectionStrings__redis`, `ConnectionStrings__falkordb`; app-ids `memories-mcp` and `MEMORIES_DAPR_APP_ID` — `src/Hexalith.Memories.AppHost/Program.cs`.
   - `PUBSUB_REDIS_HOST`, `PUBSUB_REDIS_PASSWORD`, and the component `metadata.name` `pubsub` — `deploy/dapr/components/pubsub.yaml`.
-  - `SourceToTenantMap` — `src/Hexalith.Memories.EventStore/TenantEventRoutingOptions.cs`.
+  - `TransportBindingPath` — `src/Hexalith.Memories.Server/EventStoreIntegration/PubSubTransportBinding.cs`.
   - the config-section prefix `EventStoreIntegration:Routing` — `src/Hexalith.Memories.EventStore/EventStoreIntegrationServiceCollectionExtensions.cs`.
   - the ingest route attributes `[Route("events")]` and `[HttpPost("ingest")]` — `src/Hexalith.Memories.EventStore/EventIngestionController.cs`.
 - **Anti-corruption check:** rejects leaked `content`, `invoke`, `parameter`, or `tool_call` markup through the shared assertion-neutral helper.

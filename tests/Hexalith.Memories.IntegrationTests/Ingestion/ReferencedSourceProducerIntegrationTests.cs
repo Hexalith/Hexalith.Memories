@@ -360,7 +360,7 @@ public sealed class ReferencedSourceProducerIntegrationTests(RedisStackFixture r
         using JsonDocument envelope = JsonDocument.Parse("{\"id\":\"event-source\",\"source\":\"/owned\",\"type\":\"Claims.Submitted\",\"data\":{\"value\":1}}");
         var route = new Hexalith.Memories.EventStore.TenantEventRoute(tenant, "case", "Claims");
         var router = Substitute.For<Hexalith.Memories.EventStore.ITenantEventRouter>();
-        router.ResolveAsync(Arg.Any<Hexalith.Memories.EventStore.CloudEventEnvelope>(), Arg.Any<CancellationToken>())
+        router.ResolveAsync(Arg.Any<string>(), Arg.Any<Hexalith.Memories.EventStore.CloudEventEnvelope>(), Arg.Any<CancellationToken>())
             .Returns(Hexalith.Memories.EventStore.TenantEventRouteResolution.Accepted(route));
         IngestionInput? producerInput = null;
         string? producerWorkflow = null;
@@ -369,10 +369,13 @@ public sealed class ReferencedSourceProducerIntegrationTests(RedisStackFixture r
             .Returns(c => { producerWorkflow = c.ArgAt<string>(0); producerInput = c.Arg<IngestionInput>(); return producerWorkflow; });
         var options = Substitute.For<IOptionsMonitor<Hexalith.Memories.EventStore.TenantEventRoutingOptions>>();
         options.CurrentValue.Returns(new Hexalith.Memories.EventStore.TenantEventRoutingOptions { PreflightDedupEnabled = false });
+        var admission = Substitute.For<Hexalith.Memories.EventStore.IPubSubDeliveryAdmission>();
+        admission.AdmitAsync(Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(new Hexalith.Memories.EventStore.PubSubDeliveryAdmissionResult(tenant, false, null));
         var producer = new Hexalith.Memories.EventStore.EventIngestionService(router, direct,
             Substitute.For<Hexalith.Memories.EventStore.IPreflightDedupStore>(), Substitute.For<Hexalith.Memories.EventStore.ISearchIndexMaintenance>(),
             Substitute.For<Hexalith.Memories.EventStore.IEventIngestionTelemetry>(), options,
-            NullLogger<Hexalith.Memories.EventStore.EventIngestionService>.Instance);
+            NullLogger<Hexalith.Memories.EventStore.EventIngestionService>.Instance, admission);
         (await producer.ProcessAsync(envelope.RootElement, token)).Outcome.ShouldBe(Hexalith.Memories.EventStore.EventIngestionOutcome.Accepted);
         producerInput.ShouldNotBeNull().SourceInventoryTracked.ShouldBeFalse();
         producerWorkflow.ShouldBe(DedupKeyBuilder.BuildKey(tenant, "case", producerInput.SourceUri));

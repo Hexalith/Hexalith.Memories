@@ -9,22 +9,7 @@ using System.Collections.Concurrent;
 
 using Microsoft.Extensions.Options;
 
-/// <summary>Default <see cref="ITenantEventRouter"/>: resolves a CloudEvents envelope to a concrete
-/// tenant + case + aggregate-type outcome via the configured <see cref="TenantEventRoutingOptions"/>.
-///
-/// <para>Routing pipeline (AC #7, #10, #11, #14a, #14b):</para>
-/// <list type="number">
-///   <item>Case-insensitive longest-prefix match of <c>source</c> against <see cref="TenantEventRoutingOptions.SourceToTenantMap"/>.</item>
-///   <item>Tenant-status lookup via <see cref="ITenantStatusAccessor"/>.</item>
-///   <item>Aggregate-type extraction via <see cref="AggregateTypeExtractor"/>.</item>
-///   <item>Case resolution: per-tenant cache lookup → else auto-create via <see cref="ICaseCreationService"/>
-///       (when enabled and under cap) → else typed drop outcome.</item>
-/// </list>
-///
-/// <para>Concurrency: the <c>(tenantId, aggregateType) → caseId</c> cache is a lazy per-tenant
-/// <see cref="ConcurrentDictionary{TKey, TValue}"/> with <see cref="Lazy{T}"/> values, guaranteeing that
-/// concurrent first-time events for the same aggregate-type converge on a single case creation call.</para>
-/// </summary>
+/// <summary>Resolves case and aggregate type within the tenant already admitted for the delivery.</summary>
 internal sealed class TenantEventRouter : ITenantEventRouter, ITenantEventRouteCacheInvalidator
 {
     private static readonly TimeSpan SharedCaseCreationLeaseTtl = TimeSpan.FromSeconds(30);
@@ -32,7 +17,6 @@ internal sealed class TenantEventRouter : ITenantEventRouter, ITenantEventRouteC
     private static readonly TimeSpan SharedCaseCreationPollInterval = TimeSpan.FromMilliseconds(50);
 
     private readonly IOptionsMonitor<TenantEventRoutingOptions> _options;
-    private readonly ITenantStatusAccessor _tenantStatus;
     private readonly ICaseCreationService _caseCreationService;
     private readonly IAggregateCaseMappingStore _caseMapStore;
 
@@ -42,56 +26,36 @@ internal sealed class TenantEventRouter : ITenantEventRouter, ITenantEventRouteC
 
     public TenantEventRouter(
         IOptionsMonitor<TenantEventRoutingOptions> options,
-        ITenantStatusAccessor tenantStatus,
         ICaseCreationService caseCreationService,
         IAggregateCaseMappingStore caseMapStore)
     {
         ArgumentNullException.ThrowIfNull(options);
-        ArgumentNullException.ThrowIfNull(tenantStatus);
         ArgumentNullException.ThrowIfNull(caseCreationService);
         ArgumentNullException.ThrowIfNull(caseMapStore);
         _options = options;
-        _tenantStatus = tenantStatus;
         _caseCreationService = caseCreationService;
         _caseMapStore = caseMapStore;
     }
 
     public async Task<TenantEventRouteResolution> ResolveAsync(
+        string tenantId,
         CloudEventEnvelope envelope,
         CancellationToken cancellationToken)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         ArgumentNullException.ThrowIfNull(envelope);
 
         TenantEventRoutingOptions options = _options.CurrentValue;
 
-        if (MatchRoute(envelope.Source, options.SourceToTenantMap) is not { } matchedRoute || matchedRoute.Value is null)
-        {
-            return TenantEventRouteResolution.UnknownSource();
-        }
-
-        string tenantId = matchedRoute.Value;
-        EventStoreTenantStatus? status = await _tenantStatus
-            .GetStatusAsync(tenantId, cancellationToken)
-            .ConfigureAwait(false);
-
-        switch (status)
-        {
-            case null:
-                return TenantEventRouteResolution.TenantNotFound(tenantId);
-            case EventStoreTenantStatus.Provisioning:
-                return TenantEventRouteResolution.TenantProvisioning(tenantId);
-            case EventStoreTenantStatus.Deleting:
-            case EventStoreTenantStatus.Unavailable:
-                return TenantEventRouteResolution.TenantDeleting(tenantId);
-            case EventStoreTenantStatus.Active:
-                break;
-            default:
-                return TenantEventRouteResolution.TenantDeleting(tenantId);
-        }
-
         string aggregateType = AggregateTypeExtractor.Extract(envelope.Type);
+        string? matchedSourcePrefix = options.SourceToTenantMap
+            .Where(entry => string.Equals(entry.Value, tenantId, StringComparison.Ordinal)
+                && envelope.Source.StartsWith(entry.Key, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(entry => entry.Key.Length)
+            .Select(entry => entry.Key)
+            .FirstOrDefault();
         TenantEventRouteResolution Accepted(string caseId) => TenantEventRouteResolution.Accepted(
-            new TenantEventRoute(tenantId, caseId, aggregateType) { MatchedSourcePrefix = matchedRoute.Key });
+            new TenantEventRoute(tenantId, caseId, aggregateType) { MatchedSourcePrefix = matchedSourcePrefix });
 
         // Curated search-index events write to a deterministic {tenantId}:mu:{aggregateId} key and never use a
         // case. Short-circuit here — after the authoritative tenant + status check — so they do not trigger
@@ -268,20 +232,5 @@ internal sealed class TenantEventRouter : ITenantEventRouter, ITenantEventRouteC
         }
 
         return (false, null);
-    }
-
-    private static KeyValuePair<string, string>? MatchRoute(string source, IReadOnlyDictionary<string, string> map)
-    {
-        KeyValuePair<string, string>? best = null;
-        foreach (KeyValuePair<string, string> entry in map)
-        {
-            if (source.StartsWith(entry.Key, StringComparison.OrdinalIgnoreCase)
-                && (best is null || entry.Key.Length > best.Value.Key.Length))
-            {
-                best = entry;
-            }
-        }
-
-        return best;
     }
 }

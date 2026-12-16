@@ -37,6 +37,21 @@ public sealed class DaprApplicationTokenMiddleware(
     public const string DaprApiTokenHeader = "dapr-api-token";
 
     private const string QualificationEnvironmentName = "Qualification";
+    private static readonly object VerifiedApplicationToken = new();
+
+    /// <summary>Reports positive app-token verification performed by this middleware on the current request.</summary>
+    /// <param name="context">The current request context.</param>
+    /// <returns>Whether a configured receiver app token matched the single supplied token.</returns>
+    public static bool IsVerified(HttpContext context)
+        => context.Items.ContainsKey(VerifiedApplicationToken);
+
+    /// <summary>Reports whether the receiver can positively verify an application token.</summary>
+    /// <param name="configuration">The host configuration.</param>
+    /// <param name="environment">The host environment.</param>
+    /// <returns>Whether a receiver token is configured.</returns>
+    public static bool IsConfigured(IConfiguration configuration, IHostEnvironment environment)
+        => !string.IsNullOrWhiteSpace(ResolveApplicationTokenOverride(configuration, environment)
+            ?? Environment.GetEnvironmentVariable(AppApiTokenEnvironmentVariable));
 
     // The override is read once, so a configuration reload cannot change the
     // security boundary. APP_API_TOKEN stays a per-request read of process state, preserving the
@@ -59,9 +74,11 @@ public sealed class DaprApplicationTokenMiddleware(
 
         string? expectedToken = _applicationTokenOverride
             ?? Environment.GetEnvironmentVariable(AppApiTokenEnvironmentVariable);
-        bool tokenAccepted = string.IsNullOrWhiteSpace(expectedToken)
-            ? !_requiresApplicationToken
-            : TokensMatch(expectedToken, context.Request.Headers[DaprApiTokenHeader].ToString());
+        bool tokenConfigured = !string.IsNullOrWhiteSpace(expectedToken);
+        var suppliedToken = context.Request.Headers[DaprApiTokenHeader];
+        bool verified = tokenConfigured && suppliedToken.Count == 1
+            && TokensMatch(expectedToken!, suppliedToken.ToString());
+        bool tokenAccepted = verified || (!tokenConfigured && !_requiresApplicationToken);
         if (!tokenAccepted)
         {
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
@@ -76,6 +93,11 @@ public sealed class DaprApplicationTokenMiddleware(
                 },
                 context.RequestAborted).ConfigureAwait(false);
             return;
+        }
+
+        if (verified)
+        {
+            context.Items[VerifiedApplicationToken] = true;
         }
 
         await next(context).ConfigureAwait(false);
