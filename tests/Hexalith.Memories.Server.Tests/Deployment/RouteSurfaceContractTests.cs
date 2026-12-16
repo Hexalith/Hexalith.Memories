@@ -135,8 +135,8 @@ public sealed class RouteSurfaceContractTests
             .ShouldBe(["Operation", "Method + path", "Authoritative source", "Notes"]);
         IReadOnlyList<IReadOnlyList<string>> rows = document.GetTableRows("Pub/sub event-intake operation surface");
         rows.Count.ShouldBe(2);
-        rows[0].ShouldBe(["Subscription discovery", "`GET /dapr/subscribe`", "`app.MapSubscribeHandler()` — `Program.cs`", "Framework-emitted; advertises the topic + route `/events/ingest` on component `pubsub`."]);
-        rows[1].ShouldBe(["Pub/sub delivery", "`POST /events/ingest`", "`EventIngestionController` — `[Route(\"events\")]` + `[HttpPost(\"ingest\")]`", "CloudEvents intake; content types `application/json`, `application/cloudevents+json`. Topic resolved from `MEMORIES_EVENTSTORE_TOPIC` on component `pubsub`."]);
+        rows[0].ShouldBe(["Subscription discovery", "`GET /dapr/subscribe`", "`app.MapSubscribeHandler()` — `Program.cs`", "Framework-emitted; advertises `MEMORIES_EVENTSTORE_TOPIC` with `/events/ingest` on the enrolled component (`pubsub` by default)."]);
+        rows[1].ShouldBe(["Pub/sub delivery", "`POST /events/ingest`", "`EventIngestionController` — `[Route(\"events\")]` + `[HttpPost(\"ingest\")]`", "CloudEvents intake; content types `application/json`, `application/cloudevents+json`. Delivery requires the startup enrollment and dedicated receiver token. The protected channel maps to one candidate tenant."]);
         rows.SelectMany(static row => row).Count(cell => cell.Contains(EventIngestionController.PubSubName, System.StringComparison.Ordinal))
             .ShouldBeGreaterThan(0, $"{DocRelativePath} must publish the pub/sub component name in the pub/sub table.");
         rows.SelectMany(static row => row).Count(cell => cell.Contains(EventIngestionController.TopicEnvVar, System.StringComparison.Ordinal))
@@ -239,12 +239,10 @@ public sealed class RouteSurfaceContractTests
     [Fact]
     public void PublishViaDaprStatement_IsDocumented()
     {
-        // AC4 requires an explicit statement that domain modules publish CloudEvents to DAPR rather than
-        // invoking the Memories REST ingestion routes for event streams. The pub/sub route/constant tie above
-        // does not assert this sentence, so guard both halves of the required AC4 claim here.
         string section = new MarkdownContractDocument(ReadDoc()).GetSection("Pub/sub event-intake operation surface");
-        section.ShouldContain("publish CloudEvents to DAPR", Case.Sensitive, $"{DocRelativePath} must state the AC4 publish path in its owning section.");
-        section.ShouldContain("REST ingestion routes for event streams", Case.Sensitive, $"{DocRelativePath} must state the AC4 negative claim in its owning section.");
+        section.ShouldContain("scoped publisher", Case.Sensitive);
+        section.ShouldContain("dedicated receiver token", Case.Sensitive);
+        section.ShouldContain("one candidate tenant", Case.Sensitive);
     }
 
     [Fact]

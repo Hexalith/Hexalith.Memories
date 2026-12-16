@@ -28,7 +28,7 @@ using Shouldly;
 /// #12 #13 #14a #14b.</summary>
 public sealed class EventIngestionOutcomeTests : System.IDisposable
 {
-    private readonly EventStoreWebAppFactory _factory = new();
+    private readonly EventStoreWebAppFactory _factory = EventStoreWebAppFactory.ForDelivery();
 
     [Fact]
     public async Task Accepted_Returns200_WithInstanceId()
@@ -38,7 +38,7 @@ public sealed class EventIngestionOutcomeTests : System.IDisposable
         const string aggregateType = "Claims";
         TenantEventRoute route = new(tenantId, caseId, aggregateType);
         _factory.Router
-            .ResolveAsync(Arg.Any<CloudEventEnvelope>(), Arg.Any<System.Threading.CancellationToken>())
+            .ResolveAsync(Arg.Any<string>(), Arg.Any<CloudEventEnvelope>(), Arg.Any<System.Threading.CancellationToken>())
             .Returns(TenantEventRouteResolution.Accepted(route));
         _factory.PreflightDedup
             .TryReserveAsync(Arg.Any<string>(), Arg.Any<System.TimeSpan>(), Arg.Any<System.Threading.CancellationToken>())
@@ -61,7 +61,7 @@ public sealed class EventIngestionOutcomeTests : System.IDisposable
     {
         const string tenantId = "acme-deleting";
         _factory.Router
-            .ResolveAsync(Arg.Any<CloudEventEnvelope>(), Arg.Any<System.Threading.CancellationToken>())
+            .ResolveAsync(Arg.Any<string>(), Arg.Any<CloudEventEnvelope>(), Arg.Any<System.Threading.CancellationToken>())
             .Returns(TenantEventRouteResolution.TenantDeleting(tenantId));
 
         HttpResponseMessage response = await PostCloudEventAsync(BuildValidEnvelope());
@@ -80,7 +80,7 @@ public sealed class EventIngestionOutcomeTests : System.IDisposable
     {
         const string tenantId = "acme-missing";
         _factory.Router
-            .ResolveAsync(Arg.Any<CloudEventEnvelope>(), Arg.Any<System.Threading.CancellationToken>())
+            .ResolveAsync(Arg.Any<string>(), Arg.Any<CloudEventEnvelope>(), Arg.Any<System.Threading.CancellationToken>())
             .Returns(TenantEventRouteResolution.TenantNotFound(tenantId));
 
         HttpResponseMessage response = await PostCloudEventAsync(BuildValidEnvelope());
@@ -99,7 +99,7 @@ public sealed class EventIngestionOutcomeTests : System.IDisposable
     {
         const string tenantId = "acme-provisioning";
         _factory.Router
-            .ResolveAsync(Arg.Any<CloudEventEnvelope>(), Arg.Any<System.Threading.CancellationToken>())
+            .ResolveAsync(Arg.Any<string>(), Arg.Any<CloudEventEnvelope>(), Arg.Any<System.Threading.CancellationToken>())
             .Returns(TenantEventRouteResolution.TenantProvisioning(tenantId));
 
         HttpResponseMessage response = await PostCloudEventAsync(BuildValidEnvelope());
@@ -114,7 +114,7 @@ public sealed class EventIngestionOutcomeTests : System.IDisposable
     public async Task UnknownSource_Returns200_LogsWarning()
     {
         _factory.Router
-            .ResolveAsync(Arg.Any<CloudEventEnvelope>(), Arg.Any<System.Threading.CancellationToken>())
+            .ResolveAsync(Arg.Any<string>(), Arg.Any<CloudEventEnvelope>(), Arg.Any<System.Threading.CancellationToken>())
             .Returns(TenantEventRouteResolution.UnknownSource());
 
         HttpResponseMessage response = await PostCloudEventAsync(BuildValidEnvelope());
@@ -145,7 +145,7 @@ public sealed class EventIngestionOutcomeTests : System.IDisposable
         const string caseId = "case-1";
         TenantEventRoute route = new(tenantId, caseId, "Claims");
         _factory.Router
-            .ResolveAsync(Arg.Any<CloudEventEnvelope>(), Arg.Any<System.Threading.CancellationToken>())
+            .ResolveAsync(Arg.Any<string>(), Arg.Any<CloudEventEnvelope>(), Arg.Any<System.Threading.CancellationToken>())
             .Returns(TenantEventRouteResolution.Accepted(route));
         _factory.PreflightDedup
             .TryReserveAsync(Arg.Any<string>(), Arg.Any<System.TimeSpan>(), Arg.Any<System.Threading.CancellationToken>())
@@ -167,7 +167,7 @@ public sealed class EventIngestionOutcomeTests : System.IDisposable
         const string caseId = "case-1";
         TenantEventRoute route = new(tenantId, caseId, "Claims");
         _factory.Router
-            .ResolveAsync(Arg.Any<CloudEventEnvelope>(), Arg.Any<System.Threading.CancellationToken>())
+            .ResolveAsync(Arg.Any<string>(), Arg.Any<CloudEventEnvelope>(), Arg.Any<System.Threading.CancellationToken>())
             .Returns(TenantEventRouteResolution.Accepted(route));
         _factory.PreflightDedup
             .TryReserveAsync(Arg.Any<string>(), Arg.Any<System.TimeSpan>(), Arg.Any<System.Threading.CancellationToken>())
@@ -196,7 +196,7 @@ public sealed class EventIngestionOutcomeTests : System.IDisposable
         const string caseId = "case-1";
         TenantEventRoute route = new(tenantId, caseId, "Claims");
         _factory.Router
-            .ResolveAsync(Arg.Any<CloudEventEnvelope>(), Arg.Any<System.Threading.CancellationToken>())
+            .ResolveAsync(Arg.Any<string>(), Arg.Any<CloudEventEnvelope>(), Arg.Any<System.Threading.CancellationToken>())
             .Returns(TenantEventRouteResolution.Accepted(route));
         _factory.PreflightDedup
             .TryReserveAsync(Arg.Any<string>(), Arg.Any<System.TimeSpan>(), Arg.Any<System.Threading.CancellationToken>())

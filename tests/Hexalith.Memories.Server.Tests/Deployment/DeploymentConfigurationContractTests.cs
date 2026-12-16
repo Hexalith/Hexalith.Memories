@@ -71,15 +71,15 @@ public sealed class DeploymentConfigurationContractTests
         environment.Single(static row => row[0] == "`MEMORIES_EVENTSTORE_TOPIC`").ShouldBe(
         [
             "`MEMORIES_EVENTSTORE_TOPIC`",
-            "`memories-events` (AppHost-injected convention; **required downstream** — see note)",
+            "`memories-events` (AppHost-injected convention; required for enrollment)",
             "`EventIngestionController.TopicEnvVar`; value injected by `AppHost/Program.cs`",
-            "**Env-only**; **required in a downstream overlay** — there is no runtime fallback (see note below). Mirrors config `EventStoreIntegration:Routing:Topic`.",
+            "Set for an enrolled downstream overlay or supply `EventStoreIntegration:Routing:Topic` in configuration.",
         ]);
         pubSub.Select(static row => row[0]).ShouldBe(
         [
             "Pub/sub component name",
             "Topic env var",
-            "Source→tenant routing key",
+            "Transport enrollment",
             "Subscription-discovery route",
             "Delivery route",
             "Server sidecar ports (subscription + delivery)",
@@ -88,7 +88,7 @@ public sealed class DeploymentConfigurationContractTests
         [
             "`pubsub`",
             "`MEMORIES_EVENTSTORE_TOPIC`",
-            "`EventStoreIntegration:Routing:SourceToTenantMap`",
+            "`EventStoreIntegration:TransportBindingPath`",
             "`/dapr/subscribe`",
             "`POST /events/ingest`",
             "`3500` (HTTP) / `50001` (gRPC)",
@@ -97,8 +97,8 @@ public sealed class DeploymentConfigurationContractTests
         [
             "`EventIngestionController.PubSubName`; `deploy/dapr/components/pubsub.yaml` `metadata.name`; `TenantEventRoutingOptions.PubSubName` (a validator forces config `EventStoreIntegration:Routing:PubSubName` to equal this).",
             "`EventIngestionController.TopicEnvVar` (default value `memories-events`).",
-            "`TenantEventRoutingOptions.SourceToTenantMap` — a longest-prefix, case-insensitive `Dictionary<string,string>` (empty `{}` by default).",
-            "Emitted by `MapSubscribeHandler()` in the Server host; advertises the topic resolved from `MEMORIES_EVENTSTORE_TOPIC` on component `pubsub`.",
+            "Path to the operator-mounted read-only JSON from `tools/validate_pubsub_channel.py`.",
+            "Emitted by `MapSubscribeHandler()` in the Server host; advertises the configured component and topic after startup enrollment checks.",
             "`EventIngestionController` (`[Route(\"events\")]` + `[HttpPost(\"ingest\")]`).",
             "See [Dapr sidecar ports](#dapr-sidecar-ports). Dapr reaches the Server through these to read `/dapr/subscribe` and deliver to `/events/ingest`.",
         ]);
@@ -194,15 +194,9 @@ public sealed class DeploymentConfigurationContractTests
         // rename of the Dapr component (which would break every consumer subscription) fails the build.
         ShouldHaveExactSourceLine(pubSubComponent, "name: pubsub", "The Dapr pub/sub component metadata.name must remain 'pubsub' to match its contract row.");
 
-        // Source→tenant routing option name; the option itself is tied to code here.
-        string routingOptions = ReadRepoFile("src", "Hexalith.Memories.EventStore", "TenantEventRoutingOptions.cs");
-        IReadOnlyList<string> routingRow = ReadContractRow("Source→tenant routing key", "Pub/sub event-intake deployment surface");
-        ShouldAppearInBoth("SourceToTenantMap", routingRow, routingOptions, "src/Hexalith.Memories.EventStore/TenantEventRoutingOptions.cs");
-
-        // The colon-joined config-section prefix the routing options bind from: tied to the binding call so
-        // the documented `EventStoreIntegration:Routing:*` keys cannot diverge from the section code reads.
-        string integrationExtensions = ReadRepoFile("src", "Hexalith.Memories.EventStore", "EventStoreIntegrationServiceCollectionExtensions.cs");
-        ShouldAppearInBoth("EventStoreIntegration:Routing", routingRow, integrationExtensions, "src/Hexalith.Memories.EventStore/EventStoreIntegrationServiceCollectionExtensions.cs");
+        IReadOnlyList<string> bindingRow = ReadContractRow("Transport enrollment", "Pub/sub event-intake deployment surface");
+        bindingRow[1].ShouldBe($"`{Hexalith.Memories.Server.EventStoreIntegration.PubSubTransportBinding.PathConfigurationKey}`");
+        bindingRow[2].ShouldContain("validate_pubsub_channel.py");
 
         // Ingest delivery route attributes: the doc derives `POST /events/ingest` from these attributes, so
         // tie the attribute strings to the controller source to catch a route rename.

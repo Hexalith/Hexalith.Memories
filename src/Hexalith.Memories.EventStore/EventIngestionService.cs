@@ -32,6 +32,7 @@ internal sealed class EventIngestionService : IEventIngestionService
     private readonly IEventIngestionTelemetry _telemetry;
     private readonly IOptionsMonitor<TenantEventRoutingOptions> _options;
     private readonly ILogger<EventIngestionService> _logger;
+    private readonly IPubSubDeliveryAdmission? _admission;
 
     public EventIngestionService(
         ITenantEventRouter router,
@@ -40,7 +41,8 @@ internal sealed class EventIngestionService : IEventIngestionService
         ISearchIndexMaintenance searchIndexMaintenance,
         IEventIngestionTelemetry telemetry,
         IOptionsMonitor<TenantEventRoutingOptions> options,
-        ILogger<EventIngestionService> logger)
+        ILogger<EventIngestionService> logger,
+        IPubSubDeliveryAdmission? admission = null)
     {
         ArgumentNullException.ThrowIfNull(router);
         ArgumentNullException.ThrowIfNull(scheduler);
@@ -56,6 +58,7 @@ internal sealed class EventIngestionService : IEventIngestionService
         _telemetry = telemetry;
         _options = options;
         _logger = logger;
+        _admission = admission;
     }
 
     public async Task<EventIngestionProcessResult> ProcessAsync(
@@ -88,11 +91,31 @@ internal sealed class EventIngestionService : IEventIngestionService
             return invalid;
         }
 
+        if (!CloudEventEnvelopeParser.TryReadTenantDeclaration(envelopeJson, out string? declaredTenantId))
+        {
+            return RefuseDelivery(EventIngestionOutcome.DeliveryDropped, "invalid-tenant-declaration");
+        }
+
+        PubSubDeliveryAdmissionResult admission = _admission is null
+            ? new(null, false, "channel-unavailable")
+            : await _admission.AdmitAsync(declaredTenantId, cancellationToken).ConfigureAwait(false);
+        if (admission.TenantId is not { } tenantId)
+        {
+            return RefuseDelivery(
+                admission.Retry ? EventIngestionOutcome.AdmissionRetry : EventIngestionOutcome.DeliveryDropped,
+                admission.ReasonCode ?? "admission-refused");
+        }
+
+        if (declaredTenantId is not null && !string.Equals(tenantId, declaredTenantId, StringComparison.Ordinal))
+        {
+            return RefuseDelivery(EventIngestionOutcome.DeliveryDropped, "tenant-declaration-mismatch");
+        }
+
         TenantEventRouteResolution resolution;
         try
         {
             resolution = await _router
-                .ResolveAsync(envelope, cancellationToken)
+                .ResolveAsync(tenantId, envelope, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -229,6 +252,12 @@ internal sealed class EventIngestionService : IEventIngestionService
             RecordRouted(failed.Outcome);
             return failed;
         }
+    }
+
+    private EventIngestionProcessResult RefuseDelivery(EventIngestionOutcome outcome, string reasonCode)
+    {
+        EventStoreIntegrationLog.DeliveryRefused(_logger, reasonCode);
+        return new(outcome, EventIngestionResponse.Drop(reasonCode));
     }
 
     private async Task<EventIngestionProcessResult> ApplyCuratedSearchIndexEventAsync(

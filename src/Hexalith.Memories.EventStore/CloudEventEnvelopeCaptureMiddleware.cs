@@ -57,14 +57,14 @@ public sealed class CloudEventEnvelopeCaptureMiddleware
         {
             await _next(context).ConfigureAwait(false);
         }
-        catch (JsonException ex) when (shouldCapture && !context.Response.HasStarted)
+        catch (JsonException) when (shouldCapture && !context.Response.HasStarted)
         {
             context.Response.Clear();
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
             await context.Response.WriteAsJsonAsync(
                 new ErrorResponse(
                     Code: "INVALID_CLOUDEVENT",
-                    Message: ex.Message,
+                    Message: "CloudEvents envelope is invalid.",
                     Suggestion: "Ensure the request body is valid JSON and contains a CloudEvents envelope."),
                 cancellationToken: context.RequestAborted).ConfigureAwait(false);
         }

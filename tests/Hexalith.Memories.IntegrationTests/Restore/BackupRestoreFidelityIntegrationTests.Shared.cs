@@ -11,10 +11,8 @@ using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 using Dapr.Workflow;
-using Dapr.Workflow.Registration;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
@@ -31,15 +29,10 @@ using StackExchange.Redis;
 using CaseRecord = Hexalith.Memories.Contracts.V1.Case;
 
 /// <summary>Shared data-plane rehearsal helpers compiled into the fast and nightly test lanes.</summary>
-[Collection("AspireIngestionPipeline")]
 [Trait("Category", "Integration")]
 public sealed partial class BackupRestoreFidelityIntegrationTests
 {
     private readonly AspireIngestionPipelineFixture _fixture;
-
-    /// <summary>Initializes a new instance of the <see cref="BackupRestoreFidelityIntegrationTests"/> class.</summary>
-    /// <param name="fixture">The Aspire integration fixture.</param>
-    public BackupRestoreFidelityIntegrationTests(AspireIngestionPipelineFixture fixture) => _fixture = fixture;
 
     private async Task AssertIndexKeysAsync(string indexName, IEnumerable<string> expectedKeys)
     {
@@ -50,24 +43,7 @@ public sealed partial class BackupRestoreFidelityIntegrationTests
         result.Documents.Select(static document => document.Id).Order(StringComparer.Ordinal).ShouldBe(expected);
     }
 
-    private DaprWorkflowClient CreateWorkflowClient()
-    {
-        Match? listener = _fixture.GetLogEntriesSince(0)
-            .Where(entry => AspireIngestionPipelineFixture.IsExactDaprSidecarLogCategory(entry.Category, "memories-dapr-cli"))
-            .Select(entry => Regex.Match(entry.Message, @"API gRPC server is running on port (?<port>\d+)"))
-            .LastOrDefault(match => match.Success);
-        listener.ShouldNotBeNull("The fixture's Memories sidecar must report its direct gRPC API port.");
-        int port = int.Parse(listener.Groups["port"].Value, CultureInfo.InvariantCulture);
-        port.ShouldBeInRange(1, ushort.MaxValue);
-        var builder = new DaprWorkflowClientBuilder();
-        builder.UseGrpcEndpoint($"http://127.0.0.1:{port}");
-        if (_fixture.DaprApiToken is { } apiToken)
-        {
-            builder.UseDaprApiToken(apiToken);
-        }
-
-        return builder.Build();
-    }
+    private DaprWorkflowClient CreateWorkflowClient() => _fixture.CreateWorkflowClient();
 
     private async Task<string> CreateCaseAsync(string tenantId, string caseName)
     {

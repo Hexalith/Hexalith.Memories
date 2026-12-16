@@ -46,7 +46,9 @@ public sealed class EventIngestionServiceTests
             TenantEventRouteResolution? resolution = null,
             bool preflightEnabled = true,
             IPreflightDedupStore? dedupOverride = null,
-            ISearchIndexMaintenance? searchIndexOverride = null)
+            ISearchIndexMaintenance? searchIndexOverride = null,
+            IPubSubDeliveryAdmission? admissionOverride = null,
+            bool enrollChannel = true)
     {
         TenantEventRoutingOptions opts = new()
         {
@@ -58,7 +60,7 @@ public sealed class EventIngestionServiceTests
         optionsMonitor.CurrentValue.Returns(opts);
 
         ITenantEventRouter router = Substitute.For<ITenantEventRouter>();
-        router.ResolveAsync(Arg.Any<CloudEventEnvelope>(), Arg.Any<CancellationToken>())
+        router.ResolveAsync(Arg.Any<string>(), Arg.Any<CloudEventEnvelope>(), Arg.Any<CancellationToken>())
             .Returns(resolution ?? TenantEventRouteResolution.Accepted(Route));
 
         IEventIngestionWorkflowScheduler scheduler = Substitute.For<IEventIngestionWorkflowScheduler>();
@@ -76,8 +78,14 @@ public sealed class EventIngestionServiceTests
 
         ISearchIndexMaintenance searchIndex = searchIndexOverride ?? Substitute.For<ISearchIndexMaintenance>();
 
+        IPubSubDeliveryAdmission admission = admissionOverride ?? Substitute.For<IPubSubDeliveryAdmission>();
+        if (admissionOverride is null)
+        {
+            admission.AdmitAsync(Arg.Any<string?>(), Arg.Any<CancellationToken>()).Returns(new PubSubDeliveryAdmissionResult(resolution?.Route?.TenantId ?? Route.TenantId, false, null));
+        }
+
         EventIngestionService service = new(
-            router, scheduler, dedup, searchIndex, telemetry, optionsMonitor, NullLogger<EventIngestionService>.Instance);
+            router, scheduler, dedup, searchIndex, telemetry, optionsMonitor, NullLogger<EventIngestionService>.Instance, enrollChannel ? admission : null);
 
         return (service, router, scheduler, dedup, telemetry, opts);
     }
@@ -100,6 +108,72 @@ public sealed class EventIngestionServiceTests
               }
             }
             """).RootElement;
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task RefusalPrecedesRoutingDedupDispatchAndTenantTelemetry(bool enrollChannel, bool retry)
+    {
+        var admission = Substitute.For<IPubSubDeliveryAdmission>();
+        admission.AdmitAsync(Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(new PubSubDeliveryAdmissionResult(null, retry, "opaque-refusal"));
+        var index = Substitute.For<ISearchIndexMaintenance>();
+        var (service, router, scheduler, dedup, telemetry, _) =
+            Build(searchIndexOverride: index, admissionOverride: admission, enrollChannel: enrollChannel);
+
+        foreach (JsonElement envelope in new[] { Envelope(), CuratedChangedEnvelope() })
+        {
+            EventIngestionProcessResult result = await service.ProcessAsync(envelope, TestContext.Current.CancellationToken);
+
+            result.Outcome.ShouldBe(retry ? EventIngestionOutcome.AdmissionRetry : EventIngestionOutcome.DeliveryDropped);
+        }
+
+        router.ReceivedCalls().ShouldBeEmpty();
+        scheduler.ReceivedCalls().ShouldBeEmpty();
+        dedup.ReceivedCalls().ShouldBeEmpty();
+        telemetry.ReceivedCalls().ShouldBeEmpty();
+        index.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(""" "tenantid":"Tenant-1", "data":{} """)]
+    [InlineData(""" "tenantid":"foreign", "data":{} """)]
+    [InlineData(""" "tenantid":"tenant-1","tenantid":"tenant-1","data":{} """)]
+    [InlineData(""" "tenantid":null,"data":{} """)]
+    [InlineData(""" "data":{"metadata":{"tenantId":[]},"payload":{}} """)]
+    [InlineData(""" "data":{"metadata":{"tenantId":"tenant-1","tenantId":"tenant-1"},"payload":{}} """)]
+    [InlineData(""" "tenantid":"tenant-1","data":{"metadata":{"tenantId":"foreign"},"payload":{}} """)]
+    [InlineData(""" "data":{"eventTypeName":"Synthetic","tenantId":"foreign","payload":""} """)]
+    public async Task MalformedOrForeignTenantDeclarationDropsWithoutEffects(string body)
+    {
+        var (service, router, scheduler, dedup, telemetry, _) = Build();
+        JsonElement envelope = Envelope($$""" {"id":"private-id","source":"private-source","type":"private-type",{{body}}} """);
+
+        EventIngestionProcessResult result = await service.ProcessAsync(envelope, TestContext.Current.CancellationToken);
+
+        result.Outcome.ShouldBe(EventIngestionOutcome.DeliveryDropped);
+        router.ReceivedCalls().ShouldBeEmpty();
+        scheduler.ReceivedCalls().ShouldBeEmpty();
+        dedup.ReceivedCalls().ShouldBeEmpty();
+        telemetry.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task BothValidDeclarationsUseTheAdmittedTenant()
+    {
+        var (service, router, _, _, _, _) = Build();
+        JsonElement envelope = Envelope("""
+            {"id":"id","source":"/legacy-foreign","type":"MyApp.Claims.ClaimSubmittedV2",
+             "tenantid":"tenant-1","data":{"metadata":{"tenantId":"tenant-1"},"payload":{}}}
+            """);
+
+        EventIngestionProcessResult result = await service.ProcessAsync(envelope, TestContext.Current.CancellationToken);
+
+        result.Outcome.ShouldBe(EventIngestionOutcome.Accepted);
+        await router.Received(1).ResolveAsync(
+            "tenant-1", Arg.Is<CloudEventEnvelope>(value => value.Source == "/legacy-foreign"), Arg.Any<CancellationToken>());
+    }
 
     [Fact]
     public async Task ProcessAsync_HappyPath_ReturnsAcceptedWithInstanceId()
@@ -305,7 +379,7 @@ public sealed class EventIngestionServiceTests
     public async Task ProcessAsync_RouteResolutionThrows_ReturnsRetryableScheduleFailedOutcome()
     {
         (EventIngestionService service, ITenantEventRouter router, IEventIngestionWorkflowScheduler scheduler, _, _, _) = Build();
-        router.ResolveAsync(Arg.Any<CloudEventEnvelope>(), Arg.Any<CancellationToken>())
+        router.ResolveAsync(Arg.Any<string>(), Arg.Any<CloudEventEnvelope>(), Arg.Any<CancellationToken>())
             .Returns<Task<TenantEventRouteResolution>>(_ => throw new InvalidOperationException("case lease timeout"));
 
         EventIngestionProcessResult result = await service.ProcessAsync(Envelope(), CancellationToken.None);

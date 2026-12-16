@@ -85,26 +85,24 @@ public sealed class DaprCaseCreationLeaseTests(DaprStateSidecarFixture fixture)
             Topic = "events",
             SourceToTenantMap = { { "/claims", tenant } },
         });
-        ITenantStatusAccessor status = Substitute.For<ITenantStatusAccessor>();
-        status.GetStatusAsync(tenant, Arg.Any<CancellationToken>()).Returns(EventStoreTenantStatus.Active);
         ICaseCreationService cases = Substitute.For<ICaseCreationService>();
         cases.CreateCaseAsync(tenant, Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns("case-second");
         CloudEventEnvelope envelope = new("event", "/claims", "Company.Claims.ClaimSubmitted",
             Subject: "claim", Time: null, DataContentType: null, Data: JsonSerializer.SerializeToElement(new { }));
-        TenantEventRouter router = new(options, status, cases, routing);
+        TenantEventRouter router = new(options, cases, routing);
 
         (await publisher.TryStoreCaseIdAsync(independent, aggregate, "foreign-case", token)).ShouldBeTrue();
         (await publisher.TryAcquireCreationLockAsync(tenant, aggregate, lease, token)).ShouldBeTrue();
         (await publisher.TryStoreCaseIdAsync(tenant, aggregate, "case-first", token)).ShouldBeTrue();
         await publisher.ReleaseCreationLockAsync(tenant, aggregate, token);
 
-        (await router.ResolveAsync(envelope, token)).Route!.CaseId.ShouldBe("case-first");
+        (await router.ResolveAsync(tenant, envelope, token)).Route!.CaseId.ShouldBe("case-first");
         _ = await cases.DidNotReceive().CreateCaseAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
         (await publisher.DeleteCaseMappingsAsync(tenant, "case-first", token)).ShouldBe(1);
         (await routing.GetCaseIdAsync(tenant, aggregate, token)).ShouldBeNull();
         (await routing.TryAcquireCreationLockAsync(tenant, aggregate, lease, token)).ShouldBeFalse();
 
-        (await router.ResolveAsync(envelope, token)).Route!.CaseId.ShouldBe("case-second");
+        (await router.ResolveAsync(tenant, envelope, token)).Route!.CaseId.ShouldBe("case-second");
         _ = await cases.Received(1).CreateCaseAsync(tenant, Arg.Any<string>(), Arg.Any<CancellationToken>());
         (await publisher.GetCaseIdAsync(tenant, aggregate, token)).ShouldBe("case-second");
         (await routing.GetCaseIdAsync(independent, aggregate, token)).ShouldBe("foreign-case");

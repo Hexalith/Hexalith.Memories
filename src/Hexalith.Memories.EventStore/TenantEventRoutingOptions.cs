@@ -21,8 +21,7 @@ public sealed class TenantEventRoutingOptions
     /// <summary>Gets or sets the topic the server subscribes to. MVP: single topic per deployment. Required.</summary>
     public string Topic { get; set; } = string.Empty;
 
-    /// <summary>Gets the map of CloudEvents <c>source</c> prefix → tenant id. Longest-prefix wins, case-insensitive.
-    /// Unknown sources are dropped with a warning at the subscription endpoint.</summary>
+    /// <summary>Gets the configured source prefixes used for handler inventory and observation within the admitted tenant.</summary>
     public Dictionary<string, string> SourceToTenantMap { get; init; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Gets the whole-hour handler observation window overrides keyed by exact tenant id.

@@ -12,6 +12,9 @@ using Hexalith.Memories.Contracts.V1;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 /// <summary>Subscription endpoint that receives raw CloudEvents envelopes from DAPR pub/sub.
 ///
@@ -22,10 +25,11 @@ using Microsoft.AspNetCore.Mvc;
 /// <para>The controller delegates all logic to <see cref="IEventIngestionService"/>, which returns the
 /// typed <see cref="EventIngestionProcessResult"/> this controller translates to HTTP responses:</para>
 /// <list type="bullet">
-///   <item><description><see cref="EventIngestionOutcome.Accepted"/> → 200 + <see cref="EventIngestionResponse"/> with instanceId.</description></item>
-///   <item><description><see cref="EventIngestionOutcome.Duplicate"/> → 200 + <c>wasDuplicate = true</c>.</description></item>
-///   <item><description><see cref="EventIngestionOutcome.InvalidCloudEvent"/> → 400 + <see cref="ErrorResponse"/>. DAPR does NOT retry.</description></item>
-///   <item><description><see cref="EventIngestionOutcome.UnknownSource"/> / <see cref="EventIngestionOutcome.AutoCreateDisabled"/> / <see cref="EventIngestionOutcome.CaseCapExceeded"/> → 200 + warning log (intentional drop).</description></item>
+///   <item><description><see cref="EventIngestionOutcome.DeliveryDropped"/> and <see cref="EventIngestionOutcome.AdmissionRetry"/> → 200 + the Dapr DROP or RETRY delivery status.</description></item>
+///   <item><description><see cref="EventIngestionOutcome.Accepted"/> → 200 + <see cref="EventIngestionResponse"/> with instanceId. Dapr retries this application status within its policy.</description></item>
+///   <item><description><see cref="EventIngestionOutcome.Duplicate"/> → 200 + <c>wasDuplicate = true</c>. Dapr retries this application status within its policy.</description></item>
+///   <item><description><see cref="EventIngestionOutcome.InvalidCloudEvent"/> → 400 + <see cref="ErrorResponse"/>. Dapr applies the inbound retry policy.</description></item>
+///   <item><description><see cref="EventIngestionOutcome.UnknownSource"/> / <see cref="EventIngestionOutcome.AutoCreateDisabled"/> / <see cref="EventIngestionOutcome.CaseCapExceeded"/> → 200 + the application status and a warning log. Dapr applies the inbound retry policy.</description></item>
 ///   <item><description><see cref="EventIngestionOutcome.TenantNotFound"/> / <see cref="EventIngestionOutcome.TenantDeleting"/> / <see cref="EventIngestionOutcome.TenantProvisioning"/> / <see cref="EventIngestionOutcome.ScheduleFailed"/> → 500. DAPR retries.</description></item>
 /// </list>
 /// </summary>
@@ -44,11 +48,24 @@ public sealed class EventIngestionController : ControllerBase
     public const string TopicEnvVar = "MEMORIES_EVENTSTORE_TOPIC";
 
     private readonly IEventIngestionService _service;
+    private readonly ILogger<EventIngestionController> _logger;
 
+    /// <summary>Initializes the callback controller.</summary>
+    /// <param name="service">The ingestion service.</param>
     public EventIngestionController(IEventIngestionService service)
+        : this(service, NullLogger<EventIngestionController>.Instance)
+    {
+    }
+
+    /// <summary>Initializes the callback controller with refusal diagnostics.</summary>
+    /// <param name="service">The ingestion service.</param>
+    /// <param name="logger">The logger for sanitized refusal codes.</param>
+    [ActivatorUtilitiesConstructor]
+    public EventIngestionController(IEventIngestionService service, ILogger<EventIngestionController> logger)
     {
         ArgumentNullException.ThrowIfNull(service);
         _service = service;
+        _logger = logger;
     }
 
     /// <summary>Receives a CloudEvents envelope from DAPR pub/sub.</summary>
@@ -62,25 +79,34 @@ public sealed class EventIngestionController : ControllerBase
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<IActionResult> OnEvent(CancellationToken cancellationToken)
     {
-        JsonElement envelope;
-        try
-        {
-            envelope = await ReadRequestBodyAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (JsonException ex)
-        {
-            return BadRequest(new ErrorResponse(
-                Code: "INVALID_CLOUDEVENT",
-                Message: ex.Message,
-                Suggestion: "Ensure the request body is valid JSON and contains a CloudEvents envelope."));
-        }
-
         JsonElement? capturedEnvelope = HttpContext.Items.TryGetValue(CloudEventEnvelopeCaptureMiddleware.CapturedEnvelopeItemKey, out object? item)
             && item is JsonElement captured
             ? captured
             : null;
 
-        JsonElement normalizedEnvelope = CloudEventRequestNormalizer.Normalize(envelope, Request.Headers, capturedEnvelope);
+        JsonElement envelope;
+        try
+        {
+            envelope = capturedEnvelope ?? await ReadRequestBodyAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (JsonException)
+        {
+            return BadRequest(new ErrorResponse(
+                Code: "INVALID_CLOUDEVENT",
+                Message: "CloudEvents envelope is invalid.",
+                Suggestion: "Ensure the request body is valid JSON and contains a CloudEvents envelope."));
+        }
+
+        JsonElement normalizedEnvelope;
+        try
+        {
+            normalizedEnvelope = CloudEventRequestNormalizer.Normalize(envelope, Request.Headers, capturedEnvelope);
+        }
+        catch (InvalidOperationException)
+        {
+            EventStoreIntegrationLog.DeliveryRefused(_logger, "invalid-tenant-declaration");
+            return Ok(new { status = "DROP" });
+        }
 
         EventIngestionProcessResult result = await _service
             .ProcessAsync(normalizedEnvelope, cancellationToken)
@@ -88,6 +114,8 @@ public sealed class EventIngestionController : ControllerBase
 
         return result.Outcome switch
         {
+            EventIngestionOutcome.DeliveryDropped => Ok(new { status = "DROP" }),
+            EventIngestionOutcome.AdmissionRetry => Ok(new { status = "RETRY" }),
             EventIngestionOutcome.Accepted => Ok(result.Response),
             EventIngestionOutcome.Duplicate => Ok(result.Response),
             EventIngestionOutcome.UnknownSource => Ok(result.Response),

@@ -34,6 +34,55 @@ using StackExchange.Redis;
 /// through ASP.NET Core without requiring a running Redis / FalkorDB / DAPR sidecar.</summary>
 internal sealed class EventStoreWebAppFactory : WebApplicationFactory<Program>
 {
+    internal const string ReceiverToken = "fixture-receiver-application-token";
+
+    private string? _transportBindingPath;
+
+    internal IPubSubDeliveryAdmission? DeliveryAdmission { get; set; }
+
+    internal static EventStoreWebAppFactory ForDelivery()
+    {
+        var factory = new EventStoreWebAppFactory();
+        factory.EnrollChannel();
+        var admission = Substitute.For<IPubSubDeliveryAdmission>();
+        admission.AdmitAsync(Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(new PubSubDeliveryAdmissionResult("acme", false, null));
+        factory.DeliveryAdmission = admission;
+        return factory;
+    }
+
+    internal void EnrollChannel(string topic = "memories-events", string component = "pubsub")
+    {
+        _transportBindingPath = Path.GetTempFileName();
+        File.WriteAllText(_transportBindingPath, System.Text.Json.JsonSerializer.Serialize(new
+        {
+            component,
+            topic,
+            publisher = "eventstore",
+        }));
+        ConfigurationOverrides[PubSubTransportBinding.PathConfigurationKey] = _transportBindingPath;
+        ConfigurationOverrides["EventStoreIntegration:Routing:Topic"] = topic;
+        ConfigurationOverrides[DaprApplicationTokenMiddleware.AppApiTokenOverrideConfigurationKey] = ReceiverToken;
+    }
+
+    protected override void ConfigureClient(HttpClient client)
+    {
+        base.ConfigureClient(client);
+        if (_transportBindingPath is not null)
+        {
+            client.DefaultRequestHeaders.Add(DaprApplicationTokenMiddleware.DaprApiTokenHeader, ReceiverToken);
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        if (disposing && _transportBindingPath is not null)
+        {
+            File.Delete(_transportBindingPath);
+        }
+    }
+
     public ITenantEventRouter Router { get; } = Substitute.For<ITenantEventRouter>();
 
     public IEventIngestionWorkflowScheduler Scheduler { get; } = Substitute.For<IEventIngestionWorkflowScheduler>();
@@ -135,6 +184,12 @@ internal sealed class EventStoreWebAppFactory : WebApplicationFactory<Program>
             services.RemoveAll<IMemoriesCommandStore>();
             services.RemoveAll<ICaseProjectionWorkflowScheduler>();
             services.AddSingleton(Router);
+            if (DeliveryAdmission is not null)
+            {
+                services.RemoveAll<IPubSubDeliveryAdmission>();
+                services.AddSingleton(DeliveryAdmission);
+            }
+
             services.AddSingleton(Scheduler);
             services.AddSingleton(TenantStatus);
             services.AddSingleton(CaseCreator);

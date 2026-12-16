@@ -18,7 +18,7 @@ public enum EventIngestionOutcome
     /// <summary>CloudEvents envelope missing required field (<c>id</c>/<c>source</c>/<c>type</c>/<c>data</c>).</summary>
     InvalidCloudEvent,
 
-    /// <summary>Source matched no entry in the tenant map. Drop with 200 — no DAPR retry.</summary>
+    /// <summary>Legacy outcome for a source with no mapping.</summary>
     UnknownSource,
 
     /// <summary>Resolved tenant does not exist. Return 500 so DAPR retries or reaches a configured dead-letter topic.</summary>
@@ -38,4 +38,10 @@ public enum EventIngestionOutcome
 
     /// <summary>Workflow scheduling failed transiently. Preflight reservation (if any) has been released.</summary>
     ScheduleFailed,
+
+    /// <summary>Channel routing or its tenant declaration was invalid. Drop the delivery.</summary>
+    DeliveryDropped,
+
+    /// <summary>Authoritative workload admission was refused or unavailable. Retry within the Dapr policy.</summary>
+    AdmissionRetry,
 }

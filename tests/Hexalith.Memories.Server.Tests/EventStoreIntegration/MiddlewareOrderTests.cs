@@ -27,7 +27,7 @@ using Shouldly;
 /// the plain-JSON ingestion path.</summary>
 public sealed class MiddlewareOrderTests : System.IDisposable
 {
-    private readonly EventStoreWebAppFactory _factory = new();
+    private readonly EventStoreWebAppFactory _factory = EventStoreWebAppFactory.ForDelivery();
 
     [Fact]
     public async Task CloudEventsIsNoOpForPlainJson_ReachesEventsIngestUnwrapped()
@@ -50,7 +50,7 @@ public sealed class MiddlewareOrderTests : System.IDisposable
             }
             """;
         _factory.Router
-            .ResolveAsync(Arg.Any<CloudEventEnvelope>(), Arg.Any<System.Threading.CancellationToken>())
+            .ResolveAsync(Arg.Any<string>(), Arg.Any<CloudEventEnvelope>(), Arg.Any<System.Threading.CancellationToken>())
             .Returns(TenantEventRouteResolution.Accepted(new TenantEventRoute("acme", "c1", "Claims")));
         _factory.PreflightDedup
             .TryReserveAsync(Arg.Any<string>(), Arg.Any<System.TimeSpan>(), Arg.Any<System.Threading.CancellationToken>())
@@ -85,7 +85,7 @@ public sealed class MiddlewareOrderTests : System.IDisposable
             }
             """;
         _factory.Router
-            .ResolveAsync(Arg.Any<CloudEventEnvelope>(), Arg.Any<System.Threading.CancellationToken>())
+            .ResolveAsync(Arg.Any<string>(), Arg.Any<CloudEventEnvelope>(), Arg.Any<System.Threading.CancellationToken>())
             .Returns(TenantEventRouteResolution.Accepted(new TenantEventRoute("acme", "c1", "Claims")));
         _factory.PreflightDedup
             .TryReserveAsync(Arg.Any<string>(), Arg.Any<System.TimeSpan>(), Arg.Any<System.Threading.CancellationToken>())
@@ -110,12 +110,13 @@ public sealed class MiddlewareOrderTests : System.IDisposable
     [InlineData(true)]
     public async Task SubscribeHandler_ExposesEventStoreTopicBindingOnlyOutsideDeclarativeMode(bool? declarativeSubscriptions)
     {
-        if (declarativeSubscriptions.HasValue)
+        using var unqualified = new EventStoreWebAppFactory();
+        if (declarativeSubscriptions is true)
         {
-            _factory.ConfigurationOverrides["Dapr:DeclarativeSubscriptions"] = declarativeSubscriptions.Value ? "true" : "false";
+            unqualified.ConfigurationOverrides["Dapr:DeclarativeSubscriptions"] = "true";
         }
 
-        using HttpClient client = _factory.CreateClient();
+        using HttpClient client = declarativeSubscriptions is true ? unqualified.CreateClient() : _factory.CreateClient();
         if (declarativeSubscriptions is true)
         {
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ServerTestBearerToken.Create());

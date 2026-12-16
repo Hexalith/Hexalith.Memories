@@ -35,6 +35,7 @@ using StackExchange.Redis;
 /// under the fixture's deterministic embedding provider) for every restored unit.
 /// Exercises the Docker-backed topology, including the same-workflow retry after a partial restore write.
 /// </summary>
+[Collection("AspireIngestionPipeline")]
 public sealed partial class BackupRestoreFidelityIntegrationTests
 {
     /// <summary>
@@ -42,6 +43,9 @@ public sealed partial class BackupRestoreFidelityIntegrationTests
     /// every hash and every edge round-trips with re-derived vectors present.
     /// </summary>
     /// <param name="interruptDataPlane">Whether to force a live graph write to fail during the first activity attempt.</param>
+    /// <summary>Initializes the restore assertions with the shared fast topology.</summary>
+    public BackupRestoreFidelityIntegrationTests(AspireIngestionPipelineFixture fixture) => _fixture = fixture;
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

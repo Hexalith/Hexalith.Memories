@@ -1,38 +1,8 @@
 # EventStore / Hexalith Module Event Integration — DAPR Pub/Sub Subscription (Story 9.1)
 
-Zero-code DAPR pub/sub subscription for `Hexalith.Memories`. Configure one topic, publish CloudEvents
-to it, and the Memories server ingests the event payload into the existing ingestion workflow —
-no mapping code required. Scope: **one topic per deployment**; dual-embeddings and causal-edge
-indexing are Story 9.2+.
-
-This is the **cross-module event-intake contract** for all Hexalith modules — Tenants, Parties, and
-future modules publish their domain event streams through this same Dapr pub/sub path. It is **not** an
-EventStore-only integration: the package name reflects the publisher SDK, but any Hexalith module is a
-first-class publisher. See [§1.6 Route surface for Hexalith modules](#16-route-surface-for-hexalith-modules)
-for the canonical module-to-Memories flow and a shared-topic `SourceToTenantMap` example covering two
-modules (`hexalith/tenants` and `hexalith/parties`) on one topic.
-
-- **Status:** Phase 1.5
-- **Package:** [`Hexalith.Memories.EventStore`](../../src/Hexalith.Memories.EventStore/) (NuGet-publishable)
-- **Server wiring:** [`Hexalith.Memories.Server/EventStoreIntegration/`](../../src/Hexalith.Memories.Server/EventStoreIntegration/)
-- **Broker component:** [`deploy/dapr/components/pubsub.yaml`](../../deploy/dapr/components/pubsub.yaml)
-
----
-
-## Evidence claim boundary
-
-`Hexalith.Memories.EventStore` names the Memories adapter package; its participation does not prove that
-an EventStore command gateway produced the event. The focused Aspire integration coverage exercises two
-Memories-owned intake paths: direct `POST /events/ingest` and Dapr publish to the Memories `pubsub`
-subscription. Those paths prove the Memories Redis/FalkorDB + Dapr event-intake boundary.
-
-The current AppHost does not provision an `eventstore` gateway resource. EventStore-to-Memories or
-unqualified full-stack EventStore proof therefore remains unavailable under accepted blocker
-`23.7-APPHOST-EVENTSTORE-FULLSTACK`. Story 28.1 owns closure through exact approved identity adoption,
-single-owner `statestore`/`pubsub` composition, and a real EventStore-originating publish with persisted,
-searchable, duplicate-replay, and tenant-isolation evidence.
-
----
+The Memories Server accepts CloudEvents through an enrolled Dapr pub/sub channel. The operator
+artifact assigns one candidate tenant to the subscribing component, topic and scoped publisher.
+Delivery requires the publisher's ordinary workload admission and a positive receiver-token check.
 
 ## 1. Setup
 
@@ -52,24 +22,14 @@ dotnet add package Hexalith.Memories.EventStore
 
 ### 1.2 Register services
 
-```csharp
-builder.Services
-    .AddControllers()
-    .AddApplicationPart(typeof(Hexalith.Memories.EventStore.EventIngestionController).Assembly);
+The Memories Server registers the EventStore integration with `AddServerEventStoreIntegration`.
+It runs the Dapr app-token middleware before capturing the structured envelope and running
+`UseCloudEvents()`. After mapping controllers and the Dapr subscription handler, the Server
+validates that the enrollment matches the exact callback endpoint and its component and topic.
 
-// In the Memories Server, this calls AddMemoriesEventStoreIntegration and wires the five adapter
-// implementations (workflow scheduler, tenant status, case creation, telemetry, preflight dedup).
-builder.Services.AddServerEventStoreIntegration(builder.Configuration);
-
-var app = builder.Build();
-
-// Middleware + controller mapping order (ADR 9.1 Middleware order).
-app.UseCloudEvents();
-app.MapControllers();
-app.MapSubscribeHandler();
-// EventStore resolves the controller topic from MEMORIES_EVENTSTORE_TOPIC before Dapr reads endpoint
-// metadata, so the canonical /dapr/subscribe probe exposes the concrete topic value.
-```
+A downstream host using `AddMemoriesEventStoreIntegration` must provide an
+`IPubSubDeliveryAdmission` implementation backed by an authenticated channel and committed tenant
+proof. A package host without an admission adapter refuses delivery.
 
 ### 1.2.1 Public wiring surface (stable) - Story 18.1
 
@@ -102,30 +62,21 @@ stability contract and the compile-time resolution guard that enforces it.
 
 ### 1.3 Wire the pub/sub broker
 
-Production deployments bind-mount `deploy/dapr/components/pubsub.yaml` and inject:
+Enroll a single programmatic subscription per Server. Preflight the effective publisher, subscriber,
+Dapr configuration and operator artifact before deployment. Provision the publisher's explicit tenant
+grant and wait for committed `Active` state. Mount the preflight JSON read-only and set
+`EventStoreIntegration__TransportBindingPath`. The shipped component convention is `pubsub`
+and `MEMORIES_EVENTSTORE_TOPIC` is `memories-events`. See [operator enrollment](../operations/deployment-configuration.md#pubsub-event-intake-deployment-surface).
 
-- `PUBSUB_REDIS_HOST` — broker endpoint.
-- `PUBSUB_REDIS_PASSWORD` — broker credential (via the platform secret manager).
-- `MEMORIES_EVENTSTORE_TOPIC` — topic name to subscribe to. **Must match** `EventStoreIntegration:Routing:Topic`.
-
-Aspire (local dev) registers the component programmatically in
-[`src/Hexalith.Memories.AppHost/Program.cs`](../../src/Hexalith.Memories.AppHost/Program.cs) — the broker
-reuses the existing Redis dependency.
-
-### 1.4 Configure routing
-
-`appsettings.Development.json`:
+### 1.4 Configure case routing
 
 ```json
 {
     "EventStoreIntegration": {
+        "TransportBindingPath": "/etc/memories/pubsub-channel.json",
         "Routing": {
             "PubSubName": "pubsub",
             "Topic": "memories-events",
-            "SourceToTenantMap": {
-                "enterprise/claims": "acme-claims",
-                "enterprise/billing": "acme-billing"
-            },
             "AutoCreateCases": true,
             "CaseNameTemplate": "events:{aggregateType}",
             "MaxAutoCreatedCasesPerTenant": 100,
@@ -135,6 +86,9 @@ reuses the existing Redis dependency.
     }
 }
 ```
+
+`SourceToTenantMap` remains an optional inventory configuration. An admitted event can contribute
+to a matching source entry owned by that tenant. The protected operator artifact supplies tenant authority.
 
 ### 1.5 Environment defaults table
 
@@ -147,67 +101,27 @@ reuses the existing Redis dependency.
 
 ### 1.6 Route surface for Hexalith modules
 
-The Memories Server is the sidecar-managed event subscriber for Hexalith modules. Domain modules publish
-CloudEvents to the configured DAPR pub/sub component and shared-topic pattern; they do not call Memories
-REST ingestion directly for domain event streams.
+Hexalith modules use the enrolled publisher sidecar and the channel authorized for the target tenant.
+Dapr calls `GET /dapr/subscribe` for programmatic discovery and `POST /events/ingest` for delivery.
+The receiving sidecar must present its dedicated app token. The mTLS service-invocation policy
+excludes both paths. `/process` belongs to the domain service.
 
-**Canonical cross-module event flow.** Every Hexalith module event reaches Memories through exactly this
-path, with no per-module ingestion code:
-
-`Hexalith module -> Dapr pub/sub component -> Memories Server sidecar -> POST /events/ingest -> EventIngestionService -> DaprWorkflowClient.ScheduleNewWorkflowAsync(IngestionWorkflow)`
-
-A publisher only needs Dapr pub/sub write access to the shared topic and a `source` prefix that is mapped
-in `SourceToTenantMap`. The REST `POST /api/v1/ingest` path remains for **external content** ingestion only;
-Hexalith module event streams always use the pub/sub path above.
-
-**Shared-topic `SourceToTenantMap` example (two Hexalith modules on one topic).** Both `hexalith/tenants`
-and `hexalith/parties` publish to the same `memories-events` topic; the `source` prefix is what routes each
-module's stream to its configured tenant:
-
-```json
-{
-    "EventStoreIntegration": {
-        "Routing": {
-            "PubSubName": "pubsub",
-            "Topic": "memories-events",
-            "SourceToTenantMap": {
-                "hexalith/tenants": "tenant-events",
-                "hexalith/parties": "party-events"
-            }
-        }
-    }
-}
-```
-
-Source-prefix matching is **longest-prefix-wins and case-insensitive**; `source` is the publisher's
-**stable identity**, not a deploy-time URL (see §5); and an unmapped `source` drops as `unknown-source`
-(EventId 9110) with **no DAPR retry** (see §6). One topic serves every module in a deployment — independent
-topics require separate Memories deployments per topic until multi-topic routing is approved (see §8).
-
-The published operation surface for DAPR ACL and route review is:
-
-- `GET /dapr/subscribe` for subscription discovery.
-- `POST /events/ingest` for DAPR pub/sub delivery through the Memories Server sidecar.
-
-`/process` is not part of the Memories event-ingest surface. ACLs or downstream runbooks that reference
-`/process` are using the wrong operation path.
-
-When one shared topic cannot satisfy independent routing or retention requirements, run separate Memories
-deployments per topic until multi-topic routing in a single deployment is approved.
-
----
+One subscription serves one tenant. Deployments per topic use independently enrolled routes and
+isolated backlogs. The pinned Hexalith.Tenants and Hexalith.Platform local consumers must migrate
+their source-map profiles to enrolled channels before intake can resume.
 
 ## 2. CloudEvents envelope requirements
 
 | Field             | Required | Notes                                                                                                                                                                     |
 | ----------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `id`              | **Yes**  | Drives idempotency — the existing `DedupKeyBuilder` hashes this as `sourceUri`. Must be globally unique per at-least-once semantics.                                      |
-| `source`          | **Yes**  | Publisher-supplied URI-reference. Matched longest-prefix (case-insensitive) against `SourceToTenantMap`.                                                                  |
+| `source`          | **Yes**  | Publisher-supplied URI-reference preserved as event metadata.                                                                  |
 | `type`            | **Yes**  | Aggregate type extracted from the **second dotted segment** (e.g. `MyApp.Claims.ClaimSubmittedV2` → `Claims`). Falls back to the full type when no second segment exists. |
 | `subject`         | Optional | Aggregate identifier. Absent values persist as `(unset)`. Exact-match filterable via the `cloudevent.subject` metadata field (AC #2, #4).                                 |
 | `time`            | Optional | ISO-8601 publisher-supplied timestamp. Preserved verbatim; **never replaced with server time** (clock-skew risk).                                                         |
 | `datacontenttype` | Optional | Defaults to `application/json` when absent.                                                                                                                               |
-| `data`            | **Yes**  | Event payload. Missing or null `data` returns `400 INVALID_CLOUDEVENT`.                                                                                                   |
+| `data` | **Yes** | Event payload. Missing or null `data` returns `400 INVALID_CLOUDEVENT`. |
+| `tenantid` | Optional | Structured extension, binary `ce-tenantid` header or native EventStore `metadata.tenantId` and flat native EventStore `data.tenantId`. For `SearchIndexEntryChanged` and `SearchIndexEntryRemoved`, `data.tenantId` is required. Every supplied declaration must match the admitted tenant ordinally. Duplicate or malformed declarations drop the delivery. |
 
 ### 2.1 Aggregate-type extraction
 
@@ -226,20 +140,18 @@ to drive the dedicated exact-match TAG filter instead of a fuzzy metadata text m
 
 ## 3. At-least-once + dead-letter + replay semantics
 
-DAPR pub/sub is at-least-once. The subscription endpoint translates each outcome to the HTTP-status
-DAPR expects:
+Dapr pub/sub is at-least-once. Dapr interprets both the callback HTTP status and the response body. [Dapr subscriber responses](https://docs.dapr.io/reference/api/pubsub_api/)
+
 
 | Situation                                                | HTTP                                    | DAPR behavior                                                 |
 | -------------------------------------------------------- | --------------------------------------- | ------------------------------------------------------------- |
-| Accepted — workflow scheduled                            | 200 + `accepted`                        | No retry.                                                     |
-| Duplicate — preflight, workflow-level dedup, or deterministic workflow instance already exists | 200 + `duplicate`                       | No retry.                                                     |
-| Unknown source                                           | 200 + `unknown-source` + Warning log    | No retry (publisher never mapped).                            |
-| Tenant not found                                         | 500 + `tenant-not-found` + Warning log  | Retry; reaches DLT only if operators configure DAPR retry + dead-letter topics. |
-| Tenant deleting or unavailable                          | 500 + `tenant-deleting` + Warning log   | Retry; reaches DLT only if operators configure DAPR retry + dead-letter topics. |
-| Auto-create disabled                                     | 200 + `auto-create-disabled`            | No retry (operator opted out).                                |
-| Case cap exceeded                                        | 200 + `case-cap-exceeded` + Warning log | No retry.                                                     |
-| Tenant provisioning                                      | 500                                     | Retries until tenant becomes active or retry budget exhausts. |
-| Malformed envelope (`id`/`source`/`type`/`data` missing) | 400 + `INVALID_CLOUDEVENT`              | Dead-letter topic (if configured); else dropped.              |
+| Accepted — workflow scheduled                            | 200 + `accepted`                        | Dapr 1.19.3 retried this application status within the configured bound.                                                     |
+| Duplicate — preflight, workflow-level dedup, or deterministic workflow instance already exists | 200 + `duplicate`                       | Dapr 1.19.3 retried this application status within the configured bound.                                                     |
+| Channel route absent or ambiguous, or tenant declaration invalid or mismatched | 200 + `DROP` | No retry. |
+| Committed proof or artifact read unavailable, or ordinary workload admission refused | 200 + `RETRY` | Bounded Dapr retry. |
+| Auto-create disabled                                     | 200 + `auto-create-disabled`            | Dapr retries the application status within the configured bound.                                |
+| Case cap exceeded                                        | 200 + `case-cap-exceeded` + Warning log | Dapr retries the application status within the configured bound.                                                     |
+| Malformed envelope (`id`/`source`/`type`/`data` missing) | 400 + `INVALID_CLOUDEVENT`              | Dapr retries within the configured bound. A configured dead-letter topic receives exhausted deliveries.              |
 | Transient scheduling failure                             | 500 (preflight reservation released)    | DAPR retries on clean key.                                    |
 
 ### 3.1 Replay semantics
@@ -251,62 +163,34 @@ replay-after-tenant-restore**.
 
 There is no `forceReplay` bypass. For projection loss, keep the live tenant and its deduplication evidence intact. Select a supported recovery method or stop if the projections cannot be recovered. Tenant erasure permanently retires the identity. See [Index Rebuild](../operations/index-rebuild.md).
 
-### 3.2 Routing-config changes must quiesce the stream
+### 3.2 Channel changes require a coordinated cutover
 
-If an operator flips `AutoCreateCases` off → on or renames a `SourceToTenantMap` entry between
-two redeliveries of the same event, the case mapping changes and the second delivery produces a
-second memory unit (different `caseId` → different dedup key). Document this at the operator level:
-"routing config changes require a quiesce of the publisher first, then a drain of in-flight events,
-then the flip."
-
----
+Pause the publisher and drain or isolate the backlog before changing the bound tenant or channel.
+Run preflight again after scope changes and restart the receiver with the new file and matching
+endpoint metadata.
 
 ## 4. Publisher trust & spoofing — deploy-time mitigations
 
-**Threat:** any process with DAPR pub/sub write access can publish CloudEvents with an arbitrary
-`source` string. An insider or compromised service publishing `source=enterprise/hr` routes to the
-`hr-tenant` without any authentication check. `source` is an auth-like boundary with no auth.
-
-**MVP mitigations (deploy-time, not code):**
-
-1. Restrict publisher access via `publishAllowedTopics` and component-level access control in
-   [`deploy/dapr/components/pubsub.yaml`](../../deploy/dapr/components/pubsub.yaml).
-2. Do not expose the broker externally. All publisher traffic must go through an authenticated
-   service mesh or sidecar with a mutual-TLS policy.
-3. Log `memories_eventstore_unknownsource_total{source}` per-source (EventId 9110) and alert on
-   unexpected sources (§6 Alerting).
-
-**Phase 2 evolution (out of scope for 9.1):** signed JWT in a CloudEvents extension attribute
-(e.g. `tenantidtoken`) verified against a tenant public key in TenantRegistry. Out of scope here.
-
----
+The receiving sidecar token authenticates the application hop. The protected broker scope supplies
+the single publisher identity. Restrict direct broker writers and confirm the receiver policy denies
+service invocation to the callback. Keep the receiver's token private to the receiver and its
+sidecar. Confirm the publisher is allowlisted in the current artifact and granted access in the
+tenant's committed lifecycle stream.
 
 ## 5. Source-stability publisher contract
 
-Publishers MUST treat `source` as a stable identifier, not a deploy-time URL. A routine
-certificate-migration or hostname-flip that changes `https://` ↔ `http://` or adds a port number
-breaks longest-prefix matching and causes events to be silently dropped as `UnknownSource`.
-
-**Contract:**
-
-- `source` is an opaque identifier chosen at publisher design time.
-- Operators configuring `SourceToTenantMap` should match on a semantic prefix
-  (e.g. `enterprise/claims`) — not a full URL.
-- Publishers changing `source` must coordinate a `SourceToTenantMap` config update + rolling
-  deploy with the subscriber; a unilateral change on the publisher side is a breaking change.
-
----
+Treat `source` as a stable event identifier for provenance and diagnostics. Scope tenant authority
+through the enrolled channel for each delivery.
 
 ## 6. Alerting recommendations
 
-| Signal                                                | Source            | Recommended alert                                                                                                           |
-| ----------------------------------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `memories_eventstore_unknownsource_total{source=...}` | EventId 9110      | Rate of increase > 0 for 5 min pages the subscriber team. Indicates publisher drift or a misconfigured `SourceToTenantMap`. |
-| EventId 9111 / 9112 (tenant deleting/unavailable or missing) | Warning      | Rate > 0 for 5 min warns operators to fix tenant rollout/registry state or inspect DAPR retry/DLT.                         |
-| EventId 9121 (invalid-envelope)                       | Error             | Rate > 5/min pages. Indicates a publisher is emitting malformed CloudEvents.                                                |
-| EventId 9120 (schedule-failed)                        | Error             | Rate > 1/min pages. Transient DAPR sidecar / workflow runtime problem.                                                      |
-| EventId 9105 (routing-config-unknown-tenant)          | Critical, startup | Fail-fast crash — do not restart the pod without fixing config.                                                             |
-| EventId 9114 (case-cap-exceeded)                      | Warning           | Warn operator; likely aggregate-type cardinality misconfiguration (e.g. `type` encoded into an id).                         |
+| Signal | Source | Recommended alert |
+| --- | --- | --- |
+| EventId 9129 (pub/sub delivery refused) | Warning | Inspect the sanitized reason code for channel drift, tenant declarations or unavailable admission proof. |
+| EventId 9121 (invalid-envelope) | Error | Rate > 5/min pages. Inspect publisher envelope formatting. |
+| EventId 9120 (schedule-failed) | Error | Rate > 1/min pages. Inspect the Dapr workflow runtime. |
+| EventId 9105 (routing-config-unknown-tenant) | Critical, startup | Fix the configured handler inventory tenant. |
+| EventId 9114 (case-cap-exceeded) | Warning | Check aggregate-type cardinality and case provisioning. |
 
 ---
 
@@ -337,7 +221,7 @@ resiliency policy's `max-duration` at `23h` so the default 24h TTL covers it.
   memory unit per event with standard single-embedding ingestion.
 - **Subject may be absent.** Missing `subject` is preserved as `(unset)` — grouping by aggregate
   requires the publisher to send a subject.
-- **Publisher spoofing.** `source` is not authenticated. See §4.
+- **Publisher identity depends on broker exclusivity.** Only the scoped publisher may write to the enrolled stream. See §4.
 - **No dead-letter configuration in-repo.** `pubsub.yaml` does not define a DLT; operators opt into
   DAPR DLT at the component level when needed.
 
@@ -345,15 +229,12 @@ resiliency policy's `max-duration` at `23h` so the default 24h TTL covers it.
 
 ## 9. Troubleshooting — "Why didn't my event appear?"
 
-1. **Check subscription discovery.** `curl $DAPR_HTTP_ENDPOINT/dapr/subscribe` should include an
-   entry with `pubsubname=pubsub` + your configured topic + `route=/events/ingest`. If empty, the
-   controller's environment-backed subscription metadata did not resolve. Usually means `MEMORIES_EVENTSTORE_TOPIC` is
-   not set or does not match `EventStoreIntegration:Routing:Topic`.
-2. **Check source mapping.** If you see EventId 9110 (`UnknownSource`) for your event, the `source`
-   field does not match any `SourceToTenantMap` prefix. Matching is case-insensitive longest-prefix.
-3. **Check tenant status.** EventId 9111 → tenant is deleting or unavailable (retry); 9102 → tenant
-   is provisioning (retry); 9112 → tenant does not exist (retry). Fix the tenant rollout/registry
-   state first, then inspect DAPR retry/DLT if the event remains undelivered.
+1. **Check subscription discovery.** An enrolled receiver advertises its single component, topic
+   and callback. Confirm the read-only binding file and a working receiver token.
+2. **Check the channel and declaration.** EventId 9129 records sanitized codes for an absent route,
+   invalid declaration or mismatch with the enrolled tenant.
+3. **Check admission.** Confirm the protected artifact allowlists the publisher and selects the
+   intended tenant. Confirm the committed tenant state is `Active` with that publisher's grant.
 4. **Check malformed envelope.** EventId 9121 → the envelope is missing `id`/`source`/`type`/`data`.
    Review the publisher to ensure all required fields are present and non-empty.
 5. **Check workflow scheduling.** EventId 9120 → DAPR workflow scheduling threw. Check the DAPR
@@ -368,7 +249,7 @@ resiliency policy's `max-duration` at `23h` so the default 24h TTL covers it.
 ## 10. Worked example — from publish to searchable memory
 
 ```csharp
-// Publisher (downstream service).
+// Run under the scoped EventStore publisher identity after enrollment.
 var daprClient = new DaprClientBuilder().Build();
 await daprClient.PublishEventAsync(
     pubsubName: "pubsub",
@@ -386,8 +267,8 @@ await daprClient.PublishEventAsync(
 Expected server behavior (all green):
 
 1. DAPR sidecar POSTs the CloudEvent to `/events/ingest`.
-2. `EventIngestionController` → `EventIngestionService` → routes `source=enterprise/claims` →
-   `acme-claims` tenant → case `events:Claims` (auto-created on first event for this aggregate-type).
+2. Admission resolves the enrolled component, topic and publisher to `acme-claims`, verifies its
+   committed grant and lifecycle state, then resolves the case `events:Claims`.
 3. Preflight dedup reserves `dedup:acme-claims:<caseId>:<sha256(cloudeventid)>`.
 4. `IngestionWorkflow` extracts the JSON payload, generates an embedding, indexes it syntactically,
    semantically, and into the graph.
@@ -742,7 +623,7 @@ memories --format table handlers list
 **When to check:** after a config-deploy that touched `EventStoreIntegration:Routing:SourceToTenantMap`, or when
 investigating "why didn't event X flow?" — the per-handler `eventsProcessedCount` and `lastEventAt` columns
 reflect observations attributed to that configured source prefix. Accepted events are attributed to the
-exact prefix selected by the longest-prefix router, not to the aggregate name or the raw CloudEvent source.
+longest matching configured prefix owned by the admitted tenant.
 
 ### §11.2 Mismatch categories
 

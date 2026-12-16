@@ -40,6 +40,101 @@ internal static class CloudEventEnvelopeParser
         return new CloudEventEnvelope(id, source, type, subject, time, dataContentType, data);
     }
 
+    /// <summary>Reads all supported tenant declarations and requires them to agree ordinally.</summary>
+    internal static bool TryReadTenantDeclaration(JsonElement root, out string? tenantId)
+    {
+        tenantId = null;
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            return true;
+        }
+
+        if (!TryGetUniqueProperty(root, "tenantid", out JsonElement outer)
+            || !TryMergeTenantDeclaration(outer, ref tenantId)
+            || !TryGetUniqueProperty(root, "data", out JsonElement data))
+        {
+            return false;
+        }
+
+        if (root.TryGetProperty("type", out JsonElement type) && type.ValueKind == JsonValueKind.String
+            && CuratedSearchIndexEventTypes.IsCuratedType(type.GetString()))
+        {
+            return data.ValueKind == JsonValueKind.Object
+                && TryGetUniqueProperty(data, "tenantId", out JsonElement curated)
+                && curated.ValueKind != JsonValueKind.Undefined
+                && TryMergeTenantDeclaration(curated, ref tenantId);
+        }
+
+        // Native EventStore publications carry a payload beside either structured metadata
+        // or the flattened metadata in current EventStore Server publications.
+        if (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty("payload", out _))
+        {
+            return true;
+        }
+
+        if (!TryGetUniqueProperty(data, "metadata", out JsonElement metadata))
+        {
+            return false;
+        }
+
+        if (metadata.ValueKind != JsonValueKind.Undefined
+            && (metadata.ValueKind != JsonValueKind.Object
+                || !TryGetUniqueProperty(metadata, "tenantId", out JsonElement native)
+                || !TryMergeTenantDeclaration(native, ref tenantId)))
+        {
+            return false;
+        }
+
+        return !data.TryGetProperty("eventTypeName", out _)
+            || (TryGetUniqueProperty(data, "tenantId", out JsonElement flattened)
+                && TryMergeTenantDeclaration(flattened, ref tenantId));
+    }
+
+    /// <summary>Checks the syntax of a declared tenant identifier without normalizing its value.</summary>
+    internal static bool IsWellFormedTenantDeclaration(string? value)
+        => value is { Length: > 0 and <= 128 }
+            && value.All(static character => char.IsAsciiLetterOrDigit(character) || character == '-');
+
+    private static bool TryMergeTenantDeclaration(JsonElement value, ref string? tenantId)
+    {
+        if (value.ValueKind == JsonValueKind.Undefined)
+        {
+            return true;
+        }
+
+        if (value.ValueKind != JsonValueKind.String
+            || value.GetString() is not { } declaration
+            || !IsWellFormedTenantDeclaration(declaration)
+            || (tenantId is not null && !string.Equals(tenantId, declaration, StringComparison.Ordinal)))
+        {
+            return false;
+        }
+
+        tenantId = declaration;
+        return true;
+    }
+
+    private static bool TryGetUniqueProperty(JsonElement element, string name, out JsonElement value)
+    {
+        value = default;
+        foreach (JsonProperty property in element.EnumerateObject())
+        {
+            if (!string.Equals(name, property.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (value.ValueKind != JsonValueKind.Undefined || !property.NameEquals(name))
+            {
+                return false;
+            }
+
+            value = property.Value;
+        }
+
+        return true;
+    }
+
     private static string RequiredString(JsonElement root, string property)
     {
         if (!root.TryGetProperty(property, out JsonElement element) || element.ValueKind != JsonValueKind.String)

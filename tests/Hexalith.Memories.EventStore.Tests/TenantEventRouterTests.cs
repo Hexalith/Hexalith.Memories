@@ -23,7 +23,6 @@ public sealed class TenantEventRouterTests
 
     private static TenantEventRouter BuildRouter(
         TenantEventRoutingOptions options,
-        ITenantStatusAccessor statusAccessor,
         ICaseCreationService caseCreationService,
         IAggregateCaseMappingStore? caseMapStore = null)
     {
@@ -31,7 +30,6 @@ public sealed class TenantEventRouterTests
         optionsMonitor.CurrentValue.Returns(options);
         return new TenantEventRouter(
             optionsMonitor,
-            statusAccessor,
             caseCreationService,
             caseMapStore ?? new InMemoryAggregateCaseMappingStore());
     }
@@ -40,19 +38,20 @@ public sealed class TenantEventRouterTests
         => new("evt-1", source, type, Subject: "agg-1", Time: null, DataContentType: null, Data: EmptyData);
 
     [Fact]
-    public async Task ResolveAsync_UnknownSource_ReturnsUnknownSource()
+    public async Task ResolveAsync_UnmappedSourceUsesAdmittedTenant()
     {
         TenantEventRoutingOptions options = new() { Topic = "t" };
 
-        ITenantStatusAccessor statusAccessor = Substitute.For<ITenantStatusAccessor>();
         ICaseCreationService cases = Substitute.For<ICaseCreationService>();
+        cases.CreateCaseAsync("hr-tenant", Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns("case-1");
 
-        TenantEventRouter router = BuildRouter(options, statusAccessor, cases);
+        TenantEventRouter router = BuildRouter(options, cases);
         TenantEventRouteResolution resolution = await router
-            .ResolveAsync(Envelope("/nowhere", "a.b.c"), CancellationToken.None);
+            .ResolveAsync("hr-tenant", Envelope("/nowhere", "a.b.c"), CancellationToken.None);
 
-        resolution.Status.ShouldBe(TenantEventRouteResolutionStatus.UnknownSource);
-        resolution.TenantId.ShouldBeNull();
+        resolution.Status.ShouldBe(TenantEventRouteResolutionStatus.Accepted);
+        resolution.Route.ShouldNotBeNull().TenantId.ShouldBe("hr-tenant");
+        resolution.Route.MatchedSourcePrefix.ShouldBeNull();
     }
 
     [Fact]
@@ -61,17 +60,14 @@ public sealed class TenantEventRouterTests
         TenantEventRoutingOptions options = new() { Topic = "t" };
         options.SourceToTenantMap["/enterprise/hr"] = "hr-tenant";
 
-        ITenantStatusAccessor statusAccessor = Substitute.For<ITenantStatusAccessor>();
-        statusAccessor.GetStatusAsync("hr-tenant", Arg.Any<CancellationToken>())
-            .Returns(EventStoreTenantStatus.Active);
 
         ICaseCreationService cases = Substitute.For<ICaseCreationService>();
         cases.CreateCaseAsync("hr-tenant", Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns("case-1");
 
-        TenantEventRouter router = BuildRouter(options, statusAccessor, cases);
+        TenantEventRouter router = BuildRouter(options, cases);
         TenantEventRouteResolution resolution = await router
-            .ResolveAsync(Envelope("/ENTERPRISE/HR/payroll", "a.b.c"), CancellationToken.None);
+            .ResolveAsync("hr-tenant", Envelope("/ENTERPRISE/HR/payroll", "a.b.c"), CancellationToken.None);
 
         resolution.Status.ShouldBe(TenantEventRouteResolutionStatus.Accepted);
         resolution.Route!.TenantId.ShouldBe("hr-tenant");
@@ -85,19 +81,14 @@ public sealed class TenantEventRouterTests
         options.SourceToTenantMap["hexalith"] = "control-index";
         options.SourceToTenantMap["hexalith-tenants"] = "tenants-index";
 
-        ITenantStatusAccessor statusAccessor = Substitute.For<ITenantStatusAccessor>();
-        statusAccessor.GetStatusAsync("tenants-index", Arg.Any<CancellationToken>())
-            .Returns(EventStoreTenantStatus.Active);
-        statusAccessor.GetStatusAsync("control-index", Arg.Any<CancellationToken>())
-            .Returns(EventStoreTenantStatus.Active);
 
         ICaseCreationService cases = Substitute.For<ICaseCreationService>();
 
-        TenantEventRouter router = BuildRouter(options, statusAccessor, cases);
+        TenantEventRouter router = BuildRouter(options, cases);
         TenantEventRouteResolution resolution = await router
-            .ResolveAsync(Envelope("HEXALITH-TENANTS/instance", "SearchIndexEntryChanged"), CancellationToken.None);
+            .ResolveAsync("tenants-index", Envelope("HEXALITH-TENANTS/instance", "SearchIndexEntryChanged"), CancellationToken.None);
         TenantEventRouteResolution control = await router
-            .ResolveAsync(Envelope("hexalith-projects/instance", "SearchIndexEntryChanged"), CancellationToken.None);
+            .ResolveAsync("control-index", Envelope("hexalith-projects/instance", "SearchIndexEntryChanged"), CancellationToken.None);
 
         // Curated events resolve to the index tenant with no case, and must NOT auto-create a case.
         resolution.Status.ShouldBe(TenantEventRouteResolutionStatus.Accepted);
@@ -116,15 +107,12 @@ public sealed class TenantEventRouterTests
         TenantEventRoutingOptions options = new() { Topic = "t" };
         options.SourceToTenantMap["hexalith-tenants"] = "tenants-index";
 
-        ITenantStatusAccessor statusAccessor = Substitute.For<ITenantStatusAccessor>();
-        statusAccessor.GetStatusAsync("tenants-index", Arg.Any<CancellationToken>())
-            .Returns(EventStoreTenantStatus.Active);
 
         IAggregateCaseMappingStore caseMapStore = Substitute.For<IAggregateCaseMappingStore>();
 
-        TenantEventRouter router = BuildRouter(options, statusAccessor, Substitute.For<ICaseCreationService>(), caseMapStore);
+        TenantEventRouter router = BuildRouter(options, Substitute.For<ICaseCreationService>(), caseMapStore);
         TenantEventRouteResolution resolution = await router
-            .ResolveAsync(Envelope("hexalith-tenants", "SearchIndexEntryRemoved"), CancellationToken.None);
+            .ResolveAsync("tenants-index", Envelope("hexalith-tenants", "SearchIndexEntryRemoved"), CancellationToken.None);
 
         resolution.Status.ShouldBe(TenantEventRouteResolutionStatus.Accepted);
         resolution.Route!.CaseId.ShouldBe(string.Empty);
@@ -139,22 +127,17 @@ public sealed class TenantEventRouterTests
         options.SourceToTenantMap["hexalith/tenants"] = "tenant-events";
         options.SourceToTenantMap["hexalith/parties"] = "party-events";
 
-        ITenantStatusAccessor statusAccessor = Substitute.For<ITenantStatusAccessor>();
-        statusAccessor.GetStatusAsync("tenant-events", Arg.Any<CancellationToken>())
-            .Returns(EventStoreTenantStatus.Active);
-        statusAccessor.GetStatusAsync("party-events", Arg.Any<CancellationToken>())
-            .Returns(EventStoreTenantStatus.Active);
 
         ICaseCreationService cases = Substitute.For<ICaseCreationService>();
         cases.CreateCaseAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(callInfo => $"{callInfo.ArgAt<string>(0)}:{callInfo.ArgAt<string>(1)}");
 
-        TenantEventRouter router = BuildRouter(options, statusAccessor, cases);
+        TenantEventRouter router = BuildRouter(options, cases);
 
         TenantEventRouteResolution tenants = await router
-            .ResolveAsync(Envelope("hexalith/tenants/events", "Hexalith.Tenants.TenantCreatedV1"), CancellationToken.None);
+            .ResolveAsync("tenant-events", Envelope("hexalith/tenants/events", "Hexalith.Tenants.TenantCreatedV1"), CancellationToken.None);
         TenantEventRouteResolution parties = await router
-            .ResolveAsync(Envelope("hexalith/parties/events", "Hexalith.Parties.PartyRegisteredV1"), CancellationToken.None);
+            .ResolveAsync("party-events", Envelope("hexalith/parties/events", "Hexalith.Parties.PartyRegisteredV1"), CancellationToken.None);
 
         tenants.Status.ShouldBe(TenantEventRouteResolutionStatus.Accepted);
         tenants.Route!.TenantId.ShouldBe("tenant-events");
@@ -168,26 +151,23 @@ public sealed class TenantEventRouterTests
     }
 
     [Fact]
-    public async Task ResolveAsync_LongestPrefixWins()
+    public async Task ResolveAsync_AdmittedTenantWinsOverLongerForeignSourcePrefix()
     {
         TenantEventRoutingOptions options = new() { Topic = "t" };
-        options.SourceToTenantMap["/enterprise"] = "enterprise-tenant";
-        options.SourceToTenantMap["/enterprise/hr"] = "hr-tenant";
+        options.SourceToTenantMap["/enterprise"] = "hr-tenant";
+        options.SourceToTenantMap["/enterprise/hr"] = "another-tenant";
 
-        ITenantStatusAccessor statusAccessor = Substitute.For<ITenantStatusAccessor>();
-        statusAccessor.GetStatusAsync("hr-tenant", Arg.Any<CancellationToken>())
-            .Returns(EventStoreTenantStatus.Active);
 
         ICaseCreationService cases = Substitute.For<ICaseCreationService>();
         cases.CreateCaseAsync("hr-tenant", Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns("case-1");
 
-        TenantEventRouter router = BuildRouter(options, statusAccessor, cases);
+        TenantEventRouter router = BuildRouter(options, cases);
         TenantEventRouteResolution resolution = await router
-            .ResolveAsync(Envelope("/enterprise/hr/payroll", "a.b.c"), CancellationToken.None);
+            .ResolveAsync("hr-tenant", Envelope("/enterprise/hr/payroll", "a.b.c"), CancellationToken.None);
 
         resolution.Route!.TenantId.ShouldBe("hr-tenant");
-        resolution.Route.MatchedSourcePrefix.ShouldBe("/enterprise/hr");
+        resolution.Route.MatchedSourcePrefix.ShouldBe("/enterprise");
     }
 
     [Fact]
@@ -196,14 +176,12 @@ public sealed class TenantEventRouterTests
         TenantEventRoutingOptions options = new() { Topic = "t" };
         options.SourceToTenantMap["/enterprise"] = "shared-tenant";
         options.SourceToTenantMap["/enterprise/hr"] = "shared-tenant";
-        ITenantStatusAccessor statusAccessor = Substitute.For<ITenantStatusAccessor>();
-        statusAccessor.GetStatusAsync("shared-tenant", Arg.Any<CancellationToken>()).Returns(EventStoreTenantStatus.Active);
         ICaseCreationService cases = Substitute.For<ICaseCreationService>();
         cases.CreateCaseAsync("shared-tenant", Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns("case-1");
-        TenantEventRouter router = BuildRouter(options, statusAccessor, cases);
+        TenantEventRouter router = BuildRouter(options, cases);
 
-        TenantEventRouteResolution first = await router.ResolveAsync(Envelope("/enterprise/finance", "a.Claims.Updated"), CancellationToken.None);
-        TenantEventRouteResolution second = await router.ResolveAsync(Envelope("/ENTERPRISE/HR/payroll", "a.Claims.Updated"), CancellationToken.None);
+        TenantEventRouteResolution first = await router.ResolveAsync("shared-tenant", Envelope("/enterprise/finance", "a.Claims.Updated"), CancellationToken.None);
+        TenantEventRouteResolution second = await router.ResolveAsync("shared-tenant", Envelope("/ENTERPRISE/HR/payroll", "a.Claims.Updated"), CancellationToken.None);
 
         first.Route.ShouldNotBeNull().MatchedSourcePrefix.ShouldBe("/enterprise");
         second.Route.ShouldNotBeNull().MatchedSourcePrefix.ShouldBe("/enterprise/hr");
@@ -212,90 +190,17 @@ public sealed class TenantEventRouterTests
     }
 
     [Fact]
-    public async Task ResolveAsync_TenantNotFound_ReturnsTenantNotFound()
-    {
-        TenantEventRoutingOptions options = new() { Topic = "t" };
-        options.SourceToTenantMap["/ghost"] = "ghost-tenant";
-
-        ITenantStatusAccessor statusAccessor = Substitute.For<ITenantStatusAccessor>();
-        statusAccessor.GetStatusAsync("ghost-tenant", Arg.Any<CancellationToken>())
-            .Returns((EventStoreTenantStatus?)null);
-
-        TenantEventRouter router = BuildRouter(options, statusAccessor, Substitute.For<ICaseCreationService>());
-        TenantEventRouteResolution resolution = await router
-            .ResolveAsync(Envelope("/ghost", "a.b.c"), CancellationToken.None);
-
-        resolution.Status.ShouldBe(TenantEventRouteResolutionStatus.TenantNotFound);
-        resolution.TenantId.ShouldBe("ghost-tenant");
-    }
-
-    [Fact]
-    public async Task ResolveAsync_ProvisioningTenant_ReturnsRetryableOutcome()
-    {
-        TenantEventRoutingOptions options = new() { Topic = "t" };
-        options.SourceToTenantMap["/hr"] = "hr-tenant";
-
-        ITenantStatusAccessor statusAccessor = Substitute.For<ITenantStatusAccessor>();
-        statusAccessor.GetStatusAsync("hr-tenant", Arg.Any<CancellationToken>())
-            .Returns(EventStoreTenantStatus.Provisioning);
-
-        TenantEventRouter router = BuildRouter(options, statusAccessor, Substitute.For<ICaseCreationService>());
-        TenantEventRouteResolution resolution = await router
-            .ResolveAsync(Envelope("/hr", "a.b.c"), CancellationToken.None);
-
-        resolution.Status.ShouldBe(TenantEventRouteResolutionStatus.TenantProvisioning);
-    }
-
-    [Fact]
-    public async Task ResolveAsync_DeletingTenant_ReturnsTenantDeleting()
-    {
-        TenantEventRoutingOptions options = new() { Topic = "t" };
-        options.SourceToTenantMap["/hr"] = "hr-tenant";
-
-        ITenantStatusAccessor statusAccessor = Substitute.For<ITenantStatusAccessor>();
-        statusAccessor.GetStatusAsync("hr-tenant", Arg.Any<CancellationToken>())
-            .Returns(EventStoreTenantStatus.Deleting);
-
-        TenantEventRouter router = BuildRouter(options, statusAccessor, Substitute.For<ICaseCreationService>());
-        TenantEventRouteResolution resolution = await router
-            .ResolveAsync(Envelope("/hr", "a.b.c"), CancellationToken.None);
-
-        resolution.Status.ShouldBe(TenantEventRouteResolutionStatus.TenantDeleting);
-    }
-
-    [Fact]
-    public async Task ResolveAsync_UnavailableTenant_ReturnsTenantDeletingForRetryAtControllerBoundary()
-    {
-        TenantEventRoutingOptions options = new() { Topic = "t" };
-        options.SourceToTenantMap["/hr"] = "hr-tenant";
-
-        ITenantStatusAccessor statusAccessor = Substitute.For<ITenantStatusAccessor>();
-        statusAccessor.GetStatusAsync("hr-tenant", Arg.Any<CancellationToken>())
-            .Returns(EventStoreTenantStatus.Unavailable);
-
-        TenantEventRouter router = BuildRouter(options, statusAccessor, Substitute.For<ICaseCreationService>());
-        TenantEventRouteResolution resolution = await router
-            .ResolveAsync(Envelope("/hr", "a.b.c"), CancellationToken.None);
-
-        resolution.Status.ShouldBe(TenantEventRouteResolutionStatus.TenantDeleting);
-        resolution.TenantId.ShouldBe("hr-tenant");
-    }
-
-    [Fact]
     public async Task ResolveAsync_AutoCreateDisabled_MissingCase_ReturnsAutoCreateDisabled()
     {
         TenantEventRoutingOptions options = new() { Topic = "t", AutoCreateCases = false };
         options.SourceToTenantMap["/hr"] = "hr-tenant";
 
-        ITenantStatusAccessor statusAccessor = Substitute.For<ITenantStatusAccessor>();
-        statusAccessor.GetStatusAsync("hr-tenant", Arg.Any<CancellationToken>())
-            .Returns(EventStoreTenantStatus.Active);
 
         ICaseCreationService cases = Substitute.For<ICaseCreationService>();
 
-        TenantEventRouter router = BuildRouter(options, statusAccessor, cases);
+        TenantEventRouter router = BuildRouter(options, cases);
         TenantEventRouteResolution resolution = await router
-            .ResolveAsync(Envelope("/hr", "a.b.c"), CancellationToken.None);
+            .ResolveAsync("hr-tenant", Envelope("/hr", "a.b.c"), CancellationToken.None);
 
         resolution.Status.ShouldBe(TenantEventRouteResolutionStatus.AutoCreateDisabled);
         await cases.DidNotReceive().CreateCaseAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
@@ -312,22 +217,19 @@ public sealed class TenantEventRouterTests
         };
         options.SourceToTenantMap["/hr"] = "hr-tenant";
 
-        ITenantStatusAccessor statusAccessor = Substitute.For<ITenantStatusAccessor>();
-        statusAccessor.GetStatusAsync("hr-tenant", Arg.Any<CancellationToken>())
-            .Returns(EventStoreTenantStatus.Active);
 
         ICaseCreationService cases = Substitute.For<ICaseCreationService>();
         cases.CreateCaseAsync("hr-tenant", Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(callInfo => "case-" + callInfo.ArgAt<string>(1));
 
-        TenantEventRouter router = BuildRouter(options, statusAccessor, cases);
+        TenantEventRouter router = BuildRouter(options, cases);
 
         TenantEventRouteResolution first = await router
-            .ResolveAsync(Envelope("/hr", "a.Claims.X"), CancellationToken.None);
+            .ResolveAsync("hr-tenant", Envelope("/hr", "a.Claims.X"), CancellationToken.None);
         first.Status.ShouldBe(TenantEventRouteResolutionStatus.Accepted);
 
         TenantEventRouteResolution second = await router
-            .ResolveAsync(Envelope("/hr", "a.Orders.X"), CancellationToken.None);
+            .ResolveAsync("hr-tenant", Envelope("/hr", "a.Orders.X"), CancellationToken.None);
         second.Status.ShouldBe(TenantEventRouteResolutionStatus.CaseCapExceeded);
     }
 
@@ -337,9 +239,6 @@ public sealed class TenantEventRouterTests
         TenantEventRoutingOptions options = new() { Topic = "t" };
         options.SourceToTenantMap["/hr"] = "hr-tenant";
 
-        ITenantStatusAccessor statusAccessor = Substitute.For<ITenantStatusAccessor>();
-        statusAccessor.GetStatusAsync("hr-tenant", Arg.Any<CancellationToken>())
-            .Returns(EventStoreTenantStatus.Active);
 
         int createCount = 0;
         ICaseCreationService cases = Substitute.For<ICaseCreationService>();
@@ -350,10 +249,10 @@ public sealed class TenantEventRouterTests
                 return Task.FromResult("case-alpha");
             });
 
-        TenantEventRouter router = BuildRouter(options, statusAccessor, cases);
+        TenantEventRouter router = BuildRouter(options, cases);
 
         Task<TenantEventRouteResolution>[] tasks = Enumerable.Range(0, 16)
-            .Select(_ => router.ResolveAsync(Envelope("/hr", "a.Claims.X"), CancellationToken.None))
+            .Select(_ => router.ResolveAsync("hr-tenant", Envelope("/hr", "a.Claims.X"), CancellationToken.None))
             .ToArray();
 
         TenantEventRouteResolution[] results = await Task.WhenAll(tasks);
@@ -369,9 +268,6 @@ public sealed class TenantEventRouterTests
         TenantEventRoutingOptions options = new() { Topic = "t" };
         options.SourceToTenantMap["/hr"] = "hr-tenant";
 
-        ITenantStatusAccessor statusAccessor = Substitute.For<ITenantStatusAccessor>();
-        statusAccessor.GetStatusAsync("hr-tenant", Arg.Any<CancellationToken>())
-            .Returns(EventStoreTenantStatus.Active);
 
         int createCount = 0;
         ICaseCreationService cases = Substitute.For<ICaseCreationService>();
@@ -383,11 +279,11 @@ public sealed class TenantEventRouterTests
             });
 
         InMemoryAggregateCaseMappingStore sharedStore = new();
-        TenantEventRouter firstRouter = BuildRouter(options, statusAccessor, cases, sharedStore);
-        TenantEventRouter secondRouter = BuildRouter(options, statusAccessor, cases, sharedStore);
+        TenantEventRouter firstRouter = BuildRouter(options, cases, sharedStore);
+        TenantEventRouter secondRouter = BuildRouter(options, cases, sharedStore);
 
-        TenantEventRouteResolution first = await firstRouter.ResolveAsync(Envelope("/hr", "a.Claims.X"), CancellationToken.None);
-        TenantEventRouteResolution second = await secondRouter.ResolveAsync(Envelope("/hr", "a.Claims.X"), CancellationToken.None);
+        TenantEventRouteResolution first = await firstRouter.ResolveAsync("hr-tenant", Envelope("/hr", "a.Claims.X"), CancellationToken.None);
+        TenantEventRouteResolution second = await secondRouter.ResolveAsync("hr-tenant", Envelope("/hr", "a.Claims.X"), CancellationToken.None);
 
         first.Status.ShouldBe(TenantEventRouteResolutionStatus.Accepted);
         second.Status.ShouldBe(TenantEventRouteResolutionStatus.Accepted);
@@ -401,17 +297,14 @@ public sealed class TenantEventRouterTests
         TenantEventRoutingOptions options = new() { Topic = "t", AutoCreateCases = false };
         options.SourceToTenantMap["/hr"] = "hr-tenant";
 
-        ITenantStatusAccessor statusAccessor = Substitute.For<ITenantStatusAccessor>();
-        statusAccessor.GetStatusAsync("hr-tenant", Arg.Any<CancellationToken>())
-            .Returns(EventStoreTenantStatus.Active);
 
         InMemoryAggregateCaseMappingStore sharedStore = new();
         _ = await sharedStore.TryStoreCaseIdAsync("hr-tenant", "Claims", "case-deleted", CancellationToken.None);
-        TenantEventRouter router = BuildRouter(options, statusAccessor, Substitute.For<ICaseCreationService>(), sharedStore);
+        TenantEventRouter router = BuildRouter(options, Substitute.For<ICaseCreationService>(), sharedStore);
 
-        TenantEventRouteResolution first = await router.ResolveAsync(Envelope("/hr", "a.Claims.X"), CancellationToken.None);
+        TenantEventRouteResolution first = await router.ResolveAsync("hr-tenant", Envelope("/hr", "a.Claims.X"), CancellationToken.None);
         long deleted = await sharedStore.DeleteCaseMappingsAsync("hr-tenant", "case-deleted", CancellationToken.None);
-        TenantEventRouteResolution second = await router.ResolveAsync(Envelope("/hr", "a.Claims.X"), CancellationToken.None);
+        TenantEventRouteResolution second = await router.ResolveAsync("hr-tenant", Envelope("/hr", "a.Claims.X"), CancellationToken.None);
 
         first.Status.ShouldBe(TenantEventRouteResolutionStatus.Accepted);
         first.Route!.CaseId.ShouldBe("case-deleted");
@@ -425,22 +318,19 @@ public sealed class TenantEventRouterTests
         TenantEventRoutingOptions options = new() { Topic = "t", AutoCreateCases = false };
         options.SourceToTenantMap["/hr"] = "hr-tenant";
 
-        ITenantStatusAccessor statusAccessor = Substitute.For<ITenantStatusAccessor>();
-        statusAccessor.GetStatusAsync("hr-tenant", Arg.Any<CancellationToken>())
-            .Returns(EventStoreTenantStatus.Active);
 
         InMemoryAggregateCaseMappingStore sharedStore = new();
         _ = await sharedStore.TryStoreCaseIdAsync("hr-tenant", "Claims", "case-deleted", CancellationToken.None);
         _ = await sharedStore.TryStoreCaseIdAsync("hr-tenant", "Orders", "case-kept", CancellationToken.None);
-        TenantEventRouter router = BuildRouter(options, statusAccessor, Substitute.For<ICaseCreationService>(), sharedStore);
+        TenantEventRouter router = BuildRouter(options, Substitute.For<ICaseCreationService>(), sharedStore);
 
-        _ = await router.ResolveAsync(Envelope("/hr", "a.Claims.X"), CancellationToken.None);
-        _ = await router.ResolveAsync(Envelope("/hr", "a.Orders.X"), CancellationToken.None);
+        _ = await router.ResolveAsync("hr-tenant", Envelope("/hr", "a.Claims.X"), CancellationToken.None);
+        _ = await router.ResolveAsync("hr-tenant", Envelope("/hr", "a.Orders.X"), CancellationToken.None);
         router.InvalidateCaseRoutes("hr-tenant", "case-deleted");
         _ = await sharedStore.DeleteCaseMappingsAsync("hr-tenant", "case-deleted", CancellationToken.None);
 
-        TenantEventRouteResolution deleted = await router.ResolveAsync(Envelope("/hr", "a.Claims.X"), CancellationToken.None);
-        TenantEventRouteResolution kept = await router.ResolveAsync(Envelope("/hr", "a.Orders.X"), CancellationToken.None);
+        TenantEventRouteResolution deleted = await router.ResolveAsync("hr-tenant", Envelope("/hr", "a.Claims.X"), CancellationToken.None);
+        TenantEventRouteResolution kept = await router.ResolveAsync("hr-tenant", Envelope("/hr", "a.Orders.X"), CancellationToken.None);
 
         deleted.Status.ShouldBe(TenantEventRouteResolutionStatus.AutoCreateDisabled);
         kept.Status.ShouldBe(TenantEventRouteResolutionStatus.Accepted);
@@ -453,9 +343,6 @@ public sealed class TenantEventRouterTests
         TenantEventRoutingOptions options = new() { Topic = "t" };
         options.SourceToTenantMap["/hr"] = "hr-tenant";
 
-        ITenantStatusAccessor statusAccessor = Substitute.For<ITenantStatusAccessor>();
-        statusAccessor.GetStatusAsync("hr-tenant", Arg.Any<CancellationToken>())
-            .Returns(EventStoreTenantStatus.Active);
 
         int attempt = 0;
         ICaseCreationService cases = Substitute.For<ICaseCreationService>();
@@ -468,13 +355,13 @@ public sealed class TenantEventRouterTests
                     : Task.FromResult("case-1");
             });
 
-        TenantEventRouter router = BuildRouter(options, statusAccessor, cases);
+        TenantEventRouter router = BuildRouter(options, cases);
 
         await Should.ThrowAsync<InvalidOperationException>(
-            () => router.ResolveAsync(Envelope("/hr", "a.Claims.X"), CancellationToken.None));
+            () => router.ResolveAsync("hr-tenant", Envelope("/hr", "a.Claims.X"), CancellationToken.None));
 
         TenantEventRouteResolution retry = await router
-            .ResolveAsync(Envelope("/hr", "a.Claims.X"), CancellationToken.None);
+            .ResolveAsync("hr-tenant", Envelope("/hr", "a.Claims.X"), CancellationToken.None);
 
         retry.Status.ShouldBe(TenantEventRouteResolutionStatus.Accepted);
         retry.Route!.CaseId.ShouldBe("case-1");
@@ -487,9 +374,6 @@ public sealed class TenantEventRouterTests
         TenantEventRoutingOptions options = new() { Topic = "t" };
         options.SourceToTenantMap["/hr"] = "hr-tenant";
 
-        ITenantStatusAccessor statusAccessor = Substitute.For<ITenantStatusAccessor>();
-        statusAccessor.GetStatusAsync("hr-tenant", Arg.Any<CancellationToken>())
-            .Returns(EventStoreTenantStatus.Active);
 
         ICaseCreationService cases = Substitute.For<ICaseCreationService>();
         cases.CreateCaseAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
@@ -504,15 +388,15 @@ public sealed class TenantEventRouterTests
         store.TryStoreCaseIdAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(false);
 
-        TenantEventRouter router = BuildRouter(options, statusAccessor, cases, store);
+        TenantEventRouter router = BuildRouter(options, cases, store);
 
         InvalidOperationException ex = await Should.ThrowAsync<InvalidOperationException>(
-            () => router.ResolveAsync(Envelope("/hr", "a.Claims.X"), CancellationToken.None));
+            () => router.ResolveAsync("hr-tenant", Envelope("/hr", "a.Claims.X"), CancellationToken.None));
         ex.Message.ShouldContain("Failed to persist");
 
         // Second resolve must attempt creation again (no stale cache of case-orphan).
         _ = await Should.ThrowAsync<InvalidOperationException>(
-            () => router.ResolveAsync(Envelope("/hr", "a.Claims.X"), CancellationToken.None));
+            () => router.ResolveAsync("hr-tenant", Envelope("/hr", "a.Claims.X"), CancellationToken.None));
         await cases.Received(2).CreateCaseAsync("hr-tenant", Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 

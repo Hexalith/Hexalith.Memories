@@ -166,6 +166,8 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
     /// <param name="beforeClientSetup">Optional test callback after the initial Memories health gate on each topology start.</param>
     /// <param name="captureMcpTrace">Whether to collect span links from the MCP and Memories sidecars.</param>
     /// <param name="googleHttpEndpoint">Required loopback endpoint for the scripted Google HTTP fixture.</param>
+    /// <param name="pubSubRestoreTenant">Choose the restore tenant for the single pub/sub route, when enrolled.</param>
+    /// <param name="enrollPubSub">Whether to enroll one scoped publisher in the trusted fixture.</param>
     /// <param name="trustedAdmission">Whether to enroll the isolated mTLS and committed tenant read fixture.</param>
     internal AspireIngestionPipelineFixture(
         EmbeddingProviderTestMode providerMode,
@@ -174,7 +176,9 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
         Func<DistributedApplication, CancellationToken, Task>? beforeClientSetup = null,
         bool captureMcpTrace = false,
         Uri? googleHttpEndpoint = null,
-        bool trustedAdmission = false)
+        bool trustedAdmission = false,
+        bool enrollPubSub = false,
+        bool pubSubRestoreTenant = false)
     {
         if (providerMode == EmbeddingProviderTestMode.GoogleHttpFake && googleHttpEndpoint?.IsLoopback != true)
         {
@@ -182,13 +186,15 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
         }
 
         _googleHttpEndpoint = googleHttpEndpoint;
-        _enableTrustedAdmission = trustedAdmission;
+        _enableTrustedAdmission = trustedAdmission || enrollPubSub;
+        _enrollPubSub = enrollPubSub;
+        _pubSubRestoreTenant = pubSubRestoreTenant;
         _providerMode = providerMode;
         _embeddingProviderSecret = embeddingProviderSecret;
         _allowPrivateHosts = allowPrivateHosts;
         _beforeClientSetup = beforeClientSetup;
         _captureMcpTrace = captureMcpTrace;
-        _daprTokenMode = trustedAdmission ? DaprApiTokenConfiguration.EnabledMode
+        _daprTokenMode = _enableTrustedAdmission ? DaprApiTokenConfiguration.EnabledMode
             : Environment.GetEnvironmentVariable(DaprApiTokenConfiguration.ModeVariable);
         if (string.Equals(_daprTokenMode, DaprApiTokenConfiguration.EnabledMode, StringComparison.OrdinalIgnoreCase))
         {
@@ -2027,6 +2033,10 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
         string name = displayName ?? $"Tenant {id}";
 
         TenantProvisioningInput payload = new(id, name);
+        if (_enrollPubSub && id == PubSubTenant)
+        {
+            payload = payload with { GrantAppIds = [TrustedCallerAppId] };
+        }
         if (vectorDimensions is { } dimensions)
         {
             payload = payload with { VectorDimensions = dimensions };
@@ -2560,7 +2570,8 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
         string tempDirectory,
         string daprAppId,
         DateTimeOffset publishedAtUtc,
-        IReadOnlyList<OperatorWorkloadEntry>? trustedWorkloads = null)
+        IReadOnlyList<OperatorWorkloadEntry>? trustedWorkloads = null,
+        IReadOnlyList<PubSubChannelRouteEntry>? channelRoutes = null)
     {
         string componentDirectory = Path.Combine(tempDirectory, "operator-secrets-component");
         OpenBaoProtectedFileSystem.CreateDirectory(componentDirectory);
@@ -2593,7 +2604,7 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
                     OperatorScoped: true,
                     [OperatorLifecycleOperation.GrantAmendment]),
             ],
-            ChannelRoutes: []);
+            ChannelRoutes: channelRoutes ?? []);
         string secretPath = Path.GetFullPath(Path.Combine(tempDirectory, "operator-secrets.json"));
         OpenBaoProtectedFileSystem.WriteAllTextAtomically(
             secretPath,
@@ -2801,7 +2812,8 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
                     new OperatorWorkloadEntry(_daprAppId, "system:fixture-tenant-worker", true,
                         [OperatorLifecycleOperation.TenantVerification]),
                 ]
-                : null);
+                : null,
+            _enrollPubSub ? [new(PubSubComponent, PubSubTopic, TrustedCallerAppId, PubSubTenant)] : null);
         if (_enableTrustedAdmission)
         {
             ConfigureTrustedAdmissionGateway(gateway, memories);
@@ -2894,6 +2906,11 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
             await WaitForEndpointAsync(
                 readiness, "/ready", [HttpStatusCode.OK], EndpointReadyTimeout, EndpointPollInterval,
                 logStartIndex, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (_enrollPubSub && _trustedCallerEndpoint is null)
+        {
+            await StartPubSubCallersAsync(cancellationToken).ConfigureAwait(false);
         }
 
         if (_beforeClientSetup is not null)

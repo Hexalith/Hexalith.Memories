@@ -5,18 +5,10 @@
 
 namespace Hexalith.Memories.EventStore;
 
+using System.Buffers;
 using System.Text.Json;
 
 using Microsoft.AspNetCore.Http;
-
-public sealed record NormalizedCloudEventEnvelope(
-    string Id,
-    string Source,
-    string Type,
-    JsonElement Data,
-    string? Subject,
-    string? Time,
-    string? DataContentType);
 
 /// <summary>Normalizes incoming subscription request bodies so the ingestion service always sees a
 /// CloudEvents-shaped envelope. Dapr's middleware can deliver either the full structured envelope or the
@@ -27,12 +19,50 @@ internal static class CloudEventRequestNormalizer
     {
         ArgumentNullException.ThrowIfNull(headers);
 
-        if (LooksLikeCloudEventEnvelope(requestBody))
+        JsonElement envelope = NormalizeBody(requestBody, headers, capturedEnvelope);
+        if (!headers.TryGetValue("ce-tenantid", out var declarations))
         {
-            return requestBody;
+            return envelope;
         }
 
-        if (capturedEnvelope is JsonElement originalEnvelope && LooksLikeCloudEventEnvelope(originalEnvelope))
+        if (declarations.Count != 1
+            || declarations[0] is not { } binaryTenant
+            || !CloudEventEnvelopeParser.IsWellFormedTenantDeclaration(binaryTenant)
+            || !CloudEventEnvelopeParser.TryReadTenantDeclaration(envelope, out string? structuredTenant)
+            || envelope.ValueKind != JsonValueKind.Object
+            || (structuredTenant is not null && !string.Equals(structuredTenant, binaryTenant, StringComparison.Ordinal)))
+        {
+            throw new InvalidOperationException("invalid-tenant-declaration");
+        }
+
+        if (structuredTenant is not null)
+        {
+            return envelope;
+        }
+
+        var bytes = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(bytes))
+        {
+            writer.WriteStartObject();
+            foreach (JsonProperty property in envelope.EnumerateObject())
+            {
+                property.WriteTo(writer);
+            }
+
+            writer.WriteString("tenantid", binaryTenant);
+            writer.WriteEndObject();
+        }
+
+        using JsonDocument document = JsonDocument.Parse(bytes.WrittenMemory);
+        return document.RootElement.Clone();
+    }
+
+    private static JsonElement NormalizeBody(
+        JsonElement requestBody, IHeaderDictionary headers, JsonElement? capturedEnvelope)
+    {
+        // The captured structured request remains the outer envelope even if its data
+        // payload also has id, source, type and data properties.
+        if (capturedEnvelope is { } originalEnvelope)
         {
             return originalEnvelope;
         }
@@ -59,13 +89,6 @@ internal static class CloudEventRequestNormalizer
             envelope,
             EventStoreJsonContext.Default.NormalizedCloudEventEnvelope);
     }
-
-    private static bool LooksLikeCloudEventEnvelope(JsonElement requestBody)
-        => requestBody.ValueKind == JsonValueKind.Object
-        && requestBody.TryGetProperty("id", out _)
-        && requestBody.TryGetProperty("source", out _)
-        && requestBody.TryGetProperty("type", out _)
-        && requestBody.TryGetProperty("data", out _);
 
     private static bool HasRequiredCloudEventHeaders(IHeaderDictionary headers)
         => headers.ContainsKey("ce-id")

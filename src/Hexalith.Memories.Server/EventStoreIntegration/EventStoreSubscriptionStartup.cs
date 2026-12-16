@@ -9,6 +9,7 @@ using Dapr;
 using Dapr.AspNetCore;
 
 using Hexalith.Memories.EventStore;
+using Hexalith.Memories.ServiceDefaults.Security;
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc.Controllers;
@@ -26,18 +27,43 @@ internal static class EventStoreSubscriptionStartup
     /// <param name="app">The server with all routes mapped.</param>
     internal static void Validate(WebApplication app)
     {
-        if (app.Configuration.GetValue<bool>("Dapr:DeclarativeSubscriptions")
-            || EventStoreIntegrationServiceCollectionExtensions.ResolveConfiguredTopic(app.Configuration) is not { } topic)
+        PubSubTransportBinding binding = app.Services.GetRequiredService<PubSubTransportBinding>();
+        bool declarative = app.Configuration.GetValue<bool>("Dapr:DeclarativeSubscriptions");
+        string? topic = EventStoreIntegrationServiceCollectionExtensions.ResolveConfiguredTopic(app.Configuration);
+        string pubSub = app.Services.GetRequiredService<IOptions<TenantEventRoutingOptions>>().Value.PubSubName;
+        if (binding.Channel is { } channel)
+        {
+            if (declarative)
+            {
+                throw new InvalidOperationException("PUBSUB_DECLARATIVE_SUBSCRIPTION_DENIED");
+            }
+
+            if (!DaprApplicationTokenMiddleware.IsConfigured(app.Configuration, app.Environment))
+            {
+                throw new InvalidOperationException("PUBSUB_RECEIVER_TOKEN_REQUIRED");
+            }
+
+            if (!string.Equals(channel.SubscribingComponent, pubSub, StringComparison.Ordinal)
+                || !string.Equals(channel.Topic, topic, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("PUBSUB_BINDING_MISMATCH");
+            }
+        }
+
+        if (declarative || topic is null)
         {
             return;
         }
 
-        string pubSub = app.Services.GetRequiredService<IOptions<TenantEventRoutingOptions>>().Value.PubSubName;
         RouteEndpoint[] endpoints = ((IEndpointRouteBuilder)app).DataSources
             .SelectMany(static source => source.Endpoints)
             .OfType<RouteEndpoint>()
             .ToArray();
         Validate(endpoints, pubSub, topic, app.Services.GetRequiredService<ParameterPolicyFactory>());
+        if (binding.Channel is not null)
+        {
+            binding.Callback = FindRoutes(endpoints, "events/ingest", HttpMethods.Post)[0];
+        }
     }
 
     /// <summary>Checks the materialized endpoint model for the exact discovery and delivery contract.</summary>

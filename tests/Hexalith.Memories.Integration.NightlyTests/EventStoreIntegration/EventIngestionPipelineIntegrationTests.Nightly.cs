@@ -38,8 +38,8 @@ public sealed partial class EventIngestionPipelineIntegrationTests
     public async Task PublishViaDaprPubSub_IndexesRawAndNaturalLanguageEmbeddingsWithinSevenSeconds()
     {
         string tenantId = _fixture.EventStoreMappedTenantId;
-        await EnsureTenantActiveAsync(tenantId, $"Tenant {tenantId}");
-        using HttpClient daprClient = _fixture.CreateDaprSidecarClient(_fixture.DaprSidecarHttpEndpoint);
+        _ = await _fixture.ProvisionActiveTenantAsync(tenantId, cancellationToken: TestContext.Current.CancellationToken);
+        using HttpClient daprClient = _fixture.CreateScopedPublisherClient();
         await VerifyDualEmbeddingAsync(daprClient, tenantId, TimeSpan.FromSeconds(7));
     }
 
@@ -50,8 +50,8 @@ public sealed partial class EventIngestionPipelineIntegrationTests
     {
         const int SampleCount = 50;
         string tenantId = _fixture.EventStoreMappedTenantId;
-        await EnsureTenantActiveAsync(tenantId, $"Tenant {tenantId}");
-        using HttpClient daprClient = _fixture.CreateDaprSidecarClient(_fixture.DaprSidecarHttpEndpoint);
+        _ = await _fixture.ProvisionActiveTenantAsync(tenantId, cancellationToken: TestContext.Current.CancellationToken);
+        using HttpClient daprClient = _fixture.CreateScopedPublisherClient();
         TimeSpan sampleTimeout = TimeSpan.FromSeconds(15);
         double[] elapsedMilliseconds = new double[SampleCount];
         for (int i = 0; i < elapsedMilliseconds.Length; i++)
@@ -83,11 +83,11 @@ public sealed partial class EventIngestionPipelineIntegrationTests
         const int SampleCount = 20;
         const string Subject = "claim-freshness";
         string tenantId = await _fixture.ProvisionActiveTenantAsync(_fixture.EventStoreMappedTenantId);
-        using HttpClient daprClient = _fixture.CreateDaprSidecarClient(_fixture.DaprSidecarHttpEndpoint);
+        using HttpClient daprClient = _fixture.CreateScopedPublisherClient();
         CancellationToken token = TestContext.Current.CancellationToken;
         JsonElement[]? subscriptions = await _fixture.MemoriesClient.GetFromJsonAsync<JsonElement[]>("/dapr/subscribe", token);
         JsonElement subscription = subscriptions.ShouldNotBeNull().ShouldHaveSingleItem();
-        subscription.GetProperty("pubsubName").GetString().ShouldBe("pubsub");
+        subscription.GetProperty("pubsubName").GetString().ShouldBe(AspireIngestionPipelineFixture.PubSubComponent);
         subscription.GetProperty("topic").GetString().ShouldBe(BrokerTopic);
         subscription.GetProperty("route").GetString().ShouldBe("events/ingest");
 
@@ -210,9 +210,10 @@ public sealed partial class EventIngestionPipelineIntegrationTests
         unit.CaseId.ShouldBe(caseId);
 
         string workflow = Uri.EscapeDataString(DedupKeyBuilder.BuildKey(tenantId, caseId, eventId));
+        using HttpClient receiver = _fixture.CreateDaprSidecarClient(_fixture.DaprSidecarHttpEndpoint);
         while (true)
         {
-            JsonElement state = await daprClient.GetFromJsonAsync<JsonElement>(
+            JsonElement state = await receiver.GetFromJsonAsync<JsonElement>(
                 $"/v1.0/workflows/dapr/{workflow}", token);
             if (string.Equals(state.GetProperty("runtimeStatus").GetString(), "COMPLETED", StringComparison.OrdinalIgnoreCase))
             {
@@ -270,10 +271,10 @@ public sealed partial class EventIngestionPipelineIntegrationTests
 
     [Fact]
     [Trait("Category", "IntegrationSlow")]
-    public async Task PostEventsIngest_ShouldIndexMemoryUnitAndRespectExactSubjectFilter()
+    public async Task ScopedPublish_ShouldIndexMemoryUnitAndRespectExactSubjectFilter()
     {
         string tenantId = _fixture.EventStoreMappedTenantId;
-        await EnsureTenantActiveAsync(tenantId, $"Tenant {tenantId}");
+        _ = await _fixture.ProvisionActiveTenantAsync(tenantId, cancellationToken: TestContext.Current.CancellationToken);
 
         string eventId = $"evt-{Guid.NewGuid():N}";
         string marker = $"eventmark{Guid.NewGuid().ToString("N")[..8]}";
@@ -295,23 +296,14 @@ public sealed partial class EventIngestionPipelineIntegrationTests
             }
             """;
 
-        using HttpResponseMessage response = await _fixture.MemoriesClient.PostAsync(
-            "/events/ingest",
-            new StringContent(envelope, Encoding.UTF8, "application/cloudevents+json"));
-
-        response.StatusCode.ShouldBe(HttpStatusCode.OK);
-
-        EventIngestionResponse? accepted = JsonSerializer.Deserialize(
-            await response.Content.ReadAsStringAsync(),
-            EventStoreJsonContext.Default.EventIngestionResponse);
-        accepted.ShouldNotBeNull();
-        accepted!.Status.ShouldBe(EventIngestionResponse.StatusAccepted);
-        accepted.InstanceId.ShouldNotBeNullOrWhiteSpace();
-
-        string instanceId = accepted.InstanceId!;
+        using HttpClient broker = _fixture.CreateScopedPublisherClient();
+        CancellationToken token = TestContext.Current.CancellationToken;
+        await PublishCloudEventAsync(broker, envelope, token);
+        SearchResult initial = await WaitForSearchAsync(tenantId, searchQuery, subject, eventId);
+        string caseId = initial.Results.ShouldHaveSingleItem().CaseId.ShouldNotBeNull();
+        string instanceId = EventStoreDedupKey.Build(tenantId, caseId, eventId);
         await WaitForWorkflowCompletionAsync(tenantId, instanceId);
 
-        string caseId = ExtractCaseId(instanceId);
         string memoryUnitId = await WaitForDedupResolutionAsync(instanceId);
         MemoryUnit indexed = await WaitForMemoryUnitAsync(tenantId, caseId, memoryUnitId);
         indexed.Status.ShouldBe(MemoryUnitStatus.Indexed);
@@ -341,7 +333,7 @@ public sealed partial class EventIngestionPipelineIntegrationTests
     public async Task PublishViaDaprPubSub_ShouldBecomeSearchableWithinFiveSeconds_AndIgnoreDuplicateReplay()
     {
         string tenantId = _fixture.EventStoreMappedTenantId;
-        await EnsureTenantActiveAsync(tenantId, $"Tenant {tenantId}");
+        _ = await _fixture.ProvisionActiveTenantAsync(tenantId, cancellationToken: TestContext.Current.CancellationToken);
 
         string eventId = $"evt-dapr-{Guid.NewGuid():N}";
         string marker = $"daprmark{Guid.NewGuid().ToString("N")[..8]}";
@@ -351,7 +343,7 @@ public sealed partial class EventIngestionPipelineIntegrationTests
         string duplicateQuery = $"duplicate claim {marker}";
         const string subject = "claim-42";
 
-        using HttpClient daprClient = _fixture.CreateDaprSidecarClient(_fixture.DaprSidecarHttpEndpoint);
+        using HttpClient daprClient = _fixture.CreateScopedPublisherClient();
 
         Stopwatch freshness = Stopwatch.StartNew();
         await PublishEventViaDaprAsync(daprClient, eventId, subject, firstText);

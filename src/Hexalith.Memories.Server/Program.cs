@@ -37,6 +37,33 @@ NaturalLanguageDescriptionOptionsSnapshot.Initialize(
     app.Services.GetRequiredService<IOptions<NaturalLanguageDescriptionOptions>>());
 
 app.UseMiddleware<DaprApplicationTokenMiddleware>();
+PubSubTransportBinding pubSubBinding = app.Services.GetRequiredService<PubSubTransportBinding>();
+app.Use(async (context, next) =>
+{
+    if (context.Request.Path.Equals("/events/ingest", StringComparison.OrdinalIgnoreCase))
+    {
+        if (pubSubBinding.Callback is null || context.GetEndpoint() != pubSubBinding.Callback
+            || !context.Request.Path.Equals("/events/ingest", StringComparison.Ordinal))
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        if (!DaprApplicationTokenMiddleware.IsVerified(context))
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return;
+        }
+    }
+    else if (pubSubBinding.Callback is null
+        && context.GetEndpoint()?.Metadata.Contains(EventStoreSubscriptionStartup.DiscoveryEndpointMarker) == true)
+    {
+        await context.Response.WriteAsJsonAsync(Array.Empty<object>(), context.RequestAborted);
+        return;
+    }
+
+    await next(context);
+});
 app.MapDefaultEndpoints();
 // Dapr actor runtime endpoints are sidecar-facing infrastructure routes, not API routes.
 // ServerEndpointAuthorizationTests guards this anonymous exception against broad route drift.

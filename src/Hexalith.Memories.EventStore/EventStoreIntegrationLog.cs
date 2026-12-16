@@ -177,4 +177,9 @@ internal static partial class EventStoreIntegrationLog
         Level = LogLevel.Warning,
         Message = "Projection binding snapshot for tenant {TenantId} reported Authoritative posture but returned null Bindings list — treating as Unavailable; projection-binding cross-check skipped.")]
     public static partial void ProjectionBindingSnapshotNullBindings(ILogger logger, string tenantId);
+    [LoggerMessage(
+        EventId = 9129,
+        Level = LogLevel.Warning,
+        Message = "Pub/sub delivery refused ({ReasonCode})")]
+    internal static partial void DeliveryRefused(ILogger logger, string reasonCode);
 }
