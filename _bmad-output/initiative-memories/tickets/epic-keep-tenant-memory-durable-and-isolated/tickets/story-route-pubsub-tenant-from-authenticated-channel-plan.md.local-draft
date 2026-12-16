@@ -1,0 +1,136 @@
+---
+title: 'Route pub/sub tenant from the authenticated channel'
+type: feature
+ticket: 10
+created: '2026-12-16'
+status: draft
+baseline_revision: '8200767863b7aa853f4929a12f040d56d26f2428'
+route: full
+route_source: auto
+risk: high
+review: ''
+review_source: ''
+lenses_ran: []
+review_loop_iteration: 0
+context:
+  - _bmad/custom/story-scope-guard.md
+  - _bmad/custom/story-phase-ledger.md
+  - _bmad/custom/epic-ac-verification.md
+  - _bmad/custom/remediation-runtime-checklist.md
+  - _bmad-output/initiative-memories/architecture-memories-2026-09-09/architecture-memories-2026-09-09.md
+---
+
+<frozen-after-approval reason="human-owned intent — do not modify unless human renegotiates">
+
+## Intent
+
+**Traces:** R9 tenant authority and R19 tenant component of CloudEvent identity (FR44, FR75 in part, NFR8/NFR10, AD-5).
+
+**Problem:** The pub/sub callback currently selects a tenant from a publisher-supplied `source` prefix.
+
+**Approach:** Bind `/events/ingest` to one authenticated subscription. Look up its exact component, topic and scoped publisher in the protected Story 34.8 artifact, then apply the merged Story 34.9 admission checks before any tenant write.
+
+## Boundaries & Constraints
+
+**Always:** One tenant per subscribed topic. Compare channel identifiers and declared tenant IDs ordinally. Apply the same gate to ordinary and curated events. Keep `source` as event metadata.
+
+**Never:** Envelope fields, request headers and legacy source maps establish no channel identity or tenant authority. Story 34.2 owns durable duplicate identity, 34.15 owns preflight semantics, 34.27 owns persisted attribution, 34.44 owns provisioning authority, and 34.43/34.46 own renewed authority. Phase 1.5 owns per-tenant topics and production activation.
+
+## I/O & Edge-Case Matrix
+
+| ID | Scenario | Input / State | Expected behavior | Delivery outcome |
+| --- | --- | --- | --- | --- |
+| R9, R19 | Admitted | Exact binding, allowlisted publisher, explicit grant, committed `Active`, tenant declaration absent or equal | Case/workflow or curated index uses the admitted tenant, including when `source` matches a legacy map for another tenant | Existing success behavior |
+| R9 | Channel or declaration denied | Missing or ambiguous route, ordinal mismatch, malformed or conflicting tenant declaration | Zero tenant effects, sanitized reason code | `DROP` |
+| R9 | Admission refused | Unlisted publisher, missing grant, non-`Active` tenant, unavailable or invalid committed proof | Zero tenant effects, sanitized reason code | Bounded Dapr retry for the shared gate's opaque refusal |
+| R9 | Transport denied | Unscoped publisher, missing token, or service invocation to the callback | Delivery never enters candidate routing | Dapr or HTTP denial |
+
+</frozen-after-approval>
+
+## Code Map
+
+- `src/Hexalith.Memories.Server/EventStoreIntegration/EventStoreSubscriptionStartup.cs` validates the single unconditional MVC `ITopicMetadata` binding in programmatic mode. `src/Hexalith.Memories.ServiceDefaults/Security/DaprApplicationTokenMiddleware.cs` validates the app token when configured.
+- `src/Hexalith.Memories.Server/Authentication/OperatorArtifact/OperatorIdentityArtifactLookupService.cs` resolves exact tuples. `src/Hexalith.Memories.Server/Authentication/TrustedInternalAdmission.cs` reads the allowlist and uses `CommittedTenantAdmissionReader` for the grant and lifecycle state.
+- `src/Hexalith.Memories.EventStore/EventIngestionService.cs` enters `TenantEventRouter` before the curated and workflow branches. The router owns case mapping and may create a case. `CloudEventRequestNormalizer.cs` and `CloudEventEnvelopeParser.cs` own envelope parsing.
+
+## Tasks & Acceptance
+
+**Execution:**
+
+- [ ] In `EventStoreSubscriptionStartup.cs`, `ServerEventStoreIntegrationExtensions.cs` and `DaprApplicationTokenMiddleware.cs`, bind admission to the startup-validated callback and require positive receiver-token verification. Load the preflight's read-only transport binding at startup and require its component and topic to equal endpoint metadata. Close unqualified, declarative and tokenless delivery.
+- [ ] Add `tools/validate_pubsub_channel.py` and `tests/tooling/production_deployment_evidence/test_validate_pubsub_channel.py`. Before enrollment or channel changes, verify the effective manifests and operator artifact. Require one protected publisher, the intended sole subscriber, deny-by-default mTLS invocation policy excluding the callback, a dedicated receiver token reference, and exactly one matching artifact row. On success export only the component, topic and publisher for the operator to mount read-only. Report failures with reason codes. Qualify against an isolated broker with no alternative writer.
+- [ ] Add a fail-closed admission dependency in `src/Hexalith.Memories.EventStore/EventIngestionService.cs` and a Server adapter in `src/Hexalith.Memories.Server/EventStoreIntegration/PubSubDeliveryAdmission.cs`. Reuse exact artifact routing and `TrustedInternalAdmission` with no delegation or lifecycle exception. Require the workload resolution and route to agree on artifact revision. Pass only the admitted tenant to `TenantEventRouter.cs` before case lookup, leases, dedup, workflow, curated index or tenant-scoped observation. Preserve public signatures and existing case, dedup and workflow behavior for admitted deliveries.
+- [ ] In the normalizer/parser and `src/Hexalith.Memories.EventStore/EventIngestionController.cs`, preserve the captured outer envelope and check `tenantid`, binary `ce-tenantid`, and `metadata.tenantId` within native EventStore envelopes for ordinal consistency. Treat duplicate or malformed declarations as invalid. Map refusal to sanitized Dapr status and logs without envelope values, tenant IDs, or credentials. Retry transient artifact read failures.
+- [ ] Cover the matrix in `tests/Hexalith.Memories.EventStore.Tests/EventIngestionServiceTests.cs`, the hosted `tests/Hexalith.Memories.Server.Tests/EventStoreIntegration/` tests, and `tests/Hexalith.Memories.IntegrationTests/EventStoreIntegration/EventIngestionPipelineIntegrationTests.cs`. Reuse `src/Hexalith.Memories.AppHost/TrustedInternalAdmissionFixture.cs` and its committed stream and scoped sidecars. Migrate the nightly intake and `tests/Hexalith.Memories.Integration.NightlyTests/Restore/BackupRestoreFidelityIntegrationTests.Nightly.cs` publishes to a scoped publisher, with isolated one-route setups for distinct tenants.
+- [ ] Update `docs/dev/eventstore-integration.md`, `docs/dev/telemetry.md`, `docs/operations/deployment-configuration.md`, `docs/operations/route-surface.md`, and the CloudEvent paragraph in `prd-memories.md`. Replace source-routing examples, resolve the dated PRD gap note and document opt-in, validator, migration and the one-topic limit. Update `DocumentationCompletenessTests` and affected deployment or route contract assertions.
+
+**Acceptance Criteria:**
+
+- R9: When an operator preflights a channel for enrollment, the check shall reject publisher scope drift, ambiguity or an alternate callback path before enabling delivery.
+- R9, R19: When Dapr delivers an admitted event, durable effects shall appear only under the artifact-selected tenant. When Dapr delivers a denied event, neither tenant shall gain a case, reservation, workflow or curated index mutation.
+
+## Implementation Notes
+
+## Plan Change Log
+
+## Review Triage Log
+
+## Design Notes
+
+The immutable transport binding carries no tenant or credentials. The shipped manifests' binding is `pubsub`, `memories-events`, `eventstore`. Require a new preflight and coordinated deployment for scope changes. Drain or isolate the subscription backlog before rebinding it to another tenant. Keep `SourceToTenantMap` for handler inventory and diagnostics. The pinned Tenants and Platform local consumers must migrate to an enrolled channel for intake. This story's product proof uses the isolated Dapr/EventStore fixture. Production enrollment and credentials are owned by deployment operators. [Dapr app-token authentication](https://docs.dapr.io/operations/security/app-api-token/), [Dapr pub/sub responses](https://docs.dapr.io/reference/api/pubsub_api/)
+
+## Verification
+
+In a `run-with-temp` checkout of the exact baseline with its root pins, capture native discovery before and after each governed implementation phase. Build each affected test project with `dotnet build "tests/$project/$project.csproj" -c Debug -m:1` and discover with `DiffEngine_Disabled=true dotnet exec "tests/$project/bin/Debug/net11.0/$project.dll" -list full -noLogo`. Record `Test method:` counts per project. Run the ingress, router, admission, subscription, documentation and route contract classes with native `-class` filters. Run the scoped integration classes with `env -u DAPR_API_TOKEN -u APP_API_TOKEN DAPR_API_TOKEN_MODE=enabled`, using the fixture's private tokens. Run `python3 -m unittest discover -s tests/tooling/production_deployment_evidence -p 'test_*.py'` for manifest preflight. Compare persisted end state for both tenants.
+
+Verify the Server's explicit `HexalithUsePublishedSdkForHostedTests` profile against matching candidate packages in a disposable local feed if the admission boundary crosses an assembly API. Retain the published-package profile and its version floor.
+
+## Cross-Tenant Negative Evidence
+
+**Planned surfaces:** Dapr publishing and subscription, authoritative grant and lifecycle reads, case mapping, dedup reservations, workflow starts and curated Redis writes.
+
+**Planned proof:** The scoped Dapr test publishes to tenant A's enrolled channel while declaring tenant B. Assert identical state for both tenants after rejection. Replay without the conflict and assert only tenant A changes. Hosted tests cover both ordinary and curated refusals, zero downstream calls and redacted responses and logs. Attach executed commands and results before review.
+
+## Dev Notes
+
+### Historical Context Classification
+
+| Prior work | Classification | Use |
+| --- | --- | --- |
+| September Epic 34 reservation and archived story container | `anti-template` | Problem inventory only |
+| October Story 34.10 definition and Story 9.1 subscription | `historical-reference-only` | Approved scope, decision history and existing entry point |
+| Stories 34.8 operator artifact and 34.9 workload admission | `current-narrow-pattern` | Reuse the exact tuple lookup and shared committed-state gate verified on the fetched revision |
+
+### Slice Proof
+
+One observable outcome: the subscribed channel determines the only candidate tenant and the ordinary workload gate runs before effects. The manifest preflight, callback wiring and negative tests all prove this boundary.
+
+### Epic AC Verification
+
+Verified 2026-12-16 against `8200767863b7aa853f4929a12f040d56d26f2428`. Commands use that revision via `origin/main` as fetched for this draft. Corrections below supersede the corresponding October evidence anchors. Carry the corrected deployment and compatibility text into the same change's PRD and operator docs.
+
+| Inherited claim | Class | Rerunnable evidence | Observed | Verdict |
+| --- | --- | --- | --- | --- |
+| “TenantEventRoutingOptions currently declares SourceToTenantMap” and “Routing is bound from ordinary configuration” | Existence | `git grep -n -E 'SourceToTenantMap|\.Bind\(routing\)' origin/main -- src/Hexalith.Memories.EventStore` | Case-insensitive dictionary, longest-prefix selection and ordinary configuration binding | `confirmed` |
+| “The router selects the tenant from envelope source” | Behavior / location | `git grep -n 'MatchRoute(envelope.Source' origin/main -- src/Hexalith.Memories.EventStore/TenantEventRouter.cs` | `MatchRoute`, replacing the older `MatchTenant` anchor | `confirmed` |
+| “Shipped configuration routes no source” | Existence | `git grep -n SourceToTenantMap origin/main -- 'src/Hexalith.Memories.Server/appsettings.*.json'` and `git -C "references/$m" grep -n SourceToTenantMap "$(git rev-parse "origin/main:references/$m")" -- src deploy` for `m=Hexalith.Tenants` and `m=Hexalith.Platform` | Both Server environment maps are empty. The pinned Tenants and Platform local profiles have entries and require migration. | `corrected` |
+| “The delivery channel requires the sidecar app token” | Behavior | `git grep -n -E 'DaprApplicationTokenMiddleware|_requiresApplicationToken|RequiresDaprTokens' origin/main -- src/Hexalith.Memories.{Server,ServiceDefaults}` | Production and Qualification require tokens. Default Development can pass without an app token. | `corrected` |
+| “Only eventstore may publish to memories-events, and only memories may subscribe” / “One topic is configured for Memories” | Scope / count | `git grep -n -E 'protectedTopics|publishingScopes|subscriptionScopes|memories-events' origin/main -- deploy/dapr/components/pubsub.yaml deploy/kubernetes/base/dapr/pubsub.yaml deploy/kubernetes/base/server-deployment.yaml src/Hexalith.Memories.AppHost` | Both committed component manifests enforce the singleton. The generated default fixture component is unscoped. Dapr requires explicit scope when a topic is protected. [Dapr topic scoping](https://docs.dapr.io/developing-applications/building-blocks/pubsub/pubsub-scopes/) | `confirmed` |
+| “Hexalith.EventStore publishes per-tenant topics unless a domain override applies” | Behavior | `git -C references/Hexalith.EventStore grep -n -E 'TopicOverrides|\.events' d66002db98ba5147decff3c10739f293bd16a240 -- '*EventPublisherOptions.cs' '*AggregateIdentity.cs'` | Tenant/domain topic for ordinary tenants, domain-only for `system`, domain override takes precedence | `confirmed` |
+| AD-5 “Channel-identity tuple lookups are exact and ordinal” and rejects unknown channels and mismatched declarations | Design | `git grep -n -F 'Channel-identity tuple lookups are exact and ordinal' origin/main -- '*architecture-memories-2026-09-09.md'` | Adopted rule expressly rejects source-based authority | `confirmed` |
+| “prd.md line 265 describes source-prefix routing” / “Operational docs describe source-prefix routing” | Location | `git grep -n -i -E 'Implementation gap, recorded 2026-10-08|SourceToTenantMap|source-prefix' origin/main -- '*prd-memories.md' docs/dev/eventstore-integration.md docs/dev/telemetry.md docs/operations/deployment-configuration.md` | The PRD describes channel-based intent with the implementation-gap note at line 276. All three docs still carry legacy prose. | `corrected` |
+| Story 34.9 supplies the ordinary admission checks | Existence / behavior | `git merge-base --is-ancestor 9507bb506d52086aa24395f90411b727193ff1a0 origin/main` and `git show origin/main:src/Hexalith.Memories.Server/Authentication/TrustedInternalAdmission.cs` | Merge is an ancestor. Gate requires exact app identity, committed `Active` state and an ordinal grant. Startup follow-up is included at the fetched tip. | `confirmed` |
+
+### Remediation Runtime Checklist
+
+The admission gate changes which events reach Dapr workflow dispatch and dedup. Exercise live dispatch through the existing registered workflow, and prove that denial reaches neither scheduling nor case lease/reservation storage. Preserve the existing dedup and lease ownership semantics and run their admitted-delivery regressions. File reconciliation uses the ledger.
+
+## File List
+
+- `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-route-pubsub-tenant-from-authenticated-channel-plan.md` (added)
+
+## Change Log
+
+| Date | Phase | Change | Test count | File List reconciliation |
+| --- | --- | --- | --- | --- |
+| 2026-12-16 | create-story | Drafted the canonical v7 plan for ticket 34.10. Status `draft`, approval pending. | Phase delta +0 and cumulative +0 in test sources. Discovery deferred to the approved development phase because this checkpoint changed only the plan. Use the per-project native discovery command in Verification before editing product code. | Matched 1/1 against `8200767863b7aa853f4929a12f040d56d26f2428` using `git diff --name-status --no-renames -z origin/main --` and `git ls-files --others --exclude-standard -z`. The pre-existing local commit `178a029d18f3b083b35f82cf59f1a4b64c0afe40` owns ten unrelated root gitlink changes outside the story scope. |
