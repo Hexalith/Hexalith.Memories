@@ -3,7 +3,7 @@ title: 'Validate tenant identifiers against Identifier Grammar V1'
 type: feature
 ticket: 6
 created: '2026-12-08'
-status: built
+status: done
 baseline_revision: '501fe50395af32751f767db67ad22ce98b2dfe34'
 route: full
 route_source: auto
@@ -110,6 +110,10 @@ context:
   - `python3 references/Hexalith.Builds/check.py`: exited 1 solely because the 5 story files are uncommitted in the working tree (`module: commit all staged, modified and untracked inputs before checking`); re-run after committing before any push.
 
 ## Plan Change Log
+
+- 2026-12-17. `built` to `done`. The tenant validator and all four destinations meet the criteria. C1 matched 5/5 paths with `git diff --name-status --no-renames -z 501fe503 f46ef4d6 --`. C2 reconciled both review rows with the Release commands in [Verification](#verification). Contracts went from 353 to 368 methods and Server from 2,738 to 2,745. The second review passed 81 validator and 372 destination cases. C3 and C4 passed when `tickets.py find 34.6` resolved this built plan alone for the prospective transition. C6 found no checkpoint tables. Applied `tickets.py mark 34.6 done`.
+
+  The closeout rerun at `f46ef4d6` confirmed 368 Contracts methods and 81 passing validator cases. At that historical revision, `dotnet build tests/Hexalith.Memories.Server.Tests/Hexalith.Memories.Server.Tests.csproj --configuration Release -m:1 -v:q` stopped at NU1903 for `Microsoft.Bcl.Cryptography` 10.0.2. The historical Server count comes from the final review. All five paths were unchanged at `b73c3fe4`, where the same build succeeded with audits enabled and `DiffEngine_Disabled=true dotnet exec tests/Hexalith.Memories.Server.Tests/bin/Release/net11.0/Hexalith.Memories.Server.Tests.dll -class "*.TenantIdentifierDestinationConformanceTests" -noLogo` passed all 372 cases.
 
 ## Review Triage Log
 

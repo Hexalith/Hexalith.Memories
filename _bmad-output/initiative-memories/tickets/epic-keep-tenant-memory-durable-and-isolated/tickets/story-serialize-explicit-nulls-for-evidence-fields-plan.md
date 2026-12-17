@@ -3,7 +3,7 @@ title: 'Serialize explicit nulls for evidence fields'
 type: bugfix
 ticket: 34
 created: '2026-12-16'
-status: built
+status: done
 baseline_revision: '2b6c4b61c679c8e07e4ea2ac451c307760c9307f'
 route: full
 route_source: auto
@@ -87,6 +87,8 @@ A scoped REST omission in any migrated packet field fails the relevant contract 
 - 2026-12-16, `in-progress` to `in-review`. The rework readiness audit passed on the REST-specific overlay.
 
 - 2026-12-16, `in-review` to `built`. Both review passes and the final readiness audit completed. Pinned Release verification and the deliberate omission results are recorded below.
+
+- 2026-12-17. `built` to `done`. V1 REST emits explicit nulls for all 40 fields across 13 records. The [final review](#final-review-readiness-audit) verified historical reads, omission detection and MCP compatibility. C1 matched 12/12 paths with `git diff --name-status --no-renames -z 2b6c4b61 b73c3fe4 --` after the nine documented gitlink changes in `4cd40fe0`. C2 reconciled both development rows and final review. Release discovery at `b73c3fe4` confirmed 373 Contracts and 2,884 Server methods. The raw packet and register suites passed 58 cases and the HTTP mapping suite passed 11. C3 and C4 passed when `tickets.py find 34.34` resolved this built plan alone for the prospective transition. C6 found no checkpoint tables. Applied `tickets.py mark 34.34 done`. G5 qualification remains separate.
 
 ## Review Triage Log
 
