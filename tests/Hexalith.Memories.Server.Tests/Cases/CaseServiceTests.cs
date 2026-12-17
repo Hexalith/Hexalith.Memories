@@ -3,11 +3,11 @@ namespace Hexalith.Memories.Server.Tests.Cases;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
-using System.Text.RegularExpressions;
 
 using Dapr.Workflow;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Contracts.V1.Identifiers;
 using Hexalith.Memories.EventStore.Domain.Commands;
 using Hexalith.Memories.Server.Activities.Cases;
 using Hexalith.Memories.Server.Cases;
@@ -66,7 +66,7 @@ public class CaseServiceTests
         result.Status.ShouldBe(CaseStatus.Active);
         result.MemoryUnitCount.ShouldBe(0);
         result.Id.ShouldNotBeNullOrWhiteSpace();
-        Regex.IsMatch(result.Id, "^[0-9A-HJKMNP-TV-Z]{26}$").ShouldBeTrue();
+        CaseAndMemoryUnitIdentifierValidator.IsValid(result.Id).ShouldBeTrue();
 
         commandStore.AcceptedCommands.Count.ShouldBe(1);
         CreateCaseCommand command = commandStore.AcceptedCommands[0].ShouldBeOfType<CreateCaseCommand>();
@@ -207,8 +207,7 @@ public class CaseServiceTests
         // Assert
         result.ShouldNotBeNull();
         result.Value.Annotation.Status.ShouldBe(MemoryUnitStatus.Queued);
-        if (generation is not null) { result.Value.Annotation.Id.ShouldStartWith("owned-" + generation + "-"); }
-        else { result.Value.Annotation.Id.ShouldNotStartWith("owned-"); }
+        CaseAndMemoryUnitIdentifierValidator.IsValid(result.Value.Annotation.Id).ShouldBeTrue();
 
         RequestAnnotationCommand command = commandStore.AcceptedCommands.ShouldHaveSingleItem().ShouldBeOfType<RequestAnnotationCommand>();
         command.TenantId.ShouldBe("tenant-1");
@@ -220,6 +219,8 @@ public class CaseServiceTests
         workflow.WorkflowName.ShouldBe(nameof(AnnotationProjectionWorkflow));
         workflow.InstanceId.ShouldBe($"annotation-project-{result.Value.Annotation.Id}");
         AnnotationProjectionInput projectionInput = workflow.Input.ShouldBeOfType<AnnotationProjectionInput>();
+        projectionInput.AnnotationMemoryUnitId.ShouldBe(result.Value.Annotation.Id);
+        projectionInput.OwnershipGeneration.ShouldBe(generation);
         IngestionWorkflowConfiguration capturedConfiguration = projectionInput.WorkflowConfiguration.ShouldNotBeNull();
         capturedConfiguration.NaturalLanguage.PersistInMetadata.ShouldBeTrue();
         WorkflowActivityRetryPolicy capturedRetry =

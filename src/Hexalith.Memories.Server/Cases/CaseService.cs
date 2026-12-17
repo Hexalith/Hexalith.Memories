@@ -10,8 +10,6 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 
-using BaUlid = ByteAether.Ulid.Ulid;
-
 using Dapr.Actors;
 using Dapr.Actors.Client;
 using Dapr.Workflow;
@@ -23,6 +21,7 @@ using Hexalith.Memories.Server.Actors;
 using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Graph;
 using Hexalith.Memories.Server.Infrastructure;
+using Hexalith.Memories.Server.Identifiers;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.Serialization;
 using Hexalith.Memories.Server.Tenants;
@@ -36,11 +35,6 @@ using StackExchange.Redis;
 internal sealed partial class CaseService
 {
     private const int MaxMembersPerCase = 1000;
-
-    private static readonly BaUlid.GenerationOptions UlidOptions = new()
-    {
-        Monotonicity = BaUlid.GenerationOptions.MonotonicityOptions.MonotonicIncrement,
-    };
 
     private readonly IConnectionMultiplexer _redis;
     private readonly IConnectionMultiplexer _falkorDb;
@@ -83,7 +77,7 @@ internal sealed partial class CaseService
 
     public async Task<Case> CreateCaseAsync(CreateCaseInput input, CancellationToken cancellationToken)
     {
-        string caseId = BaUlid.New(UlidOptions).ToString();
+        string caseId = CaseAndMemoryUnitIdIssuer.Issue();
         DateTimeOffset now = DateTimeOffset.UtcNow;
 
         await _commandStore.AcceptAsync(
@@ -148,8 +142,7 @@ internal sealed partial class CaseService
             throw new InvalidOperationException("NESTED_ANNOTATION_NOT_ALLOWED");
         }
 
-        // Generate annotation MU ID
-        string annotationMuId = _workflowConfigurationCapture?.QualifyUnitId(BaUlid.New(UlidOptions).ToString()) ?? BaUlid.New(UlidOptions).ToString();
+        string annotationMuId = CaseAndMemoryUnitIdIssuer.Issue();
         DateTimeOffset now = DateTimeOffset.UtcNow;
         string sourceUri = BuildAnnotationSourceUri(input.TargetMemoryUnitId, annotationMuId);
 
@@ -193,7 +186,9 @@ internal sealed partial class CaseService
                 input.IngestedBy,
                 metadata,
                 _workflowConfigurationCapture?.Capture() ?? new IngestionWorkflowConfiguration(),
-                _workflowTraceContextCapture?.Capture(), TrackSourceInventory: true),
+                _workflowTraceContextCapture?.Capture(),
+                TrackSourceInventory: true,
+                OwnershipGeneration: _workflowConfigurationCapture?.OwnershipGeneration),
             cancellationToken).ConfigureAwait(false);
 
         _logger.LogInformation(

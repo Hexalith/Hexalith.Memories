@@ -10,6 +10,7 @@ using System.Text;
 using Dapr.Workflow;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Contracts.V1.Identifiers;
 using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Ingestion;
@@ -210,8 +211,10 @@ public class IngestionWorkflowTests
             Arg.Any<WorkflowTaskOptions>());
     }
 
-    [Fact]
-    public async Task RunAsync_EventStoreDedupInstanceId_ShouldGenerateIndependentMemoryUnitId()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RunAsync_EventStoreDedupInstanceId_PreservesIdentityAndClaimCheckOnReplay(bool canonicalPatchRecorded)
     {
         IngestionInput input = IngestionInputFactory.Create(sourceType: SourceType.Event, sourceUri: "event-1");
         string sourceOwner = DedupKeyBuilder.BuildKey(input.TenantId, input.CaseId, input.SourceUri);
@@ -225,12 +228,22 @@ public class IngestionWorkflowTests
         byte[] sourceBytes = "actual event source"u8.ToArray();
         input = input with { ContentBytes = null, PayloadReference = await payloads.SaveAsync(input.TenantId, sourceOwner,
             WorkflowPayloadKind.SourceBytes, sourceBytes, idSuffix: "source") };
-        WorkflowContext context = CreateMockContext();
-        context.InstanceId.Returns(sourceOwner);
-        SetupHappyPathActivities(context, input);
-        IngestionWorkflow workflow = new();
+        WorkflowContext Context(bool replaying)
+        {
+            WorkflowContext context = CreateMockContext();
+            context.InstanceId.Returns(sourceOwner);
+            context.IsReplaying.Returns(replaying);
+            context.IsPatched("memories-canonical-independent-unit-id-v1").Returns(canonicalPatchRecorded);
+            SetupHappyPathActivities(context, input);
+            return context;
+        }
 
-        IngestionResult result = await workflow.RunAsync(context, input);
+        WorkflowContext context = Context(replaying: !canonicalPatchRecorded);
+        IngestionResult result = await new IngestionWorkflow().RunAsync(context, input);
+        WorkflowContext replay = Context(replaying: true);
+        IngestionResult replayResult = await new IngestionWorkflow().RunAsync(replay, input);
+        replayResult.MemoryUnitId.ShouldBe(result.MemoryUnitId);
+        replayResult.MemoryUnitId.ShouldNotBe(sourceOwner);
 
         var promotion = context.ReceivedCalls().Where(call => call.GetMethodInfo().Name == "CallActivityAsync")
             .Select(call => call.GetArguments()).Single(arguments => arguments[0] as string == nameof(Hexalith.Memories.Server.DerivedStores.PromoteDerivedStoreSourceArtifactActivity))[1]
@@ -249,50 +262,64 @@ public class IngestionWorkflowTests
         artifact.ShouldNotBeNull();
         artifact.MemoryUnitId.ShouldBe(result.MemoryUnitId);
         artifact.SourceBytes.ShouldBe(sourceBytes);
-        result.MemoryUnitId.ShouldBe(TestGuid.ToString());
-        await context.Received().CallActivityAsync<IndexResult>(
-            nameof(IndexSyntacticActivity),
-            Arg.Is<IndexInput>(index => index!.MemoryUnitId == TestGuid.ToString()),
-            Arg.Any<WorkflowTaskOptions>());
-        await context.Received().CallActivityAsync<DedupKeySaveResult>(
-            nameof(SaveDedupKeyActivity),
-            Arg.Is<DedupKeyInput>(dedup => dedup!.MemoryUnitId == TestGuid.ToString()),
-            Arg.Any<WorkflowTaskOptions>());
+        CaseAndMemoryUnitIdentifierValidator.IsValid(result.MemoryUnitId).ShouldBe(canonicalPatchRecorded);
+        if (!canonicalPatchRecorded)
+        {
+            result.MemoryUnitId.ShouldBe(TestGuid.ToString());
+        }
+
+        foreach (WorkflowContext run in new[] { context, replay })
+        {
+            await run.Received(1).CallActivityAsync<IndexResult>(
+                nameof(IndexSyntacticActivity),
+                Arg.Is<IndexInput>(index => index.MemoryUnitId == result.MemoryUnitId),
+                Arg.Any<WorkflowTaskOptions>());
+            await run.Received(1).CallActivityAsync<DedupKeySaveResult>(
+                nameof(SaveDedupKeyActivity),
+                Arg.Is<DedupKeyInput>(dedup => dedup.MemoryUnitId == result.MemoryUnitId),
+                Arg.Any<WorkflowTaskOptions>());
+        }
     }
 
-    [Fact]
-    public async Task RunAsync_EventReingestionWithStableInstanceId_ShouldReuseMemoryUnitId()
+    [Theory]
+    [InlineData("01KPWY6F9QVEA2H6TT8Z1VJX6P")]
+    [InlineData("owned-0123456789abcdef0123456789abcdef-dedup:legacy-instance")]
+    public async Task RunAsync_EventWithStableInstanceId_ShouldReuseMemoryUnitId(string instanceId)
     {
         IngestionInput input = IngestionInputFactory.Create(sourceType: SourceType.Event, sourceUri: "event-1");
         WorkflowContext context = CreateMockContext();
-        context.InstanceId.Returns("01KPWY6F9QVEA2H6TT8Z1VJX6P");
+        context.InstanceId.Returns(instanceId);
         SetupHappyPathActivities(context, input);
         IngestionWorkflow workflow = new();
 
         IngestionResult result = await workflow.RunAsync(context, input);
 
-        result.MemoryUnitId.ShouldBe("01KPWY6F9QVEA2H6TT8Z1VJX6P");
+        result.MemoryUnitId.ShouldBe(instanceId);
         await context.Received().CallActivityAsync<IndexResult>(
             nameof(IndexSyntacticActivity),
-            Arg.Is<IndexInput>(index => index!.MemoryUnitId == "01KPWY6F9QVEA2H6TT8Z1VJX6P"),
+            Arg.Is<IndexInput>(index => index!.MemoryUnitId == instanceId),
             Arg.Any<WorkflowTaskOptions>());
         await context.Received().CallActivityAsync<DedupKeySaveResult>(
             nameof(SaveDedupKeyActivity),
-            Arg.Is<DedupKeyInput>(dedup => dedup!.MemoryUnitId == "01KPWY6F9QVEA2H6TT8Z1VJX6P"),
+            Arg.Is<DedupKeyInput>(dedup => dedup!.MemoryUnitId == instanceId),
             Arg.Any<WorkflowTaskOptions>());
     }
 
-    [Fact]
-    public async Task FailedRetryContextPreservesStableBusinessIdentityWithoutReusingTheWorkflowAttempt()
+    [Theory]
+    [InlineData("stable-output")]
+    [InlineData("01KPWY6F9QVEA2H6TT8Z1VJX6P")]
+    public async Task FailedRetryContextPreservesStableBusinessIdentityWithoutReusingTheWorkflowAttempt(string originalId)
     {
-        IngestionInput input = IngestionInputFactory.Create() with { FailedRetry = new("previous-workflow", "stable-output") };
+        IngestionInput input = IngestionInputFactory.Create(sourceType: SourceType.Event) with { FailedRetry = new("previous-workflow", originalId) };
         WorkflowContext context = CreateMockContext();
         context.InstanceId.Returns("retry-distinct-attempt");
+        context.IsPatched("memories-canonical-independent-unit-id-v1").Returns(true);
         SetupHappyPathActivities(context, input);
         IngestionResult result = await new IngestionWorkflow().RunAsync(context, input);
-        result.MemoryUnitId.ShouldBe("stable-output");
+        result.MemoryUnitId.ShouldBe(originalId);
+        _ = context.DidNotReceive().NewGuid();
         await context.Received().CallActivityAsync<IndexResult>(nameof(IndexSyntacticActivity),
-            Arg.Is<IndexInput>(index => index.MemoryUnitId == "stable-output"), Arg.Any<WorkflowTaskOptions>());
+            Arg.Is<IndexInput>(index => index.MemoryUnitId == originalId), Arg.Any<WorkflowTaskOptions>());
     }
 
     // Story 18.6 — the core stability claim for the COMMON path. The two tests above only cover

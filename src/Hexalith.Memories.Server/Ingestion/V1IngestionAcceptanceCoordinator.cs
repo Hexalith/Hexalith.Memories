@@ -46,7 +46,7 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
     /// <summary>Initializes a new instance of the <see cref="V1IngestionAcceptanceCoordinator"/> class.</summary>
     /// <param name="commandStore">The authoritative EventStore command store.</param>
     /// <param name="workflowScheduler">The durable ingestion workflow scheduler.</param>
-    /// <param name="ownershipConfiguration">The ownership configuration for unit identifier qualification.</param>
+    /// <param name="ownershipConfiguration">The ownership configuration for service-issued unit authority.</param>
     /// <param name="ingestReservation">The two-phase Redis preflight reservation store.</param>
     /// <param name="routingOptions">Live routing options controlling preflight dedup enablement and TTL.</param>
     /// <param name="logger">Structured logger for scheduling recovery diagnostics.</param>
@@ -144,8 +144,8 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
             input.TenantId,
             input.CaseId,
             operationScope,
-            normalizedToken,
-            _ownershipConfiguration);
+            normalizedToken);
+        string? ownershipGeneration = _ownershipConfiguration.OwnershipGeneration;
 
         WorkReservation? work = null;
         bool createdReservation = false;
@@ -302,8 +302,8 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
         try
         {
             string instanceId = await (work is not null && _workflowScheduler is DaprIngestionWorkflowScheduler shared
-                ? shared.ScheduleAdmittedAsync(memoryUnitId, input, work, CancellationToken.None)
-                : _workflowScheduler.ScheduleAsync(memoryUnitId, input, CancellationToken.None)).ConfigureAwait(false);
+                ? shared.ScheduleAdmittedAsync(memoryUnitId, input, work, CancellationToken.None, ownershipGeneration)
+                : _workflowScheduler.ScheduleAsync(memoryUnitId, input, CancellationToken.None, ownershipGeneration)).ConfigureAwait(false);
 
             if (heldReservation is { PendingLeaseValue: { } pendingLease, AcquisitionToken: { } acqToken })
             {

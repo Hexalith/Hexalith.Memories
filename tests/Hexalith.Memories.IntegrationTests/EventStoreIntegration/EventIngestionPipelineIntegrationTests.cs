@@ -16,6 +16,7 @@ using Dapr.Workflow;
 using Dapr.Workflow.Client;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Contracts.V1.Identifiers;
 using Hexalith.Memories.EventStore;
 using Hexalith.Memories.IntegrationTests.Fixtures;
 
@@ -117,7 +118,8 @@ public sealed partial class EventIngestionPipelineIntegrationTests : IAsyncLifet
         await PublishCloudEventAsync(broker, envelope, token);
         SearchResult search = await WaitForSearchAsync(_fixture.MemoriesClient, admitted, marker, Subject, eventId, cancellationToken: token);
         ScoredResult hit = search.Results.ShouldHaveSingleItem();
-        string instanceId = EventStoreDedupKey.Build(admitted, hit.CaseId.ShouldNotBeNull(), eventId);
+        string instanceId = hit.MemoryUnitId;
+        CaseAndMemoryUnitIdentifierValidator.IsValid(instanceId).ShouldBeTrue();
         await WaitForWorkflowCompletionAsync(admitted, instanceId);
         string[] workflowsAfter = await AspireIngestionPipelineFixture.SnapshotWorkflowIdsAsync(workflows, token);
         workflowsBefore.ShouldNotContain(instanceId);

@@ -75,9 +75,9 @@ The precise lifetime guarantee for the returned `MemoryUnitId` — exactly when 
 `(tenantId, caseId, sourceUri)` returns the same id, why that depends on the permanent source-URI dedup record,
 the loss/failure modes, and the consumer resolution path — is published in
 [`memory-unit-id-stability.md`](./memory-unit-id-stability.md), which is the **authoritative** contract for
-`MemoryUnitId` stability. In short: `MemoryUnitId` is an **opaque** id string (not derived from `sourceUri`, not
-guaranteed to be a ULID), stable only while the committed `dedup:{tenantId}:{caseId}:{sha256(sourceUri)}` record
-persists.
+`MemoryUnitId` stability. Consumers treat each `MemoryUnitId` as an **opaque** string.
+New units receive canonical uppercase ULIDs. The source lookup remains stable while
+the committed `dedup:{tenantId}:{caseId}:{sha256(sourceUri)}` record persists.
 
 **Consumer note.** For long-lived downstream correlation, store or resolve by `sourceUri` plus `tenantId`/`caseId`
 where possible — resolve the current id on demand via

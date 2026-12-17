@@ -6,7 +6,9 @@
 namespace Hexalith.Memories.Server.Tests.Workflows;
 
 using System.Text;
+using System.Text.Json;
 
+using Dapr.Common.Serialization;
 using Dapr.Workflow;
 
 using Hexalith.Memories.Contracts.V1;
@@ -51,40 +53,97 @@ public class AnnotationProjectionWorkflowTests
         },
         TraceContext);
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("0123456789abcdef0123456789abcdef")]
+    public void DaprSerialization_PreservesLegacyShapeAndRoundTripsGeneration(string? generation)
+    {
+        var serializer = new JsonDaprSerializer();
+        AnnotationProjectionInput parent = Input with { TrackSourceInventory = true, OwnershipGeneration = generation };
+        string parentJson = serializer.Serialize(parent);
+        using JsonDocument parentDocument = JsonDocument.Parse(parentJson);
+        parentDocument.RootElement.TryGetProperty("ownershipGeneration", out JsonElement parentGeneration).ShouldBe(generation is not null);
+        AnnotationProjectionInput restored = serializer.Deserialize<AnnotationProjectionInput>(parentJson).ShouldNotBeNull();
+        restored.OwnershipGeneration.ShouldBe(generation);
+        restored.TrackSourceInventory.ShouldBeTrue();
+        restored.AnnotationMemoryUnitId.ShouldBe(Input.AnnotationMemoryUnitId);
+
+        IngestionInput child = new()
+        {
+            TenantId = parent.TenantId,
+            CaseId = parent.CaseId,
+            SourceUri = parent.SourceUri,
+            SourceType = SourceType.Annotation,
+            ContentBytes = Encoding.UTF8.GetBytes(parent.Content),
+            ContentType = "text/plain",
+            IngestedBy = parent.IngestedBy,
+        };
+        var admission = new SourceInventoryAdmissionInput(restored.AnnotationMemoryUnitId, child, restored.OwnershipGeneration);
+        string admissionJson = serializer.Serialize(admission);
+        using JsonDocument admissionDocument = JsonDocument.Parse(admissionJson);
+        JsonElement admissionObject = admissionDocument.RootElement;
+        admissionObject.TryGetProperty("ownershipGeneration", out JsonElement admissionGeneration).ShouldBe(generation is not null);
+        admissionObject.GetProperty("input").TryGetProperty("ownershipGeneration", out _).ShouldBeFalse();
+        SourceInventoryAdmissionInput restoredAdmission = serializer.Deserialize<SourceInventoryAdmissionInput>(admissionJson).ShouldNotBeNull();
+        restoredAdmission.OwnershipGeneration.ShouldBe(generation);
+        restoredAdmission.WorkflowInstanceId.ShouldBe(Input.AnnotationMemoryUnitId);
+
+        if (generation is not null)
+        {
+            parentGeneration.GetString().ShouldBe(generation);
+            admissionGeneration.GetString().ShouldBe(generation);
+        }
+    }
+
     [Fact]
     public async Task RunAsync_HappyPath_ShouldProjectGraphRunIngestionAndRecordActivityInOrder()
     {
         WorkflowContext context = CreateContext();
         SetupHappyPath(context);
         AnnotationProjectionWorkflow workflow = new();
+        AnnotationProjectionInput input = Input with
+        {
+            AnnotationMemoryUnitId = "01KPWY6F9QVEA2H6TT8Z1VJX6P",
+            TrackSourceInventory = true,
+            OwnershipGeneration = "0123456789abcdef0123456789abcdef",
+        };
+        context.CallActivityAsync<IngestionInput>(nameof(AdmitSourceInventoryActivity),
+                Arg.Any<SourceInventoryAdmissionInput>(), Arg.Any<WorkflowTaskOptions>())
+            .Returns(call => call.Arg<SourceInventoryAdmissionInput>().Input with { SourceInventoryTracked = true });
 
-        string result = await workflow.RunAsync(context, Input);
+        string result = await workflow.RunAsync(context, input);
 
-        result.ShouldBe(Input.AnnotationMemoryUnitId);
+        result.ShouldBe(input.AnnotationMemoryUnitId);
         Received.InOrder(() =>
         {
-            context.CallActivityAsync<bool>(nameof(ProjectAnnotationGraphActivity), Input, Arg.Any<WorkflowTaskOptions>());
+            context.CallActivityAsync<IngestionInput>(
+                nameof(AdmitSourceInventoryActivity),
+                Arg.Is<SourceInventoryAdmissionInput>(admission => admission.WorkflowInstanceId == input.AnnotationMemoryUnitId
+                    && admission.OwnershipGeneration == input.OwnershipGeneration),
+                Arg.Any<WorkflowTaskOptions>());
+            context.CallActivityAsync<bool>(nameof(ProjectAnnotationGraphActivity), input, Arg.Any<WorkflowTaskOptions>());
             context.CallChildWorkflowAsync<IngestionResult>(
                 nameof(IngestionWorkflow),
                 Arg.Is<IngestionInput>(i =>
-                    i!.TenantId == Input.TenantId
-                    && i.CaseId == Input.CaseId
-                    && i.SourceUri == Input.SourceUri
+                    i!.TenantId == input.TenantId
+                    && i.CaseId == input.CaseId
+                    && i.SourceUri == input.SourceUri
                     && i.SourceType == SourceType.Annotation
-                    && i.CausationId == Input.TargetMemoryUnitId
-                    && ReferenceEquals(i.WorkflowConfiguration, Input.WorkflowConfiguration)
+                    && i.CausationId == input.TargetMemoryUnitId
+                    && ReferenceEquals(i.WorkflowConfiguration, input.WorkflowConfiguration)
                     && i.ContentBytes != null
-                    && i.ContentBytes.SequenceEqual(Encoding.UTF8.GetBytes(Input.Content))
+                    && i.ContentBytes.SequenceEqual(Encoding.UTF8.GetBytes(input.Content))
                     && i.PayloadReference == null
-                    && i.TraceContext == TraceContext),
-                Arg.Is<ChildWorkflowTaskOptions>(o => o!.InstanceId == Input.AnnotationMemoryUnitId));
+                    && i.TraceContext == TraceContext
+                    && i.SourceInventoryTracked),
+                Arg.Is<ChildWorkflowTaskOptions>(o => o!.InstanceId == input.AnnotationMemoryUnitId));
             context.CallActivityAsync<bool>(
                 nameof(RecordCaseActivityActivity),
                 Arg.Is<CaseActivityInput>(i =>
-                    i!.TenantId == Input.TenantId
-                    && i.CaseId == Input.CaseId
+                    i!.TenantId == input.TenantId
+                    && i.CaseId == input.CaseId
                     && i.EventType == CaseActivityEventType.AnnotationCreated
-                    && i.MemoryUnitId == Input.AnnotationMemoryUnitId
+                    && i.MemoryUnitId == input.AnnotationMemoryUnitId
                     && i.TraceContext == TraceContext),
                 Arg.Any<WorkflowTaskOptions>());
         });

@@ -37,11 +37,8 @@ internal sealed class IngestionWorkflowConfigurationCapture
         return input with { WorkflowConfiguration = Capture() };
     }
 
-    /// <summary>Issues a new identifier in the configured service generation; unconfigured hosts retain ordinary ingestion without completeness authority.</summary>
-    internal string NewUnitId() => UnitOwnershipAuthority.Qualify(Guid.NewGuid().ToString(), _ingestionSettings.Value.OwnershipGeneration);
-
-    /// <summary>Places a service-generated ULID in the configured generation namespace.</summary>
-    internal string QualifyUnitId(string identifier) => UnitOwnershipAuthority.Qualify(identifier, _ingestionSettings.Value.OwnershipGeneration);
+    /// <summary>Gets the server-only generation evidence for newly issued units.</summary>
+    internal string? OwnershipGeneration => _ingestionSettings.Value.OwnershipGeneration;
 
     internal static IngestionWorkflowConfiguration Create(
         IngestionSettings ingestionSettings,

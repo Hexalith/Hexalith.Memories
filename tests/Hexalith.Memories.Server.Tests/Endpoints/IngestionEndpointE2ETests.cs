@@ -15,6 +15,7 @@ using System.Text.Json;
 using Dapr.Client;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Contracts.V1.Identifiers;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.Telemetry;
 using Hexalith.Memories.Server.Tenants;
@@ -107,7 +108,7 @@ public sealed class IngestionEndpointE2ETests : IDisposable
 
         response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
         string instanceId = await ReadInstanceIdAsync(response);
-        instanceId.ShouldNotBeNullOrWhiteSpace();
+        CaseAndMemoryUnitIdentifierValidator.IsValid(instanceId).ShouldBeTrue();
         response.Headers.Location.ShouldNotBeNull();
         response.Headers.Location!.ToString().ShouldBe($"/api/v1/ingest/{instanceId}");
 
@@ -145,18 +146,18 @@ public sealed class IngestionEndpointE2ETests : IDisposable
         _factory.AuditLogs.Captures.ShouldProtectSource();
     }
 
-    /// <summary>Configured HTTP file and URL entry points return the exact generation-qualified identifier passed to scheduling.</summary>
+    /// <summary>Configured HTTP file and URL entry points return the canonical ID and pass the generation through the scheduler seam.</summary>
     /// <param name="url">Whether to call the URL entry point.</param>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task ConfiguredHttpEntryPointsIssueGenerationQualifiedIdentifiers(bool url)
+    public async Task ConfiguredHttpEntryPointsIssueCanonicalIdentifiers(bool url)
     {
         string generation = Guid.NewGuid().ToString("N");
         _factory.ConfigurationOverrides["Ingestion:OwnershipGeneration"] = generation;
         _factory.ConfigurationOverrides["Ingestion:OwnershipWriterExclusionEvidenceId"] = "owned-http-writers-excluded";
         StubTenantActive();
-        _scheduler.ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
+        _scheduler.ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>(), generation)
             .Returns(call => call.ArgAt<string>(0));
         using HttpClient client = CreateAuthorizedClient();
         using HttpResponseMessage response = url
@@ -166,10 +167,10 @@ public sealed class IngestionEndpointE2ETests : IDisposable
                 MemoriesJsonContext.Options, TestContext.Current.CancellationToken);
         response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
         string returnedId = await ReadInstanceIdAsync(response);
-        returnedId.ShouldStartWith("owned-" + generation + "-");
+        CaseAndMemoryUnitIdentifierValidator.IsValid(returnedId).ShouldBeTrue();
         await _scheduler.Received(1).ScheduleAsync(returnedId,
             Arg.Is<IngestionInput>(input => input.TenantId == TenantId && input.CaseId == CaseId && input.SourceType == (url ? SourceType.Url : SourceType.File)),
-            Arg.Any<CancellationToken>());
+            Arg.Any<CancellationToken>(), generation);
     }
 
     [Fact]
@@ -185,7 +186,7 @@ public sealed class IngestionEndpointE2ETests : IDisposable
             MemoriesJsonContext.Options, TestContext.Current.CancellationToken);
         response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
         response.Headers.GetValues(SourceRefreshProtocol.AcknowledgementHeader).ShouldBe([SourceRefreshProtocol.Version]);
-        await _scheduler.Received(1).ScheduleAsync(Arg.Any<string>(), Arg.Is<IngestionInput>(input =>
+        await _scheduler.Received(1).ScheduleAsync(Arg.Is<string>(id => CaseAndMemoryUnitIdentifierValidator.IsValid(id)), Arg.Is<IngestionInput>(input =>
             input.RefreshExistingSource && input.SourceRevisionNumber == 2 && input.ExpectedMemoryUnitId == "prior"), Arg.Any<CancellationToken>());
         await _factory.RedisDatabase.DidNotReceive().ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>());
         await _factory.FalkorDbDatabase.DidNotReceive().ExecuteAsync(Arg.Any<string>(), Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>());

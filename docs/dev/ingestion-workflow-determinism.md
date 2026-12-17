@@ -56,12 +56,41 @@ that durable content and the identical captured configuration. By contrast, the 
 activity-owned annotation path creates new inline bytes at an activity boundary, so it
 must claim-check those bytes before its direct Dapr call.
 
-Server EventStore composition must resolve
-`IEventIngestionWorkflowScheduler` as `EventIngestionWorkflowSchedulerAdapter`. The
-adapter delegates the exact instance ID, full input, and cancellation token through
-`IIngestionWorkflowScheduler`, which owns Server capture and claim-check behavior. The
-package-owned direct Dapr fallback is not evidence for Server composition because it
-does not perform those Server-owned preparations.
+Server EventStore composition resolves `IEventIngestionWorkflowScheduler` as
+`EventIngestionWorkflowSchedulerAdapter`. The adapter derives a stable canonical
+ULID from the existing scoped CloudEvent dedup key and uses it as both the
+workflow instance and unit ID. The original dedup key remains the preflight
+reservation identity. The adapter passes the full input, cancellation token and
+optional internal generation evidence to `IIngestionWorkflowScheduler`. The
+scheduler owns configuration, trace and claim-check preparation. The standalone
+package still passes the raw dedup instance directly to Dapr.
+
+## Identifier issuance and replay
+
+New REST, directory and annotation histories use their pre-issued instance ID as
+the business output ID. REST token derivation retains tenant, case and operation
+scope and preserves the EventStore operation ID and idempotency key derivation.
+Annotation children use the ID on the parent input. Their optional generation
+evidence reaches the admission activity in its internal input and stays outside
+the public ingestion contract.
+
+A standalone event using a raw `dedup:` instance needs an independent unit ID.
+The `memories-canonical-independent-unit-id-v1` Dapr patch takes the canonical
+branch using orchestration UTC time and one deterministic `context.NewGuid()`.
+The same recorded history therefore uses the same ID for all activities and its
+result. An unpatched history retains its original GUID branch. Workflows using
+an explicit historical instance ID keep it verbatim, including older prefixed
+IDs. Source claim-checks continue to resolve by the original workflow reference.
+A registered failed retry returns the verified original output from its durable
+retry lineage before making any independent issuance decision.
+
+Before enabling changed REST token and Server CloudEvent derivation for
+ordinary ingress, drain old writers and accepted-but-unscheduled work and
+complete the approved pre-release reset. Keep ordinary writers and all REST
+token retries paused until the reset is complete and the new derivation is
+enabled, including retries of work already scheduled under the old derivation.
+The reset preserves erasure tombstones and refuses retired origins.
+[Pipeline cutover procedure](../operations/pipeline-persistence.md#unit-issuance-authority-and-one-controlled-writer-cutover)
 
 Changing an entry point includes reviewing every retry, re-ingestion, bulk, directory,
 event, annotation, command/projection, and adapter path that can reach it. A path that

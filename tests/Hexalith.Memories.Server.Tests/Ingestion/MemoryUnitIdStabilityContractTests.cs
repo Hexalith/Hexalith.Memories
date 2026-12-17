@@ -35,23 +35,23 @@ public sealed class MemoryUnitIdStabilityContractTests
     }
 
     [Fact]
-    public void Doc_StatesMandatoryStabilityClaims_OpaqueNotSourceDerivedNotUlid()
+    public void Doc_StatesMandatoryStabilityClaimsForNewAndHistoricalIdentifiers()
     {
         MarkdownContractDocument document = ReadDocument();
-        document.GetTableHeader("1. What `MemoryUnitId` is (and is not)")
+        document.GetTableHeader("1. `MemoryUnitId` format and lookup")
             .ShouldBe(["Property", "Value", "Authoritative source"]);
-        IReadOnlyList<IReadOnlyList<string>> rows = document.GetTableRows("1. What `MemoryUnitId` is (and is not)");
+        IReadOnlyList<IReadOnlyList<string>> rows = document.GetTableRows("1. `MemoryUnitId` format and lookup");
 
         rows.Count.ShouldBe(4);
         rows[0].ShouldBe(["Type", "Opaque `string`", "`IngestionWorkflow.ResolveMemoryUnitId`"]);
-        rows[1].ShouldBe(["Derived from `sourceUri`?", "**No** — it is **not derived from `sourceUri`**", "`IngestionWorkflow.ResolveMemoryUnitId`"]);
-        rows[2].ShouldBe(["Guaranteed ULID / time-sortable?", "**No** — it is **not guaranteed to be a ULID** and carries no ordering guarantee", "`IngestionWorkflow.ResolveMemoryUnitId`"]);
-        rows[3].ShouldBe(
+        rows[1].ShouldBe(
         [
-            "Today's concrete shape",
-            "The Dapr workflow instance id (a GUID/ULID-like string supplied by the host) for ordinary file/url ingests, or a fresh `context.NewGuid().ToString()` for `dedup:`-prefixed EventStore workflows",
-            "`IngestionWorkflow.ResolveMemoryUnitId`",
+            "Issued shape",
+            "Canonical uppercase ULID for new units. Historical workflows and registered failed retries preserve their original ID.",
+            "`CaseAndMemoryUnitIdIssuer` and `IngestionWorkflow.ResolveMemoryUnitId`",
         ]);
+        rows[2].ShouldBe(["Ordering", "Use `IngestedAt` for ingestion order.", "`MemoryUnit.IngestedAt`"]);
+        rows[3].ShouldBe(["Source lookup", "The committed dedup record holds the current ID for the scoped source URI.", "`SourceUriMemoryUnitLookup`"]);
 
         ReadDocument().GetSection("2. The stability guarantee")
             .ShouldContain("dedup:{tenantId}:{caseId}:{sha256(sourceUri)}", Case.Sensitive);

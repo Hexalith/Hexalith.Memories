@@ -4,11 +4,16 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+
+using Hexalith.Memories.Contracts.V1.Identifiers;
 using StackExchange.Redis;
 
 /// <summary>Exact unit authority issued by the configured service after an operator-controlled writer cutover.</summary>
 internal static class UnitOwnershipAuthority
 {
+    /// <summary>Record kind reserved by producers that supplied canonical generation evidence.</summary>
+    internal const string CanonicalRecordKind = "issued-canonical-v3";
+
     /// <summary>Maximum serialized authority characters accepted by both readers and writers.</summary>
     internal const int MaximumRecordCharacters = 4096;
 
@@ -31,14 +36,28 @@ internal static class UnitOwnershipAuthority
         IngestionIdentityGuard.Handle(settings.OwnershipWriterExclusionEvidenceId);
     }
 
-    /// <summary>Qualifies a service-generated identifier without changing historical identifiers.</summary>
+    /// <summary>Constructs the legacy prefix for compatibility fixtures and historical namespace checks.</summary>
     internal static string Qualify(string identifier, string? generation)
         => generation is null ? identifier : "owned-" + generation + "-" + identifier;
 
-    /// <summary>Determines whether the exact unit belongs to the newly reserved generation namespace.</summary>
+    /// <summary>Determines whether the exact unit belongs to a legacy prefixed generation namespace.</summary>
     internal static bool IsIssuedNamespace(string unit, string? generation)
         => generation is not null && unit.StartsWith("owned-" + generation + "-", StringComparison.Ordinal)
             && unit.Length > 39;
+
+    /// <summary>Resolves the issuance record kind from the original generation evidence or legacy prefixed identity.</summary>
+    internal static string? IssuanceKind(string unit, string? generationEvidence, IngestionSettings settings)
+    {
+        ValidateConfiguration(settings);
+        if (generationEvidence is not null)
+        {
+            if (generationEvidence != settings.OwnershipGeneration || !CaseAndMemoryUnitIdentifierValidator.IsValid(unit))
+            { throw new InvalidOperationException("unit-ownership-issuance-evidence-mismatch"); }
+            return CanonicalRecordKind;
+        }
+
+        return IsIssuedNamespace(unit, settings.OwnershipGeneration) ? "issued-v2" : null;
+    }
 
     /// <summary>Retains content-free authority independently of source and workflow lifetimes.</summary>
     internal static string Key(string tenant, string unit) => "ingestion-unit-authority:" + Digest(JsonSerializer.Serialize(new[] { tenant, unit }));
@@ -58,11 +77,12 @@ internal static class UnitOwnershipAuthority
         {
             UnitOwnershipRecord? record = JsonSerializer.Deserialize<UnitOwnershipRecord>(authority.ToString());
             return record is not null && record.Tenant == tenant && record.Unit == unit
-                && record.Kind is "issued-v2" or "historical-v2"
+                && record.Kind is "issued-v2" or "historical-v2" or CanonicalRecordKind
                 && Regex.IsMatch(record.Generation ?? string.Empty, "\\A[0-9a-f]{32}\\z")
                 && Regex.IsMatch(record.ProducerBinding ?? string.Empty, "\\A[0-9a-f]{64}\\z")
                 && !string.IsNullOrWhiteSpace(record.EvidenceId) && !string.IsNullOrWhiteSpace(record.WriterExclusionEvidenceId)
-                && (record.Kind != "issued-v2" || IsIssuedNamespace(unit, record.Generation));
+                && (record.Kind != "issued-v2" || IsIssuedNamespace(unit, record.Generation))
+                && (record.Kind != CanonicalRecordKind || CaseAndMemoryUnitIdentifierValidator.IsValid(unit));
         }
         catch (JsonException) { return false; }
     }
@@ -73,7 +93,7 @@ internal static class UnitOwnershipAuthority
         try
         {
             UnitOwnershipRecord? record = JsonSerializer.Deserialize<UnitOwnershipRecord>(authority.ToString());
-            return record?.Kind == "issued-v2" && record.ProducerBinding == Producer(workflow, source, caseId);
+            return record?.Kind is "issued-v2" or CanonicalRecordKind && record.ProducerBinding == Producer(workflow, source, caseId);
         }
         catch (JsonException) { return false; }
     }

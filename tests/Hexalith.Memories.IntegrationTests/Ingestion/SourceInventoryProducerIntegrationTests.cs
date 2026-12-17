@@ -8,6 +8,7 @@ using Dapr.Common.Serialization;
 using Dapr.Workflow;
 using Hexalith.EventStore.Client.Queries;
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Contracts.V1.Identifiers;
 using Hexalith.Memories.IntegrationTests.Fixtures;
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Activities.Indexing;
@@ -1018,7 +1019,7 @@ public sealed class SourceInventoryProducerIntegrationTests(RedisStackFixture re
             Substitute.For<IIngestionWorkflowInFlightRegistry>(), TimeProvider.System, NullLogger<DaprIngestionWorkflowScheduler>.Instance, inventory);
         var adapter = new Hexalith.Memories.Server.EventStoreIntegration.EventIngestionWorkflowSchedulerAdapter(scheduler, capture);
         string unit = await adapter.ScheduleAsync(DedupKeyBuilder.BuildKey(tenant, original.CaseId, original.SourceUri), original, token);
-        unit.ShouldStartWith("owned-" + settings.Value.OwnershipGeneration + "-dedup:");
+        CaseAndMemoryUnitIdentifierValidator.IsValid(unit).ShouldBeTrue();
         IngestionInput firstInput = captured!;
         int nativeWrites = 0;
         WorkflowContext Context(string workflow, bool failExtraction)

@@ -18,7 +18,7 @@ internal sealed class AdmitSourceInventoryActivity(SourceInventoryStore inventor
                 || prior.TenantId != input.Input.TenantId || prior.CaseId != input.Input.CaseId || prior.SourceUri != input.Input.SourceUri)
             { throw new InvalidOperationException("source-inventory-existing-workflow-identity"); }
         }
-        await inventory.AdmitAsync(input.WorkflowInstanceId, input.Input, CancellationToken.None, requireExisting).ConfigureAwait(false);
+        await inventory.AdmitAsync(input.WorkflowInstanceId, input.Input, CancellationToken.None, requireExisting, input.OwnershipGeneration).ConfigureAwait(false);
         return input.Input with { SourceInventoryTracked = true };
     }
 }

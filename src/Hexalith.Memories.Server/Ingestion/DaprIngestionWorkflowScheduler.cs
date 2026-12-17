@@ -60,11 +60,12 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
         _logger = logger;
     }
 
-    public Task<string> ScheduleAsync(string instanceId, IngestionInput input, CancellationToken cancellationToken = default)
+    public Task<string> ScheduleAsync(string instanceId, IngestionInput input, CancellationToken cancellationToken = default,
+        string? ownershipGeneration = null)
     {
         ArgumentNullException.ThrowIfNull(input);
         if (input.FailedRetry is not null) { throw new ArgumentException("failed-retry-context-is-scheduler-owned", nameof(input)); }
-        return ScheduleCoreAsync(instanceId, input, null, cancellationToken);
+        return ScheduleCoreAsync(instanceId, input, null, cancellationToken, ownershipGeneration: ownershipGeneration);
     }
 
     public async Task<string> ScheduleFailedRetryAsync(FailedUnitRecord record, IngestionInput input, CancellationToken cancellationToken = default)
@@ -110,7 +111,8 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
     }
 
     /// <summary>Schedules a unit whose original caller already completed the quota handshake.</summary>
-    internal Task<string> ScheduleAdmittedAsync(string instanceId, IngestionInput input, WorkReservation work, CancellationToken cancellationToken)
+    internal Task<string> ScheduleAdmittedAsync(string instanceId, IngestionInput input, WorkReservation work, CancellationToken cancellationToken,
+        string? ownershipGeneration = null)
     {
         if (work.WorkId != instanceId || work.WorkflowId != instanceId || work.Kind is not (WorkKind.Ingestion or WorkKind.Batch)
             || work.Releasing || input.FailedRetry is not null)
@@ -118,16 +120,18 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
             throw new InvalidOperationException("work-admission-handoff-mismatch");
         }
 
-        return ScheduleCoreAsync(instanceId, input, null, cancellationToken, alreadyAdmitted: true);
+        return ScheduleCoreAsync(instanceId, input, null, cancellationToken, alreadyAdmitted: true, ownershipGeneration);
     }
 
     private async Task<string> ScheduleCoreAsync(string instanceId, IngestionInput input, SourceInventoryEntry? previous,
-        CancellationToken cancellationToken, bool alreadyAdmitted = false)
+        CancellationToken cancellationToken, bool alreadyAdmitted = false, string? ownershipGeneration = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(instanceId);
         ArgumentNullException.ThrowIfNull(input);
 
         IngestionIdentityGuard.Input(input, instanceId);
+        if (ownershipGeneration is not null && _sourceInventory is null)
+        { throw new InvalidOperationException("unit-ownership-inventory-required"); }
         bool requireExistingAdmission = false;
         bool existingWorkflowTerminal = false;
         if (_sourceInventory is not null && input.FailedRetry is null)
@@ -176,7 +180,7 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
         {
             if (input.FailedRetry is null)
             {
-                SourceInventoryAdmissionResult admission = await _sourceInventory.AdmitWithOwnershipAsync(instanceId, input, cancellationToken, requireExistingAdmission).ConfigureAwait(false);
+                SourceInventoryAdmissionResult admission = await _sourceInventory.AdmitWithOwnershipAsync(instanceId, input, cancellationToken, requireExistingAdmission, ownershipGeneration).ConfigureAwait(false);
                 if (admission.AlreadyCompleted)
                 {
                     await ReleaseDuplicatePostCompletionWorkAsync(input.TenantId, instanceId, alreadyAdmitted).ConfigureAwait(false);

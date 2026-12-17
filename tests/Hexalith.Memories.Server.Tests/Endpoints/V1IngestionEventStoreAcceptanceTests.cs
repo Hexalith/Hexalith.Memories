@@ -24,6 +24,7 @@ using Hexalith.EventStore.Client.Queries;
 using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Contracts.V1.Identifiers;
 using Hexalith.Memories.EventStore.Domain;
 using Hexalith.Memories.EventStore.Domain.Aggregates;
 using Hexalith.Memories.EventStore.Domain.Commands;
@@ -132,7 +133,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         IngestionAcceptedResponse body2 = (await concurrent.Content.ReadFromJsonAsync<IngestionAcceptedResponse>(MemoriesJsonContext.Options, ct))!;
         IngestionAcceptedResponse body3 = (await restartRetry.Content.ReadFromJsonAsync<IngestionAcceptedResponse>(MemoriesJsonContext.Options, ct))!;
 
-        body1.MemoryUnitId.ShouldNotBeNullOrWhiteSpace();
+        CaseAndMemoryUnitIdentifierValidator.IsValid(body1.MemoryUnitId).ShouldBeTrue();
         body1.OperationId.ShouldStartWith("ing-");
         body1.InstanceId.ShouldBe(body1.MemoryUnitId);
         body2.ShouldBe(body1);
@@ -179,6 +180,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         r2.StatusCode.ShouldBe(HttpStatusCode.Accepted);
         UrlIngestionResponse u1 = (await r1.Content.ReadFromJsonAsync<UrlIngestionResponse>(MemoriesJsonContext.Options, ct))!;
         UrlIngestionResponse u2 = (await r2.Content.ReadFromJsonAsync<UrlIngestionResponse>(MemoriesJsonContext.Options, ct))!;
+        CaseAndMemoryUnitIdentifierValidator.IsValid(u1.MemoryUnitId).ShouldBeTrue();
         u1.MemoryUnitId.ShouldBe(u1.InstanceId);
         u1.OperationId.ShouldNotBeNullOrWhiteSpace();
         r1.Headers.Location!.ToString().ShouldBe($"/api/v1/ingest/{u1.InstanceId}");
@@ -736,7 +738,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
             IdempotencyToken = "real-sched-tok",
         };
         (string unitId, _, _) = IngestionAcceptanceIdentity.Derive(
-            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, input.IdempotencyToken, configCapture);
+            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, input.IdempotencyToken);
 
         // 1. First attempt fails during claim-check -> SourceInventoryStore marks entry "Unscheduled".
         await Should.ThrowAsync<InvalidOperationException>(() => scheduler.ScheduleAsync(unitId, input, TestContext.Current.CancellationToken));
@@ -759,7 +761,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         // 4. Token-keyed workflow that completed as a sourceUri duplicate (MemoryUnitId != instanceId, State == "Completed") also reconciles idempotently without rescheduling.
         IngestionInput dupInput = input with { SourceUri = "file:///real-scheduler-dup.txt", IdempotencyToken = "real-sched-dup-tok" };
         (string dupUnitId, _, _) = IngestionAcceptanceIdentity.Derive(
-            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, dupInput.IdempotencyToken, configCapture);
+            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, dupInput.IdempotencyToken);
         _ = await inventory.AdmitWithOwnershipAsync(dupUnitId, dupInput, TestContext.Current.CancellationToken);
         await inventory.CompleteAsync(TenantA, dupInput.SourceUri, dupUnitId, Case1, "mu-older-canonical", TestContext.Current.CancellationToken);
         string dupRetryId = await scheduler.ScheduleAsync(dupUnitId, dupInput, TestContext.Current.CancellationToken);
@@ -770,7 +772,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         // 5. Deleted / TerminalVerified entries are rejected by BOTH scheduler.ScheduleAsync and inventory.SetSchedulingAsync.
         IngestionInput deletedInput = input with { SourceUri = "file:///real-scheduler-deleted.txt", IdempotencyToken = "real-sched-del-tok" };
         (string delUnitId, _, _) = IngestionAcceptanceIdentity.Derive(
-            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, deletedInput.IdempotencyToken, configCapture);
+            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, deletedInput.IdempotencyToken);
         _ = await inventory.AdmitWithOwnershipAsync(delUnitId, deletedInput, TestContext.Current.CancellationToken);
         await inventory.CompleteAsync(TenantA, deletedInput.SourceUri, delUnitId, Case1, delUnitId, TestContext.Current.CancellationToken);
         await inventory.MarkDeletedAsync(TenantA, delUnitId, TestContext.Current.CancellationToken);
@@ -793,7 +795,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         // after winner already created the workflow, scheduler converges to unitId without deleting _inFlightRegistry!
         IngestionInput raceSchedInput = input with { SourceUri = "file:///real-scheduler-race.txt", IdempotencyToken = "real-sched-race-tok" };
         (string raceUnitId, _, _) = IngestionAcceptanceIdentity.Derive(
-            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, raceSchedInput.IdempotencyToken, configCapture);
+            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, raceSchedInput.IdempotencyToken);
         _ = await inventory.AdmitWithOwnershipAsync(raceUnitId, raceSchedInput, TestContext.Current.CancellationToken);
         await inventory.SetSchedulingAsync(TenantA, raceSchedInput.SourceUri, raceUnitId, "Scheduling", TestContext.Current.CancellationToken);
 
@@ -851,7 +853,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         // 1. Deleted entry: SetSchedulingAsync("Scheduled") throws, and both convergence methods refuse with zero TrackAsync calls.
         IngestionInput deletedInput = baseInput with { SourceUri = "file:///converge-deleted.txt", IdempotencyToken = "conv-del-tok" };
         (string delUnitId, _, _) = IngestionAcceptanceIdentity.Derive(
-            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, deletedInput.IdempotencyToken, configCapture);
+            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, deletedInput.IdempotencyToken);
         _ = await inventory.AdmitWithOwnershipAsync(delUnitId, deletedInput, ct);
         await inventory.SetSchedulingAsync(TenantA, deletedInput.SourceUri, delUnitId, "Scheduling", ct);
         await inventory.CompleteAsync(TenantA, deletedInput.SourceUri, delUnitId, Case1, delUnitId, ct);
@@ -874,7 +876,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         // 2. TerminalVerified entry: SetSchedulingAsync("Scheduled") throws, and both convergence methods refuse with zero TrackAsync calls.
         IngestionInput terminalInput = baseInput with { SourceUri = "file:///converge-terminal.txt", IdempotencyToken = "conv-term-tok" };
         (string termUnitId, _, _) = IngestionAcceptanceIdentity.Derive(
-            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, terminalInput.IdempotencyToken, configCapture);
+            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, terminalInput.IdempotencyToken);
         _ = await inventory.AdmitWithOwnershipAsync(termUnitId, terminalInput, ct);
         await inventory.SetSchedulingAsync(TenantA, terminalInput.SourceUri, termUnitId, "Scheduling", ct);
         await inventory.CompleteAsync(TenantA, terminalInput.SourceUri, termUnitId, Case1, termUnitId, ct);
@@ -901,7 +903,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         // 3. Fenced (AdmissionClosed) inventory: IsCompletedAdmissionAsync returns false and both convergence methods refuse with zero TrackAsync calls.
         IngestionInput fencedInput = baseInput with { SourceUri = "file:///converge-fenced.txt", IdempotencyToken = "conv-fence-tok" };
         (string fenceUnitId, _, _) = IngestionAcceptanceIdentity.Derive(
-            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, fencedInput.IdempotencyToken, configCapture);
+            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, fencedInput.IdempotencyToken);
         _ = await inventory.AdmitWithOwnershipAsync(fenceUnitId, fencedInput, ct);
         await inventory.CompleteAsync(TenantA, fencedInput.SourceUri, fenceUnitId, Case1, fenceUnitId, ct);
         await inventory.FenceAsync(TenantA, fencedInput.SourceUri, permanent: true, ct);
@@ -920,7 +922,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         // 4. Failed / Terminated / Suspended / unverified-Completed runtime statuses on open inventory refuse convergence with zero TrackAsync calls.
         IngestionInput badStatusInput = baseInput with { SourceUri = "file:///converge-bad-status.txt", IdempotencyToken = "conv-status-tok" };
         (string badStatusUnitId, _, _) = IngestionAcceptanceIdentity.Derive(
-            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, badStatusInput.IdempotencyToken, configCapture);
+            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, badStatusInput.IdempotencyToken);
         _ = await inventory.AdmitWithOwnershipAsync(badStatusUnitId, badStatusInput, ct);
 
         WorkflowRuntimeStatus[] refusedStatuses =
@@ -947,7 +949,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         StubTenantActive(TenantA);
         IngestionInput httpFailedInput = baseInput with { SourceUri = "file:///converge-http-failed.txt", IdempotencyToken = "conv-http-failed-tok" };
         (string httpFailedUnitId, _, _) = IngestionAcceptanceIdentity.Derive(
-            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, httpFailedInput.IdempotencyToken, configCapture);
+            TenantA, Case1, IngestionAcceptanceIdentity.OperationIngestFile, httpFailedInput.IdempotencyToken);
         ConcurrentDictionary<string, string> httpRedisStore = new(StringComparer.Ordinal);
         IDatabase httpDb = CreateInMemoryRedisDatabase(httpRedisStore);
         IConnectionMultiplexer httpRedis = Substitute.For<IConnectionMultiplexer>();
@@ -1120,6 +1122,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         AcceptMemoryUnitIngestionCommand refreshCmd = _commandStore.Submissions[0].Command.ShouldBeOfType<AcceptMemoryUnitIngestionCommand>();
         refreshCmd.OperationScope.ShouldBe(IngestionAcceptanceIdentity.OperationIngestRefresh);
         refreshCmd.SourceRevisionNumber.ShouldBe(3);
+        CaseAndMemoryUnitIdentifierValidator.IsValid(refreshCmd.MemoryUnitId).ShouldBeTrue();
         refreshCmd.ExpectedMemoryUnitId.ShouldBe("mu-prev");
         refreshCmd.MetadataSha256.ShouldBe(IngestionAcceptanceIdentity.ComputeMetadataSha256(refresh.Metadata));
 

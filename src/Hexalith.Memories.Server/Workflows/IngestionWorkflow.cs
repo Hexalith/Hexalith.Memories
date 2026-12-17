@@ -13,6 +13,7 @@ using Hexalith.Memories.Server.Activities.Cases;
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.DerivedStores;
 using Hexalith.Memories.Server.Admission;
+using Hexalith.Memories.Server.Identifiers;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.NaturalLanguage;
 
@@ -29,6 +30,7 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
     private const int _mainRetryAttempts = 5;
     private const string DefaultRetryKey = "__default";
     private const string DedupWorkflowInstancePrefix = "dedup:";
+    private const string CanonicalIndependentUnitIdPatch = "memories-canonical-independent-unit-id-v1";
     private const string ExtractionRetryClassificationPatch = "memories-extraction-retry-classification-v1";
     private const string ExtractionRetryCount = "ExtractionRetryCount";
     private const string NaturalLanguageUnavailableWrappedRetryPatch = "memories-nl-description-unavailable-wrapped-retry-v1";
@@ -951,7 +953,9 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
             return context.InstanceId;
         }
 
-        return context.NewGuid().ToString();
+        return context.IsPatched(CanonicalIndependentUnitIdPatch)
+            ? CaseAndMemoryUnitIdIssuer.IssueForWorkflow(new DateTimeOffset(context.CurrentUtcDateTime, TimeSpan.Zero), context.NewGuid())
+            : context.NewGuid().ToString();
     }
 
     private static bool RequiresIndependentMemoryUnitId(string workflowInstanceId, SourceType sourceType)

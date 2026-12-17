@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.Tests.Ingestion;
 using Dapr.Client;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Contracts.V1.Identifiers;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.Admission;
 using Hexalith.Memories.Server.Tests.Admission;
@@ -330,6 +331,10 @@ public class DirectoryIngestionServiceTests
         DirectoryBatchState finalState = savedStates[^1];
         finalState.Files.Length.ShouldBe(12);
         finalState.InstanceIds.Length.ShouldBe(12);
+        finalState.InstanceIds.ShouldAllBe(id => CaseAndMemoryUnitIdentifierValidator.IsValid(id));
+        finalState.InstanceIds.Distinct(StringComparer.Ordinal).Count().ShouldBe(12);
+        finalState.InstanceIds.ShouldBe(result.Outcome.InstanceIds);
+        finalState.Files.Select(file => file.InstanceId).ShouldBe(finalState.InstanceIds);
         finalState.Files.Select(file => file.SourceUri).ShouldBe(finalState.Files.Select(file => file.SourceUri).Order(StringComparer.Ordinal));
     }
 
@@ -565,7 +570,8 @@ public class DirectoryIngestionServiceTests
     private sealed class DelegateScheduler(
         Func<string, IngestionInput, CancellationToken, Task<string>> schedule) : IIngestionWorkflowScheduler
     {
-        public Task<string> ScheduleAsync(string instanceId, IngestionInput input, CancellationToken cancellationToken = default)
+        public Task<string> ScheduleAsync(string instanceId, IngestionInput input, CancellationToken cancellationToken = default,
+            string? ownershipGeneration = null)
             => schedule(instanceId, input, cancellationToken);
     }
 

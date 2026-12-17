@@ -68,7 +68,7 @@ internal sealed class ScheduleAnnotationIngestionActivity(
 
         if (inventory is not null)
         {
-            await inventory.AdmitAsync(input.AnnotationMemoryUnitId, ingestionInput, CancellationToken.None).ConfigureAwait(false);
+            await inventory.AdmitAsync(input.AnnotationMemoryUnitId, ingestionInput, CancellationToken.None, ownershipGeneration: input.OwnershipGeneration).ConfigureAwait(false);
             ingestionInput = ingestionInput with { SourceInventoryTracked = true };
         }
         try

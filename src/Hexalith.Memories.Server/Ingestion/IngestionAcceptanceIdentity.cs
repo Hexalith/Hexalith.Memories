@@ -14,6 +14,7 @@ using System.Text.RegularExpressions;
 using BaUlid = ByteAether.Ulid.Ulid;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Server.Identifiers;
 
 /// <summary>
 /// Derives deterministic, ordinal-scoped EventStore and workflow identities for V1 ingestion acceptance
@@ -84,33 +85,29 @@ internal static partial class IngestionAcceptanceIdentity
     /// <param name="caseId">The owning case identifier.</param>
     /// <param name="operationScope">The ingestion operation scope.</param>
     /// <param name="idempotencyToken">The optional caller-supplied retry token.</param>
-    /// <param name="ownershipConfiguration">The ownership configuration used to qualify unit identifiers.</param>
     /// <returns>The derived memory unit id, EventStore operation/message id, and optional idempotency key.</returns>
     internal static (string MemoryUnitId, string OperationId, string? IdempotencyKey) Derive(
         string tenantId,
         string caseId,
         string operationScope,
-        string? idempotencyToken,
-        IngestionWorkflowConfigurationCapture ownershipConfiguration)
+        string? idempotencyToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         ArgumentException.ThrowIfNullOrWhiteSpace(caseId);
         ArgumentException.ThrowIfNullOrWhiteSpace(operationScope);
-        ArgumentNullException.ThrowIfNull(ownershipConfiguration);
 
         if (string.IsNullOrWhiteSpace(idempotencyToken))
         {
-            string freshUnitId = ownershipConfiguration.NewUnitId();
+            string freshUnitId = CaseAndMemoryUnitIdIssuer.Issue();
             string freshOperationId = BaUlid.New(UlidOptions).ToString();
             return (freshUnitId, freshOperationId, null);
         }
 
         string encodedScope = EncodeLengthPrefixed(tenantId, caseId, operationScope, idempotencyToken);
-        byte[] unitDigest = SHA256.HashData(Encoding.UTF8.GetBytes("memories:v1:unit|" + encodedScope));
+        string memoryUnitId = CaseAndMemoryUnitIdIssuer.Derive("memories:v1:unit|" + encodedScope);
         byte[] opDigest = SHA256.HashData(Encoding.UTF8.GetBytes("memories:v1:op|" + encodedScope));
         byte[] keyDigest = SHA256.HashData(Encoding.UTF8.GetBytes("memories:v1:key|" + encodedScope));
 
-        string memoryUnitId = ownershipConfiguration.QualifyUnitId(new Guid(unitDigest.AsSpan(0, 16)).ToString());
         string operationId = "ing-" + Convert.ToHexStringLower(opDigest.AsSpan(0, 16));
         string idempotencyKey = "v1ing-" + Convert.ToHexStringLower(keyDigest.AsSpan(0, 16));
         return (memoryUnitId, operationId, idempotencyKey);

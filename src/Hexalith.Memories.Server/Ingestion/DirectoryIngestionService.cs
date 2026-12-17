@@ -7,6 +7,8 @@ namespace Hexalith.Memories.Server.Ingestion;
 
 using BaUlid = ByteAether.Ulid.Ulid;
 
+using Hexalith.Memories.Server.Identifiers;
+
 using Dapr.Client;
 
 using Hexalith.Memories.Contracts.V1;
@@ -257,7 +259,8 @@ internal sealed partial class DirectoryIngestionService
                 return;
             }
 
-            string requestedInstanceId = UnitOwnershipAuthority.Qualify(BaUlid.New(UlidOptions).ToString(), _settings.Value.OwnershipGeneration);
+            string requestedInstanceId = CaseAndMemoryUnitIdIssuer.Issue();
+            string? ownershipGeneration = _settings.Value.OwnershipGeneration;
             IngestionInput input = new()
             {
                 TenantId = request.TenantId,
@@ -307,9 +310,9 @@ internal sealed partial class DirectoryIngestionService
                     }
                 }
 
-                if (_sourceInventory is not null && _settings.Value.OwnershipGeneration is not null)
+                if (_sourceInventory is not null && ownershipGeneration is not null)
                 {
-                    ownsAdmission = (await _sourceInventory.AdmitWithOwnershipAsync(requestedInstanceId, input, schedulingCancellationToken).ConfigureAwait(false)).OwnsAdmission;
+                    ownsAdmission = (await _sourceInventory.AdmitWithOwnershipAsync(requestedInstanceId, input, schedulingCancellationToken, ownershipGeneration: ownershipGeneration).ConfigureAwait(false)).OwnsAdmission;
                 }
                 if (_payloadStore is not null)
                 {
@@ -321,8 +324,8 @@ internal sealed partial class DirectoryIngestionService
 
                 schedulerEntered = true;
                 string instanceId = await (budget is not null && _workflowScheduler is DaprIngestionWorkflowScheduler shared
-                    ? shared.ScheduleAdmittedAsync(requestedInstanceId, input, budget, schedulingCancellationToken)
-                    : _workflowScheduler.ScheduleAsync(requestedInstanceId, input, schedulingCancellationToken)).ConfigureAwait(false);
+                    ? shared.ScheduleAdmittedAsync(requestedInstanceId, input, budget, schedulingCancellationToken, ownershipGeneration)
+                    : _workflowScheduler.ScheduleAsync(requestedInstanceId, input, schedulingCancellationToken, ownershipGeneration)).ConfigureAwait(false);
                 schedulingAccepted = true;
                 if (string.IsNullOrWhiteSpace(instanceId))
                 {

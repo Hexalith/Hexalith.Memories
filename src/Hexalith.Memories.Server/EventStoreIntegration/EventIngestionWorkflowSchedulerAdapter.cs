@@ -7,6 +7,7 @@ namespace Hexalith.Memories.Server.EventStoreIntegration;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore;
+using Hexalith.Memories.Server.Identifiers;
 using Hexalith.Memories.Server.Ingestion;
 
 /// <summary>Server-side adapter implementing the EventStore package's
@@ -26,5 +27,8 @@ internal sealed class EventIngestionWorkflowSchedulerAdapter : IEventIngestionWo
     }
 
     public Task<string> ScheduleAsync(string instanceId, IngestionInput input, CancellationToken cancellationToken)
-        => _inner.ScheduleAsync(_configuration?.QualifyUnitId(instanceId) ?? instanceId, input, cancellationToken);
+    {
+        string issuedId = CaseAndMemoryUnitIdIssuer.Derive("memories:v1:event-unit|" + instanceId);
+        return _inner.ScheduleAsync(issuedId, input, cancellationToken, _configuration?.OwnershipGeneration);
+    }
 }

@@ -3,10 +3,12 @@ namespace Hexalith.Memories.IntegrationTests.Ingestion;
 using Dapr.Workflow;
 using Hexalith.EventStore.Client.Queries;
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Contracts.V1.Identifiers;
 using Hexalith.Memories.IntegrationTests.Fixtures;
 using Hexalith.Memories.Server.Activities.Cases;
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Graph;
+using Hexalith.Memories.Server.Identifiers;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Ingestion;
 using Microsoft.AspNetCore.DataProtection;
@@ -21,20 +23,27 @@ using StackExchange.Redis;
 public sealed class UnitOwnershipAuthorityIntegrationTests(RedisStackFixture redis, FalkorDbFixture graph) : IClassFixture<FalkorDbFixture>
 {
     /// <summary>Fresh annotation admission reserves authority before graph/content writes; deletion cannot free its identity.</summary>
-    [Fact]
-    public async Task IssuedAnnotationRetainsAuthorityAcrossDeletionPurgeAndSourceChange()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task IssuedAnnotationRetainsAuthorityAcrossDeletionPurgeAndSourceChange(bool canonical)
     {
         CancellationToken token = TestContext.Current.CancellationToken;
         string tenant = "issued-" + Guid.NewGuid().ToString("N");
         var settings = Settings();
-        string unit = UnitOwnershipAuthority.Qualify("annotation", settings.Value.OwnershipGeneration);
+        string unit = canonical
+            ? CaseAndMemoryUnitIdIssuer.Issue()
+            : UnitOwnershipAuthority.Qualify("annotation", settings.Value.OwnershipGeneration);
+        string? generation = canonical ? settings.Value.OwnershipGeneration : null;
         var store = Store(redis.Connection, settings);
         IngestionInput input = Input(tenant);
-        var admitted = await new AdmitSourceInventoryActivity(store, Substitute.For<IDaprWorkflowClient>()).RunAsync(null!, new(unit, input));
+        var admitted = await new AdmitSourceInventoryActivity(store, Substitute.For<IDaprWorkflowClient>()).RunAsync(null!, new(unit, input, generation));
         admitted.SourceInventoryTracked.ShouldBeTrue();
         IDatabase db = redis.Connection.GetDatabase();
         RedisValue authority = await db.StringGetAsync(UnitOwnershipAuthority.Key(tenant, unit));
         authority.HasValue.ShouldBeTrue();
+        UnitOwnershipAuthority.IsComplete(authority, authority, tenant, unit).ShouldBeTrue();
+        CaseAndMemoryUnitIdentifierValidator.IsValid(unit).ShouldBe(canonical);
         (await db.KeyExistsAsync(SourcePublicationVisibility.KeyProvenance(tenant, unit))).ShouldBeFalse();
         await store.RecordCandidateAsync(tenant, input.SourceUri, unit, unit, token);
         string chunk = IndexSchemaDefinitions.BuildSemanticChunkKey(tenant, unit, 7);
@@ -156,9 +165,9 @@ public sealed class UnitOwnershipAuthorityIntegrationTests(RedisStackFixture red
         CancellationToken token = TestContext.Current.CancellationToken;
         string tenant = "authority-binding-" + Guid.NewGuid().ToString("N");
         var settings = Settings();
-        string unit = UnitOwnershipAuthority.Qualify("unit", settings.Value.OwnershipGeneration);
+        string unit = CaseAndMemoryUnitIdIssuer.Issue();
         IngestionInput input = Input(tenant);
-        await Store(redis.Connection, settings).AdmitAsync(unit, input, token);
+        await Store(redis.Connection, settings).AdmitAsync(unit, input, token, ownershipGeneration: settings.Value.OwnershipGeneration);
         RedisValue authority = await redis.Connection.GetDatabase().StringGetAsync(UnitOwnershipAuthority.Key(tenant, unit));
         using IConnectionMultiplexer recreated = await ConnectionMultiplexer.ConnectAsync(redis.ConnectionString);
         var other = Store(recreated);
@@ -168,6 +177,83 @@ public sealed class UnitOwnershipAuthorityIntegrationTests(RedisStackFixture red
         (await other.ReadAsync(tenant, input.SourceUri + "/other", null, 100, token)).Entries.ShouldBeEmpty();
         UnitOwnershipAuthority.IsProducer(authority, unit, input.SourceUri + "/other", input.CaseId).ShouldBeFalse();
         (await recreated.GetDatabase().StringGetAsync(UnitOwnershipAuthority.Key(tenant, unit))).ShouldBe(authority);
+    }
+
+    /// <summary>Canonical spelling supplies no authority and foreign receipts, prior data and tombstones block a reservation.</summary>
+    [Fact]
+    public async Task CanonicalAdmissionRequiresEvidenceAndRefusesForeignRecordsCollisionsAndTombstones()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        string tenant = "canonical-" + Guid.NewGuid().ToString("N");
+        string foreignTenant = "foreign-" + Guid.NewGuid().ToString("N");
+        var settings = Settings();
+        string? generation = settings.Value.OwnershipGeneration;
+        var store = Store(redis.Connection, settings);
+        IDatabase db = redis.Connection.GetDatabase();
+        string bareId = CaseAndMemoryUnitIdIssuer.Issue();
+        IngestionInput bare = Input(tenant);
+        await store.AdmitAsync(bareId, bare, token);
+        await store.RecordCandidateAsync(tenant, bare.SourceUri, bareId, bareId, token);
+        (await db.KeyExistsAsync(UnitOwnershipAuthority.Key(tenant, bareId))).ShouldBeFalse();
+        (await db.KeyExistsAsync(SourcePublicationVisibility.KeyProvenance(tenant, bareId))).ShouldBeFalse();
+
+        string occupiedId = CaseAndMemoryUnitIdIssuer.Issue();
+        IngestionInput other = Input(tenant) with { SourceUri = bare.SourceUri + "/other" };
+        string occupiedKey = IndexSchemaDefinitions.BuildSyntacticKey(tenant, occupiedId);
+        HashEntry[] occupied = Hash(tenant, occupiedId);
+        await db.HashSetAsync(occupiedKey, occupied);
+        (await Should.ThrowAsync<RedisServerException>(() => store.AdmitAsync(occupiedId, other, token, ownershipGeneration: generation)))
+            .Message.ShouldContain("source-publication-existing-candidate");
+        AssertBytes(await db.HashGetAllAsync(occupiedKey), occupied);
+        (await db.KeyExistsAsync(UnitOwnershipAuthority.Key(tenant, occupiedId))).ShouldBeFalse();
+
+        string erasedId = CaseAndMemoryUnitIdIssuer.Issue();
+        await db.StringSetAsync(SourcePublicationVisibility.Tombstone(tenant, erasedId), "1");
+        (await Should.ThrowAsync<RedisServerException>(() => store.AdmitAsync(erasedId, other, token, ownershipGeneration: generation)))
+            .Message.ShouldContain("source-publication-existing-candidate");
+        (await db.StringGetAsync(SourcePublicationVisibility.Tombstone(tenant, erasedId))).ToString().ShouldBe("1");
+        (await db.KeyExistsAsync(UnitOwnershipAuthority.Key(tenant, erasedId))).ShouldBeFalse();
+
+        string issuedId = CaseAndMemoryUnitIdIssuer.Issue();
+        IngestionInput foreign = Input(foreignTenant);
+        await store.AdmitAsync(issuedId, foreign, token, ownershipGeneration: generation);
+        RedisValue foreignProof = await db.StringGetAsync(UnitOwnershipAuthority.Key(foreignTenant, issuedId));
+        UnitOwnershipAuthority.IsComplete(foreignProof, foreignProof, tenant, issuedId).ShouldBeFalse();
+        await db.StringSetAsync(UnitOwnershipAuthority.Key(tenant, issuedId), foreignProof);
+        (await Should.ThrowAsync<RedisServerException>(() => store.AdmitAsync(issuedId, other, token, ownershipGeneration: generation)))
+            .Message.ShouldContain("unit-ownership-producer-conflict");
+        (await db.StringGetAsync(UnitOwnershipAuthority.Key(foreignTenant, issuedId))).ShouldBe(foreignProof);
+        (await store.ReadAsync(tenant, other.SourceUri, null, 100, token)).Entries.ShouldBeEmpty();
+    }
+
+    /// <summary>Candidate sealing rejects an artifact written after canonical ID reservation.</summary>
+    [Fact]
+    public async Task CanonicalCandidateSealingPreservesInterveningArtifactAndRefusesProvenance()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        string tenant = "canonical-seal-" + Guid.NewGuid().ToString("N");
+        string unit = CaseAndMemoryUnitIdIssuer.Issue();
+        var settings = Settings();
+        var inventory = Store(redis.Connection, settings);
+        IngestionInput input = Input(tenant);
+        await inventory.AdmitAsync(unit, input, token, ownershipGeneration: settings.Value.OwnershipGeneration);
+
+        IDatabase db = redis.Connection.GetDatabase();
+        string retainedKey = UnitOwnershipAuthority.Key(tenant, unit);
+        RedisValue authority = await db.StringGetAsync(retainedKey);
+        UnitOwnershipAuthority.IsComplete(authority, authority, tenant, unit).ShouldBeTrue();
+        string artifactKey = IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit);
+        HashEntry[] artifact = Hash(tenant, unit);
+        await db.HashSetAsync(artifactKey, artifact);
+        RedisValue originalInventory = await db.StringGetAsync(SourceInventoryStore.BuildKey(tenant, input.SourceUri));
+
+        var refused = await Should.ThrowAsync<RedisServerException>(
+            () => inventory.RecordCandidateAsync(tenant, input.SourceUri, unit, unit, token));
+        refused.Message.ShouldContain("source-publication-existing-candidate");
+        AssertBytes(await db.HashGetAllAsync(artifactKey), artifact);
+        (await db.StringGetAsync(retainedKey)).ShouldBe(authority);
+        (await db.StringGetAsync(SourceInventoryStore.BuildKey(tenant, input.SourceUri))).ShouldBe(originalInventory);
+        (await db.KeyExistsAsync(SourcePublicationVisibility.KeyProvenance(tenant, unit))).ShouldBeFalse();
     }
 
     /// <summary>Directory batches reserve exact unit authority before their early claim-check writes.</summary>
@@ -206,12 +292,12 @@ public sealed class UnitOwnershipAuthorityIntegrationTests(RedisStackFixture red
                 CaseId = "case", DirectoryPath = directory, IngestedBy = "owned-control" }, token);
             result.ErrorCode.ShouldBeNull();
             reservedBeforeWrite.ShouldBeTrue();
-            result.Outcome!.InstanceIds.ShouldHaveSingleItem().ShouldStartWith("owned-" + settings.Value.OwnershipGeneration + "-");
+            CaseAndMemoryUnitIdentifierValidator.IsValid(result.Outcome!.InstanceIds.ShouldHaveSingleItem()).ShouldBeTrue();
         }
         finally { Directory.Delete(directory, recursive: true); }
     }
 
-    /// <summary>The production EventStore adapter issues generation-qualified units through the same atomic scheduler boundary.</summary>
+    /// <summary>The production EventStore adapter issues canonical units through the same atomic scheduler boundary.</summary>
     [Fact]
     public async Task EventAdapterReservesGenerationAuthorityBeforeActualSchedulingBoundary()
     {
@@ -237,7 +323,7 @@ public sealed class UnitOwnershipAuthorityIntegrationTests(RedisStackFixture red
         var adapter = new Hexalith.Memories.Server.EventStoreIntegration.EventIngestionWorkflowSchedulerAdapter(scheduler, capture);
         IngestionInput input = Input(tenant) with { SourceType = SourceType.Event, ContentBytes = [1, 2, 3] };
         string unit = await adapter.ScheduleAsync("dedup:owned-event", input, token);
-        unit.ShouldBe(UnitOwnershipAuthority.Qualify("dedup:owned-event", settings.Value.OwnershipGeneration));
+        CaseAndMemoryUnitIdentifierValidator.IsValid(unit).ShouldBeTrue();
         authorityBeforeScheduling.ShouldBeTrue();
         await inventory.RecordCandidateAsync(tenant, input.SourceUri, unit, unit, token);
         RedisValue proof = await redis.Connection.GetDatabase().StringGetAsync(UnitOwnershipAuthority.Key(tenant, unit));
@@ -351,10 +437,10 @@ public sealed class UnitOwnershipAuthorityIntegrationTests(RedisStackFixture red
             projectionWorkflowScheduler: projectionScheduler, workflowConfigurationCapture: capture);
         var result = (await service.CreateAnnotationAsync(new CreateAnnotationInput(tenant, "case", "target", "owned annotation", "owned-control", null), token)).ShouldNotBeNull();
         string returnedId = result.Annotation.Id;
-        returnedId.ShouldStartWith("owned-" + settings.Value.OwnershipGeneration + "-");
+        CaseAndMemoryUnitIdentifierValidator.IsValid(returnedId).ShouldBeTrue();
         scheduled.ShouldNotBeNull().AnnotationMemoryUnitId.ShouldBe(returnedId);
         IngestionInput child = Input(tenant) with { SourceUri = scheduled!.SourceUri, ContentBytes = System.Text.Encoding.UTF8.GetBytes(scheduled.Content) };
-        await new AdmitSourceInventoryActivity(Store(redis.Connection, settings), Substitute.For<IDaprWorkflowClient>()).RunAsync(null!, new(returnedId, child));
+        await new AdmitSourceInventoryActivity(Store(redis.Connection, settings), Substitute.For<IDaprWorkflowClient>()).RunAsync(null!, new(returnedId, child, scheduled.OwnershipGeneration));
         using IConnectionMultiplexer recreated = await ConnectionMultiplexer.ConnectAsync(redis.ConnectionString);
         RedisValue authority = await recreated.GetDatabase().StringGetAsync(UnitOwnershipAuthority.Key(tenant, returnedId));
         UnitOwnershipAuthority.IsComplete(authority, authority, tenant, returnedId).ShouldBeTrue();
@@ -369,14 +455,14 @@ public sealed class UnitOwnershipAuthorityIntegrationTests(RedisStackFixture red
         string tenant = "unadmitted-lookup-" + Guid.NewGuid().ToString("N");
         var settings = Settings();
         var capture = new IngestionWorkflowConfigurationCapture(settings, Options.Create(new Hexalith.Memories.Server.NaturalLanguage.NaturalLanguageDescriptionOptions()));
-        string unit = capture.NewUnitId();
+        string unit = CaseAndMemoryUnitIdIssuer.Issue();
         var client = Substitute.For<IDaprWorkflowClient>();
         client.GetWorkflowStateAsync(unit, true, Arg.Any<CancellationToken>()).Returns(Task.FromException<WorkflowState>(new IOException("owned initial lookup failure")));
         var scheduler = new DaprIngestionWorkflowScheduler(client, Substitute.For<IWorkflowPayloadStore>(), capture,
             new WorkflowTraceContextCapture(), Substitute.For<IIngestionWorkflowInFlightRegistry>(), TimeProvider.System,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<DaprIngestionWorkflowScheduler>.Instance, Store(redis.Connection, settings));
         IngestionInput input = Input(tenant);
-        await Should.ThrowAsync<IOException>(() => scheduler.ScheduleAsync(unit, input, token));
+        await Should.ThrowAsync<IOException>(() => scheduler.ScheduleAsync(unit, input, token, capture.OwnershipGeneration));
         using IConnectionMultiplexer recreated = await ConnectionMultiplexer.ConnectAsync(redis.ConnectionString);
         IDatabase db = recreated.GetDatabase();
         (await db.KeyExistsAsync(SourceInventoryStore.BuildKey(tenant, input.SourceUri))).ShouldBeFalse();
@@ -403,11 +489,11 @@ public sealed class UnitOwnershipAuthorityIntegrationTests(RedisStackFixture red
         string tenant = "settlement-binding-" + Guid.NewGuid().ToString("N");
         var settings = Settings();
         var capture = new IngestionWorkflowConfigurationCapture(settings, Options.Create(new Hexalith.Memories.Server.NaturalLanguage.NaturalLanguageDescriptionOptions()));
-        string unit = capture.NewUnitId();
+        string unit = CaseAndMemoryUnitIdIssuer.Issue();
         var inventory = Store(redis.Connection, settings);
         IngestionInput first = Input(tenant) with { SourceType = SourceType.File, ContentBytes = [1, 2, 3], IdempotencyToken = "producer-a" };
         if (mismatch == "refresh") { first = first with { RefreshExistingSource = true, SourceRevisionNumber = 7, RefreshIdentityDigest = "digest-a" }; }
-        await inventory.AdmitAsync(unit, first, token);
+        await inventory.AdmitAsync(unit, first, token, ownershipGeneration: capture.OwnershipGeneration);
         IDatabase db = redis.Connection.GetDatabase();
         RedisValue original = await db.StringGetAsync(SourceInventoryStore.BuildKey(tenant, first.SourceUri));
         IngestionInput competing = mismatch switch
@@ -424,8 +510,8 @@ public sealed class UnitOwnershipAuthorityIntegrationTests(RedisStackFixture red
         var scheduler = new DaprIngestionWorkflowScheduler(client, Substitute.For<IWorkflowPayloadStore>(), capture,
             new WorkflowTraceContextCapture(), Substitute.For<IIngestionWorkflowInFlightRegistry>(), TimeProvider.System,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<DaprIngestionWorkflowScheduler>.Instance, inventory);
-        if (lookupFailure) { await Should.ThrowAsync<IOException>(() => scheduler.ScheduleAsync(unit, competing, token)); }
-        else { (await Should.ThrowAsync<InvalidOperationException>(() => scheduler.ScheduleAsync(unit, competing, token))).Message.ShouldBe("source-inventory-admission-mismatch"); }
+        if (lookupFailure) { await Should.ThrowAsync<IOException>(() => scheduler.ScheduleAsync(unit, competing, token, capture.OwnershipGeneration)); }
+        else { (await Should.ThrowAsync<InvalidOperationException>(() => scheduler.ScheduleAsync(unit, competing, token, capture.OwnershipGeneration))).Message.ShouldBe("source-inventory-admission-mismatch"); }
         using IConnectionMultiplexer recreated = await ConnectionMultiplexer.ConnectAsync(redis.ConnectionString);
         (await recreated.GetDatabase().StringGetAsync(SourceInventoryStore.BuildKey(tenant, first.SourceUri))).ShouldBe(original);
         var recovered = Store(recreated, settings);

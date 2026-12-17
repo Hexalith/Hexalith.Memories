@@ -1,4 +1,4 @@
-<!-- Review cadence: update when `IngestionWorkflow.ResolveMemoryUnitId`, `DedupKeyBuilder.BuildKey`/`BuildTokenKey`, `SaveDedupKeyActivity`'s `expiry` argument, `SourceUriMemoryUnitLookup`, or `MemoriesClient.LookupMemoryUnitIdBySourceUriAsync` changes; when a dedup-record retention/TTL/deletion policy is introduced; or when the `MemoryUnitId` generation shape changes; otherwise quarterly — whichever comes first. Last reviewed: 2026-06-25. -->
+<!-- Review cadence: update when `IngestionWorkflow.ResolveMemoryUnitId`, `DedupKeyBuilder.BuildKey`/`BuildTokenKey`, `SaveDedupKeyActivity`'s `expiry` argument, `SourceUriMemoryUnitLookup`, or `MemoriesClient.LookupMemoryUnitIdBySourceUriAsync` changes; when a dedup-record retention/TTL/deletion policy is introduced; or when the `MemoryUnitId` generation shape changes; otherwise quarterly — whichever comes first. Last reviewed: 2026-12-17. -->
 
 # MemoryUnitId Stability Contract (Story 18.6)
 
@@ -12,22 +12,26 @@ This document is the authoritative description of **when a `MemoryUnitId` is sta
 
 ---
 
-## 1. What `MemoryUnitId` is (and is not)
+## 1. `MemoryUnitId` format and lookup
 
 `MemoryUnitId` is an **opaque id string**. Consumers MUST treat it as an unparseable token:
 
 | Property | Value | Authoritative source |
 | :--- | :--- | :--- |
 | Type | Opaque `string` | `IngestionWorkflow.ResolveMemoryUnitId` |
-| Derived from `sourceUri`? | **No** — it is **not derived from `sourceUri`** | `IngestionWorkflow.ResolveMemoryUnitId` |
-| Guaranteed ULID / time-sortable? | **No** — it is **not guaranteed to be a ULID** and carries no ordering guarantee | `IngestionWorkflow.ResolveMemoryUnitId` |
-| Today's concrete shape | The Dapr workflow instance id (a GUID/ULID-like string supplied by the host) for ordinary file/url ingests, or a fresh `context.NewGuid().ToString()` for `dedup:`-prefixed EventStore workflows | `IngestionWorkflow.ResolveMemoryUnitId` |
+| Issued shape | Canonical uppercase ULID for new units. Historical workflows and registered failed retries preserve their original ID. | `CaseAndMemoryUnitIdIssuer` and `IngestionWorkflow.ResolveMemoryUnitId` |
+| Ordering | Use `IngestedAt` for ingestion order. | `MemoryUnit.IngestedAt` |
+| Source lookup | The committed dedup record holds the current ID for the scoped source URI. | `SourceUriMemoryUnitLookup` |
 
-> **Do not promise a ULID.** Earlier architecture projections described the memory unit `Id` as a ULID, but live code and the current architecture supersede that wording: `ResolveMemoryUnitId` returns `context.InstanceId` (or a `NewGuid` string), neither of which is parsed, validated, or guaranteed to be a ULID. Treat `MemoryUnitId` as **opaque** and resolve it through the lookup below rather than reconstructing it.
+Treat `MemoryUnitId` as opaque and resolve it through the lookup below. Issuance follows Identifier Grammar V1 and existing lookup and import boundaries still accept historical IDs.
 
-### EventStore `dedup:`-prefixed workflow instance ids
+### EventStore workflow instance IDs
 
-For EventStore integration, a workflow can run under a `dedup:`-prefixed instance id. `ResolveMemoryUnitId` deliberately does **not** reuse a `dedup:` key as the memory id for `SourceType.Event`; it mints an independent id with `context.NewGuid().ToString()`. This keeps the dedup key (a routing/identity key) separate from the memory-unit id, so the memory id is never the dedup key itself.
+The Server integration derives a stable canonical workflow and unit ID from the
+existing scoped dedup key. The standalone integration still starts workflows
+under raw `dedup:` instance IDs. Patched event histories issue an independent
+canonical unit ID from durable workflow time and entropy. Unpatched event
+histories retain their original deterministic GUID.
 
 ## 2. The stability guarantee
 
@@ -37,7 +41,7 @@ For a given `(tenantId, caseId, sourceUri)`, Memories returns the **same canonic
 dedup:{tenantId}:{caseId}:{sha256(sourceUri)}  ->  MemoryUnitId
 ```
 
-The id is **not derived from `sourceUri`**; it is the **stored value** of that dedup record. `CheckIdempotencyActivity` reads the record and the `IngestionWorkflow` duplicate short-circuit returns the existing `MemoryUnitId` **without re-indexing**, so a duplicate or out-of-order re-ingest resolves to the same unit.
+`CheckIdempotencyActivity` reads the stored value from the dedup record. The `IngestionWorkflow` duplicate short-circuit returns that `MemoryUnitId` **without re-indexing**, so a duplicate or out-of-order re-ingest resolves to the same unit.
 
 This record is **permanent (TTL-less)** and first-writer-wins: `SaveDedupKeyActivity` writes it with `expiry: null` and `When.NotExists`. The stability guarantee is therefore exactly as durable as that record — no more, no less.
 
@@ -106,7 +110,7 @@ The Parties-side **"decision D1"** label (raised in the consumer intake) is **un
 A structure-aware drift-guard test protects this contract:
 [`tests/Hexalith.Memories.Server.Tests/Ingestion/MemoryUnitIdStabilityContractTests.cs`](../../tests/Hexalith.Memories.Server.Tests/Ingestion/MemoryUnitIdStabilityContractTests.cs). It runs on every build (plain `[Fact]`s, no Docker/fixture, repo-root marker walk) and enforces:
 
-- **Exact rows and sections:** the four-row identity table must keep complete normalized opaque/not-source-derived/not-ULID rows. Lifetime, failure, token, lookup, and D1 claims must remain inside their exact owning sections; the companion table-free `ingest-contract.md` guarantees are section-bounded the same way.
+- **Exact rows and sections:** the four-row identity table covers opaque use, new and historical formats, ordering, and source lookup. Lifetime, failure, token, lookup, and D1 claims stay in their owning sections. The companion `ingest-contract.md` guarantees use the same section boundaries.
 - **Doc ↔ code tie (the anti-drift guard):** `SaveDedupKeyActivity.cs` still writes `expiry: null` with `When.NotExists`; `DedupKeyBuilder.cs` still builds `dedup:{tenantId}:{caseId}:` for the source-URI key and keeps the `:tok:` namespace for the token key; `SourceUriMemoryUnitLookup.cs` still resolves via `DedupKeyBuilder.BuildKey`. A code-side change to any of these fails the build unless this document is reconciled.
 - **D1 clarification tie:** this document keeps the statement that Parties "decision D1" is **not** Memories Architecture Decision D1 (FalkorDB for MVP).
 - **Anti-corruption check:** both this document and `ingest-contract.md` reject leaked `content`, `invoke`, `parameter`, or `tool_call` markup through the shared assertion-neutral helper.

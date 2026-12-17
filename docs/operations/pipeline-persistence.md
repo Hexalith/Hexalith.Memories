@@ -245,26 +245,42 @@ lowercase 32-hex identifier) and `Ingestion:OwnershipWriterExclusionEvidenceId`
 are an external owner attestation, not a mechanism that detects or proves writer
 exclusion. No production deployment or attestation is enabled by this change.
 
-A controlled cutover must exclude every older replica, queued/out-of-band
-producer, replay/import writer and holder of the old write credentials before
-reserving the new generation namespace. Record exact deployment/backend
-identities and completed writer drain in the exclusion evidence. Allocate a
-fresh generation that was never used in that backend or any restored ancestor;
-retain its custody record independently of Redis backups. An empty database,
-process restart, elapsed time or a code upgrade supplies none of this proof.
+Before changing native REST token or Server CloudEvent identity derivation,
+quiesce older replicas, queued and out-of-band producers, replay and import
+writers, and holders of older write credentials. Pause REST token retries,
+including retries of already scheduled requests. Drain and reconcile accepted
+work that has yet to reach durable scheduling, including EventStore acceptances
+whose scheduling acknowledgement was lost. Record exact deployment and backend
+identities and the completed drain in the writer-exclusion evidence. Allocate a
+fresh generation that was never used in that backend or any restored ancestor
+and retain its custody record independently of Redis backups.
 
-HTTP, directory, annotation and EventStore-adapter producers qualify their new
-identifiers as `owned-<generation>-<service identifier>`. Directory batches
-reserve admission before early source-payload saves. Annotation admission
-reserves the same authority before graph writes; the existing candidate activity
-seals exact-key provenance before other derived content writes. Issuance binds
-tenant, unit, generation, original producer digest and exclusion evidence in the
-same Redis CAS as admission/candidate retention. Its immutable generation
-reservation and minimal content-free unit record survive workflow purge, unit
-deletion and tenant ownership cleanup. Permanent tenant/unit fences remain
-operative. Removing configuration or changing a source cannot let a new producer
-borrow an existing issued record. Registered failed retries retain their original
-verified unit and never create new coverage authority.
+Complete the approved pre-release reset before enabling changed derivation for
+ordinary ingress. Admit only reset-controlled re-provisioning and re-ingestion
+during the reset. Preserve erasure tombstones and refuse retired origins. Keep
+ordinary writers and REST token retries quiesced until the reset is complete and
+the new derivation is enabled. Resume retries only against the new scope, where
+the old token cannot be accepted again for its pre-reset aggregate.
+[Approved reset sequence](../../_bmad-output/initiative-memories/archive-v6/epics.md#story-3436-issue-canonical-ulids-for-every-new-case-and-memory-unit)
+
+Native REST, directory, annotation and Server EventStore-adapter producers issue
+canonical ULIDs and pass an explicit issuance generation through internal Server
+scheduling or annotation admission. The Redis admission CAS reserves an
+`issued-canonical-v3` record with the exact tenant, unit, generation, original
+producer digest and writer-exclusion evidence. It checks retained authority,
+pre-existing artifacts and tombstones before reserving a virgin identifier.
+Directory batches reserve admission before early source-payload saves.
+Annotation admission reserves authority before graph writes. Candidate retention
+checks the artifact keys again and seals the original authority as exact-key
+provenance in the same Redis CAS before derived content writes. An arbitrary ULID or an independently issued standalone CloudEvent
+output has no such proof. The reader continues to honor bound `issued-v2`
+proofs for historical prefixed IDs and `historical-v2` reconciliation records.
+
+The immutable generation reservation and content-free unit record survive
+workflow purge, unit deletion and tenant ownership cleanup. Permanent tenant and
+unit fences still apply. Removing configuration or changing a source cannot let
+a new producer borrow an existing issued record. Registered failed retries
+retain their original verified unit and carry no new issuance evidence.
 
 Historical units use only the internal `SourceInventoryStore.ReconcileUnitAsync`
 owner seam: independently enumerate every exact owned key, bind an evidence ID to
@@ -283,6 +299,5 @@ establish a new exclusion record and a new generation for future units, and
 reconcile affected historical units independently. Old units keep their original
 unit authority; source changes never move it to the new generation. For rollback,
 freeze ingestion and drain the generation's workflows before changing binaries;
-retain all authority/tombstone records and do not reactivate older writers in its
-namespace. Running without issuer configuration grants no new completeness.
+retain all authority and tombstone records and keep older writers fenced. Running without issuer configuration grants no new completeness.
 Publication/adoption and a real operator cutover remain separate external gates.

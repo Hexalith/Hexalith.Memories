@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Tests.EventStoreIntegration;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Contracts.V1.Identifiers;
 using Hexalith.Memories.EventStore;
 using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Hosting;
@@ -29,12 +30,19 @@ using System.Linq;
 [Collection(EmbeddingProviderDefaultsStateCollection.Name)]
 public sealed class EventIngestionWorkflowSchedulerAdapterTests
 {
-    [Fact]
-    public async Task AddMemoriesServerServices_ResolvesServerAdapterAndDelegatesExactArguments()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("0123456789abcdef0123456789abcdef")]
+    public async Task AddMemoriesServerServices_DelegatesStableScopedIdentityWithOriginalInput(string? generation)
     {
         WebApplicationBuilder builder = WebApplication.CreateBuilder();
         builder.AddServiceDefaults(configureRedisInstrumentation: false);
         IIngestionWorkflowScheduler inner = Substitute.For<IIngestionWorkflowScheduler>();
+        if (generation is not null)
+        {
+            builder.Configuration["Ingestion:OwnershipGeneration"] = generation;
+            builder.Configuration["Ingestion:OwnershipWriterExclusionEvidenceId"] = "test-writer-drain";
+        }
         builder.AddMemoriesServerServices();
         builder.Services.RemoveAll<IIngestionWorkflowScheduler>();
         builder.Services.AddSingleton(inner);
@@ -50,19 +58,30 @@ public sealed class EventIngestionWorkflowSchedulerAdapterTests
             SourceType = SourceType.Event,
             IngestedBy = "eventstore",
         };
-        inner.ScheduleAsync("event-instance", input, cancellationToken).Returns("scheduled-event-instance");
+        inner.ScheduleAsync(Arg.Any<string>(), input, cancellationToken, generation)
+            .Returns(call => call.ArgAt<string>(0));
         using ServiceProvider provider = builder.Services.BuildServiceProvider();
 
         IEventIngestionWorkflowScheduler resolved =
             provider.GetRequiredService<IEventIngestionWorkflowScheduler>();
-        string result = await resolved.ScheduleAsync("event-instance", input, cancellationToken);
+        string scopedKey = EventStoreDedupKey.Build(input.TenantId, input.CaseId, input.SourceUri);
+        string result = await resolved.ScheduleAsync(scopedKey, input, cancellationToken);
+        string retry = await resolved.ScheduleAsync(scopedKey, input, cancellationToken);
+        IngestionInput otherCase = input with { CaseId = "other-case" };
+        inner.ScheduleAsync(Arg.Any<string>(), otherCase, cancellationToken, generation).Returns(call => call.ArgAt<string>(0));
+        string otherCaseId = await resolved.ScheduleAsync(
+            EventStoreDedupKey.Build(otherCase.TenantId, otherCase.CaseId, otherCase.SourceUri), otherCase, cancellationToken);
 
         resolved.ShouldBeOfType<EventIngestionWorkflowSchedulerAdapter>();
-        result.ShouldBe("scheduled-event-instance");
-        await inner.Received(1).ScheduleAsync(
-            "event-instance",
+        CaseAndMemoryUnitIdentifierValidator.IsValid(result).ShouldBeTrue();
+        CaseAndMemoryUnitIdentifierValidator.IsValid(otherCaseId).ShouldBeTrue();
+        retry.ShouldBe(result);
+        otherCaseId.ShouldNotBe(result);
+        await inner.Received(2).ScheduleAsync(
+            result,
             Arg.Is<IngestionInput>(candidate => ReferenceEquals(candidate, input)),
-            cancellationToken);
+            cancellationToken,
+            generation);
     }
 
     [Fact]

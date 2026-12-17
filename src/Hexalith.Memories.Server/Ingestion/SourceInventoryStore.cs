@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 
 using Hexalith.EventStore.Client.Queries;
+using Hexalith.Memories.Contracts.V1.Identifiers;
 using StackExchange.Redis;
 
 /// <summary>Durable bounded source inventory. Never derives completeness from a dedup pointer or the maintenance registry.</summary>
@@ -21,13 +22,14 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     /// <summary>Persists admission before scheduling; no failure or lost acknowledgement removes this obligation.</summary>
-    internal Task AdmitAsync(string instanceId, IngestionInput input, CancellationToken cancellationToken, bool requireExistingAdmission = false)
-        => AdmitWithOwnershipAsync(instanceId, input, cancellationToken, requireExistingAdmission);
+    internal Task AdmitAsync(string instanceId, IngestionInput input, CancellationToken cancellationToken, bool requireExistingAdmission = false, string? ownershipGeneration = null)
+        => AdmitWithOwnershipAsync(instanceId, input, cancellationToken, requireExistingAdmission, ownershipGeneration);
 
     /// <summary>Reports both whether this call's CAS created the admission and whether an existing admission already completed for the same intent.</summary>
-    internal async Task<SourceInventoryAdmissionResult> AdmitWithOwnershipAsync(string instanceId, IngestionInput input, CancellationToken cancellationToken, bool requireExistingAdmission = false)
+    internal async Task<SourceInventoryAdmissionResult> AdmitWithOwnershipAsync(string instanceId, IngestionInput input, CancellationToken cancellationToken, bool requireExistingAdmission = false, string? ownershipGeneration = null)
     {
         IngestionIdentityGuard.Input(input, instanceId);
+        string? issuanceKind = UnitOwnershipAuthority.IssuanceKind(instanceId, ownershipGeneration, _ownershipSettings);
         bool created = false;
         bool alreadyCompleted = false;
         await ChangeAsync(input.TenantId, input.SourceUri, current =>
@@ -67,7 +69,7 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
                 RefreshProtocolVersion: input.RefreshExistingSource && input.RefreshIdentityDigest is not null ? SourceRefreshProtocol.Version : null,
                 SourceRevisionNumber: input.RefreshExistingSource ? input.SourceRevisionNumber : null,
                 RefreshIdentityDigest: input.RefreshExistingSource ? input.RefreshIdentityDigest : null)] };
-        }, cancellationToken, freshAdmission: instanceId).ConfigureAwait(false);
+        }, cancellationToken, freshAdmission: (instanceId, issuanceKind)).ConfigureAwait(false);
         return new SourceInventoryAdmissionResult(created, alreadyCompleted);
     }
 
@@ -609,7 +611,7 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
     }
 
     private async Task ChangeAsync(string tenantId, string sourceUri, Func<SourceInventorySnapshot, SourceInventorySnapshot> change, CancellationToken cancellationToken,
-        string? liveMemoryUnitId = null, (string Workflow, string Candidate)? freshCandidate = null, string? freshAdmission = null,
+        string? liveMemoryUnitId = null, (string Workflow, string Candidate)? freshCandidate = null, (string Workflow, string? IssuanceKind)? freshAdmission = null,
         (RedisKey[] Keys, RedisValue[] Values)? erasureProof = null)
     {
         string key = BuildKey(tenantId, sourceUri);
@@ -644,18 +646,19 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
             RedisKey[] keys = liveMemoryUnitId is null ? [(RedisKey)key]
                 : [(RedisKey)key, (RedisKey)SourcePublicationVisibility.Tombstone(tenantId, liveMemoryUnitId)];
             string script = raw.HasValue ? CompareExchange : insert;
-            string? issuedUnit = initializeCandidate ?? (freshAdmission is not null
-                && !(current.Entries ?? []).Any(entry => entry.WorkflowInstanceId == freshAdmission) ? freshAdmission : null);
+            string? issuedUnit = initializeCandidate ?? (freshAdmission is { } admission
+                && !(current.Entries ?? []).Any(entry => entry.WorkflowInstanceId == admission.Workflow) ? admission.Workflow : null);
             if (issuedUnit is not null)
             {
-                // Only the configured issuer's reserved namespace can establish virgin ownership.
-                // Absence of workflow/base keys and old bare modern markers grant no authority.
-                UnitOwnershipAuthority.ValidateConfiguration(_ownershipSettings);
-                bool issued = UnitOwnershipAuthority.IsIssuedNamespace(issuedUnit, _ownershipSettings.OwnershipGeneration);
-                SourceInventoryEntry producer = entries.Single(entry => entry.WorkflowInstanceId == (freshCandidate?.Workflow ?? freshAdmission));
-                string authority = issued ? UnitOwnershipAuthority.Serialize(new UnitOwnershipRecord("issued-v2", tenantId, issuedUnit,
-                    _ownershipSettings.OwnershipGeneration!, UnitOwnershipAuthority.Producer(producer.WorkflowInstanceId!, sourceUri, producer.CaseId),
-                    "service-issuance:" + _ownershipSettings.OwnershipGeneration, _ownershipSettings.OwnershipWriterExclusionEvidenceId!)) : string.Empty;
+                string? kind = freshAdmission is { } newAdmission
+                    ? newAdmission.IssuanceKind
+                    : UnitOwnershipAuthority.IssuanceKind(issuedUnit, null, _ownershipSettings);
+                bool issued = kind is not null;
+                SourceInventoryEntry producer = entries.Single(entry => entry.WorkflowInstanceId == (freshCandidate?.Workflow ?? freshAdmission?.Workflow));
+                string producerBinding = UnitOwnershipAuthority.Producer(producer.WorkflowInstanceId!, sourceUri, producer.CaseId);
+                string authority = kind is null ? string.Empty : UnitOwnershipAuthority.Serialize(new UnitOwnershipRecord(kind, tenantId, issuedUnit,
+                    _ownershipSettings.OwnershipGeneration!, producerBinding,
+                    "service-issuance:" + _ownershipSettings.OwnershipGeneration, _ownershipSettings.OwnershipWriterExclusionEvidenceId!));
                 keys = [(RedisKey)key, (RedisKey)SourcePublicationVisibility.KeyProvenance(tenantId, issuedUnit),
                     (RedisKey)SourcePublicationVisibility.Keys(tenantId, issuedUnit),
                     Infrastructure.IndexSchemaDefinitions.BuildSyntacticKey(tenantId, issuedUnit),
@@ -667,18 +670,25 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
                     issued ? UnitOwnershipAuthority.GenerationKey(_ownershipSettings.OwnershipGeneration!) : "__unused-ownership-generation"];
                 RedisValue[] authorityArguments = [(RedisValue)(raw.HasValue ? raw.ToString() : string.Empty), (RedisValue)serialized,
                     authority, _ownershipSettings.OwnershipWriterExclusionEvidenceId ?? string.Empty, initializeCandidate is null ? "0" : "1",
-                    UnitOwnershipAuthority.Producer(producer.WorkflowInstanceId!, sourceUri, producer.CaseId)];
+                    producerBinding, tenantId, issuedUnit, UnitOwnershipAuthority.CanonicalRecordKind,
+                    CaseAndMemoryUnitIdentifierValidator.IsValid(issuedUnit) ? "1" : "0"];
 
                 script = """
                     local current=redis.call('GET',KEYS[1]) or ''
                     if current~=ARGV[1] then return 0 end
                     local retained=redis.call('GET',KEYS[9])
+                    local canonical=false
                     if retained then
                         local ok,owner=pcall(cjson.decode,retained)
-                        if not ok or (owner.Kind~='issued-v2' and owner.Kind~='historical-v2')
-                            or (owner.Kind=='issued-v2' and owner.ProducerBinding~=ARGV[6]) then
+                        if not ok or type(owner)~='table' or owner.Tenant~=ARGV[7] or owner.Unit~=ARGV[8]
+                            or (owner.Kind~='issued-v2' and owner.Kind~='historical-v2' and owner.Kind~=ARGV[9])
+                            or ((owner.Kind=='issued-v2' or owner.Kind==ARGV[9]) and owner.ProducerBinding~=ARGV[6]) then
                             return redis.error_reply('unit-ownership-producer-conflict')
                         end
+                        canonical=owner.Kind==ARGV[9]
+                    end
+                    if ARGV[10]=='1' and redis.call('EXISTS',KEYS[7])==1 then
+                        return redis.error_reply('source-publication-existing-candidate')
                     end
                     if ARGV[3]~='' then
                         local generation=redis.call('GET',KEYS[10])
@@ -693,6 +703,18 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
                         redis.call('SET',KEYS[9],ARGV[3])
                         redis.call('SET',KEYS[10],ARGV[4])
                         if ARGV[5]=='1' then redis.call('SET',KEYS[2],ARGV[3]) end
+                    elseif ARGV[5]=='1' and canonical then
+                        -- Canonical ownership is established at admission by the trusted producer.
+                        -- An ID or a fresh candidate marker alone cannot establish that ownership.
+                        local provenance=redis.call('GET',KEYS[2])
+                        if provenance then
+                            if provenance~=retained then return redis.error_reply('unit-ownership-provenance-conflict') end
+                        else
+                            for i=3,8 do
+                                if redis.call('EXISTS',KEYS[i])==1 then return redis.error_reply('source-publication-existing-candidate') end
+                            end
+                            redis.call('SET',KEYS[2],retained)
+                        end
                     elseif ARGV[5]=='1' and redis.call('EXISTS',KEYS[2])==0 then
                         for i=3,8 do
                             if redis.call('EXISTS',KEYS[i])==1 then return redis.error_reply('source-publication-existing-candidate') end

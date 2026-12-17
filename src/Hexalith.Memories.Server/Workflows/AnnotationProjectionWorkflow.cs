@@ -32,7 +32,7 @@ internal sealed class AnnotationProjectionWorkflow : Workflow<AnnotationProjecti
             if (input.TrackSourceInventory)
             {
                 ingestionInput = await context.CallActivityAsync<IngestionInput>(nameof(AdmitSourceInventoryActivity),
-                    new SourceInventoryAdmissionInput(input.AnnotationMemoryUnitId, ingestionInput), retryOptions);
+                    new SourceInventoryAdmissionInput(input.AnnotationMemoryUnitId, ingestionInput, input.OwnershipGeneration), retryOptions);
                 admitted = true;
             }
             await context.CallActivityAsync<bool>(nameof(ProjectAnnotationGraphActivity), input, retryOptions);

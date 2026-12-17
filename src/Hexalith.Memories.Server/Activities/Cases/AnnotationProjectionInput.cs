@@ -5,6 +5,8 @@
 
 namespace Hexalith.Memories.Server.Activities.Cases;
 
+using System.Text.Json.Serialization;
+
 using Hexalith.Memories.Contracts.V1;
 
 /// <summary>Input for annotation stub projection and ingestion scheduling.</summary>
@@ -20,4 +22,5 @@ internal sealed record AnnotationProjectionInput(
     IReadOnlyDictionary<string, MetadataField> Metadata,
     IngestionWorkflowConfiguration? WorkflowConfiguration = null,
     WorkflowTraceContext? TraceContext = null,
-    bool TrackSourceInventory = false) : IWorkflowTraceContextCarrier;
+    bool TrackSourceInventory = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OwnershipGeneration = null) : IWorkflowTraceContextCarrier;

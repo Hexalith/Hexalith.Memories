@@ -9,20 +9,14 @@ using System.Security.Claims;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Ingestion;
-using Hexalith.Memories.Server.NaturalLanguage;
 using Hexalith.Memories.TestHelpers.Factories;
 
-using Microsoft.Extensions.Options;
 
 using Shouldly;
 
 /// <summary>Direct unit tests for <see cref="IngestionAcceptanceIdentity"/>.</summary>
 public sealed class IngestionAcceptanceIdentityTests
 {
-    private static readonly IngestionWorkflowConfigurationCapture ConfigCapture = new(
-        Options.Create(new IngestionSettings()),
-        Options.Create(new NaturalLanguageDescriptionOptions()));
-
     /// <summary>Proves UTF-8 byte-length-prefixed encoding prevents segment-boundary and multi-byte collisions.</summary>
     [Fact]
     public void EncodeLengthPrefixed_PreventsSegmentBoundaryAndMultiByteCollisions()
@@ -50,8 +44,8 @@ public sealed class IngestionAcceptanceIdentityTests
     [InlineData("   ")]
     public void Derive_BlankOrWhitespaceToken_IssuesFreshIdentitiesWithNullIdempotencyKey(string? token)
     {
-        (string unit1, string op1, string? key1) = IngestionAcceptanceIdentity.Derive("tenant-a", "case-1", "ingest-file", token, ConfigCapture);
-        (string unit2, string op2, string? key2) = IngestionAcceptanceIdentity.Derive("tenant-a", "case-1", "ingest-file", token, ConfigCapture);
+        (string unit1, string op1, string? key1) = IngestionAcceptanceIdentity.Derive("tenant-a", "case-1", "ingest-file", token);
+        (string unit2, string op2, string? key2) = IngestionAcceptanceIdentity.Derive("tenant-a", "case-1", "ingest-file", token);
 
         key1.ShouldBeNull();
         key2.ShouldBeNull();
