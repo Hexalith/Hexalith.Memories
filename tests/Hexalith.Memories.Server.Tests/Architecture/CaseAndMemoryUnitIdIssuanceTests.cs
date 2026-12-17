@@ -74,8 +74,8 @@ public sealed class CaseAndMemoryUnitIdIssuanceTests
                 "EventStoreIntegration/EventIngestionWorkflowSchedulerAdapter.cs:ScheduleAsync:issuedId",
                 "Ingestion/DirectoryIngestionService.cs:ScheduleAdmittedAsync:requestedInstanceId",
                 "Ingestion/DirectoryIngestionService.cs:ScheduleAsync:requestedInstanceId",
-                "Ingestion/V1IngestionAcceptanceCoordinator.cs:ScheduleAdmittedAsync:memoryUnitId",
-                "Ingestion/V1IngestionAcceptanceCoordinator.cs:ScheduleAsync:memoryUnitId",
+                "Ingestion/V1IngestionAcceptanceCoordinator.cs:ScheduleAcceptedAdmittedAsync:memoryUnitId",
+                "Ingestion/V1IngestionAcceptanceCoordinator.cs:ScheduleAcceptedAsync:memoryUnitId",
             ]);
 
         void AssertHandoff(string file, string methodName, params string[] identifiers)
@@ -126,8 +126,8 @@ public sealed class CaseAndMemoryUnitIdIssuanceTests
         foreach (var invocation in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
         {
             if (invocation.Expression is MemberAccessExpressionSyntax access
-                && (access.Name.Identifier.ValueText == "ScheduleAdmittedAsync"
-                    || (access.Name.Identifier.ValueText == "ScheduleAsync"
+                && (access.Name.Identifier.ValueText is "ScheduleAdmittedAsync" or "ScheduleAcceptedAdmittedAsync"
+                    || (access.Name.Identifier.ValueText is "ScheduleAsync" or "ScheduleAcceptedAsync"
                         && schedulerNames.Contains(access.Expression.ToString().Replace("this.", string.Empty, StringComparison.Ordinal)))))
             {
                 yield return $"{file}:{access.Name}:{invocation.ArgumentList.Arguments[0].Expression}";
