@@ -51,6 +51,12 @@ public sealed class MemoriesTenantAggregateState
     /// <summary>Gets the tenant display name.</summary>
     public string DisplayName { get; private set; } = string.Empty;
 
+    /// <summary>Gets the committed schema generation, if present in the registration.</summary>
+    public int? SchemaGeneration { get; private set; }
+
+    /// <summary>Gets the committed embedding configuration epoch, if present in the registration.</summary>
+    public int? EmbeddingConfigurationEpoch { get; private set; }
+
     /// <summary>Gets the current tenant status.</summary>
     public TenantStatus Status { get; private set; }
 
@@ -107,6 +113,8 @@ public sealed class MemoriesTenantAggregateState
         GrantAppIdsFingerprint = TenantProvisioningGrant.Fingerprint(@event.GrantAppIds);
         ProvisioningAttemptId = @event.ProvisioningAttemptId;
         RegisteredAt = @event.RegisteredAt;
+        SchemaGeneration = @event.SchemaGeneration;
+        EmbeddingConfigurationEpoch = @event.EmbeddingConfigurationEpoch;
         Status = TenantStatus.Provisioning;
     }
 

@@ -30,6 +30,78 @@ using StackExchange.Redis;
 public sealed class RefreshPublicationIntegrationTests(RedisStackFixture redis, FalkorDbFixture graph) : IClassFixture<FalkorDbFixture>
 {
     [Fact]
+    public async Task StaleProjectionCannotPublishOrCompleteInventory()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        string tenant = "revision-publication-" + Guid.NewGuid().ToString("N");
+        const string caseId = "case";
+        const string unit = "unit";
+        const string source = "urn:synthetic:revision-publication";
+        IDatabase database = redis.Connection.GetDatabase();
+        var inventory = new SourceInventoryStore(redis.Connection, new QueryCursorCodec(new EphemeralDataProtectionProvider(), "RevisionPublication"));
+        var publication = new RefreshPublicationStore(redis.Connection, inventory, graph.Connection);
+        var activity = new RecordSourceInventoryOutputActivity(inventory, publication);
+        await inventory.AdmitAsync(unit, IngestionInputFactory.Create(tenant, caseId, source), token);
+        await database.StringSetAsync(DedupKeyBuilder.BuildKey(tenant, caseId, source), unit);
+        string document = IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit);
+        await database.HashSetAsync(document, [new("caseId", caseId), new(RedisProjectionFence.SourceVersionField, "2"), new(SourcePublicationVisibility.Field, "0")]);
+        await database.SetAddAsync(SourcePublicationVisibility.Keys(tenant, unit), document);
+        string inventoryKey = SourceInventoryStore.BuildKey(tenant, source);
+        RedisValue prior = await database.StringGetAsync(inventoryKey);
+
+        var output = new SourceInventoryOutputInput(tenant, source, unit, caseId, unit) { Revision = new(1, 1, 1) };
+        (await activity.RunAsync(null!, output)).ShouldBeFalse();
+        await inventory.CompleteAsync(tenant, source, unit, caseId, unit, token, output.Revision);
+        (await database.StringGetAsync(inventoryKey)).ShouldBe(prior);
+        (await database.HashGetAsync(document, SourcePublicationVisibility.Field)).ShouldBe((RedisValue)"0");
+
+        (await activity.RunAsync(null!, output with { Revision = new(2, 1, 1) })).ShouldBeTrue();
+        (await database.StringGetAsync(inventoryKey)).ToString().ShouldContain("\"state\":\"Completed\"");
+        (await database.HashGetAsync(document, SourcePublicationVisibility.Field)).ShouldBe((RedisValue)"1");
+    }
+
+    [Fact]
+    public async Task SiblingOnlyUnitCanBeResolvedForErasureWithoutChangingExport()
+    {
+        const string tenant = "a0123456789abcdefghj";
+        const string caseId = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        const string unit = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        var revision = new ProjectionRevision(3, 1, 2);
+        var queries = new GraphQueryBuilder();
+        var index = new IndexInput
+        {
+            TenantId = tenant, CaseId = caseId, MemoryUnitId = unit, Revision = revision, Content = "sibling only",
+            ContentHash = "hash", SourceUri = "urn:synthetic:sibling-only", IngestedBy = "system:test", SourceType = SourceType.File,
+            EmbeddingProvider = "openai", EmbeddingModel = "model", IngestedAt = DateTimeOffset.UnixEpoch,
+            EmbeddingVector = [1f, 0f, 0f], EmbeddingDimensions = 3,
+        };
+        var activeGraph = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase()).SelectGraph(tenant);
+        var (writeQuery, writeParameters) = queries.BuildWriteProjection(index, index.Content, "{}", index.IngestedAt);
+        await activeGraph.QueryAsync(writeQuery, writeParameters);
+        var (listQuery, listParameters) = queries.BuildListCaseProjectionIdsForDeletion(caseId);
+        (await activeGraph.QueryAsync(listQuery, listParameters)).Single().Values[0].ToString().ShouldBe(unit);
+        var (exportQuery, exportParameters) = queries.BuildListCaseMemoryUnitIds(caseId);
+        (await activeGraph.QueryAsync(exportQuery, exportParameters)).ShouldBeEmpty();
+        var (ownerQuery, ownerParameters) = queries.BuildListProjectedUnitCasesForDeletion(unit);
+        (await activeGraph.QueryAsync(ownerQuery, ownerParameters)).Single().Values[0].ToString().ShouldBe(caseId);
+
+        IDatabase database = redis.Connection.GetDatabase();
+        await OwnedSemanticInventory.ReconcileAsync(database, tenant, unit);
+        string siblingKey = IndexSchemaDefinitions.BuildSyntacticKey(tenant, caseId, unit, revision);
+        await SourcePublicationVisibility.WriteRevisionAsync(database, tenant, caseId, unit, revision,
+            Hexalith.Memories.EventStore.Keys.KeyFamily.Syntactic,
+            [(siblingKey, [new("caseId", caseId)])], tracked: true);
+        (await database.KeyExistsAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit))).ShouldBeFalse();
+        (await RedisProjectionFence.HasOwnedCaseAsync(database, tenant, caseId, unit)).ShouldBeTrue();
+        (await RedisProjectionFence.HasOwnedCaseAsync(database, tenant, "another-case", unit)).ShouldBeFalse();
+
+        await new DeleteCaseProjectionActivity(redis.Connection, graph.Connection, queries, workflowClient: Substitute.For<IDaprWorkflowClient>())
+            .RunAsync(null!, new CaseDeletionProjectionInput(tenant, caseId, [unit]));
+        (await database.KeyExistsAsync(siblingKey)).ShouldBeFalse();
+        (await activeGraph.QueryAsync(listQuery, listParameters)).ShouldBeEmpty();
+    }
+
+    [Fact]
     public async Task InitialPublicationCannotRetireARealUnitNamedNone()
     {
         CancellationToken token = TestContext.Current.CancellationToken;

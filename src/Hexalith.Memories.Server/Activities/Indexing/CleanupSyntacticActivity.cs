@@ -9,7 +9,9 @@ using Hexalith.Memories.Server.Activities;
 
 using Dapr.Workflow;
 
+using Hexalith.Memories.EventStore.Keys;
 using Hexalith.Memories.Server.Infrastructure;
+using Hexalith.Memories.Server.Ingestion;
 
 using Microsoft.Extensions.Logging;
 
@@ -38,7 +40,20 @@ public sealed class CleanupSyntacticActivity : WorkflowTraceLinkedActivity<Clean
 
         string hashKey = IndexSchemaDefinitions.BuildSyntacticKey(input.TenantId, input.MemoryUnitId);
         IDatabase db = _redis.GetDatabase();
-        bool deleted = await db.KeyDeleteAsync(hashKey).ConfigureAwait(false);
+        bool deleted;
+        if (input.Revision is { } revision)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(input.CaseId);
+            string keys = SourcePublicationVisibility.Keys(input.TenantId, input.CaseId, input.MemoryUnitId, revision);
+            deleted = await RedisProjectionFence.CompensateAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId,
+                revision, KeyFamily.Syntactic, keys).ConfigureAwait(false);
+            deleted |= await RedisProjectionFence.CompensateAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId,
+                revision, KeyFamily.SourceArtifact, keys).ConfigureAwait(false);
+        }
+        else
+        {
+            deleted = await RedisProjectionFence.DeleteCompatibilityHashesAsync(db, [hashKey]).ConfigureAwait(false) > 0;
+        }
 
         _logger.LogWarning(
             "Compensation: cleaned up RediSearch key {Key} for {MemoryUnitId} (deleted={Deleted})",

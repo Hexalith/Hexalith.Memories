@@ -20,8 +20,8 @@ internal static class TenantIngestionOwnership
     {
         IngestionIdentityGuard.Handle(tenant, 128);
         int registry = keys.Length + 1, fence = keys.Length + 2;
+        string tenantFence = $"if redis.call('EXISTS',KEYS[{fence}])==1 then return redis.error_reply('tenant-ingestion-erased') end";
         string retain = $$"""
-            if redis.call('EXISTS',KEYS[{{fence}}])==1 then return redis.error_reply('tenant-ingestion-erased') end
             local missing=0
             for i=1,{{keys.Length}} do
                 if string.sub(KEYS[i],1,9)~='__unused-' and string.sub(KEYS[i],1,25)~='ingestion-unit-authority:' and string.sub(KEYS[i],1,31)~='ingestion-ownership-generation:' and redis.call('SISMEMBER',KEYS[{{registry}}],KEYS[i])==0 then missing=missing+1 end
@@ -39,7 +39,8 @@ internal static class TenantIngestionOwnership
                 scriptKeys = [.. scriptKeys, extra];
             }
 
-            return await db.ScriptEvaluateAsync((precondition is null ? string.Empty : precondition + "\n") + retain + "\n" + script,
+            // A rejected precondition leaves both the target and its ownership inventory unchanged.
+            return await db.ScriptEvaluateAsync(precondition + "\n" + tenantFence + "\n" + retain + "\n" + script,
                 scriptKeys, arguments).WaitAsync(token).ConfigureAwait(false);
         }
         catch (RedisServerException error) when (error.Message.Contains("tenant-ingestion-", StringComparison.Ordinal))

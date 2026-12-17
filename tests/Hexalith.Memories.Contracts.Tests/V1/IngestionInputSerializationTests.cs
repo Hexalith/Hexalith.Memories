@@ -10,6 +10,19 @@ using Shouldly;
 public class IngestionInputSerializationTests
 {
     [Fact]
+    public void ProjectionRevisionRoundTripsExactlyAndCanBeAbsentFromHistory()
+    {
+        ProjectionRevision revision = new(9_007_199_254_740_993L, 2, 3);
+        IngestionInput input = CreateFullInput() with { Revision = revision };
+        string json = JsonSerializer.Serialize(input, MemoriesJsonContext.Options);
+        JsonSerializer.Deserialize<IngestionInput>(json, MemoriesJsonContext.Options)!.Revision.ShouldBe(revision);
+        json.ShouldContain("\"sourceVersion\":9007199254740993");
+        string legacyJson = JsonSerializer.Serialize(CreateFullInput(), MemoriesJsonContext.Options);
+        legacyJson.ShouldNotContain("\"revision\"");
+        JsonSerializer.Deserialize<IngestionInput>(legacyJson, MemoriesJsonContext.Options)!.Revision.ShouldBeNull();
+    }
+
+    [Fact]
     public void RetryInventoryIntentPreservesThePublishedConstructorAndDeconstructShape()
     {
         typeof(SourceInventoryEntry).GetConstructors().ShouldHaveSingleItem().GetParameters().Length.ShouldBe(13);

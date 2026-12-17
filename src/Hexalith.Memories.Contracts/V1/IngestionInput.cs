@@ -8,6 +8,10 @@ namespace Hexalith.Memories.Contracts.V1;
 /// <summary>Input for the ingestion workflow — a single file to be processed through the full pipeline.</summary>
 public sealed record IngestionInput : IWorkflowTraceContextCarrier
 {
+    /// <summary>Gets the server-captured projection revision. Historical and compatibility inputs may omit it.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ProjectionRevision? Revision { get; init; }
+
     /// <summary>The maximum raw byte length of inline or claim-checked ingestion content.</summary>
     public const int MaxContentBytes = 1024 * 1024;
 

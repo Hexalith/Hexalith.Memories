@@ -41,9 +41,10 @@ public sealed class RedisSearchIndexMaintenanceAdapterTests
         // Deterministic key by (index, aggregateId) → re-publishing the same aggregate overwrites (upsert).
         // Fields mirror the syntactic schema so the existing SyntacticSearchService returns it unchanged:
         // content is the BM25 surface, sourceUri is the verbatim cloudevent.id the BFF parses back.
-        await db.Received(1).HashSetAsync(
-            IndexSchemaDefinitions.BuildSyntacticKey("tenants-index", "t-1"),
-            Arg.Is<HashEntry[]>(entries =>
+        await db.Received(1).ScriptEvaluateAsync(
+            Arg.Is<string>(script => script.Contains("projectionSourceVersion", StringComparison.Ordinal)),
+            Arg.Is<RedisKey[]>(keys => keys![0] == IndexSchemaDefinitions.BuildSyntacticKey("tenants-index", "t-1")),
+            Arg.Is<RedisValue[]>(entries =>
                 HasEntry(entries!, "id", "t-1")
                 && HasEntry(entries!, "tenantId", "tenants-index")
                 && HasEntry(entries!, "content", "Acme t-1")
@@ -80,7 +81,7 @@ public sealed class RedisSearchIndexMaintenanceAdapterTests
 
         db.DidNotReceive().Execute("FT.CREATE", Arg.Any<object[]>());
         db.Received(1).Execute("FT.INFO", Arg.Any<object[]>());
-        await db.Received(2).HashSetAsync(Arg.Any<RedisKey>(), Arg.Any<HashEntry[]>(), Arg.Any<CommandFlags>());
+        await db.Received(2).ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>());
     }
 
     [Fact]
@@ -100,7 +101,7 @@ public sealed class RedisSearchIndexMaintenanceAdapterTests
         await Should.ThrowAsync<TenantIndexNotProvisionedException>(
             () => adapter.ApplyEntryChangedAsync("tenants-index", "tenant:t-1", entry, null, CancellationToken.None));
 
-        await db.DidNotReceive().HashSetAsync(Arg.Any<RedisKey>(), Arg.Any<HashEntry[]>(), Arg.Any<CommandFlags>());
+        await db.DidNotReceive().ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>());
     }
 
     [Fact]
@@ -114,7 +115,9 @@ public sealed class RedisSearchIndexMaintenanceAdapterTests
 
         await adapter.ApplyEntryRemovedAsync("tenants-index", entry, CancellationToken.None);
 
-        await db.Received(1).KeyDeleteAsync(IndexSchemaDefinitions.BuildSyntacticKey("tenants-index", "t-9"), Arg.Any<CommandFlags>());
+        await db.Received(1).ScriptEvaluateAsync(Arg.Is<string>(script => script.Contains("projectionSourceVersion", StringComparison.Ordinal)),
+            Arg.Is<RedisKey[]>(keys => keys!.Single() == IndexSchemaDefinitions.BuildSyntacticKey("tenants-index", "t-9")),
+            Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>());
     }
 
     [Fact]
@@ -160,6 +163,8 @@ public sealed class RedisSearchIndexMaintenanceAdapterTests
         db.Execute(Arg.Any<string>(), Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>())
             .Returns(call => Execute(call.ArgAt<string>(0)));
 
+        db.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(RedisResult.Create((RedisValue)1));
         IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
         redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
         return redis;
@@ -200,11 +205,11 @@ public sealed class RedisSearchIndexMaintenanceAdapterTests
         RedisResult.Create(new RedisValue(type)),
     ]);
 
-    private static bool HasEntry(IEnumerable<HashEntry> entries, string name, string value)
+    private static bool HasEntry(RedisValue[] entries, string name, string value)
     {
-        foreach (HashEntry entry in entries)
+        for (int i = 3; i + 1 < entries.Length; i += 2)
         {
-            if (entry.Name == name && entry.Value.ToString() == value)
+            if (entries[i] == name && entries[i + 1] == value)
             {
                 return true;
             }

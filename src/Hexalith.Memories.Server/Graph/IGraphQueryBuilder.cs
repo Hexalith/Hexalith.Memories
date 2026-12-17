@@ -8,6 +8,18 @@ using Hexalith.Memories.Contracts.V1;
 /// </summary>
 public interface IGraphQueryBuilder
 {
+    /// <summary>Writes one pair's node and ingestion-owned edges under the committed source version.</summary>
+    (string Query, IDictionary<string, object> Parameters) BuildWriteProjection(
+        IndexInput input, string content, string metadataJson, DateTimeOffset projectedAt);
+
+    /// <summary>Removes the node and its edges only while it still holds the failed revision.</summary>
+    (string Query, IDictionary<string, object> Parameters) BuildCompensateProjection(
+        string tenantId, string caseId, string memoryUnitId, ProjectionRevision revision);
+
+    /// <summary>Moves a compatibility projection to the corrected case while its document is unversioned.</summary>
+    (string Query, IDictionary<string, object> Parameters) BuildMoveUnversionedMemoryUnitCase(
+        string memoryUnitId, string priorCaseId, string correctedCaseId);
+
     /// <summary>Merges a memory unit node (idempotent — creates or updates).</summary>
     (string Query, IDictionary<string, object> Parameters) BuildMergeMemoryUnitNode(
         string memoryUnitId,
@@ -88,6 +100,15 @@ public interface IGraphQueryBuilder
 
     /// <summary>Lists all memory unit IDs linked to a case via CONTAINS edges.</summary>
     (string Query, IDictionary<string, object> Parameters) BuildListCaseMemoryUnitIds(string caseId);
+
+    /// <summary>Lists all owned units for erasure, including units only present in a sibling pair.</summary>
+    (string Query, IDictionary<string, object> Parameters) BuildListCaseProjectionIdsForDeletion(string caseId);
+
+    /// <summary>Finds the case attached to a revisioned unit or its retained graph fence.</summary>
+    (string Query, IDictionary<string, object> Parameters) BuildListProjectedUnitCasesForDeletion(string memoryUnitId);
+
+    /// <summary>Removes sibling-pair case nodes after their owned units have been erased.</summary>
+    (string Query, IDictionary<string, object> Parameters) BuildDeleteSiblingCaseProjections(string caseId);
 
     /// <summary>Deletes a case node and all its remaining relationships.</summary>
     (string Query, IDictionary<string, object> Parameters) BuildDeleteCaseNode(string caseId);

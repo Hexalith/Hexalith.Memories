@@ -33,6 +33,12 @@ The opt-in fixture runs on Linux with Docker, the Dapr CLI, and the repository's
 
 Enable or disable enrollment in a fresh topology or after pending provisioning attempts have drained. Configure `DAPR_HTTP_ENDPOINT` as a bare loopback HTTP origin for the native EventStore reader. A worker that might resume an attempt after a restart or on another replica needs the same persistent Data Protection key ring and application discriminator as the worker that sealed it. Cached authority expiry belongs to Story 34.43.
 
+### Confirmed ingestion projection admission
+
+After EventStore confirms a file or URL ingestion, the Server reads the matching event from the verified native `memories-memory-units` stream. It obtains the committed schema generation and embedding epoch from the tenant configuration actor before scheduling. An unavailable proof or active pair returns `503 INGESTION_SCHEDULING_PENDING_RECOVERY` with the accepted unit and operation IDs. Retrying with the same idempotency token reconciles the acceptance. A tokenless retry creates a new ingestion identity and cannot resume the accepted unit. The inline ingestion route rejects a client-supplied `revision` with `400 INVALID_INPUT`.
+
+Enroll the Server workload for bound native stream reads on both `memories-tenants` and `memories-memory-units` at the EventStore gateway. Set its comma-delimited `Authentication:BoundStreamRead:AllowedDomains:<workload>` entry and public key at the gateway, and configure the corresponding Server-side `Authentication:BoundStreamRead:PrivateKey` through the deployment's secret delivery. Use the existing Dapr EventStore invocation route. Tenant registrations from before projection-pair provisioning require the approved pre-release reset to obtain committed pair evidence. Derived-store case correction needs an authoritative reassignment for revisioned source artifacts. The current correction worker returns `CORRECTION_PROJECTION_REVISION_REQUIRED` for those artifacts.
+
 ## REST `/api/v1/*` operation surface
 
 All 59 routes below are minimal-API endpoints mapped in `src/Hexalith.Memories.Server/Program.cs` (`app.MapGet/Post/Put/Delete/Patch`). There are no `MapGroup`/route-group prefixes; each path is the full template. The drift-guard test derives this list from the source, so a newly added endpoint that is not documented here fails the build.

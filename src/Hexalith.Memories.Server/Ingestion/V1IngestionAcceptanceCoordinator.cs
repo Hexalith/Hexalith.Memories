@@ -37,6 +37,7 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
 
     private readonly IMemoriesCommandStore _commandStore;
     private readonly IIngestionWorkflowScheduler _workflowScheduler;
+    private readonly IAcceptedProjectionRevisionReader _revisionReader;
     private readonly IngestionWorkflowConfigurationCapture _ownershipConfiguration;
     private readonly IngestDedupReservation _ingestReservation;
     private readonly IOptionsMonitor<TenantEventRoutingOptions> _routingOptions;
@@ -46,6 +47,7 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
     /// <summary>Initializes a new instance of the <see cref="V1IngestionAcceptanceCoordinator"/> class.</summary>
     /// <param name="commandStore">The authoritative EventStore command store.</param>
     /// <param name="workflowScheduler">The durable ingestion workflow scheduler.</param>
+    /// <param name="revisionReader">The reader of confirmed projection revisions and active pairs.</param>
     /// <param name="ownershipConfiguration">The ownership configuration for service-issued unit authority.</param>
     /// <param name="ingestReservation">The two-phase Redis preflight reservation store.</param>
     /// <param name="routingOptions">Live routing options controlling preflight dedup enablement and TTL.</param>
@@ -54,6 +56,7 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
     public V1IngestionAcceptanceCoordinator(
         IMemoriesCommandStore commandStore,
         IIngestionWorkflowScheduler workflowScheduler,
+        IAcceptedProjectionRevisionReader revisionReader,
         IngestionWorkflowConfigurationCapture ownershipConfiguration,
         IngestDedupReservation ingestReservation,
         IOptionsMonitor<TenantEventRoutingOptions> routingOptions,
@@ -62,12 +65,14 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
     {
         ArgumentNullException.ThrowIfNull(commandStore);
         ArgumentNullException.ThrowIfNull(workflowScheduler);
+        ArgumentNullException.ThrowIfNull(revisionReader);
         ArgumentNullException.ThrowIfNull(ownershipConfiguration);
         ArgumentNullException.ThrowIfNull(ingestReservation);
         ArgumentNullException.ThrowIfNull(routingOptions);
         ArgumentNullException.ThrowIfNull(logger);
         _commandStore = commandStore;
         _workflowScheduler = workflowScheduler;
+        _revisionReader = revisionReader;
         _ownershipConfiguration = ownershipConfiguration;
         _ingestReservation = ingestReservation;
         _routingOptions = routingOptions;
@@ -100,6 +105,10 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
         ArgumentNullException.ThrowIfNull(input);
         ArgumentException.ThrowIfNullOrWhiteSpace(operationScope);
         ArgumentNullException.ThrowIfNull(createAcceptedResult);
+        if (input.Revision is not null)
+        {
+            throw new ArgumentException("Projection revisions are assigned by the ingestion service.", nameof(input));
+        }
 
         bool hasToken = !string.IsNullOrWhiteSpace(input.IdempotencyToken);
         string? normalizedToken = hasToken ? input.IdempotencyToken : null;
@@ -260,6 +269,32 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
             ? acceptance.OperationId
             : operationId;
 
+        // This read is after confirmed acceptance and before acquiring a scheduling lease.
+        // On accepted retries of an already scheduled unit, no projection work is readmitted.
+        ProjectionRevision? revision = null;
+        if (!alreadyScheduled)
+        {
+            try
+            {
+                revision = await _revisionReader.ReadAsync(command, confirmedOperationId, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                LogSchedulingPendingRecovery(_logger, ex, input.TenantId, memoryUnitId, confirmedOperationId);
+            }
+
+            if (revision is not { IsValid: true })
+            {
+                if (createdReservation && work is not null)
+                {
+                    await _admission!.Tenant(WorkAdmission.Partition(input.TenantId)).ReleaseAsync(work.WorkId, work.Fence)
+                        .ConfigureAwait(false);
+                }
+
+                return CreateSchedulingPendingRecoveryResult(httpContext, memoryUnitId, confirmedOperationId, onErrorCode);
+            }
+        }
+
         IngestReservationResult? heldReservation = null;
         if (usePreflight)
         {
@@ -299,11 +334,20 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
             }
         }
 
+        if (revision is null)
+        {
+            // A lease observed before EventStore confirmation may expire while the command is in flight.
+            // That path can acknowledge proven scheduling but cannot dispatch without a captured revision.
+            await ReleaseHeldReservationAsync(heldReservation, input, operationScope, normalizedToken).ConfigureAwait(false);
+            return CreateSchedulingPendingRecoveryResult(httpContext, memoryUnitId, confirmedOperationId, onErrorCode);
+        }
+
         try
         {
             string instanceId = await (work is not null && _workflowScheduler is DaprIngestionWorkflowScheduler shared
-                ? shared.ScheduleAdmittedAsync(memoryUnitId, input, work, CancellationToken.None, ownershipGeneration)
-                : _workflowScheduler.ScheduleAsync(memoryUnitId, input, CancellationToken.None, ownershipGeneration)).ConfigureAwait(false);
+                ? shared.ScheduleAcceptedAdmittedAsync(memoryUnitId, input, revision, work, CancellationToken.None, ownershipGeneration)
+                : _workflowScheduler.ScheduleAcceptedAsync(memoryUnitId, input, revision, CancellationToken.None, ownershipGeneration))
+                .ConfigureAwait(false);
 
             if (heldReservation is { PendingLeaseValue: { } pendingLease, AcquisitionToken: { } acqToken })
             {

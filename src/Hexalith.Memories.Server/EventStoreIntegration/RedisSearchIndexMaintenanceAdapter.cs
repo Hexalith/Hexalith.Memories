@@ -113,7 +113,8 @@ internal sealed partial class RedisSearchIndexMaintenanceAdapter : ISearchIndexM
 
         // HashSet overwrites the existing key in place with the full field set (every write sets the same
         // fields), so a revised entry replaces the prior text + attributes with no orphaned fields — upsert.
-        await db.HashSetAsync(hashKey, hashEntries).ConfigureAwait(false);
+        await Ingestion.SourcePublicationVisibility.WriteAsync(db, indexTenantId, entry.AggregateId, hashKey, hashEntries, false,
+            caseId, sourceUri, family: Hexalith.Memories.EventStore.Keys.KeyFamily.Syntactic).WaitAsync(cancellationToken).ConfigureAwait(false);
 
         LogEntryUpserted(_logger, indexTenantId, entry.AggregateId, sourceUri);
     }
@@ -133,7 +134,8 @@ internal sealed partial class RedisSearchIndexMaintenanceAdapter : ISearchIndexM
 
         // Deleting the hash drops it from the RediSearch index automatically. Idempotent: deleting a
         // non-existent key is a no-op.
-        bool removed = await db.KeyDeleteAsync(hashKey).ConfigureAwait(false);
+        bool removed = await Ingestion.RedisProjectionFence.DeleteCompatibilityHashesAsync(db, [hashKey])
+            .WaitAsync(cancellationToken).ConfigureAwait(false) > 0;
         LogEntryRemoved(_logger, indexTenantId, entry.AggregateId, removed);
     }
 

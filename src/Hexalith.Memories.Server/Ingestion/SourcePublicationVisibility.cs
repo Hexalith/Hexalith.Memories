@@ -1,11 +1,12 @@
 namespace Hexalith.Memories.Server.Ingestion;
 
+using Hexalith.Memories.EventStore.Keys;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Migration;
 using StackExchange.Redis;
 
 /// <summary>Atomic staged Redis writes, permanent unit tombstones and native search visibility.</summary>
-internal static class SourcePublicationVisibility
+internal static partial class SourcePublicationVisibility
 {
     internal const string Field = "publicationVisible";
     internal const int KeyCapacity = 4096;
@@ -37,6 +38,9 @@ internal static class SourcePublicationVisibility
             redis.call('SADD',KEYS[2],KEYS[1])
         end
         redis.call('HSET',KEYS[1],unpack(ARGV,4))
+        if KEYS[11]~='__unused-raw-projection-documents' then
+            redis.call('SADD',KEYS[11],KEYS[1])
+        end
         if ARGV[3] == '1' and redis.call('EXISTS',KEYS[5]) == 1 then
             local visible = '0'
             if redis.call('GET',KEYS[6]) == ARGV[2] then visible = '1' end
@@ -51,8 +55,9 @@ internal static class SourcePublicationVisibility
     internal static string KeyProvenance(string tenant, string unit) => "publication-key-provenance:" + tenant + ":" + unit;
     internal static string Tombstone(string tenant, string unit) => "publication-tombstone:" + tenant + ":" + unit;
 
-    internal static async Task WriteAsync(IDatabase db, string tenant, string unit, string key, HashEntry[] entries, bool tracked,
-        string? caseId = null, string? sourceUri = null, string? expectedRetryPayload = null, EmbeddingMigrationWriteAuthority? migrationAuthority = null)
+    internal static async Task<bool> WriteAsync(IDatabase db, string tenant, string unit, string key, HashEntry[] entries, bool tracked,
+        string? caseId = null, string? sourceUri = null, string? expectedRetryPayload = null, EmbeddingMigrationWriteAuthority? migrationAuthority = null,
+        KeyFamily? family = null)
     {
         IngestionIdentityGuard.Handle(unit);
         if (!tracked && (string.IsNullOrWhiteSpace(sourceUri) || string.IsNullOrWhiteSpace(caseId)))
@@ -63,6 +68,8 @@ internal static class SourcePublicationVisibility
         bool scoped = !string.IsNullOrWhiteSpace(caseId) && !string.IsNullOrWhiteSpace(sourceUri);
         if (scoped) { IngestionIdentityGuard.Scope(tenant, sourceUri!); IngestionIdentityGuard.Handle(caseId!); }
         bool semantic = migrationAuthority is not null;
+        const string noRevision = "__unused-projection-revision";
+        string guard = family is null ? noRevision : RedisProjectionFence.GuardKey(tenant, string.Empty, unit, null, family);
         RedisValue[] arguments = [(RedisValue)(tracked ? "1" : "0"), (RedisValue)unit, (RedisValue)(scoped ? "1" : "0"),
             .. entries.Where(entry => entry.Name != Field).SelectMany(entry => new[] { entry.Name, entry.Value }),
             .. expectedRetryPayload is null ? Array.Empty<RedisValue>() : [(RedisValue)expectedRetryPayload],
@@ -73,6 +80,11 @@ internal static class SourcePublicationVisibility
             local expected=table.remove(ARGV)
             if redis.call('HGET',KEYS[8],ARGV[2])~=expected or redis.call('EXISTS',KEYS[9])~=1 then return 0 end
             """;
+        const string compatibilityGuard = """
+            if redis.call('EXISTS',KEYS[3])==1 then return 0 end
+            if redis.call('HEXISTS',KEYS[1],'projectionSourceVersion')==1
+                or redis.call('EXISTS',KEYS[10])==1 then return 2 end
+            """;
         RedisResult result;
         try
         {
@@ -82,7 +94,9 @@ internal static class SourcePublicationVisibility
                 (RedisKey)(scoped ? RefreshPublicationStore.ManagedSourceKey(tenant, sourceUri!) : "__unused-managed-source"),
                 (RedisKey)(scoped ? Hexalith.Memories.Server.Activities.Ingestion.DedupKeyBuilder.BuildKey(tenant, caseId!, sourceUri!) : "__unused-source-pointer"), (RedisKey)KeyProvenance(tenant, unit),
                 (RedisKey)(expectedRetryPayload is null ? "__unused-retry-payload" : Hexalith.Memories.Server.NaturalLanguage.FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant)),
-                (RedisKey)(expectedRetryPayload is null ? "__unused-retry-unit" : IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit))], arguments, precondition: semantic ? RecoveryGuard : null,
+                (RedisKey)(expectedRetryPayload is null ? "__unused-retry-unit" : IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit)),
+                (RedisKey)guard, (RedisKey)(family == KeyFamily.RawVector ? guard + ":documents" : "__unused-raw-projection-documents")],
+                arguments, precondition: (semantic ? RecoveryGuard + "\n" : string.Empty) + compatibilityGuard,
                 readOnlyKey: semantic ? (RedisKey?)EmbeddingMigrationMarkerReader.GetActiveMarkerKey(tenant) : null).ConfigureAwait(false);
         }
         catch (RedisServerException exception) when (exception.Message.EndsWith("embedding-migration-phase-changed", StringComparison.Ordinal))
@@ -90,11 +104,13 @@ internal static class SourcePublicationVisibility
             throw new EmbeddingMigrationWriteBlockedException(tenant);
         }
 
-        if ((long)result != 1)
+        if ((long)result is not (1 or 2))
         {
             if (expectedRetryPayload is not null) throw new Hexalith.Memories.Server.NaturalLanguage.RetryPublicationRejectedException();
             throw new InvalidOperationException("source-publication-write-fenced-or-full");
         }
+
+        return (long)result == 1;
     }
 
     /// <summary>Adds the optional capability field only to existing indexes, preserving the legacy base schema and rows.</summary>

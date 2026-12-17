@@ -42,6 +42,8 @@ public static class MemoriesTenantAggregate
                     OperatorArtifactRevision = revision,
                     ProvisioningAttemptId = attempt,
                     GrantAppIds = command.GrantAppIds,
+                    SchemaGeneration = ProjectionRevision.InitialSchemaGeneration,
+                    EmbeddingConfigurationEpoch = ProjectionRevision.InitialEmbeddingConfigurationEpoch,
                 }]) with
                 {
                     ProvisioningReceipt = new(command.TenantId, principal, revision, attempt,

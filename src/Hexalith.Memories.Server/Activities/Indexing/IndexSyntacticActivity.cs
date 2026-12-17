@@ -11,6 +11,7 @@ using System.Globalization;
 
 using Dapr.Workflow;
 
+using Hexalith.Memories.EventStore.Keys;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Ingestion;
 
@@ -51,7 +52,7 @@ public sealed class IndexSyntacticActivity : WorkflowTraceLinkedActivity<IndexIn
 
         IDatabase db = _redis.GetDatabase();
 
-        string hashKey = IndexSchemaDefinitions.BuildSyntacticKey(input.TenantId, input.MemoryUnitId);
+        string hashKey = IndexSchemaDefinitions.BuildSyntacticKey(input.TenantId, input.CaseId, input.MemoryUnitId, input.Revision);
 
         // Story 23.7 (A34): TenantProvisioningWorkflow owns index creation. Ingestion only verifies the tenant's
         // syntactic index exists and matches the expected schema, memoized once per tenant/index family/process —
@@ -78,8 +79,32 @@ public sealed class IndexSyntacticActivity : WorkflowTraceLinkedActivity<IndexIn
             input.IngestedAt,
             input.IngestedAt);
 
-        await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, hashKey, [.. hashEntries], input.SourceInventoryTracked, input.CaseId, input.SourceUri).ConfigureAwait(false);
+        if (input.Revision is { } revision)
+        {
+            await SourcePublicationVisibility.WriteRevisionAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId, revision,
+                KeyFamily.Syntactic, [(hashKey, [.. hashEntries])], input.SourceInventoryTracked, input.SourceUri,
+                activityAt: input.IngestedAt).ConfigureAwait(false);
+        }
+        else
+        {
+            bool written = await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, hashKey, [.. hashEntries],
+                input.SourceInventoryTracked, input.CaseId, input.SourceUri, family: KeyFamily.Syntactic).ConfigureAwait(false);
+            if (written)
+            {
+                StampCompatibilityActivity(db, input);
+            }
+        }
 
+        _logger.LogInformation(
+            "Indexed memory unit {MemoryUnitId} in RediSearch for tenant {TenantId}",
+            input.MemoryUnitId,
+            input.TenantId);
+
+        return new IndexResult("syntactic", input.MemoryUnitId, input.TenantId);
+    }
+
+    private void StampCompatibilityActivity(IDatabase db, IndexInput input)
+    {
         // Story 5.5 AC1 / Amendment A + L + T: stamp last-activity AFTER the hash write succeeds
         // (ordering L: never advertise activity that never happened). Fire-and-forget because a
         // stale timestamp is acceptable; a failed ingest is not. Deploy-doc TODO: the
@@ -100,13 +125,6 @@ public sealed class IndexSyntacticActivity : WorkflowTraceLinkedActivity<IndexIn
                 "Failed to stamp lastActivityAt for tenant {TenantId}; ingest continues",
                 input.TenantId);
         }
-
-        _logger.LogInformation(
-            "Indexed memory unit {MemoryUnitId} in RediSearch for tenant {TenantId}",
-            input.MemoryUnitId,
-            input.TenantId);
-
-        return new IndexResult("syntactic", input.MemoryUnitId, input.TenantId);
     }
 
     private async Task<string> ResolveContentAsync(IndexInput input)

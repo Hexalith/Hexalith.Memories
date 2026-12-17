@@ -30,4 +30,12 @@ public sealed record TenantRegisteredEvent(
     /// <summary>Gets the original app-ID grant evidence, if it was recorded.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? GrantAppIds { get; init; }
+
+    /// <summary>Gets the initial schema generation committed when this tenant was registered.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? SchemaGeneration { get; init; }
+
+    /// <summary>Gets the initial embedding configuration epoch committed when this tenant was registered.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? EmbeddingConfigurationEpoch { get; init; }
 }

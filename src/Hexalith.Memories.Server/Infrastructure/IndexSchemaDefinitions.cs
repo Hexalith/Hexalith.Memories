@@ -9,6 +9,8 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text;
 
+using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.EventStore.Keys;
 using Hexalith.Memories.Server.Activities.Indexing;
 
 using NRedisStack.Search;
@@ -111,6 +113,43 @@ internal static class IndexSchemaDefinitions
     /// </remarks>
     internal static IReadOnlyDictionary<string, IReadOnlyList<SemanticKeyFamily>> SemanticKeyNamespaceRegistrations
         => SemanticKeyNamespaceRegistrationValues;
+
+    /// <summary>Renders a document identity outside the first pair's native search prefixes.</summary>
+    internal static string BuildPairProjectionKey(string tenant, string caseId, string unit, ProjectionRevision revision, KeyFamily family,
+        int? chunkOrdinal = null)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(chunkOrdinal.GetValueOrDefault());
+        string token = ProjectionDocumentKey.Build(family.Tag, tenant, caseId, unit, revision.SchemaGeneration, revision.EmbeddingConfigurationEpoch)
+            ?? throw new ArgumentException("projection-document-identity-invalid", nameof(revision));
+        string key = ValidateTenantId(tenant) + ":memories:projection:" + token
+            + (chunkOrdinal is int ordinal ? ":" + ordinal.ToString(CultureInfo.InvariantCulture) : string.Empty);
+        return Encoding.UTF8.GetByteCount(key) <= family.MaxBytes
+            ? key
+            : throw new ArgumentException("projection-document-key-too-long", nameof(family));
+    }
+
+    /// <summary>Resolves the syntactic document for the requested projection pair.</summary>
+    internal static string BuildSyntacticKey(string tenant, string caseId, string unit, ProjectionRevision? revision)
+        => revision is null or { IsInitialPair: true }
+            ? BuildSyntacticKey(tenant, unit) : BuildPairProjectionKey(tenant, caseId, unit, revision, KeyFamily.Syntactic);
+
+    /// <summary>Resolves the raw embedding document for the requested projection pair.</summary>
+    internal static string BuildSemanticKey(string tenant, string caseId, string unit, ProjectionRevision? revision)
+        => revision is null or { IsInitialPair: true }
+            ? BuildSemanticKey(tenant, unit) : BuildPairProjectionKey(tenant, caseId, unit, revision, KeyFamily.RawVector);
+
+    /// <summary>Resolves the natural-language document for the requested projection pair.</summary>
+    internal static string BuildNaturalLanguageSemanticKey(string tenant, string caseId, string unit, ProjectionRevision? revision)
+        => revision is null or { IsInitialPair: true }
+            ? BuildNaturalLanguageSemanticKey(tenant, unit) : BuildPairProjectionKey(tenant, caseId, unit, revision, KeyFamily.NaturalLanguageVector);
+
+    /// <summary>Resolves one raw embedding chunk for the requested projection pair.</summary>
+    internal static string BuildSemanticChunkKey(string tenant, string caseId, string unit, int sequence, ProjectionRevision? revision)
+    {
+        return revision is null or { IsInitialPair: true }
+            ? BuildSemanticChunkKey(tenant, unit, sequence)
+            : BuildPairProjectionKey(tenant, caseId, unit, revision, KeyFamily.RawVector, sequence);
+    }
 
     /// <summary>Gets the RediSearch syntactic index name for a tenant.</summary>
     /// <param name="tenantId">The tenant identifier.</param>

@@ -307,11 +307,17 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
             unit.IngestedBy,
             unit.IngestedAt,
             unit.LastUpdated);
+        bool written = await SourcePublicationVisibility.WriteAsync(db, tenantId, unit.Id, hashKey, [.. hashEntries], false, unit.CaseId, unit.SourceUri,
+            family: Hexalith.Memories.EventStore.Keys.KeyFamily.Syntactic).ConfigureAwait(false);
+        if (!written)
+        {
+            throw new InvalidOperationException("restore-syntactic-projection-revision-fenced");
+        }
+
         if (_sourceInventory is not null)
         {
             await _sourceInventory.InvalidateForRestoreAsync(tenantId, unit.SourceUri, unit.CaseId, unit.Id, CancellationToken.None).ConfigureAwait(false);
         }
-        await SourcePublicationVisibility.WriteAsync(db, tenantId, unit.Id, hashKey, [.. hashEntries], false, unit.CaseId, unit.SourceUri).ConfigureAwait(false);
 
         // MemoryUnit graph node. BuildMergeMemoryUnitNode rejects blank provider/model; legacy units without
         // embedding attribution (pre-FR70) fall back to a sentinel so the node still merges.

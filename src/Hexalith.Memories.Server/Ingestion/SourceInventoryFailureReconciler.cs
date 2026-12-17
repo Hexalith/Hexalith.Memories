@@ -65,6 +65,7 @@ internal sealed class SourceInventoryFailureReconciler(
             RedisKey[] outputs = [Infrastructure.IndexSchemaDefinitions.BuildSyntacticKey(tenant, candidate),
                 Infrastructure.IndexSchemaDefinitions.BuildSemanticKey(tenant, candidate),
                 Infrastructure.IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(tenant, candidate),
+                RedisProjectionFence.UnitInventory(tenant, candidate),
                 SourcePublicationVisibility.Keys(tenant, candidate), SourcePublicationVisibility.KeyProvenance(tenant, candidate)];
             const string verifyOutputs = """
                 for i=1,#KEYS-2 do

@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 
 using Hexalith.EventStore.Client.Queries;
+using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Contracts.V1.Identifiers;
 using StackExchange.Redis;
 
@@ -398,11 +399,17 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
     }
 
     /// <summary>Records canonical output before completion acknowledgement; publication cannot erase superseded provenance.</summary>
-    internal async Task CompleteAsync(string tenantId, string sourceUri, string workflowId, string caseId, string unitId, CancellationToken cancellationToken)
+    internal async Task CompleteAsync(string tenantId, string sourceUri, string workflowId, string caseId, string unitId,
+        CancellationToken cancellationToken, ProjectionRevision? revision = null)
     {
         IngestionIdentityGuard.Handle(workflowId);
         IngestionIdentityGuard.Handle(caseId);
-        await RetainAliasAsync(tenantId, sourceUri, unitId, cancellationToken).ConfigureAwait(false);
+        IngestionIdentityGuard.Handle(unitId);
+        if (revision is null)
+        {
+            await RetainAliasAsync(tenantId, sourceUri, unitId, cancellationToken).ConfigureAwait(false);
+        }
+
         await ChangeAsync(tenantId, sourceUri, current =>
         {
             SourceInventoryEntry prior = (current.Entries ?? []).SingleOrDefault(entry => entry.WorkflowInstanceId == workflowId)
@@ -413,8 +420,12 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
             }
             return current with { Entries = [.. current.Entries!.Select(entry => entry == prior
                 ? entry with { MemoryUnitId = unitId, State = (current.Entries ?? []).Any(known => known.MemoryUnitId == unitId && known.State == "Deleted") ? "Deleted" : "Completed" } : entry)] };
-        }, cancellationToken).ConfigureAwait(false);
-        await RetainAliasAsync(tenantId, sourceUri, unitId, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken, completedProjection: revision is null ? null : (caseId, unitId, RedisProjectionFence.Version(revision)))
+            .ConfigureAwait(false);
+        if (revision is null)
+        {
+            await RetainAliasAsync(tenantId, sourceUri, unitId, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private async Task RetainAliasAsync(string tenantId, string sourceUri, string unitId, CancellationToken cancellationToken)
@@ -612,7 +623,7 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
 
     private async Task ChangeAsync(string tenantId, string sourceUri, Func<SourceInventorySnapshot, SourceInventorySnapshot> change, CancellationToken cancellationToken,
         string? liveMemoryUnitId = null, (string Workflow, string Candidate)? freshCandidate = null, (string Workflow, string? IssuanceKind)? freshAdmission = null,
-        (RedisKey[] Keys, RedisValue[] Values)? erasureProof = null)
+        (RedisKey[] Keys, RedisValue[] Values)? erasureProof = null, (string CaseId, string UnitId, string Version)? completedProjection = null)
     {
         string key = BuildKey(tenantId, sourceUri);
         IDatabase db = redis.GetDatabase();
@@ -740,7 +751,30 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
                     """;
             }
 
-            long saved = (long)await TenantIngestionOwnership.WriteAsync(db, tenantId, script, keys, args, cancellationToken, precondition).ConfigureAwait(false);
+            RedisKey? projectionKey = null;
+            if (completedProjection is { } projection)
+            {
+                keys = [.. keys, (RedisKey)UnitSourceKey(tenantId, projection.UnitId)];
+                args = [.. args, (RedisValue)projection.CaseId, (RedisValue)projection.Version, (RedisValue)sourceUri];
+                projectionKey = Infrastructure.IndexSchemaDefinitions.BuildSyntacticKey(tenantId, projection.UnitId);
+                precondition = """
+                    local scope=redis.call('HMGET',KEYS[5],'caseId','projectionSourceVersion')
+                    if scope[1]~=ARGV[3] or scope[2]~=ARGV[4] then return 2 end
+                    if redis.call('SISMEMBER',KEYS[2],ARGV[5])==0 and redis.call('SCARD',KEYS[2])>=1024 then
+                        return redis.error_reply('source-inventory-alias-capacity')
+                    end
+                    """;
+                script = """
+                    if (redis.call('GET',KEYS[1]) or '')~=ARGV[1] then return 0 end
+                    redis.call('SADD',KEYS[2],ARGV[5])
+                    redis.call('SET',KEYS[1],ARGV[2])
+                    return 1
+                    """;
+            }
+
+            long saved = (long)await TenantIngestionOwnership.WriteAsync(db, tenantId, script, keys, args,
+                cancellationToken, precondition, projectionKey).ConfigureAwait(false);
+            if (saved == 2 && completedProjection is not null) { return; }
             if (saved == 1) { return; }
             if (saved == -1) { throw new InvalidOperationException("source-inventory-unscheduled-output-reconciliation-required"); }
         }

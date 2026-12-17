@@ -17,6 +17,11 @@ public interface ITenantConfigurationActor : IActor
     /// <returns>The <see cref="TenantEmbeddingConfig"/> for this tenant.</returns>
     Task<TenantEmbeddingConfig> GetEmbeddingConfigAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>Reads the active pair committed in the tenant lifecycle stream.</summary>
+    /// <param name="cancellationToken">Cancels the actor read.</param>
+    /// <returns>The pair, or null when the tenant is inactive or its pair cannot be verified.</returns>
+    Task<TenantProjectionPair?> GetProjectionPairAsync(CancellationToken cancellationToken = default);
+
     /// <summary>Gets the tenant's hybrid fusion weights, returning defaults when not configured.</summary>
     /// <returns>The <see cref="FusionWeights"/> for this tenant.</returns>
     Task<FusionWeights> GetFusionWeightsAsync();

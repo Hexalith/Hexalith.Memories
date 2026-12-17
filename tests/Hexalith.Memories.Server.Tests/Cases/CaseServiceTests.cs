@@ -379,6 +379,9 @@ public class CaseServiceTests
         builder.BuildCountCaseMemoryUnits(Arg.Any<string>())
             .Returns(("MATCH (c:Case {id: $caseId})-[:CONTAINS]->(m) RETURN count(m) AS count", new Dictionary<string, object> { ["caseId"] = "mock" }));
 
+        builder.BuildListProjectedUnitCasesForDeletion(Arg.Any<string>())
+            .Returns(call => new GraphQueryBuilder().BuildListProjectedUnitCasesForDeletion(call.Arg<string>()));
+
         builder.BuildListAnnotationIds(Arg.Any<string>())
             .Returns(("MATCH (a:MemoryUnit)-[:ANNOTATES]->(m:MemoryUnit {id: $memoryUnitId}) RETURN a.id AS annotationId", new Dictionary<string, object> { ["memoryUnitId"] = "mock" }));
 
@@ -1423,7 +1426,7 @@ public class CaseServiceTests
         (IConnectionMultiplexer redis, IDatabase redisDb) = CreateMockRedis();
         (IConnectionMultiplexer falkorDb, _) = CreateMockFalkorDb();
         IGraphQueryBuilder builder = CreateMockBuilder();
-        builder.BuildListCaseMemoryUnitIds(Arg.Any<string>())
+        builder.BuildListCaseProjectionIdsForDeletion(Arg.Any<string>())
             .Returns(("MATCH query", new Dictionary<string, object> { ["caseId"] = "case-001" }));
         List<string> operationLog = [];
         CapturingCommandStore commandStore = new(operationLog);
@@ -1477,7 +1480,7 @@ public class CaseServiceTests
         (IConnectionMultiplexer redis, IDatabase redisDb) = CreateMockRedis();
         (IConnectionMultiplexer falkorDb, _) = CreateMockFalkorDbWithMuIds("mu-001", "mu-002", "mu-003");
         IGraphQueryBuilder builder = CreateMockBuilder();
-        builder.BuildListCaseMemoryUnitIds(Arg.Any<string>())
+        builder.BuildListCaseProjectionIdsForDeletion(Arg.Any<string>())
             .Returns(("LIST query", new Dictionary<string, object> { ["caseId"] = "case-001" }));
         CapturingCommandStore commandStore = new();
         CapturingProjectionWorkflowScheduler workflowScheduler = new();
@@ -1502,7 +1505,7 @@ public class CaseServiceTests
         // durable command plus workflow-owned projection cleanup.
         result.ShouldBeTrue();
 
-        builder.Received(1).BuildListCaseMemoryUnitIds("case-001");
+        builder.Received(1).BuildListCaseProjectionIdsForDeletion("case-001");
 
         DeleteCaseCommand command = commandStore.AcceptedCommands.ShouldHaveSingleItem().ShouldBeOfType<DeleteCaseCommand>();
         command.MemoryUnitIds.ShouldBe(new[] { "mu-001", "mu-002", "mu-003" });
@@ -1617,7 +1620,7 @@ public class CaseServiceTests
         IConnectionMultiplexer falkorDb = Substitute.For<IConnectionMultiplexer>();
         falkorDb.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
 
-        // First call returns MU IDs (for BuildListCaseMemoryUnitIds), subsequent calls return empty
+        // First call returns MU IDs (for BuildListCaseProjectionIdsForDeletion), subsequent calls return empty
         RedisResult listResult = CreateFalkorDbResultWithMuIds(muIds);
         RedisResult emptyResult = CreateEmptyFalkorDbResult();
 

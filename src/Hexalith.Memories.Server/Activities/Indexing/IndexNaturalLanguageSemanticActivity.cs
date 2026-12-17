@@ -13,6 +13,7 @@ using System.Runtime.InteropServices;
 using Dapr.Workflow;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.EventStore.Keys;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.Migration;
@@ -90,13 +91,16 @@ public sealed class IndexNaturalLanguageSemanticActivity : WorkflowTraceLinkedAc
             input.EmbeddingModel,
             input.EmbeddingDimensions);
 
-        string hashKey = IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(input.TenantId, input.MemoryUnitId);
+        string hashKey = IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(input.TenantId, input.CaseId, input.MemoryUnitId, input.Revision);
 
         // Story 23.7 (A34): verify the tenant's natural-language semantic index once per process instead of issuing
         // FT.CREATE per document. TenantProvisioningWorkflow owns creation of the sibling NL index.
-        await _readinessVerifier
-            .EnsureReadyAsync(db, input.TenantId, TenantIndexFamily.NaturalLanguageSemantic, input.EmbeddingDimensions, CancellationToken.None)
-            .ConfigureAwait(false);
+        if (input.Revision is null or { IsInitialPair: true })
+        {
+            await _readinessVerifier
+                .EnsureReadyAsync(db, input.TenantId, TenantIndexFamily.NaturalLanguageSemantic, input.EmbeddingDimensions, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
 
         string confidenceValue = input.DescriptionConfidence?.ToString("R", CultureInfo.InvariantCulture) ?? string.Empty;
         string confidenceSourceValue = input.ConfidenceSource.ToString().ToLowerInvariant();
@@ -116,7 +120,16 @@ public sealed class IndexNaturalLanguageSemanticActivity : WorkflowTraceLinkedAc
             new HashEntry("embeddingDimensions", input.EmbeddingDimensions),
         ];
 
-        await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, hashKey, [.. hashEntries], input.SourceInventoryTracked, expectedRetryPayload: expectedPayload, migrationAuthority: migrationAuthority).ConfigureAwait(false);
+        if (input.Revision is { } revision)
+        {
+            await SourcePublicationVisibility.WriteRevisionAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId, revision,
+                KeyFamily.NaturalLanguageVector, [(hashKey, [.. hashEntries])], input.SourceInventoryTracked, migrationAuthority: migrationAuthority, expectedRetryPayload: expectedPayload).ConfigureAwait(false);
+        }
+        else
+        {
+            await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, hashKey, [.. hashEntries],
+                input.SourceInventoryTracked, expectedRetryPayload: expectedPayload, migrationAuthority: migrationAuthority, family: KeyFamily.NaturalLanguageVector).ConfigureAwait(false);
+        }
 
         _logger.LogInformation(
             "Indexed memory unit {MemoryUnitId} in NL semantic index for tenant {TenantId}",

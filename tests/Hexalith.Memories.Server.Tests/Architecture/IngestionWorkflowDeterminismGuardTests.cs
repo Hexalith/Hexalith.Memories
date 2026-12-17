@@ -20,7 +20,7 @@ public static partial class IngestionWorkflowDeterminismGuardTests
         (string RelativePath, int Line, string Method, string NameExpression)[] expected =
         [
             ("src/Hexalith.Memories.Server/Activities/Cases/ScheduleAnnotationIngestionActivity.cs", 95, "direct", "nameof(IngestionWorkflow)"),
-            ("src/Hexalith.Memories.Server/Ingestion/DaprIngestionWorkflowScheduler.cs", 260, "direct", "nameof(IngestionWorkflow)"),
+            ("src/Hexalith.Memories.Server/Ingestion/DaprIngestionWorkflowScheduler.cs", 298, "direct", "nameof(IngestionWorkflow)"),
             ("src/Hexalith.Memories.Server/Workflows/AnnotationProjectionWorkflow.cs", 47, "child", "nameof(IngestionWorkflow)"),
         ];
 
@@ -82,7 +82,7 @@ public static partial class IngestionWorkflowDeterminismGuardTests
         AssertContains(scheduler, "if (input.FailedRetry is not null) { throw new ArgumentException(");
         AssertContains(scheduler, "return ScheduleCoreAsync(instanceId, input, null, cancellationToken, ownershipGeneration: ownershipGeneration);");
         AssertContains(scheduler, "state?.RuntimeStatus != WorkflowRuntimeStatus.Failed");
-        AssertContains(scheduler, "return await ScheduleCoreAsync(attemptId, input with { FailedRetry = new(previousWorkflow, record.MemoryUnitId) }, previous, cancellationToken)");
+        AssertContains(scheduler, "return await ScheduleCoreAsync(attemptId, input with { FailedRetry = new(previousWorkflow, record.MemoryUnitId), Revision = stored.Revision }, previous, cancellationToken)");
         AssertOrdered(
             scheduler,
             "IngestionInput configuredInput = workflowTraceContextCapture.Apply(workflowConfigurationCapture.Apply(input));",
@@ -106,10 +106,11 @@ public static partial class IngestionWorkflowDeterminismGuardTests
             coordinator,
             "work = await _admission.ReserveAsync(input.TenantId, memoryUnitId, WorkKind.Ingestion, memoryUnitId, cancellationToken)",
             "await _commandStore .AcceptIdempotentAsync(",
+            "await _revisionReader.ReadAsync(command, confirmedOperationId, CancellationToken.None)",
             "await _ingestReservation .TryReservePendingAsync(",
             "await (work is not null && _workflowScheduler is DaprIngestionWorkflowScheduler shared",
-            "? shared.ScheduleAdmittedAsync(memoryUnitId, input, work, CancellationToken.None, ownershipGeneration)",
-            ": _workflowScheduler.ScheduleAsync(memoryUnitId, input, CancellationToken.None, ownershipGeneration)",
+            "? shared.ScheduleAcceptedAdmittedAsync(memoryUnitId, input, revision, work, CancellationToken.None, ownershipGeneration)",
+            ": _workflowScheduler.ScheduleAcceptedAsync(memoryUnitId, input, revision, CancellationToken.None, ownershipGeneration)",
             "await _ingestReservation .PromoteToScheduledAsync(");
 
         AssertOrdered(
@@ -225,8 +226,8 @@ public static partial class IngestionWorkflowDeterminismGuardTests
         coordinator.ShouldNotContain("ScheduleNewWorkflowAsync(nameof(IngestionWorkflow)");
         AssertContains(endpoints, "await acceptanceCoordinator .ExecuteAsync( httpContext, input, IngestionAcceptanceIdentity.OperationIngestUrl,");
         AssertOrdered(coordinator, "await (work is not null && _workflowScheduler is DaprIngestionWorkflowScheduler shared",
-            "? shared.ScheduleAdmittedAsync(memoryUnitId, input, work, CancellationToken.None, ownershipGeneration)",
-            ": _workflowScheduler.ScheduleAsync(memoryUnitId, input, CancellationToken.None, ownershipGeneration)");
+            "? shared.ScheduleAcceptedAdmittedAsync(memoryUnitId, input, revision, work, CancellationToken.None, ownershipGeneration)",
+            ": _workflowScheduler.ScheduleAcceptedAsync(memoryUnitId, input, revision, CancellationToken.None, ownershipGeneration)");
         AssertOrdered(scheduler, "work.WorkId != instanceId || work.WorkflowId != instanceId",
             "return ScheduleCoreAsync(instanceId, input, null, cancellationToken, alreadyAdmitted: true, ownershipGeneration);",
             "await _sourceInventory.AdmitWithOwnershipAsync(instanceId, input, cancellationToken, requireExistingAdmission, ownershipGeneration)",

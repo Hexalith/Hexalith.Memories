@@ -1,6 +1,7 @@
 namespace Hexalith.Memories.Server.Ingestion;
 
 using Hexalith.Memories.Server.Activities.Ingestion;
+using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Infrastructure;
 using System.Security.Cryptography;
 using System.Text;
@@ -29,7 +30,9 @@ internal sealed class RefreshPublicationStore([FromKeyedServices("redis")] IConn
         local priorKeys = {}
         if ARGV[1] ~= '' then priorKeys = redis.call('SMEMBERS', KEYS[6]) end
         if #candidateKeys == 0 or #candidateKeys > 4096 or #priorKeys > 4096 then return 0 end
-        for _, key in ipairs(candidateKeys) do if redis.call('EXISTS',key) == 0 then return 0 end end
+        for _, key in ipairs(candidateKeys) do
+            if redis.call('EXISTS',key) == 0 or (redis.call('HGET',key,'projectionSourceVersion') or '')~=ARGV[6] then return 0 end
+        end
         for _, key in ipairs(priorKeys) do if redis.call('EXISTS',key) == 1 then redis.call('HSET',key,'publicationVisible','0') end end
         for _, key in ipairs(candidateKeys) do redis.call('HSET',key,'publicationVisible','1') end
         redis.call('SET', KEYS[1], ARGV[2])
@@ -183,6 +186,11 @@ internal sealed class RefreshPublicationStore([FromKeyedServices("redis")] IConn
     /// <summary>Atomically publishes the exact predecessor and retry identity after all content stores have completed.</summary>
     internal async Task<bool> PublishAsync(IngestionInput input, string candidateId, CancellationToken cancellationToken)
     {
+        if (input.Revision is { IsInitialPair: false })
+        {
+            return false;
+        }
+
         string source = DedupKeyBuilder.BuildKey(input.TenantId, input.CaseId, input.SourceUri);
         string tokenKey = DedupKeyBuilder.BuildTokenKey(input.TenantId, input.CaseId, IngestionAcceptanceIdentity.OperationIngestRefresh, input.IdempotencyToken!);
         RedisResult result = await TenantIngestionOwnership.WriteAsync(redis.GetDatabase(), input.TenantId, Publish,
@@ -194,7 +202,8 @@ internal sealed class RefreshPublicationStore([FromKeyedServices("redis")] IConn
                 (RedisKey)GraphPublicationReadGate.JournalKey(input.TenantId), (RedisKey)GraphPublicationReadGate.EpochKey(input.TenantId)],
             [(RedisValue)(input.ExpectedMemoryUnitId ?? string.Empty), (RedisValue)candidateId,
                 (RedisValue)input.SourceRevisionNumber.ToString(CultureInfo.InvariantCulture), (RedisValue)input.RefreshIdentityDigest!,
-                (RedisValue)JsonSerializer.Serialize(new GraphPublicationRepair(input.TenantId, input.CaseId, input.SourceUri, candidateId, input.SourceRevisionNumber))])
+                (RedisValue)JsonSerializer.Serialize(new GraphPublicationRepair(input.TenantId, input.CaseId, input.SourceUri, candidateId, input.SourceRevisionNumber)),
+                (RedisValue)(input.Revision is { } revision ? RedisProjectionFence.Version(revision) : string.Empty)])
             .WaitAsync(cancellationToken).ConfigureAwait(false);
         bool published = (long)result == 1;
         if (published)
@@ -251,13 +260,33 @@ internal sealed class RefreshPublicationStore([FromKeyedServices("redis")] IConn
 
     private static string TenantManagedKey(string tenantId) => "refresh-managed-tenant:" + tenantId;
 
-    internal async Task CommitOrdinaryAsync(string tenantId, string caseId, string sourceUri, string candidate, CancellationToken cancellationToken)
+    internal async Task<bool> CommitOrdinaryAsync(string tenantId, string caseId, string sourceUri, string candidate, CancellationToken cancellationToken,
+        ProjectionRevision? revision = null)
     {
-        const string commit = "if redis.call('GET',KEYS[1]) ~= ARGV[1] or redis.call('EXISTS',KEYS[3]) == 1 then return 0 end local keys=redis.call('SMEMBERS',KEYS[2]); if #keys > 4096 then return 0 end for _,key in ipairs(keys) do if redis.call('EXISTS',key) == 1 then redis.call('HSET',key,'publicationVisible','1') end end return 1";
-        await TenantIngestionOwnership.WriteAsync(redis.GetDatabase(), tenantId, commit,
+        if (revision is { IsInitialPair: false })
+        {
+            return false;
+        }
+
+        const string commit = """
+            if redis.call('GET',KEYS[1])~=ARGV[1] or redis.call('EXISTS',KEYS[3])==1 then return 0 end
+            if ARGV[2]~='' and redis.call('HGET',KEYS[6],'projectionSourceVersion')~=ARGV[2] then return 0 end
+            local keys=redis.call('SMEMBERS',KEYS[2])
+            if #keys>4096 then return 0 end
+            for _,key in ipairs(keys) do
+                if redis.call('EXISTS',key)==1 and (redis.call('HGET',key,'projectionSourceVersion') or '')==ARGV[2] then
+                    redis.call('HSET',key,'publicationVisible','1')
+                end
+            end
+            return 1
+            """;
+        RedisResult result = await TenantIngestionOwnership.WriteAsync(redis.GetDatabase(), tenantId, commit,
             [(RedisKey)DedupKeyBuilder.BuildKey(tenantId, caseId, sourceUri),
                 (RedisKey)SourcePublicationVisibility.Keys(tenantId, candidate), (RedisKey)SourcePublicationVisibility.Tombstone(tenantId, candidate)],
-            [(RedisValue)candidate]).WaitAsync(cancellationToken).ConfigureAwait(false);
+            [(RedisValue)candidate, (RedisValue)(revision is null ? string.Empty : RedisProjectionFence.Version(revision))],
+            cancellationToken, readOnlyKey: (RedisKey)IndexSchemaDefinitions.BuildSyntacticKey(tenantId, candidate))
+            .ConfigureAwait(false);
+        return revision is null || (long)result == 1;
     }
 
     private static string RevisionKey(string sourceKey) => "refresh-version:" + sourceKey;

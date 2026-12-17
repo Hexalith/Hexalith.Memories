@@ -107,9 +107,12 @@ public class IngestionWorkflowTests
         result.ConsistencyNote.ShouldBeNull();
     }
 
-    [Fact]
-    public async Task RunAsync_WithClaimCheckedPayloads_ShouldScheduleSlimActivityPayloads()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RunAsync_WithClaimCheckedPayloads_ShouldScheduleSlimActivityPayloads(bool revisioned)
     {
+        ProjectionRevision? revision = revisioned ? new(9_007_199_254_740_993L, 1, 1) : null;
         string memoryUnitId = TestGuid.ToString();
         WorkflowPayloadReference sourceReference = CreatePayloadReference(
             WorkflowPayloadKind.SourceBytes,
@@ -135,6 +138,7 @@ public class IngestionWorkflowTests
         {
             ContentBytes = null,
             PayloadReference = sourceReference,
+            Revision = revision,
         };
         WorkflowContext context = CreateMockContext();
         SetupHappyPathActivities(context, input);
@@ -191,7 +195,8 @@ public class IngestionWorkflowTests
                 i!.Content == string.Empty
                 && i.ContentReference == extractedReference
                 && i.EmbeddingVector.Length == 0
-                && i.EmbeddingVectorReference == chunkVectorReference),
+                && i.EmbeddingVectorReference == chunkVectorReference
+                && i.Revision == revision),
             Arg.Any<WorkflowTaskOptions>());
         await context.Received().CallActivityAsync<IndexResult>(
             nameof(IndexSemanticChunksActivity),
@@ -199,7 +204,8 @@ public class IngestionWorkflowTests
                 i!.Chunks[0].Text == string.Empty
                 && i.Chunks[0].TextReference == chunkTextReference
                 && i.Chunks[0].Vector.Length == 0
-                && i.Chunks[0].VectorReference == chunkVectorReference),
+                && i.Chunks[0].VectorReference == chunkVectorReference
+                && i.Revision == revision),
             Arg.Any<WorkflowTaskOptions>());
         await context.Received().CallActivityAsync<bool>(
             nameof(CleanupWorkflowPayloadsActivity),
@@ -252,7 +258,7 @@ public class IngestionWorkflowTests
         var database = NSubstitute.Substitute.For<StackExchange.Redis.IDatabase>();
         string? artifactJson = null;
         database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<StackExchange.Redis.RedisKey[]>(),
-            Arg.Do<StackExchange.Redis.RedisValue[]>(values => artifactJson = values[0].ToString()), Arg.Any<StackExchange.Redis.CommandFlags>())
+            Arg.Do<StackExchange.Redis.RedisValue[]>(values => artifactJson = values[2].ToString()), Arg.Any<StackExchange.Redis.CommandFlags>())
             .Returns(StackExchange.Redis.RedisResult.Create((StackExchange.Redis.RedisValue)1L));
         var redis = NSubstitute.Substitute.For<StackExchange.Redis.IConnectionMultiplexer>();
         redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(database);
@@ -487,7 +493,7 @@ public class IngestionWorkflowTests
     [Fact]
     public async Task RunAsync_SemanticFails_ShouldOnlyCleanupCompletedBackends()
     {
-        IngestionInput input = IngestionInputFactory.Create();
+        IngestionInput input = IngestionInputFactory.Create() with { Revision = new(7, 1, 1) };
         WorkflowContext context = CreateMockContext();
         SetupPreIndexActivities(context, input);
 
@@ -515,9 +521,13 @@ public class IngestionWorkflowTests
 
         // Syntactic and Graph were cleaned up, Semantic was NOT
         await context.Received().CallActivityAsync<bool>(
-            nameof(CleanupSyntacticActivity), Arg.Any<CleanupInput>(), Arg.Any<WorkflowTaskOptions>());
+            nameof(CleanupSyntacticActivity),
+            Arg.Is<CleanupInput>(cleanup => cleanup!.Revision == input.Revision && cleanup.CaseId == input.CaseId),
+            Arg.Any<WorkflowTaskOptions>());
         await context.Received().CallActivityAsync<bool>(
-            nameof(CleanupGraphActivity), Arg.Any<CleanupInput>(), Arg.Any<WorkflowTaskOptions>());
+            nameof(CleanupGraphActivity),
+            Arg.Is<CleanupInput>(cleanup => cleanup!.Revision == input.Revision && cleanup.CaseId == input.CaseId),
+            Arg.Any<WorkflowTaskOptions>());
         await context.DidNotReceive().CallActivityAsync<bool>(
             nameof(CleanupSemanticActivity), Arg.Any<CleanupInput>(), Arg.Any<WorkflowTaskOptions>());
     }

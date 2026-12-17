@@ -11,9 +11,13 @@ using System.Text.Json;
 using Dapr.Actors;
 using Dapr.Actors.Runtime;
 
+using Hexalith.EventStore.Client.Streams;
+using Hexalith.EventStore.Contracts.Streams;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Actors;
+using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Ingestion;
+using Hexalith.Memories.Server.Tests.EventStoreIntegration;
 
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -27,6 +31,42 @@ public class TenantConfigurationActorTests
 {
     private const string TenantId = "test-tenant";
     private const string AlternateGoogleModel = "alternate-google-test-model";
+
+    [Theory]
+    [InlineData(TenantStatus.Active, true)]
+    [InlineData(TenantStatus.Provisioning, false)]
+    [InlineData(TenantStatus.Deleting, false)]
+    public async Task GetProjectionPairReadsTheActorsVerifiedActiveTenant(TenantStatus status, bool expected)
+    {
+        var registration = CommittedTenantAdmissionReaderTests.Registration([]) with
+        {
+            SchemaGeneration = 3,
+            EmbeddingConfigurationEpoch = 5,
+        };
+        var active = CommittedTenantAdmissionReaderTests.Status(TenantStatus.Active);
+        var stream = status switch
+        {
+            TenantStatus.Provisioning => CommittedTenantAdmissionReaderTests.Stream(registration),
+            TenantStatus.Active => CommittedTenantAdmissionReaderTests.Stream(registration, active),
+            _ => CommittedTenantAdmissionReaderTests.Stream(registration, active,
+                CommittedTenantAdmissionReaderTests.Status(TenantStatus.Deleting) with
+                {
+                    NewDeletionWorkflowInstanceId = "deletion-1",
+                    AllowProvisioningRetry = null,
+                }),
+        };
+        IAuthoritativeEventStreamReader source = Substitute.For<IAuthoritativeEventStreamReader>();
+        source.ReadAsync(stream.Identity, Arg.Any<CancellationToken>()).Returns(new AuthoritativeStreamReadResult(stream, null));
+        ActorHost host = ActorHost.CreateForTest<TenantConfigurationActor>(
+            new ActorTestOptions { ActorId = new ActorId(registration.TenantId) });
+        var actor = new TenantConfigurationActor(host, NullLogger<TenantConfigurationActor>.Instance,
+            tenantReader: new CommittedTenantAdmissionReader(() => source));
+
+        (await actor.GetProjectionPairAsync(TestContext.Current.CancellationToken))
+            .ShouldBe(expected ? new TenantProjectionPair(3, 5) : null);
+
+        await source.Received(1).ReadAsync(stream.Identity, TestContext.Current.CancellationToken);
+    }
 
     [Fact]
     public async Task GetEmbeddingConfigAsync_UnconfiguredTenant_ShouldReturnGoogleDefaults()

@@ -65,13 +65,45 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
     {
         ArgumentNullException.ThrowIfNull(input);
         if (input.FailedRetry is not null) { throw new ArgumentException("failed-retry-context-is-scheduler-owned", nameof(input)); }
+        RejectCallerRevision(input);
         return ScheduleCoreAsync(instanceId, input, null, cancellationToken, ownershipGeneration: ownershipGeneration);
+    }
+
+    public Task<string> ScheduleAcceptedAsync(string instanceId, IngestionInput input, ProjectionRevision revision,
+        CancellationToken cancellationToken, string? capturedOwnershipGeneration)
+        => ScheduleCoreAsync(instanceId, BindAcceptedRevision(input, revision), null, cancellationToken,
+            ownershipGeneration: capturedOwnershipGeneration);
+
+    internal Task<string> ScheduleAcceptedAdmittedAsync(string instanceId, IngestionInput input, ProjectionRevision revision,
+        WorkReservation work, CancellationToken cancellationToken, string? capturedOwnershipGeneration)
+        => ScheduleAdmittedCoreAsync(instanceId, BindAcceptedRevision(input, revision), work, cancellationToken, capturedOwnershipGeneration);
+
+    private static IngestionInput BindAcceptedRevision(IngestionInput input, ProjectionRevision revision)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(revision);
+        RejectCallerRevision(input);
+        if (!revision.IsValid || input.FailedRetry is not null)
+        {
+            throw new ArgumentException("accepted-projection-revision-invalid", nameof(revision));
+        }
+
+        return input with { Revision = revision };
+    }
+
+    private static void RejectCallerRevision(IngestionInput input)
+    {
+        if (input.Revision is not null)
+        {
+            throw new ArgumentException("projection-revision-is-scheduler-owned", nameof(input));
+        }
     }
 
     public async Task<string> ScheduleFailedRetryAsync(FailedUnitRecord record, IngestionInput input, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(record);
         ArgumentNullException.ThrowIfNull(input);
+        RejectCallerRevision(input);
         if (_sourceInventory is null || input.FailedRetry is not null || input.RefreshExistingSource
             || input.TenantId != record.TenantId || input.CaseId != record.CaseId || input.SourceUri != record.SourceUri
             || input.SourceType != record.SourceType || input.PayloadReference != record.SourcePayloadReference)
@@ -97,7 +129,7 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
         { throw new FailedRetryEligibilityException("failed-retry-workflow-proof-mismatch"); }
         string attemptId = "retry-" + Guid.NewGuid().ToString("N");
         return await ScheduleCoreAsync(attemptId, input with
-        { FailedRetry = new(previousWorkflow, record.MemoryUnitId) }, previous, cancellationToken).ConfigureAwait(false);
+        { FailedRetry = new(previousWorkflow, record.MemoryUnitId), Revision = stored.Revision }, previous, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Exception data key marking workflow dispatch failures where absence in Dapr could not be proven.</summary>
@@ -113,6 +145,14 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
     /// <summary>Schedules a unit whose original caller already completed the quota handshake.</summary>
     internal Task<string> ScheduleAdmittedAsync(string instanceId, IngestionInput input, WorkReservation work, CancellationToken cancellationToken,
         string? ownershipGeneration = null)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        RejectCallerRevision(input);
+        return ScheduleAdmittedCoreAsync(instanceId, input, work, cancellationToken, ownershipGeneration);
+    }
+
+    private Task<string> ScheduleAdmittedCoreAsync(string instanceId, IngestionInput input, WorkReservation work,
+        CancellationToken cancellationToken, string? ownershipGeneration)
     {
         if (work.WorkId != instanceId || work.WorkflowId != instanceId || work.Kind is not (WorkKind.Ingestion or WorkKind.Batch)
             || work.Releasing || input.FailedRetry is not null)
@@ -139,9 +179,7 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
             WorkflowState? existing = await _workflowClient.GetWorkflowStateAsync(instanceId, true, cancellationToken).ConfigureAwait(false);
             if (existing?.Exists == true)
             {
-                IngestionInput? prior = existing.ReadInputAs<IngestionInput>();
-                if (existing.WorkflowName != nameof(IngestionWorkflow) || prior?.SourceInventoryTracked != true
-                    || prior.TenantId != input.TenantId || prior.CaseId != input.CaseId || prior.SourceUri != input.SourceUri)
+                if (!MatchesScheduledIdentity(existing, input))
                 { throw new InvalidOperationException("source-inventory-existing-workflow-identity"); }
                 requireExistingAdmission = true;
                 existingWorkflowTerminal = existing.RuntimeStatus is WorkflowRuntimeStatus.Completed or WorkflowRuntimeStatus.Failed;
@@ -450,7 +488,8 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
             && (_sourceInventory is null || prior.SourceInventoryTracked)
             && string.Equals(prior.TenantId, input.TenantId, StringComparison.Ordinal)
             && string.Equals(prior.CaseId, input.CaseId, StringComparison.Ordinal)
-            && string.Equals(prior.SourceUri, input.SourceUri, StringComparison.Ordinal);
+            && string.Equals(prior.SourceUri, input.SourceUri, StringComparison.Ordinal)
+            && prior.Revision == input.Revision;
     }
 
     private async Task ReleaseDuplicatePostCompletionWorkAsync(string tenantId, string instanceId, bool alreadyAdmitted)

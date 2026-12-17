@@ -188,11 +188,23 @@ public sealed partial class RepairUnitActivity : WorkflowActivity<RepairUnitInpu
         Stopwatch stopwatch = Stopwatch.StartNew();
         try
         {
-            IReadOnlyDictionary<string, string> afterState = await ApplyRepairAsync(
+            IReadOnlyDictionary<string, string> expectedState = await ApplyRepairAsync(
                 input.TenantId,
                 memoryUnitId,
                 recommendation,
                 ct).ConfigureAwait(false);
+            IReadOnlyDictionary<string, string> afterState = await InspectPresenceAsync(input.TenantId, memoryUnitId, ct)
+                .ConfigureAwait(false);
+            if (expectedState.Any(state => afterState[state.Key] != state.Value))
+            {
+                stopwatch.Stop();
+                const string reason = "The repair did not converge to the expected projection state.";
+                LogRepairActionFailed(_logger, input.TenantId, memoryUnitId, recommendation.ToString(),
+                    FormatPresence(beforeState), FormatPresence(afterState), stopwatch.ElapsedMilliseconds, reason);
+                return new RepairActionRecord(memoryUnitId, recommendation, Succeeded: false, FailureReason: reason,
+                    BeforeState: beforeState, AfterState: afterState);
+            }
+
             stopwatch.Stop();
 
             LogRepairActionApplied(
@@ -247,23 +259,25 @@ public sealed partial class RepairUnitActivity : WorkflowActivity<RepairUnitInpu
     {
         try
         {
-            ConsistencyInspectionResult inspection = await _inspectionService
-                .InspectAsync(tenantId, memoryUnitId, ct)
-                .ConfigureAwait(false);
-
-            return PresenceMap(
-                inspection.SyntacticPresent,
-                inspection.SemanticPresent,
-                inspection.GraphPresent);
-        }
-        catch (KeyNotFoundException)
-        {
-            return PresenceMap(false, false, false);
+            return await InspectPresenceAsync(tenantId, memoryUnitId, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             LogRepairFailureStateProbeFailed(_logger, tenantId, memoryUnitId, ex.Message);
             return fallback;
+        }
+    }
+
+    private async Task<IReadOnlyDictionary<string, string>> InspectPresenceAsync(string tenantId, string memoryUnitId, CancellationToken ct)
+    {
+        try
+        {
+            ConsistencyInspectionResult inspection = await _inspectionService.InspectAsync(tenantId, memoryUnitId, ct).ConfigureAwait(false);
+            return PresenceMap(inspection.SyntacticPresent, inspection.SemanticPresent, inspection.GraphPresent);
+        }
+        catch (KeyNotFoundException)
+        {
+            return PresenceMap(false, false, false);
         }
     }
 
@@ -324,7 +338,7 @@ public sealed partial class RepairUnitActivity : WorkflowActivity<RepairUnitInpu
             }
         }
 
-        await db.KeyDeleteAsync([.. keys]).WaitAsync(ct).ConfigureAwait(false);
+        await Hexalith.Memories.Server.Ingestion.RedisProjectionFence.DeleteCompatibilityHashesAsync(db, [.. keys]).WaitAsync(ct).ConfigureAwait(false);
     }
 
     private static IServer? GetAnyServer(IConnectionMultiplexer redis)

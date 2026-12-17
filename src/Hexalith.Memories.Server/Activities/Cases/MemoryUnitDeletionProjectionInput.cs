@@ -5,9 +5,17 @@
 
 namespace Hexalith.Memories.Server.Activities.Cases;
 
+using System.Text.Json.Serialization;
+using Hexalith.Memories.Contracts.V1;
+
 /// <summary>Input for a workflow-owned memory-unit cleanup projection.</summary>
 internal sealed record MemoryUnitDeletionProjectionInput(
     string TenantId,
     string CaseId,
     string MemoryUnitId,
-    IReadOnlyList<string> AnnotationMemoryUnitIds);
+    IReadOnlyList<string> AnnotationMemoryUnitIds)
+{
+    /// <summary>Gets the exact revision to compensate for a superseded refresh candidate.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ProjectionRevision? Revision { get; init; }
+}

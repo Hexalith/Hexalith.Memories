@@ -14,6 +14,31 @@ public sealed class KeyFamilyRegistryTests
 {
     private static readonly KeyFamily _original = KeyFamily.CloudEvent;
 
+    [Theory]
+    [InlineData("spv1", "Redis.Projection.Key")]
+    [InlineData("rvv1", "Redis.Projection.Key")]
+    [InlineData("nlvv1", "Redis.Projection.Key")]
+    [InlineData("gpv1", "FalkorDB.Projection.Id")]
+    [InlineData("sav1", "Redis.Projection.Key")]
+    public void ProjectionDestinationHasExactIssuedIdentityAndPairVector(string tag, string destination)
+    {
+        KeyFamily family = KeyFamilyRegistry.Default.Find(tag).ShouldNotBeNull();
+        family.Destination.ShouldBe(destination);
+        const string tenant = "a0123456789abcdefghj";
+        const string caseId = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        const string unit = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        ProjectionDocumentKey.Build(tag, tenant, caseId, unit, 1, 23)
+            .ShouldBe(tag + "ua0123456789abcdefghju01ARZ3NDEKTSV4RRFFQ69G5FAVu01ARZ3NDEKTSV4RRFFQ69G5FAWu1u23");
+        ProjectionDocumentKey.Build(tag, tenant, caseId, unit, int.MaxValue, int.MaxValue)
+            .ShouldEndWith("u2147483647u2147483647");
+        ProjectionDocumentKey.Build(tag, tenant, caseId, unit, 0, 23).ShouldBeNull();
+        ProjectionDocumentKey.Build(tag, tenant, caseId, unit, 1, -1).ShouldBeNull();
+        ProjectionDocumentKey.Build(tag, tenant, caseId, unit.ToLowerInvariant(), 1, 23).ShouldBeNull();
+        Reject(family with { Tag = "freshv1", Destination = "Unregistered" });
+        Reject(family with { Tag = "freshv1", Components = family.Components.SetItem(3,
+            family.Components[3] with { Example = "01", BytesHex = "3031", Output = "01" }) });
+    }
+
     /// <summary>Preserves every position and the original budget across attempted tag reuse.</summary>
     [Fact]
     public void ReuseCannotReplaceAnyPartOfTheRegisteredContract()

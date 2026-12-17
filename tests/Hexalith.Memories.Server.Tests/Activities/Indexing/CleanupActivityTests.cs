@@ -27,7 +27,7 @@ public class CleanupActivityTests
     public async Task CleanupSyntactic_ShouldDeleteRedisHashKey()
     {
         IDatabase db = Substitute.For<IDatabase>();
-        db.KeyDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(true);
+        StubHashDeletion(db, 1);
         IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
         redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
         CleanupSyntacticActivity activity = new(redis, Substitute.For<ILogger<CleanupSyntacticActivity>>());
@@ -36,14 +36,14 @@ public class CleanupActivityTests
             Substitute.For<WorkflowActivityContext>(),
             new CleanupInput("mu-001", "tenant-1"));
 
-        await db.Received(1).KeyDeleteAsync((RedisKey)IndexSchemaDefinitions.BuildSyntacticKey("tenant-1", "mu-001"), Arg.Any<CommandFlags>());
+        await AssertGuardedDeletionAsync(db, IndexSchemaDefinitions.BuildSyntacticKey("tenant-1", "mu-001"));
     }
 
     [Fact]
     public async Task CleanupSyntactic_KeyDoesNotExist_ShouldNotThrow()
     {
         IDatabase db = Substitute.For<IDatabase>();
-        db.KeyDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(false);
+        StubHashDeletion(db, 0);
         IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
         redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
         CleanupSyntacticActivity activity = new(redis, Substitute.For<ILogger<CleanupSyntacticActivity>>());
@@ -61,7 +61,7 @@ public class CleanupActivityTests
     public async Task CleanupSemantic_ShouldDeleteRedisVectorHashKey()
     {
         IDatabase db = Substitute.For<IDatabase>();
-        db.KeyDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(true);
+        StubHashDeletion(db, 1);
         IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
         redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
         CleanupSemanticActivity activity = new(redis, Substitute.For<ILogger<CleanupSemanticActivity>>());
@@ -70,7 +70,7 @@ public class CleanupActivityTests
             Substitute.For<WorkflowActivityContext>(),
             new CleanupInput("mu-001", "tenant-1"));
 
-        await db.Received(1).KeyDeleteAsync((RedisKey)IndexSchemaDefinitions.BuildSemanticKey("tenant-1", "mu-001"), Arg.Any<CommandFlags>());
+        await AssertGuardedDeletionAsync(db, IndexSchemaDefinitions.BuildSemanticKey("tenant-1", "mu-001"));
     }
 
     [Fact]
@@ -79,7 +79,7 @@ public class CleanupActivityTests
         // Story 9.2 Task 4.7: compensation must delete BOTH the raw and NL semantic hashes. DEL is a
         // no-op on missing keys so the NL hash absence (SourceType != Event) does not fail compensation.
         IDatabase db = Substitute.For<IDatabase>();
-        db.KeyDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(true);
+        StubHashDeletion(db, 1);
         IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
         redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
         CleanupSemanticActivity activity = new(redis, Substitute.For<ILogger<CleanupSemanticActivity>>());
@@ -88,15 +88,15 @@ public class CleanupActivityTests
             Substitute.For<WorkflowActivityContext>(),
             new CleanupInput("mu-001", "tenant-1"));
 
-        await db.Received(1).KeyDeleteAsync((RedisKey)IndexSchemaDefinitions.BuildSemanticKey("tenant-1", "mu-001"), Arg.Any<CommandFlags>());
-        await db.Received(1).KeyDeleteAsync((RedisKey)IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey("tenant-1", "mu-001"), Arg.Any<CommandFlags>());
+        await AssertGuardedDeletionAsync(db, IndexSchemaDefinitions.BuildSemanticKey("tenant-1", "mu-001"));
+        await AssertGuardedDeletionAsync(db, IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey("tenant-1", "mu-001"));
     }
 
     [Fact]
     public async Task CleanupSemantic_KeyDoesNotExist_ShouldNotThrow()
     {
         IDatabase db = Substitute.For<IDatabase>();
-        db.KeyDeleteAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(false);
+        StubHashDeletion(db, 0);
         IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
         redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
         CleanupSemanticActivity activity = new(redis, Substitute.For<ILogger<CleanupSemanticActivity>>());
@@ -142,6 +142,14 @@ public class CleanupActivityTests
 
         result.ShouldBeTrue();
     }
+
+    private static void StubHashDeletion(IDatabase db, int count)
+        => db.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(RedisResult.Create((RedisValue)count));
+
+    private static Task<RedisResult> AssertGuardedDeletionAsync(IDatabase db, RedisKey key)
+        => db.Received(1).ScriptEvaluateAsync(Arg.Is<string>(script => script.Contains("projectionSourceVersion", StringComparison.Ordinal)),
+            Arg.Is<RedisKey[]>(keys => keys!.Contains(key)), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>());
 
     private static (IConnectionMultiplexer, IDatabase) CreateMockFalkorDb()
     {

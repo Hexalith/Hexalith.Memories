@@ -10,6 +10,7 @@ using System.Text.Json;
 using Dapr.Actors.Runtime;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.Migration;
 using Hexalith.Memories.Server.Serialization;
@@ -28,16 +29,19 @@ internal sealed class TenantConfigurationActor : Actor, ITenantConfigurationActo
     private readonly ILogger<TenantConfigurationActor> _logger;
     private readonly IConnectionMultiplexer? _migrationRedis;
     private readonly Action<TenantEmbeddingConfig> _validateEmbeddingConfig;
+    private readonly CommittedTenantAdmissionReader? _tenantReader;
 
     /// <summary>Initializes a new instance of the <see cref="TenantConfigurationActor"/> class.</summary>
     /// <param name="host">The actor host provided by the DAPR runtime.</param>
     /// <param name="logger">The logger.</param>
     /// <param name="migrationRedis">The tenant migration marker connection.</param>
+    /// <param name="tenantReader">The verified tenant lifecycle reader.</param>
     public TenantConfigurationActor(
         ActorHost host,
         ILogger<TenantConfigurationActor> logger,
-        [FromKeyedServices("redis")] IConnectionMultiplexer? migrationRedis = null)
-        : this(host, logger, migrationRedis, EmbeddingProviderDefaults.Validate)
+        [FromKeyedServices("redis")] IConnectionMultiplexer? migrationRedis = null,
+        CommittedTenantAdmissionReader? tenantReader = null)
+        : this(host, logger, migrationRedis, EmbeddingProviderDefaults.Validate, tenantReader)
     {
     }
 
@@ -46,16 +50,19 @@ internal sealed class TenantConfigurationActor : Actor, ITenantConfigurationActo
     /// <param name="logger">The logger.</param>
     /// <param name="migrationRedis">The tenant migration marker connection.</param>
     /// <param name="validateEmbeddingConfig">The validator for stored and proposed ordinary configurations.</param>
+    /// <param name="tenantReader">The verified tenant lifecycle reader.</param>
     internal TenantConfigurationActor(
         ActorHost host,
         ILogger<TenantConfigurationActor> logger,
         IConnectionMultiplexer? migrationRedis,
-        Action<TenantEmbeddingConfig> validateEmbeddingConfig)
+        Action<TenantEmbeddingConfig> validateEmbeddingConfig,
+        CommittedTenantAdmissionReader? tenantReader = null)
         : base(host)
     {
         _logger = logger;
         _migrationRedis = migrationRedis;
         _validateEmbeddingConfig = validateEmbeddingConfig ?? throw new ArgumentNullException(nameof(validateEmbeddingConfig));
+        _tenantReader = tenantReader;
     }
 
     /// <inheritdoc/>
@@ -63,6 +70,18 @@ internal sealed class TenantConfigurationActor : Actor, ITenantConfigurationActo
     {
         TenantEmbeddingConfig? storedConfig = await TryGetStoredEmbeddingConfigAsync(cancellationToken).ConfigureAwait(false);
         return storedConfig ?? EmbeddingProviderDefaults.Google();
+    }
+
+    /// <inheritdoc/>
+    public async Task<TenantProjectionPair?> GetProjectionPairAsync(CancellationToken cancellationToken = default)
+    {
+        if (_tenantReader is null)
+        {
+            return null;
+        }
+
+        CommittedTenantAdmissionState? tenant = await _tenantReader.ReadAsync(Id.GetId(), cancellationToken).ConfigureAwait(false);
+        return tenant is { Status: TenantStatus.Active } ? tenant.ProjectionPair : null;
     }
 
     /// <inheritdoc/>

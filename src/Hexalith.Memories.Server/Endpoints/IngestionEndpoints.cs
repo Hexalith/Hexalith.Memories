@@ -762,6 +762,11 @@ internal static class IngestionEndpoints
 
     private static ErrorResponse? ValidateIngestionRequest(IngestionInput input)
     {
+        if (input.Revision is not null)
+        {
+            return ErrorResults.InvalidInput("Projection revisions are server-owned.", "Remove the revision property.");
+        }
+
         if (input.FailedRetry is not null)
         {
             return new ErrorResponse(

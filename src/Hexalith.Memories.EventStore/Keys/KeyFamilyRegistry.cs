@@ -19,7 +19,12 @@ internal sealed partial class KeyFamilyRegistry
     internal static KeyFamilyRegistry Default { get; } =
         new KeyFamilyRegistry(ImmutableDictionary.Create<string, KeyFamily>(StringComparer.Ordinal))
             .Register(KeyFamily.CloudEvent)
-            .Register(KeyFamily.DigestReservation);
+            .Register(KeyFamily.DigestReservation)
+            .Register(KeyFamily.Syntactic)
+            .Register(KeyFamily.RawVector)
+            .Register(KeyFamily.NaturalLanguageVector)
+            .Register(KeyFamily.SourceArtifact)
+            .Register(KeyFamily.Graph);
 
     /// <summary>Returns a new snapshot only for a fresh tag with a complete supported schema.</summary>
     internal KeyFamilyRegistry Register(KeyFamily family)
@@ -49,22 +54,30 @@ internal sealed partial class KeyFamilyRegistry
             return false;
         }
 
-        if (family.Destination == KeyFamily.DigestReservation.Destination)
+        return family.Destination switch
         {
-            return family.Components is
+            KeyFamily.ReservationDestination => family.Components is
             [
                 { Class: "tenant", Codec: KeyCodec.IssuedAscii },
                 { Class: "source", Codec: KeyCodec.ReservedSha256Ascii },
-            ];
-        }
-
-        return family.Components is
-        [
-            { Class: "tenant", Codec: KeyCodec.IssuedAscii },
-            { Class: "case", Codec: KeyCodec.IssuedAscii },
-            { Class: "source", Codec: KeyCodec.ReservedSha256Ascii },
-            { Class: "id", Codec: KeyCodec.ReversibleAscii },
-        ];
+            ],
+            KeyFamily.CommandDestination => family.Components is
+            [
+                { Class: "tenant", Codec: KeyCodec.IssuedAscii },
+                { Class: "case", Codec: KeyCodec.IssuedAscii },
+                { Class: "source", Codec: KeyCodec.ReservedSha256Ascii },
+                { Class: "id", Codec: KeyCodec.ReversibleAscii },
+            ],
+            KeyFamily.RedisProjectionDestination or KeyFamily.GraphProjectionDestination => family.Components is
+            [
+                { Class: "tenant", Codec: KeyCodec.IssuedAscii },
+                { Class: "case", Codec: KeyCodec.IssuedAscii },
+                { Class: "unit", Codec: KeyCodec.IssuedAscii },
+                { Class: "schema", Codec: KeyCodec.IssuedAscii },
+                { Class: "epoch", Codec: KeyCodec.IssuedAscii },
+            ],
+            _ => false,
+        };
     }
 
     [GeneratedRegex(@"\A[a-tv-z][a-tv-z0-9]*v[1-9][0-9]*\z")]

@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.EventStore.Keys;
 
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -23,7 +24,10 @@ internal sealed record KeyComponent(string Class, KeyCodec Codec, string Example
     internal bool Accepts([NotNullWhen(true)] string? value) => Class switch
     {
         "tenant" => TenantIdentifierValidator.IsValid(value),
-        "case" => CaseAndMemoryUnitIdentifierValidator.IsValid(value),
+        "case" or "unit" => CaseAndMemoryUnitIdentifierValidator.IsValid(value),
+        "schema" or "epoch" => value is { Length: > 0 } && value[0] is >= '1' and <= '9'
+            && !value.AsSpan().ContainsAnyExceptInRange('0', '9')
+            && int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out _),
         "source" => CloudEventSource.IsValid(value),
         "id" => value is { Length: >= 1 and <= 256 } && !value.AsSpan().ContainsAnyExceptInRange('!', '~'),
         _ => false,

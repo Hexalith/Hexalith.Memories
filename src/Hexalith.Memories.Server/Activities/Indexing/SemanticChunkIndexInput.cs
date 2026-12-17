@@ -11,6 +11,10 @@ using Hexalith.Memories.Server.Activities.Ingestion;
 /// <summary>Input for writing one or more raw semantic chunk vectors for a base memory unit.</summary>
 public sealed record SemanticChunkIndexInput : IWorkflowTraceContextCarrier
 {
+    /// <summary>Gets the server-captured projection revision. Historical and compatibility inputs may omit it.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ProjectionRevision? Revision { get; init; }
+
     /// <summary>Gets whether writes are staged under durable source admission and unit erasure fences.</summary>
     public bool SourceInventoryTracked { get; init; }
 

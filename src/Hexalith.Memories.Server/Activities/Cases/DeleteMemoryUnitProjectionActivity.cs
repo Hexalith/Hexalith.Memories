@@ -13,6 +13,7 @@ using Hexalith.Memories.Server.Graph;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.DerivedStores;
+using Hexalith.Memories.EventStore.Keys;
 
 using Microsoft.Extensions.Options;
 using StackExchange.Redis;
@@ -32,6 +33,20 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
         ArgumentNullException.ThrowIfNull(input);
         IDatabase db = redis.GetDatabase();
         NFalkorDB.FalkorDB falkor = new(falkorDb.GetDatabase());
+
+        if (input.Revision is { } revision)
+        {
+            string keys = SourcePublicationVisibility.Keys(input.TenantId, input.CaseId, input.MemoryUnitId, revision);
+            (string query, IDictionary<string, object> parameters) = graphQueryBuilder.BuildCompensateProjection(
+                input.TenantId, input.CaseId, input.MemoryUnitId, revision);
+            await Task.WhenAll(
+                RedisProjectionFence.CompensateAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId, revision, KeyFamily.Syntactic, keys),
+                RedisProjectionFence.CompensateAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId, revision, KeyFamily.RawVector, keys),
+                RedisProjectionFence.CompensateAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId, revision, KeyFamily.NaturalLanguageVector, keys),
+                RedisProjectionFence.CompensateAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId, revision, KeyFamily.SourceArtifact, keys),
+                falkor.SelectGraph(input.TenantId).QueryAsync(query, parameters)).ConfigureAwait(false);
+            return true;
+        }
 
         foreach (string annotationId in input.AnnotationMemoryUnitIds)
         {
@@ -72,6 +87,7 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
             }
         }
         await Task.WhenAll(
+            RedisProjectionFence.DeleteAllPairsAsync(db, tenantId, memoryUnitId),
             DeleteScopedHashesAsync(db, tenantId, memoryUnitId, semanticKeys),
             DeleteScopedHashesAsync(db, tenantId, memoryUnitId, [(RedisKey)nlVecKey, (RedisKey)IndexSchemaDefinitions.BuildLegacyNaturalLanguageSemanticKey(tenantId, memoryUnitId)]),
             db.KeyDeleteAsync(sourceArtifactKey),

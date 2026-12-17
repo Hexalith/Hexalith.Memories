@@ -39,6 +39,8 @@ internal sealed class DeleteCaseProjectionActivity(
 
         (string caseDelQuery, IDictionary<string, object> caseDelParams) = graphQueryBuilder.BuildDeleteCaseNode(input.CaseId);
         await falkor.SelectGraph(input.TenantId).QueryAsync(caseDelQuery, caseDelParams).ConfigureAwait(false);
+        (string siblingQuery, IDictionary<string, object> siblingParameters) = graphQueryBuilder.BuildDeleteSiblingCaseProjections(input.CaseId);
+        await falkor.SelectGraph(input.TenantId).QueryAsync(siblingQuery, siblingParameters).ConfigureAwait(false);
         await Task.WhenAll(
             db.KeyDeleteAsync($"{input.TenantId}:case:{input.CaseId}:members"),
             db.KeyDeleteAsync($"{input.TenantId}:case:{input.CaseId}:activity"),

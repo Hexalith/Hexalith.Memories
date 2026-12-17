@@ -78,10 +78,25 @@ public class RepairUnitActivityTests
         record.AfterState["semantic"].ShouldBe("absent");
         record.AfterState["graph"].ShouldBe("absent");
 
-        await harness.RedisDb.Received(1).KeyDeleteAsync(
+        await harness.RedisDb.Received(1).ScriptEvaluateAsync(
+            Arg.Is<string>(script => script.Contains("projectionSourceVersion", StringComparison.Ordinal)),
             Arg.Is<RedisKey[]>(keys => keys!.Any(k => k.ToString() == IndexSchemaDefinitions.BuildSemanticKey(TestTenantId, TestMemoryUnitId))),
-            Arg.Any<CommandFlags>());
+            Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>());
         harness.GraphQueryBuilder.DidNotReceive().BuildDeleteMemoryUnitNode(Arg.Any<string>());
+    }
+
+    [Fact]
+    public async Task RunAsync_FencedOrphanIsStillPresentAndRepairReportsFailure()
+    {
+        Harness harness = CreateHarness(ConsistencyRepairRecommendation.RemoveOrphanedSemantic,
+            syntactic: false, semantic: true, graph: false, projectionFenced: true);
+        RepairActionRecord result = await harness.Activity.RunAsync(
+            Substitute.For<WorkflowActivityContext>(),
+            new RepairUnitInput(TestTenantId, TestMemoryUnitId, ConsistencyRepairRecommendation.RemoveOrphanedSemantic));
+
+        result.Succeeded.ShouldBeFalse();
+        result.AfterState["semantic"].ShouldBe("present");
+        await harness.Inspection.Received(2).InspectAsync(TestTenantId, TestMemoryUnitId, Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -223,9 +238,10 @@ public class RepairUnitActivityTests
         record.Applied.ShouldBe(ConsistencyRepairRecommendation.RemoveOrphanedSemanticAndGraph);
         record.Succeeded.ShouldBeTrue();
 
-        await harness.RedisDb.Received(1).KeyDeleteAsync(
+        await harness.RedisDb.Received(1).ScriptEvaluateAsync(
+            Arg.Is<string>(script => script.Contains("projectionSourceVersion", StringComparison.Ordinal)),
             Arg.Is<RedisKey[]>(keys => keys!.Any(k => k.ToString() == IndexSchemaDefinitions.BuildSemanticKey(TestTenantId, TestMemoryUnitId))),
-            Arg.Any<CommandFlags>());
+            Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>());
         harness.GraphQueryBuilder.Received(1).BuildDeleteMemoryUnitNode(TestMemoryUnitId);
     }
 
@@ -376,7 +392,7 @@ public class RepairUnitActivityTests
     {
         Harness harness = CreateHarness(
             freshRecommendation: ConsistencyRepairRecommendation.ReIndexSemantic,
-            syntactic: true, semantic: false, graph: true);
+            syntactic: true, semantic: false, graph: true, unchangedAfter: true);
         harness.SemanticIndexer
             .ReIndexFromSyntacticAsync(TestTenantId, TestMemoryUnitId, Arg.Any<CancellationToken>())
             .Returns(Task.FromException(new InvalidOperationException("semantic pipeline unavailable")));
@@ -402,7 +418,9 @@ public class RepairUnitActivityTests
         ConsistencyRepairRecommendation freshRecommendation,
         bool syntactic,
         bool semantic,
-        bool graph)
+        bool graph,
+        bool projectionFenced = false,
+        bool unchangedAfter = false)
     {
         IConsistencyInspectionService inspection = Substitute.For<IConsistencyInspectionService>();
         ConsistencyInspectionResult freshResult = new(
@@ -416,14 +434,22 @@ public class RepairUnitActivityTests
             null,
             freshRecommendation,
             DateTimeOffset.UtcNow);
+        ConsistencyInspectionResult afterResult = projectionFenced || unchangedAfter ? freshResult : freshResult with
+        {
+            SyntacticPresent = syntactic,
+            SemanticPresent = syntactic,
+            GraphPresent = syntactic,
+        };
         inspection
             .InspectAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(freshResult);
+            .Returns(freshResult, afterResult);
 
         ISemanticIndexer semanticIndexer = Substitute.For<ISemanticIndexer>();
         IGraphNodeMerger graphNodeMerger = Substitute.For<IGraphNodeMerger>();
 
         IDatabase redisDb = Substitute.For<IDatabase>();
+        redisDb.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(RedisResult.Create((RedisValue)(projectionFenced ? 0 : 1)));
         IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
         redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(redisDb);
 

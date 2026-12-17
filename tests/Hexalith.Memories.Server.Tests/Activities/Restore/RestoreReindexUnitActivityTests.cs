@@ -79,6 +79,17 @@ public sealed class RestoreReindexUnitActivityTests
     }
 
     [Fact]
+    public async Task RunAsync_FencedVectorWriteDoesNotCountTheUnitAsRestored()
+    {
+        (RestoreReindexUnitActivity activity, IDatabase db, _, _) = CreateActivity("hello");
+        db.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(RedisResult.Create((RedisValue)2));
+        InvalidOperationException error = await Should.ThrowAsync<InvalidOperationException>(() => activity.RunAsync(
+            Substitute.For<WorkflowActivityContext>(), new RestoreReindexInput("acme", "mu-1")));
+        error.Message.ShouldBe("restore-vector-projection-revision-fenced");
+    }
+
+    [Fact]
     public async Task RunAsync_ActiveMigrationMismatch_FailsBeforeEmbeddingOrWrite()
     {
         (RestoreReindexUnitActivity activity, IDatabase db, _, EmbeddingClient client) = CreateActivity("hello");

@@ -57,6 +57,26 @@ public class RestoreDataPlaneActivityTests
     """;
 
     [Fact]
+    public async Task RunAsync_FencedSyntacticWriteDoesNotChangeSourceInventoryOrScheduleReindex()
+    {
+        Fixture fixture = Fixture.Create(TenantEnvelope, trackSourceInventory: true);
+        fixture.RedisDatabase.ScriptEvaluateAsync(
+            Arg.Is<string>(script => script.Contains("source-publication-write-v1", StringComparison.Ordinal)),
+            Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(RedisResult.Create((RedisValue)2));
+
+        InvalidOperationException error = await Should.ThrowAsync<InvalidOperationException>(() => fixture.Activity.RunAsync(
+            Substitute.For<WorkflowActivityContext>(),
+            new RestoreDataPlaneInput("acme", null, "acme:import:staging:instance-1", "operator")));
+
+        error.Message.ShouldBe("restore-syntactic-projection-revision-fenced");
+        await fixture.RedisDatabase.DidNotReceive().StringGetAsync(
+            SourceInventoryStore.BuildKey("acme", "file:///a.txt"), Arg.Any<CommandFlags>());
+        await fixture.StagingStore.DidNotReceive().AppendReindexIdsAsync(
+            Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task RunAsync_ReconstructsEdgeIdentityAndRestoresDataPlane()
     {
         Fixture fixture = Fixture.Create(TenantEnvelope);
@@ -264,7 +284,7 @@ public class RestoreDataPlaneActivityTests
 
         public required IRestoreTargetGuard TargetGuard { get; init; }
 
-        public static Fixture Create(string envelopeJson)
+        public static Fixture Create(string envelopeJson, bool trackSourceInventory = false)
         {
             byte[] payload = Encoding.UTF8.GetBytes(envelopeJson);
 
@@ -299,7 +319,8 @@ public class RestoreDataPlaneActivityTests
                 configProvider,
                 targetGuard,
                 Substitute.For<ILogger<RestoreDataPlaneActivity>>(),
-                readiness);
+                readiness,
+                trackSourceInventory ? new SourceInventoryStore(redis, Substitute.For<Hexalith.EventStore.Client.Queries.IQueryCursorCodec>()) : null);
 
             return new Fixture
             {

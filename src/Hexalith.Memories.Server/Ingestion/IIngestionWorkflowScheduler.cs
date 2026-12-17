@@ -14,6 +14,11 @@ internal interface IIngestionWorkflowScheduler
     Task<string> ScheduleFailedRetryAsync(FailedUnitRecord record, IngestionInput input, CancellationToken cancellationToken = default)
         => throw new InvalidOperationException("failed-retry-scheduler-proof-unavailable");
 
+    /// <summary>Schedules a confirmed acceptance with the committed event revision and verified destination.</summary>
+    Task<string> ScheduleAcceptedAsync(string instanceId, IngestionInput input, ProjectionRevision revision,
+        CancellationToken cancellationToken, string? capturedOwnershipGeneration)
+        => throw new InvalidOperationException("accepted-projection-scheduler-unavailable");
+
     /// <summary>Schedules an ingestion with optional server-issued generation evidence for the given instance ID.</summary>
     Task<string> ScheduleAsync(
         string instanceId,

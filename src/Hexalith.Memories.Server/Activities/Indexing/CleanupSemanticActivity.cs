@@ -11,7 +11,9 @@ using System.Net;
 
 using Dapr.Workflow;
 
+using Hexalith.Memories.EventStore.Keys;
 using Hexalith.Memories.Server.Infrastructure;
+using Hexalith.Memories.Server.Ingestion;
 
 using Microsoft.Extensions.Logging;
 
@@ -44,6 +46,18 @@ public sealed class CleanupSemanticActivity : WorkflowTraceLinkedActivity<Cleanu
     {
         ArgumentNullException.ThrowIfNull(input);
 
+        IDatabase db = _redis.GetDatabase();
+        if (input.Revision is { } revision)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(input.CaseId);
+            string keys = SourcePublicationVisibility.Keys(input.TenantId, input.CaseId, input.MemoryUnitId, revision);
+            bool raw = await RedisProjectionFence.CompensateAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId,
+                revision, KeyFamily.RawVector, keys).ConfigureAwait(false);
+            bool naturalLanguage = await RedisProjectionFence.CompensateAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId,
+                revision, KeyFamily.NaturalLanguageVector, keys).ConfigureAwait(false);
+            return raw || naturalLanguage;
+        }
+
         string hashKey = IndexSchemaDefinitions.BuildSemanticKey(input.TenantId, input.MemoryUnitId);
         IReadOnlyList<RedisKey> chunkKeys = await FindSemanticChunkKeysAsync(input.TenantId, input.MemoryUnitId).ConfigureAwait(false);
 
@@ -53,23 +67,14 @@ public sealed class CleanupSemanticActivity : WorkflowTraceLinkedActivity<Cleanu
         // no-op on missing keys (the NL hash does not exist for SourceType != Event).
         string nlHashKey = IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(input.TenantId, input.MemoryUnitId);
 
-        IDatabase db = _redis.GetDatabase();
-        bool deleted = await db.KeyDeleteAsync(hashKey).ConfigureAwait(false);
-        long chunkDeleted = chunkKeys.Count == 0
-            ? 0
-            : await db.KeyDeleteAsync([.. chunkKeys]).ConfigureAwait(false);
-        bool nlDeleted = await db.KeyDeleteAsync(nlHashKey).ConfigureAwait(false);
+        long deleted = await RedisProjectionFence.DeleteCompatibilityHashesAsync(db, [hashKey, nlHashKey, .. chunkKeys]).ConfigureAwait(false);
 
         _logger.LogWarning(
-            "Compensation: cleaned up Redis Vector keys {Key} (deleted={Deleted}), {ChunkCount} raw chunks, and {NlKey} (deleted={NlDeleted}) for {MemoryUnitId}",
-            hashKey,
+            "Compensation: cleaned up {Deleted} Redis Vector documents for {MemoryUnitId}",
             deleted,
-            chunkDeleted,
-            nlHashKey,
-            nlDeleted,
             input.MemoryUnitId);
 
-        return deleted || chunkDeleted > 0 || nlDeleted;
+        return deleted > 0;
     }
 
     private async Task<IReadOnlyList<RedisKey>> FindSemanticChunkKeysAsync(string tenantId, string memoryUnitId)

@@ -49,6 +49,7 @@ internal static class RedisNaturalLanguageNamespaceMigrator
         const string ownership = """
             -- nl-namespace-migration-fenced-v3
             if redis.call('EXISTS',KEYS[3],KEYS[7])~=0 or redis.call('EXISTS',KEYS[1])==0 then return 0 end
+            if redis.call('EXISTS',KEYS[8])~=0 or redis.call('HEXISTS',KEYS[1],'projectionSourceVersion')~=0 then return 0 end
             if redis.call('HGET',KEYS[4],'id')~=ARGV[1]
                 or redis.call('HGET',KEYS[4],'tenantId')~=ARGV[2]
                 or ARGV[3]=='' or redis.call('HGET',KEYS[4],'sourceUri')~=ARGV[3]
@@ -83,7 +84,8 @@ internal static class RedisNaturalLanguageNamespaceMigrator
                 (RedisKey)IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(tenant, unit),
                 (RedisKey)SourcePublicationVisibility.Tombstone(tenant, unit), sourceKey,
                 (RedisKey)(source.HasValue ? SourceInventoryStore.BuildKey(tenant, source.ToString()) : "__unused-source-inventory"),
-                (RedisKey)SourcePublicationVisibility.Keys(tenant, unit), (RedisKey)TenantIngestionOwnership.Fence(tenant)],
+                (RedisKey)SourcePublicationVisibility.Keys(tenant, unit), (RedisKey)TenantIngestionOwnership.Fence(tenant),
+                (RedisKey)RedisProjectionFence.GuardKey(tenant, string.Empty, unit, null, Hexalith.Memories.EventStore.Keys.KeyFamily.NaturalLanguageVector)],
             [(RedisValue)unit, (RedisValue)tenant, source.HasValue ? source : RedisValue.EmptyString], ct, precondition: ownership).ConfigureAwait(false);
         if ((long)result == -4)
             throw new InvalidOperationException("nl-namespace-legacy-owner-reconciliation-required");

@@ -62,8 +62,10 @@ public sealed class DaprIngestionWorkflowSchedulerTests
             Arg.Any<CancellationToken>());
     }
 
-    [Fact]
-    public async Task ScheduleAsync_InlineBytes_SendsCapturedClaimCheckedInputToDapr()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ScheduleAsync_InlineBytes_SendsCapturedClaimCheckedInputToDapr(bool confirmedAcceptance)
     {
         IDaprWorkflowClient workflowClient = Substitute.For<IDaprWorkflowClient>();
         workflowClient.ScheduleNewWorkflowAsync(
@@ -134,7 +136,10 @@ public sealed class DaprIngestionWorkflowSchedulerTests
         using CancellationTokenSource cancellationSource = new();
         CancellationToken cancellationToken = cancellationSource.Token;
 
-        string result = await scheduler.ScheduleAsync("instance-claim-check", input, cancellationToken);
+        ProjectionRevision? revision = confirmedAcceptance ? new(9_007_199_254_740_993L, 1, 1) : null;
+        string result = revision is null
+            ? await scheduler.ScheduleAsync("instance-claim-check", input, cancellationToken)
+            : await scheduler.ScheduleAcceptedAsync("instance-claim-check", input, revision, cancellationToken, null);
 
         result.ShouldBe("instance-claim-check");
         await workflowClient.Received(1).ScheduleNewWorkflowAsync(
@@ -152,6 +157,7 @@ public sealed class DaprIngestionWorkflowSchedulerTests
                 && ReferenceEquals(scheduled.TraceContext, traceContext)
                 && scheduled.ContentBytes == null
                 && scheduled.PayloadReference == payloadReference
+                && scheduled.Revision == revision
                 && scheduled.Metadata == input.Metadata
                 && scheduled.WorkflowConfiguration != null
                 && scheduled.WorkflowConfiguration.NaturalLanguage.PersistInMetadata

@@ -207,7 +207,12 @@ internal sealed class RestoreReindexUnitActivity : WorkflowActivity<RestoreReind
                 hashEntries.Add(new HashEntry("cloudeventSubject", cloudEventSubject));
             }
 
-            await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, chunkKey, [.. hashEntries], false, migrationAuthority: migrationAuthority).ConfigureAwait(false);
+            bool written = await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, chunkKey, [.. hashEntries], false,
+                migrationAuthority: migrationAuthority, family: Hexalith.Memories.EventStore.Keys.KeyFamily.RawVector).ConfigureAwait(false);
+            if (!written)
+            {
+                throw new InvalidOperationException("restore-vector-projection-revision-fenced");
+            }
         }
 
         _logger.LogInformation(

@@ -15,6 +15,7 @@ using Hexalith.Memories.EventStore.Domain;
 using Hexalith.Memories.EventStore.Domain.Aggregates;
 using Hexalith.Memories.EventStore.Domain.Commands;
 using Hexalith.Memories.EventStore.Domain.Events;
+using Hexalith.Memories.Server.Actors;
 using Hexalith.Memories.Server.EventStoreIntegration;
 
 using NSubstitute;
@@ -59,6 +60,24 @@ public sealed class CommittedTenantAdmissionReaderTests
         CommittedTenantAdmissionState? after = await ReadAsync(
             Stream(registered, active, failed, provisioning, active, Amend(Tenant, null, [Worker], [])));
         after.ShouldNotBeNull().GrantedAppIds.ShouldBe([Worker]);
+    }
+
+    [Theory]
+    [InlineData(1, 1, true)]
+    [InlineData(1, null, false)]
+    [InlineData(null, 1, false)]
+    [InlineData(0, 1, false)]
+    [InlineData(null, null, false)]
+    public async Task OnlyReadsAnExplicitCompleteProjectionPair(int? schema, int? epoch, bool valid)
+    {
+        TenantRegisteredEvent registration = Registration([Worker]) with
+        {
+            SchemaGeneration = schema,
+            EmbeddingConfigurationEpoch = epoch,
+        };
+        CommittedTenantAdmissionState committed = (await ReadAsync(Stream(registration, Status(TenantStatus.Active)))).ShouldNotBeNull();
+
+        committed.ProjectionPair.ShouldBe(valid ? new TenantProjectionPair(schema!.Value, epoch!.Value) : null);
     }
 
     [Theory]

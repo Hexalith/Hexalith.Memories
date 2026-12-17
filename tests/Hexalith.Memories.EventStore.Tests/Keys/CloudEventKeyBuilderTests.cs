@@ -49,8 +49,8 @@ public sealed class CloudEventKeyBuilderTests
         string id = new('~', 256);
         DaprClient client = new FakeDaprStateStore().CreateClient();
         KeyFamilyRegistry registry = KeyFamilyRegistry.Default
-            .Register(KeyFamily.CloudEvent with { Tag = "abv1", Destination = "limited", MaxBytes = 519 })
-            .Register(KeyFamily.CloudEvent with { Tag = "cdv1", Destination = "exact", MaxBytes = 520 });
+            .Register(KeyFamily.CloudEvent with { Tag = "abv1", MaxBytes = 519 })
+            .Register(KeyFamily.CloudEvent with { Tag = "cdv1", MaxBytes = 520 });
         var builder = CreateBuilder(Reservation(client), registry, null);
         (await builder.BuildAsync(Tenant, Case, source, id, default, "abv1"))
             .ShouldBe(((string?)null, KeyRefusal.DestinationOverflow));

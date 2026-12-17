@@ -35,4 +35,9 @@ public sealed record FailedNaturalLanguageEmbeddingRecord(
     string EmbeddingModel,
     int EmbeddingDimensions,
     long QueuedAtTicks,
-    int Attempts);
+    int Attempts)
+{
+    /// <summary>Gets the server-captured projection revision for this operation.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ProjectionRevision? Revision { get; init; }
+}

@@ -54,7 +54,11 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
         WorkflowTaskOptions For(string activityName) =>
             retry.TryGetValue(activityName, out WorkflowTaskOptions? opts) ? opts : retry[DefaultRetryKey];
         WorkflowTaskOptions compensationRetry = CreateCompensationRetry();
-        CleanupInput cleanupInput = new(memoryUnitId, input.TenantId, traceContext);
+        CleanupInput cleanupInput = new(memoryUnitId, input.TenantId, traceContext)
+        {
+            Revision = input.Revision,
+            CaseId = input.Revision is null ? null : input.CaseId,
+        };
 
         // Story 6.3 FR10: monotonic transition id used by CaseIngestionCounterActor for replay-idempotency.
         // The sequence is deterministic across replays because the workflow re-executes from the top.
@@ -134,7 +138,8 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
                 if (input.SourceInventoryTracked)
                 {
                     await context.CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity),
-                        new SourceInventoryOutputInput(input.TenantId, input.SourceUri, context.InstanceId, input.CaseId, idempotency.ExistingMemoryUnitId!),
+                        new SourceInventoryOutputInput(input.TenantId, input.SourceUri, context.InstanceId, input.CaseId, idempotency.ExistingMemoryUnitId!)
+                        { Revision = memoryUnitId == idempotency.ExistingMemoryUnitId ? input.Revision : null },
                         For(nameof(SaveDedupKeyActivity)));
                 }
 
@@ -307,7 +312,7 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
                             embedding.Dimensions,
                             context.CurrentUtcDateTime.Ticks,
                             sourcePayloadReference,
-                            traceContext),
+                            traceContext) { Revision = input.Revision },
                         compensationRetry);
 
                     nlStatus = NaturalLanguageEmbeddingStatus.Queued;
@@ -352,6 +357,7 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
             {
                 MemoryUnitId = memoryUnitId,
                 SourceInventoryTracked = input.SourceInventoryTracked,
+                Revision = input.Revision,
                 TenantId = input.TenantId,
                 CaseId = input.CaseId,
                 Content = extraction.ExtractedContent,
@@ -385,6 +391,7 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
             {
                 MemoryUnitId = memoryUnitId,
                 SourceInventoryTracked = input.SourceInventoryTracked,
+                Revision = input.Revision,
                 TenantId = input.TenantId,
                 CaseId = input.CaseId,
                 Chunks = embedding.Chunks,
@@ -414,6 +421,7 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
                 {
                     MemoryUnitId = memoryUnitId,
                     SourceInventoryTracked = input.SourceInventoryTracked,
+                    Revision = input.Revision,
                     TenantId = input.TenantId,
                     CaseId = input.CaseId,
                     EmbeddingVector = nlEmbedding.Vector,
@@ -594,7 +602,7 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
                         input.CausationId,
                         input.CorrelationId,
                         System.Text.Json.JsonSerializer.Serialize(input.WorkflowConfiguration, MemoriesJsonContext.Options),
-                        ingestedAt),
+                        ingestedAt) { Revision = input.Revision },
                     For(nameof(PromoteDerivedStoreSourceArtifactActivity)));
 
             }
@@ -652,14 +660,15 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
                     // Full physical cleanup includes source artifacts; no failed-unit payload
                     // is retained for a deliberately superseded revision.
                     await context.CallActivityAsync<bool>(nameof(DeleteMemoryUnitProjectionActivity),
-                        new MemoryUnitDeletionProjectionInput(input.TenantId, input.CaseId, memoryUnitId, []), compensationRetry);
+                        new MemoryUnitDeletionProjectionInput(input.TenantId, input.CaseId, memoryUnitId, []) { Revision = input.Revision },
+                        compensationRetry);
                     await CleanupTransientPayloadsAsync(context, input.TenantId, memoryUnitId, transientPayloads,
                         compensationRetry, traceContext: traceContext);
                     await UpdateCounter("indexing", "none");
                     if (input.SourceInventoryTracked)
                     {
                         await context.CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity),
-                            new SourceInventoryOutputInput(input.TenantId, input.SourceUri, context.InstanceId, input.CaseId, memoryUnitId),
+                            new SourceInventoryOutputInput(input.TenantId, input.SourceUri, context.InstanceId, input.CaseId, memoryUnitId) { Revision = input.Revision },
                             For(nameof(SaveDedupKeyActivity)));
                     }
                     context.SetCustomStatus("superseded");
@@ -694,7 +703,7 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
             if (input.SourceInventoryTracked)
             {
                 await context.CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity),
-                    new SourceInventoryOutputInput(input.TenantId, input.SourceUri, context.InstanceId, input.CaseId, memoryUnitId),
+                    new SourceInventoryOutputInput(input.TenantId, input.SourceUri, context.InstanceId, input.CaseId, memoryUnitId) { Revision = input.Revision },
                     For(nameof(SaveDedupKeyActivity)));
             }
 

@@ -40,7 +40,13 @@ public sealed class CleanupGraphActivity : WorkflowTraceLinkedActivity<CleanupIn
         ArgumentNullException.ThrowIfNull(input);
 
         NFalkorDB.FalkorDB falkor = new(_falkorDb.GetDatabase());
-        (string query, IDictionary<string, object> parameters) = _graphQueryBuilder.BuildDeleteMemoryUnitNode(input.MemoryUnitId);
+        (string query, IDictionary<string, object> parameters) = input.Revision is { } revision
+            ? _graphQueryBuilder.BuildCompensateProjection(
+                input.TenantId,
+                input.CaseId ?? throw new ArgumentException("The graph projection case is required.", nameof(input)),
+                input.MemoryUnitId,
+                revision)
+            : _graphQueryBuilder.BuildDeleteMemoryUnitNode(input.MemoryUnitId);
 
         await falkor.SelectGraph(input.TenantId).QueryAsync(query, parameters).ConfigureAwait(false);
 

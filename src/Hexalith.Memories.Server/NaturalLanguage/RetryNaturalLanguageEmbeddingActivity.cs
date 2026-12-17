@@ -51,6 +51,7 @@ internal sealed class RetryNaturalLanguageEmbeddingActivity(
                 TenantId = record.TenantId,
                 MemoryUnitId = record.MemoryUnitId,
                 CaseId = record.CaseId,
+                Revision = record.Revision,
                 EmbeddingVector = vector.Vector,
                 EmbeddingProvider = vector.Provider,
                 EmbeddingModel = string.IsNullOrWhiteSpace(vector.Model) ? record.EmbeddingModel : vector.Model,

@@ -96,7 +96,7 @@ public sealed class IngestionEndpointE2ETests : IDisposable
             causationId: "cause-23-8",
             correlationId: "corr-23-8");
         _scheduler
-            .ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
+            .ScheduleAcceptedAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<ProjectionRevision>(), Arg.Any<CancellationToken>(), Arg.Is<string?>(generation => generation == null))
             .Returns(callInfo => callInfo.ArgAt<string>(0));
         using HttpClient client = CreateAuthorizedClient();
 
@@ -112,7 +112,7 @@ public sealed class IngestionEndpointE2ETests : IDisposable
         response.Headers.Location.ShouldNotBeNull();
         response.Headers.Location!.ToString().ShouldBe($"/api/v1/ingest/{instanceId}");
 
-        await _scheduler.Received(1).ScheduleAsync(
+        await _scheduler.Received(1).ScheduleAcceptedAsync(
             instanceId,
             Arg.Is<IngestionInput>(input =>
                 input!.TenantId == TenantId &&
@@ -122,7 +122,7 @@ public sealed class IngestionEndpointE2ETests : IDisposable
                 input.IngestedBy == request.IngestedBy &&
                 input.CausationId == request.CausationId &&
                 input.CorrelationId == request.CorrelationId),
-            Arg.Any<CancellationToken>());
+            Arg.Any<ProjectionRevision>(), Arg.Any<CancellationToken>(), null);
     }
 
     [Theory]
@@ -131,7 +131,7 @@ public sealed class IngestionEndpointE2ETests : IDisposable
     public async Task PostUrlProtectsSourceInEnqueueLogs(bool valid, int eventId)
     {
         StubTenantActive();
-        _scheduler.ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
+        _scheduler.ScheduleAcceptedAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<ProjectionRevision>(), Arg.Any<CancellationToken>(), Arg.Is<string?>(generation => generation == null))
             .Returns(call => call.ArgAt<string>(0));
         using HttpClient client = CreateAuthorizedClient();
         UrlIngestionRequest request = new()
@@ -157,7 +157,7 @@ public sealed class IngestionEndpointE2ETests : IDisposable
         _factory.ConfigurationOverrides["Ingestion:OwnershipGeneration"] = generation;
         _factory.ConfigurationOverrides["Ingestion:OwnershipWriterExclusionEvidenceId"] = "owned-http-writers-excluded";
         StubTenantActive();
-        _scheduler.ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>(), generation)
+        _scheduler.ScheduleAcceptedAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<ProjectionRevision>(), Arg.Any<CancellationToken>(), generation)
             .Returns(call => call.ArgAt<string>(0));
         using HttpClient client = CreateAuthorizedClient();
         using HttpResponseMessage response = url
@@ -168,9 +168,9 @@ public sealed class IngestionEndpointE2ETests : IDisposable
         response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
         string returnedId = await ReadInstanceIdAsync(response);
         CaseAndMemoryUnitIdentifierValidator.IsValid(returnedId).ShouldBeTrue();
-        await _scheduler.Received(1).ScheduleAsync(returnedId,
+        await _scheduler.Received(1).ScheduleAcceptedAsync(returnedId,
             Arg.Is<IngestionInput>(input => input.TenantId == TenantId && input.CaseId == CaseId && input.SourceType == (url ? SourceType.Url : SourceType.File)),
-            Arg.Any<CancellationToken>(), generation);
+            Arg.Any<ProjectionRevision>(), Arg.Any<CancellationToken>(), generation);
     }
 
     [Fact]
@@ -178,7 +178,7 @@ public sealed class IngestionEndpointE2ETests : IDisposable
     {
         StubTenantActive();
         StubRefreshPrepareRedis(currentUnitId: "prior");
-        _scheduler.ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>()).Returns("refresh-workflow");
+        _scheduler.ScheduleAcceptedAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<ProjectionRevision>(), Arg.Any<CancellationToken>(), Arg.Is<string?>(generation => generation == null)).Returns("refresh-workflow");
         IngestionInput request = IngestionInputFactory.Create(tenantId: TenantId, caseId: CaseId) with
         { RefreshExistingSource = true, SourceRevisionNumber = 2, IdempotencyToken = "stable-refresh", ExpectedMemoryUnitId = "prior" };
         using HttpClient client = CreateAuthorizedClient();
@@ -186,13 +186,13 @@ public sealed class IngestionEndpointE2ETests : IDisposable
             MemoriesJsonContext.Options, TestContext.Current.CancellationToken);
         response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
         response.Headers.GetValues(SourceRefreshProtocol.AcknowledgementHeader).ShouldBe([SourceRefreshProtocol.Version]);
-        await _scheduler.Received(1).ScheduleAsync(Arg.Is<string>(id => CaseAndMemoryUnitIdentifierValidator.IsValid(id)), Arg.Is<IngestionInput>(input =>
-            input.RefreshExistingSource && input.SourceRevisionNumber == 2 && input.ExpectedMemoryUnitId == "prior"), Arg.Any<CancellationToken>());
+        await _scheduler.Received(1).ScheduleAcceptedAsync(Arg.Is<string>(id => CaseAndMemoryUnitIdentifierValidator.IsValid(id)), Arg.Is<IngestionInput>(input =>
+            input.RefreshExistingSource && input.SourceRevisionNumber == 2 && input.ExpectedMemoryUnitId == "prior"), Arg.Any<ProjectionRevision>(), Arg.Any<CancellationToken>(), Arg.Is<string?>(generation => generation == null));
         await _factory.RedisDatabase.DidNotReceive().ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>());
         await _factory.FalkorDbDatabase.DidNotReceive().ExecuteAsync(Arg.Any<string>(), Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>());
 
         // When refresh scheduling fails, X-Memories-Source-Refresh-Ack MUST be withheld.
-        _scheduler.ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
+        _scheduler.ScheduleAcceptedAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<ProjectionRevision>(), Arg.Any<CancellationToken>(), Arg.Is<string?>(generation => generation == null))
             .Returns(Task.FromException<string>(new InvalidOperationException("transient-refresh-schedule-failure")));
         using HttpResponseMessage failedRefresh = await client.PostAsJsonAsync(
             "/api/v1/ingest",
@@ -220,7 +220,7 @@ public sealed class IngestionEndpointE2ETests : IDisposable
         ErrorResponse error = await ReadJsonAsync<ErrorResponse>(response);
         error.Code.ShouldBe("INVALID_INPUT");
         error.Message.ShouldContain("requires inline ContentBytes");
-        await _scheduler.DidNotReceive().ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>());
+        await _scheduler.DidNotReceive().ScheduleAcceptedAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<ProjectionRevision>(), Arg.Any<CancellationToken>(), Arg.Is<string?>(generation => generation == null));
     }
 
     [Theory]
@@ -299,7 +299,7 @@ public sealed class IngestionEndpointE2ETests : IDisposable
         response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
         (await ReadJsonAsync<ErrorResponse>(response)).Code.ShouldBe(code);
         commandStore.CallCount.ShouldBe(0);
-        await _scheduler.DidNotReceive().ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>());
+        await _scheduler.DidNotReceive().ScheduleAcceptedAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<ProjectionRevision>(), Arg.Any<CancellationToken>(), Arg.Is<string?>(generation => generation == null));
     }
 
     [Theory]
@@ -320,7 +320,7 @@ public sealed class IngestionEndpointE2ETests : IDisposable
         _factory.RedisDatabase.StringSetAsync(
                 Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), Arg.Any<When>())
             .Returns(true);
-        _scheduler.ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
+        _scheduler.ScheduleAcceptedAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<ProjectionRevision>(), Arg.Any<CancellationToken>(), Arg.Is<string?>(generation => generation == null))
             .Returns(Task.FromException<string>(new InvalidOperationException(exceptionMessage)));
 
         IngestionInput request = IngestionInputFactory.Create(
@@ -378,10 +378,10 @@ public sealed class IngestionEndpointE2ETests : IDisposable
         accepted.OperationId.ShouldBe(winnerInstanceId);
         response.Headers.Location.ShouldNotBeNull();
         response.Headers.Location!.ToString().ShouldBe($"/api/v1/ingest/{winnerInstanceId}");
-        await _scheduler.DidNotReceive().ScheduleAsync(
+        await _scheduler.DidNotReceive().ScheduleAcceptedAsync(
             Arg.Any<string>(),
             Arg.Any<IngestionInput>(),
-            Arg.Any<CancellationToken>());
+            Arg.Any<ProjectionRevision>(), Arg.Any<CancellationToken>(), Arg.Is<string?>(generation => generation == null));
     }
 
     [Fact]
@@ -392,7 +392,7 @@ public sealed class IngestionEndpointE2ETests : IDisposable
         _factory.RedisDatabase.StringSetAsync(
                 Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), Arg.Any<When>())
             .Returns(true);
-        _scheduler.ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
+        _scheduler.ScheduleAcceptedAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<ProjectionRevision>(), Arg.Any<CancellationToken>(), Arg.Is<string?>(generation => generation == null))
             .Returns(Task.FromException<string>(new InvalidOperationException("Scheduling failed.")));
         IngestionInput request = IngestionInputFactory.Create(
             tenantId: TenantId,
@@ -425,8 +425,8 @@ public sealed class IngestionEndpointE2ETests : IDisposable
         ((string)release.GetArguments()[0]!).ShouldContain("DEL");
         ((RedisKey[])release.GetArguments()[1]!).ShouldBe([(RedisKey)set.GetArguments()[0]!]);
         ((RedisValue[])release.GetArguments()[2]!).ShouldBe([(RedisValue)set.GetArguments()[1]!]);
-        await _scheduler.Received(1).ScheduleAsync(
-            acceptedUnitId, Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>());
+        await _scheduler.Received(1).ScheduleAcceptedAsync(
+            acceptedUnitId, Arg.Any<IngestionInput>(), Arg.Any<ProjectionRevision>(), Arg.Any<CancellationToken>(), null);
     }
 
     [Fact]
@@ -447,7 +447,7 @@ public sealed class IngestionEndpointE2ETests : IDisposable
         _factory.RedisDatabase.ScriptEvaluateAsync(
                 Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
             .Returns(_ => Task.FromResult(RedisResult.Create((RedisValue)1L)));
-        _scheduler.ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
+        _scheduler.ScheduleAcceptedAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<ProjectionRevision>(), Arg.Any<CancellationToken>(), Arg.Is<string?>(generation => generation == null))
             .Returns(call =>
             {
                 scheduleInvoked.TrySetResult();
@@ -490,10 +490,10 @@ public sealed class IngestionEndpointE2ETests : IDisposable
             pendingSet.TrySetResult(true);
         }
 
-        await _scheduler.Received(1).ScheduleAsync(
+        await _scheduler.Received(1).ScheduleAcceptedAsync(
             Arg.Any<string>(),
             Arg.Any<IngestionInput>(),
-            CancellationToken.None);
+            Arg.Any<ProjectionRevision>(), CancellationToken.None, Arg.Is<string?>(generation => generation == null));
     }
 
     [Fact]
@@ -510,7 +510,7 @@ public sealed class IngestionEndpointE2ETests : IDisposable
             contentBytes: Encoding.UTF8.GetBytes("workflow trace context evidence"),
             ingestedBy: "qa@example.com");
         _scheduler
-            .ScheduleAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
+            .ScheduleAcceptedAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<ProjectionRevision>(), Arg.Any<CancellationToken>(), Arg.Is<string?>(generation => generation == null))
             .Returns(callInfo =>
             {
                 capturedTraceContext = new WorkflowTraceContextCapture().Capture();
@@ -533,10 +533,10 @@ public sealed class IngestionEndpointE2ETests : IDisposable
         capturedTraceContext.ShouldNotBeNull();
         capturedTraceContext.TraceParent.ShouldStartWith($"00-{traceId}-");
         capturedTraceContext.TraceState.ShouldBe(traceState);
-        await _scheduler.Received(1).ScheduleAsync(
+        await _scheduler.Received(1).ScheduleAcceptedAsync(
             Arg.Any<string>(),
             Arg.Is<IngestionInput>(input => input!.TraceContext == null),
-            Arg.Any<CancellationToken>());
+            Arg.Any<ProjectionRevision>(), Arg.Any<CancellationToken>(), Arg.Is<string?>(generation => generation == null));
     }
 
     [Fact]
@@ -559,10 +559,10 @@ public sealed class IngestionEndpointE2ETests : IDisposable
         response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
         ErrorResponse error = await ReadJsonAsync<ErrorResponse>(response);
         error.Code.ShouldBe("INVALID_INPUT");
-        await _scheduler.DidNotReceive().ScheduleAsync(
+        await _scheduler.DidNotReceive().ScheduleAcceptedAsync(
             Arg.Any<string>(),
             Arg.Any<IngestionInput>(),
-            Arg.Any<CancellationToken>());
+            Arg.Any<ProjectionRevision>(), Arg.Any<CancellationToken>(), Arg.Is<string?>(generation => generation == null));
     }
 
     public void Dispose() => _factory.Dispose();

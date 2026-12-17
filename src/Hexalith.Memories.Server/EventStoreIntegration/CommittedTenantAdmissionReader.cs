@@ -15,6 +15,7 @@ using Hexalith.Memories.EventStore.Domain;
 using Hexalith.Memories.EventStore.Domain.Aggregates;
 using Hexalith.Memories.EventStore.Domain.Events;
 using Hexalith.Memories.EventStore.Domain.States;
+using Hexalith.Memories.Server.Actors;
 
 /// <summary>Reads tenant status and workload membership from a native, verified EventStore prefix.</summary>
 internal sealed class CommittedTenantAdmissionReader(Func<IAuthoritativeEventStreamReader> createSource)
@@ -114,7 +115,10 @@ internal sealed class CommittedTenantAdmissionReader(Func<IAuthoritativeEventStr
         }
 
         return new(state.Status, state.LatestGrantAmendment?.AppIds ?? registeredAppIds ?? [],
-            state.ProvisioningAttemptId, state.InitiatingPrincipal);
+            state.ProvisioningAttemptId, state.InitiatingPrincipal,
+            state.SchemaGeneration is > 0 && state.EmbeddingConfigurationEpoch is > 0
+                ? new TenantProjectionPair(state.SchemaGeneration.Value, state.EmbeddingConfigurationEpoch.Value)
+                : null);
     }
 
     private static bool IsValidRegistration(TenantRegisteredEvent registration, string tenantId)

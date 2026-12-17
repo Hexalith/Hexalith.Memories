@@ -578,7 +578,8 @@ public sealed partial class AspireIngestionPipelineFixture
             context.EnvironmentVariables["Authentication__JwtBearer__SigningKey"] = _trustedGatewaySigner
                 ?? throw new InvalidOperationException("The fixture Gateway signer is unavailable.");
             context.EnvironmentVariables["Authentication__DaprInternal__AllowedCallers__0"] = _daprAppId;
-            context.EnvironmentVariables[$"Authentication__BoundStreamRead__AllowedDomains__{_daprAppId}"] = MemoriesDomain.Tenants;
+            context.EnvironmentVariables[$"Authentication__BoundStreamRead__AllowedDomains__{_daprAppId}"] =
+                string.Join(',', MemoriesDomain.Tenants, MemoriesDomain.MemoryUnits);
             context.EnvironmentVariables[$"Authentication__BoundStreamRead__PublicKeys__{_daprAppId}"] = publicKey;
             context.EnvironmentVariables[$"Authentication__BoundCommand__AllowedDomains__{_daprAppId}"] =
                 string.Join(',', commandDomains);

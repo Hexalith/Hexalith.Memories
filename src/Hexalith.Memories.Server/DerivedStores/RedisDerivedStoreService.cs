@@ -11,6 +11,8 @@ using System.Text;
 using System.Text.Json;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.EventStore.Keys;
+using Hexalith.Memories.Server.Graph;
 using Hexalith.Memories.Contracts.V1.DerivedStores;
 using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Activities.Ingestion;
@@ -25,7 +27,8 @@ using StackExchange.Redis;
 internal sealed class RedisDerivedStoreService(
     [FromKeyedServices("redis")] IConnectionMultiplexer redis,
     [FromKeyedServices("falkordb")] IConnectionMultiplexer falkorDb,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    IGraphQueryBuilder? graphQueryBuilder = null)
 {
     private static readonly TimeSpan GraphOperationTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan TerminalDeadline = TimeSpan.FromMinutes(60);
@@ -33,6 +36,7 @@ internal sealed class RedisDerivedStoreService(
     private readonly IConnectionMultiplexer _falkorDb = falkorDb ?? throw new ArgumentNullException(nameof(falkorDb));
     private readonly IConnectionMultiplexer _redis = redis ?? throw new ArgumentNullException(nameof(redis));
     private readonly TimeProvider _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+    private readonly IGraphQueryBuilder _graphQueryBuilder = graphQueryBuilder ?? new GraphQueryBuilder();
 
     internal async Task PutDiagnosticEntryAsync(
         string tenantId,
@@ -120,13 +124,38 @@ internal sealed class RedisDerivedStoreService(
             throw new DerivedStoreStateException("SOURCE_ARTIFACT_INVALID", "The durable source artifact is incomplete.");
         }
 
-        string json = JsonSerializer.Serialize(artifact, MemoriesJsonContext.Options);
-        const string save = "if redis.call('EXISTS',KEYS[1]) == 1 then return 0 end redis.call('SET',KEYS[2],ARGV[1]); return 1";
+        ProjectionRevision? revision = artifact.Revision;
+        string version = revision is null ? string.Empty : RedisProjectionFence.Version(revision);
+        string? identity = revision is null ? null :
+            ProjectionDocumentKey.Build(KeyFamily.SourceArtifact.Tag, artifact.TenantId, artifact.CaseId, artifact.MemoryUnitId,
+                revision.SchemaGeneration, revision.EmbeddingConfigurationEpoch)
+            ?? throw new DerivedStoreStateException("SOURCE_ARTIFACT_SCOPE_INVALID", "The projection document identity is invalid.");
+        string json = JsonSerializer.Serialize(artifact with { ProjectionKey = identity }, MemoriesJsonContext.Options);
+        string guard = RedisProjectionFence.GuardKey(artifact.TenantId, artifact.CaseId, artifact.MemoryUnitId, revision, KeyFamily.SourceArtifact);
+        string document = BuildSourceArtifactKey(artifact.TenantId, artifact.CaseId, artifact.MemoryUnitId, revision);
+        const string tombstoneCheck = "if redis.call('EXISTS',KEYS[3])==1 then return 0 end";
+        const string save = """
+            redis.call('SET',KEYS[4],ARGV[3])
+            if incoming~='' then
+                redis.call('HSET',KEYS[1],'sourceVersion',incoming,'caseId',caseId,'compensated','0')
+                redis.call('SADD',KEYS[2],KEYS[4])
+                redis.call('SADD',KEYS[5],KEYS[1],KEYS[2],KEYS[4])
+            end
+            return 1
+            """;
         RedisResult saved = await TenantIngestionOwnership.WriteAsync(_redis.GetDatabase(), artifact.TenantId, save,
-            [(RedisKey)SourcePublicationVisibility.Tombstone(artifact.TenantId, artifact.MemoryUnitId),
-                (RedisKey)BuildSourceArtifactKey(artifact.TenantId, artifact.MemoryUnitId)], [(RedisValue)json])
-            .WaitAsync(cancellationToken).ConfigureAwait(false);
-        if ((long)saved != 1) { throw new DerivedStoreStateException("SOURCE_ERASED", "The memory unit was deleted and cannot retain new source content."); }
+            [guard, guard + ":documents", SourcePublicationVisibility.Tombstone(artifact.TenantId, artifact.MemoryUnitId),
+                document, RedisProjectionFence.UnitInventory(artifact.TenantId, artifact.MemoryUnitId)],
+            [version, artifact.CaseId, json], cancellationToken, tombstoneCheck + "\n" + RedisProjectionFence.Guard).ConfigureAwait(false);
+        if ((long)saved == 0)
+        {
+            throw new DerivedStoreStateException("SOURCE_ERASED", "The memory unit was deleted and cannot retain new source content.");
+        }
+
+        if ((long)saved is not (1 or 2))
+        {
+            throw new DerivedStoreStateException("SOURCE_ARTIFACT_SCOPE_INVALID", "The projection belongs to another case.");
+        }
     }
 
     internal async Task<DerivedStoreBinding> FinalizeBindingAsync(
@@ -531,6 +560,11 @@ internal sealed class RedisDerivedStoreService(
     internal static string BuildSourceArtifactKey(string tenantId, string memoryUnitId)
         => $"{tenantId}:memories:derived-source:{HashIdentity(memoryUnitId)}";
 
+    /// <summary>Resolves the durable source artifact for the requested projection pair.</summary>
+    internal static string BuildSourceArtifactKey(string tenant, string caseId, string unit, ProjectionRevision? revision)
+        => revision is null or { IsInitialPair: true }
+            ? BuildSourceArtifactKey(tenant, unit) : IndexSchemaDefinitions.BuildPairProjectionKey(tenant, caseId, unit, revision, KeyFamily.SourceArtifact);
+
     private async Task<bool> MigrateUnitAsync(
         IDatabase database,
         string tenantId,
@@ -575,6 +609,12 @@ internal sealed class RedisDerivedStoreService(
         }
 
         DurableDerivedStoreSourceArtifact artifact = DeserializeRequired<DurableDerivedStoreSourceArtifact>(artifactValue, "CORRECTION_SOURCE_ARTIFACT_UNREADABLE");
+        if (artifact.Revision is not null)
+        {
+            throw new DerivedStoreStateException("CORRECTION_PROJECTION_REVISION_REQUIRED",
+                "A revisioned MemoryUnit requires an authoritative projection to change its case.");
+        }
+
         if (!string.Equals(artifact.TenantId, tenantId, StringComparison.Ordinal)
             || !string.Equals(artifact.MemoryUnitId, memoryUnitId, StringComparison.Ordinal)
             || !string.Equals(artifact.CaseId, status.PriorCaseId, StringComparison.Ordinal)
@@ -627,13 +667,8 @@ internal sealed class RedisDerivedStoreService(
         string correctedCaseId,
         CancellationToken cancellationToken)
     {
-        const string query = "MATCH (m:MemoryUnit {id: $memoryUnitId}) OPTIONAL MATCH (:Case {id: $priorCaseId})-[old:CONTAINS]->(m) DELETE old WITH m MATCH (next:Case {id: $correctedCaseId}) SET m.caseId = $correctedCaseId MERGE (next)-[:CONTAINS]->(m) RETURN m.id";
-        var parameters = new Dictionary<string, object>(StringComparer.Ordinal)
-        {
-            ["memoryUnitId"] = memoryUnitId,
-            ["priorCaseId"] = priorCaseId,
-            ["correctedCaseId"] = correctedCaseId,
-        };
+        (string query, IDictionary<string, object> parameters) = _graphQueryBuilder.BuildMoveUnversionedMemoryUnitCase(
+            memoryUnitId, priorCaseId, correctedCaseId);
         var graph = new FalkorDB(_falkorDb.GetDatabase());
         NFalkorDB.ResultSet graphResult = await graph.SelectGraph(tenantId).QueryAsync(query, parameters)
             .WaitAsync(GraphOperationTimeout, cancellationToken)

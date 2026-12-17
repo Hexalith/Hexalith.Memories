@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.Hosting;
 using System.Threading.RateLimiting;
 
 using Dapr.Actors;
+using Dapr.Actors.Client;
 using Dapr.AI.Conversation.Extensions;
 using Dapr.Client;
 
@@ -105,7 +106,7 @@ internal static class MemoriesServerServiceCollectionExtensions
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<IOperatorIdentityArtifactReader, DaprOperatorIdentityArtifactReader>();
         builder.Services.AddSingleton<IOperatorIdentityArtifactLookup, OperatorIdentityArtifactLookupService>();
-        builder.AddMemoriesTenantAdmissionReader();
+        IHttpClientBuilder authoritativeReads = builder.AddMemoriesTenantAdmissionReader();
         builder.Services.AddTransient<CommittedTenantAdmissionReader>(static services => new(
             services.GetRequiredService<IAuthoritativeEventStreamReader>));
         builder.Services.AddTransient<TrustedInternalAdmission>();
@@ -119,12 +120,28 @@ internal static class MemoriesServerServiceCollectionExtensions
         // store explicitly with Memories:Testing:UseInMemoryCommandStore=true.
         if (builder.Configuration.GetValue("Memories:Testing:UseInMemoryCommandStore", false))
         {
-            builder.Services.AddSingleton<IMemoriesCommandStore, InMemoryMemoriesCommandStore>();
+            builder.Services.AddSingleton<InMemoryMemoriesCommandStore>();
+            builder.Services.AddSingleton<IMemoriesCommandStore>(static services => services.GetRequiredService<InMemoryMemoriesCommandStore>());
+            builder.Services.AddSingleton<IAcceptedProjectionRevisionReader>(static services => services.GetRequiredService<InMemoryMemoriesCommandStore>());
         }
         else
         {
             builder.AddMemoriesEventStoreGateway();
             builder.Services.AddSingleton<IMemoriesCommandStore, EventStoreMemoriesCommandStore>();
+            authoritativeReads.AddTypedClient<IAcceptedProjectionRevisionReader>(static (client, services) =>
+            {
+                IConfiguration configuration = services.GetRequiredService<IConfiguration>();
+                TimeProvider clock = services.GetRequiredService<TimeProvider>();
+                var proofs = new MemoryUnitStreamReadProofSource(
+                    configuration["Authentication:WorkloadIssuer:Workload"] ?? DefaultGatewayWorkload,
+                    configuration["Authentication:BoundStreamRead:PrivateKey"] ?? string.Empty,
+                    clock);
+                var gateway = new EventStoreGatewayClient(
+                    client, Options.Create(new EventStoreGatewayClientOptions { UseWorkloadTransport = true }),
+                    services.GetRequiredService<IEventStoreGatewayWorkloadAssertionSource>(), proofs);
+                var reader = new AuthoritativeEventStreamReader(gateway, clock, requireNativeProof: true);
+                return new CommittedMemoryUnitProjectionReader(reader, services.GetRequiredService<IActorProxyFactory>());
+            });
         }
         builder.Services.AddScoped<ICaseProjectionWorkflowScheduler, DaprCaseProjectionWorkflowScheduler>();
         builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
@@ -305,7 +322,7 @@ internal static class MemoriesServerServiceCollectionExtensions
         builder.Services.AddSingleton<IIngestionWorkflowStateReader, DaprIngestionWorkflowStateReader>();
         builder.Services.AddSingleton<ReIngestionCoordinator>();
         builder.Services.AddSingleton<IngestDedupReservation>();
-        builder.Services.AddSingleton<V1IngestionAcceptanceCoordinator>();
+        builder.Services.AddScoped<V1IngestionAcceptanceCoordinator>();
 
         // Story 18.5 — exact sourceUri → MemoryUnitId lookup seam over the permanent dedup record (reads the same
         // keyed-redis index SaveDedupKeyActivity/CheckIdempotencyActivity use; no parallel store).
@@ -633,7 +650,8 @@ internal static class MemoriesServerServiceCollectionExtensions
     {
         const string readGatewayAppId = "EventStore:Gateway:AppId";
         const string gatewayWorkload = "Authentication:WorkloadIssuer:Workload";
-        if (builder.Configuration.GetValue<bool>("TrustedInternalAdmission:Enabled"))
+        if (builder.Configuration.GetValue<bool>("TrustedInternalAdmission:Enabled")
+            || !builder.Configuration.GetValue<bool>("Memories:Testing:UseInMemoryCommandStore"))
         {
             var defaults = new Dictionary<string, string?>(StringComparer.Ordinal);
             if (builder.Configuration[readGatewayAppId] is null)

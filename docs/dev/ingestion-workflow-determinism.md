@@ -16,6 +16,22 @@ claim-check, tracks the in-flight instance, and finally calls
 sets `ContentBytes = null` and adds `PayloadReference`; the already captured
 `WorkflowConfiguration` and all other durable fields are preserved.
 
+Confirmed V1 file and URL acceptance reads the matching committed MemoryUnit event
+and resolves the tenant's declared schema generation and embedding epoch before
+scheduling. `IngestionInput.Revision` freezes those values for claim-check, fan-out
+and compensation. A registered failed retry copies the revision from the proved
+prior workflow. Historical inputs without a revision replay the same activity
+sequence. Directory, annotation and CloudEvent ingestion keep their existing
+compatibility inputs. Repair, restore and compatibility writers can materialize
+unfenced documents. A stored revision guards those documents against later
+compatibility writes and cleanup.
+
+The initial pair uses the existing Redis addresses for search and maintenance,
+with the registered projection key recorded in each revisioned document. Other
+pairs use pair-specific keys outside the active search prefixes of the same tenant.
+The graph uses separate labels for sibling-pair documents within the tenant's graph.
+Explicit unit erasure follows the unit-wide inventory across every pair.
+
 Do not construct a slim `IngestionInput` and call Dapr directly from a new top-level
 entry point. Pass the full input to `IIngestionWorkflowScheduler`. The current
 directory path performs an earlier claim-check so it can clean up a payload if that

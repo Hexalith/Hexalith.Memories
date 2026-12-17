@@ -37,4 +37,9 @@ public sealed record QueueNaturalLanguageEmbeddingRetryInput(
     int EmbeddingDimensions,
     long QueuedAtTicks = 0L,
     WorkflowPayloadReference? RawPayloadReference = null,
-    WorkflowTraceContext? TraceContext = null) : IWorkflowTraceContextCarrier;
+    WorkflowTraceContext? TraceContext = null) : IWorkflowTraceContextCarrier
+{
+    /// <summary>Gets the server-captured projection revision for this operation.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ProjectionRevision? Revision { get; init; }
+}

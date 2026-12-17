@@ -162,6 +162,10 @@ public sealed class AggregateCommandHandlerTests
         state.InitiatingPrincipal.ShouldBe(command.InitiatingPrincipal);
         state.OperatorArtifactRevision.ShouldBe(command.OperatorArtifactRevision);
         registered.GrantAppIds.ShouldBe(command.GrantAppIds);
+        registered.SchemaGeneration.ShouldBe(1);
+        registered.EmbeddingConfigurationEpoch.ShouldBe(1);
+        state.SchemaGeneration.ShouldBe(registered.SchemaGeneration);
+        state.EmbeddingConfigurationEpoch.ShouldBe(registered.EmbeddingConfigurationEpoch);
         state.GrantAppIdsFingerprint.ShouldBe(TenantProvisioningGrant.Fingerprint(command.GrantAppIds));
     }
 
@@ -193,6 +197,8 @@ public sealed class AggregateCommandHandlerTests
         state.InitiatingPrincipal.ShouldBeNull();
         state.OperatorArtifactRevision.ShouldBeNull();
         state.GrantAppIdsFingerprint.ShouldBeNull();
+        state.SchemaGeneration.ShouldBeNull();
+        state.EmbeddingConfigurationEpoch.ShouldBeNull();
     }
 
     [Fact]
@@ -252,6 +258,8 @@ public sealed class AggregateCommandHandlerTests
         replacement.ProvisioningReceipt.ShouldNotBeNull().GrantAppIds.ShouldBe(first.GrantAppIds);
         replacement.ProvisioningReceipt.ShouldNotBeNull().Matches(tenant, principal, 42, "second", TenantStatus.Provisioning).ShouldBeTrue();
         state.Apply(replacement.Events.Single().ShouldBeOfType<TenantLifecycleStatusUpdatedEvent>());
+        state.SchemaGeneration.ShouldBe(1);
+        state.EmbeddingConfigurationEpoch.ShouldBe(1);
 
         MemoriesTenantAggregate.Handle(retry with { ProvisioningAttemptId = "competing" }, state).ProvisioningReceipt.ShouldBeNull();
         MemoriesTenantAggregate.Handle(first, state).ProvisioningReceipt.ShouldBeNull();

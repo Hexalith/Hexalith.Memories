@@ -675,20 +675,30 @@ internal sealed partial class CaseService
         IDatabase db = _redis.GetDatabase();
         string muKey = IndexSchemaDefinitions.BuildSyntacticKey(tenantId, memoryUnitId);
 
-        // Verify MU exists by checking the syntactic hash key
         RedisValue storedCaseId = await db.HashGetAsync(muKey, "caseId").ConfigureAwait(false);
-        if (!storedCaseId.HasValue)
-        {
-            return false;
-        }
-
-        // Verify MU belongs to the specified case
-        if (!string.Equals(storedCaseId.ToString(), caseId, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
         NFalkorDB.FalkorDB falkor = new(_falkorDb.GetDatabase());
+        if (storedCaseId.HasValue)
+        {
+            if (!string.Equals(storedCaseId.ToString(), caseId, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+        else if (!await RedisProjectionFence.HasOwnedCaseAsync(db, tenantId, caseId, memoryUnitId).ConfigureAwait(false))
+        {
+            if (await db.SetLengthAsync(RedisProjectionFence.UnitInventory(tenantId, memoryUnitId)).ConfigureAwait(false) != 0)
+            {
+                return false;
+            }
+
+            (string ownershipQuery, IDictionary<string, object> ownershipParameters) =
+                _graphQueryBuilder.BuildListProjectedUnitCasesForDeletion(memoryUnitId);
+            NFalkorDB.ResultSet owners = await falkor.SelectGraph(tenantId).QueryAsync(ownershipQuery, ownershipParameters).ConfigureAwait(false);
+            if (owners.Count != 1 || !string.Equals(owners.Single().GetValue<string>("caseId"), caseId, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
 
         // Cascade: delete annotations before deleting the target MU
         (string listQuery, IDictionary<string, object> listParams) = _graphQueryBuilder.BuildListAnnotationIds(memoryUnitId);
@@ -738,7 +748,7 @@ internal sealed partial class CaseService
 
         // Find all memory unit IDs from graph
         NFalkorDB.FalkorDB falkor = new(_falkorDb.GetDatabase());
-        (string listQuery, IDictionary<string, object> listParams) = _graphQueryBuilder.BuildListCaseMemoryUnitIds(caseId);
+        (string listQuery, IDictionary<string, object> listParams) = _graphQueryBuilder.BuildListCaseProjectionIdsForDeletion(caseId);
         NFalkorDB.ResultSet result = await falkor.SelectGraph(tenantId).QueryAsync(listQuery, listParams).ConfigureAwait(false);
         List<string> memoryUnitIds = result
             .Select(record => record.Values[0].ToString())

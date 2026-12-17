@@ -76,6 +76,7 @@ using Hexalith.Memories.Contracts.V1.DerivedStores;
 [JsonSerializable(typeof(IngestionActivityRetryConfiguration))]
 [JsonSerializable(typeof(IngestionAcceptedResponse))]
 [JsonSerializable(typeof(IngestionInput))]
+[JsonSerializable(typeof(ProjectionRevision))]
 [JsonSerializable(typeof(FailedIngestionRetry))]
 [JsonSerializable(typeof(SourceInventoryEntry))]
 [JsonSerializable(typeof(SourceInventoryPage))]

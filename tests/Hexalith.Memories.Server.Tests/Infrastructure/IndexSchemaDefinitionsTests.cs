@@ -6,7 +6,10 @@
 namespace Hexalith.Memories.Server.Tests.Infrastructure;
 
 using System.Reflection;
+using System.Text;
 
+using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.EventStore.Keys;
 using Hexalith.Memories.Server.Infrastructure;
 
 using NRedisStack.Search;
@@ -31,6 +34,20 @@ public class IndexSchemaDefinitionsTests
     public void BuildSemanticChunkKey_ReturnsTenantScopedChunkVectorHashKey()
         => IndexSchemaDefinitions.BuildSemanticChunkKey("tenant-a", "mu-1", 3)
             .ShouldBe("tenant-a:vec:mu-1:3");
+
+    [Fact]
+    public void BuildRevisionedChunkKeyBudgetsTheTenantPrefixAndMaximumOrdinal()
+    {
+        const string tenant = "a0123456789abcdefghj";
+        const string caseId = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        const string unit = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        ProjectionRevision revision = new(long.MaxValue, int.MaxValue, int.MaxValue);
+        string key = IndexSchemaDefinitions.BuildSemanticChunkKey(tenant, caseId, unit, int.MaxValue, revision);
+        key.ShouldEndWith("u2147483647u2147483647:2147483647");
+        Encoding.UTF8.GetByteCount(key).ShouldBe(KeyFamily.RawVector.MaxBytes);
+        Should.Throw<ArgumentException>(() => IndexSchemaDefinitions.BuildPairProjectionKey(
+            tenant, caseId, unit, revision, KeyFamily.RawVector with { MaxBytes = KeyFamily.RawVector.MaxBytes - 1 }, int.MaxValue));
+    }
 
     [Fact]
     public void BuildSemanticChunkKeyPattern_GlobMetacharacters_EscapesIdentifierAsLiteral()

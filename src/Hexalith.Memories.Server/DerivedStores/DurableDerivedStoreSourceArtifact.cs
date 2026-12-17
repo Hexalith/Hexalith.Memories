@@ -24,4 +24,13 @@ internal sealed record DurableDerivedStoreSourceArtifact(
     string? CausationId,
     string? CorrelationId,
     string GenerationConfigurationJson,
-    DateTimeOffset CapturedAtUtc);
+    DateTimeOffset CapturedAtUtc)
+{
+    /// <summary>Gets the server-captured projection revision for this operation.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ProjectionRevision? Revision { get; init; }
+
+    /// <summary>Gets the registered document identity kept with the revision.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProjectionKey { get; init; }
+}

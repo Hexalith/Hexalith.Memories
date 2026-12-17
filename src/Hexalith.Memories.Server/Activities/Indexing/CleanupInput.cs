@@ -13,4 +13,13 @@ using Hexalith.Memories.Contracts.V1;
 public sealed record CleanupInput(
     string MemoryUnitId,
     string TenantId,
-    WorkflowTraceContext? TraceContext = null) : IWorkflowTraceContextCarrier;
+    WorkflowTraceContext? TraceContext = null) : IWorkflowTraceContextCarrier
+{
+    /// <summary>Gets the server-captured projection revision for this operation.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ProjectionRevision? Revision { get; init; }
+
+    /// <summary>Gets the case whose projection is being compensated.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? CaseId { get; init; }
+}

@@ -16,7 +16,7 @@ using Hexalith.Memories.Contracts.V1;
 /// expression and validated before interpolation.
 /// </para>
 /// </remarks>
-public sealed class GraphQueryBuilder : IGraphQueryBuilder
+public sealed partial class GraphQueryBuilder : IGraphQueryBuilder
 {
     /// <summary>
     /// Test-only overload used by integration tests that do not distinguish between provider and model.
@@ -108,7 +108,7 @@ public sealed class GraphQueryBuilder : IGraphQueryBuilder
         // previousIsStub so IndexGraphActivity can emit 9154 when a stub transitions to real, and
         // isStub is cleared. stubCreatedAt is NOT reset (post-mortem-friendly; operators compute
         // retroactive resolution latency = resolvedAt - stubCreatedAt).
-        const string query = "OPTIONAL MATCH (t:MemoryUnitTombstone {id:$id}) OPTIONAL MATCH (prior:MemoryUnit {id:$id}) WITH t, coalesce(prior.isStub, false) AS previousIsStub, prior.stubCreatedAt AS stubCreatedAt FOREACH (_ IN CASE WHEN t IS NULL THEN [1] ELSE [] END | MERGE (m:MemoryUnit {id: $id}) SET m.caseId = $caseId, m.content = $content, m.contentHash = $contentHash, m.sourceUri = $sourceUri, m.sourceType = $sourceType, m.embeddingProvider = $provider, m.embeddingModel = $model, m.embeddingDimensions = $dims, m.indexedAt = $indexedAt, m.ingestedBy = $ingestedBy, m.ingestedAt = $ingestedAt, m.lastUpdated = $lastUpdated, m.metadataJson = $metadataJson, m.isStub = false) RETURN previousIsStub, stubCreatedAt";
+        const string query = "OPTIONAL MATCH (t:MemoryUnitTombstone {id:$id}) OPTIONAL MATCH (prior:MemoryUnit {id:$id}) OPTIONAL MATCH (f:MemoryUnitProjectionFence {id:$id, initialPair:true}) WITH t, f, prior.sourceVersion AS sourceVersion, coalesce(prior.isStub, false) AS previousIsStub, prior.stubCreatedAt AS stubCreatedAt FOREACH (_ IN CASE WHEN t IS NULL AND f IS NULL AND sourceVersion IS NULL THEN [1] ELSE [] END | MERGE (m:MemoryUnit {id: $id}) SET m.caseId = $caseId, m.content = $content, m.contentHash = $contentHash, m.sourceUri = $sourceUri, m.sourceType = $sourceType, m.embeddingProvider = $provider, m.embeddingModel = $model, m.embeddingDimensions = $dims, m.indexedAt = $indexedAt, m.ingestedBy = $ingestedBy, m.ingestedAt = $ingestedAt, m.lastUpdated = $lastUpdated, m.metadataJson = $metadataJson, m.isStub = false) RETURN previousIsStub, stubCreatedAt";
 
         Dictionary<string, object> parameters = new()
         {
@@ -207,6 +207,39 @@ public sealed class GraphQueryBuilder : IGraphQueryBuilder
     }
 
     /// <inheritdoc/>
+    public (string Query, IDictionary<string, object> Parameters) BuildListCaseProjectionIdsForDeletion(string caseId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(caseId);
+        const string query = """
+            MATCH (c {id:$caseId})-[:CONTAINS]->(m)
+            WHERE (c:Case AND m:MemoryUnit) OR (c:CaseProjection AND m:MemoryUnitProjection)
+            RETURN DISTINCT m.id AS memoryUnitId
+            """;
+        return (query, new Dictionary<string, object> { ["caseId"] = caseId });
+    }
+
+    /// <inheritdoc/>
+    public (string Query, IDictionary<string, object> Parameters) BuildListProjectedUnitCasesForDeletion(string memoryUnitId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(memoryUnitId);
+        const string query = """
+            MATCH (m {id:$id})
+            WHERE (m:MemoryUnit OR m:MemoryUnitProjection OR m:MemoryUnitProjectionFence)
+                AND m.sourceVersion IS NOT NULL AND m.caseId IS NOT NULL
+            RETURN DISTINCT m.caseId AS caseId
+            """;
+        return (query, new Dictionary<string, object> { ["id"] = memoryUnitId });
+    }
+
+    /// <inheritdoc/>
+    public (string Query, IDictionary<string, object> Parameters) BuildDeleteSiblingCaseProjections(string caseId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(caseId);
+        return ("MATCH (c:CaseProjection {id:$caseId}) DETACH DELETE c",
+            new Dictionary<string, object> { ["caseId"] = caseId });
+    }
+
+    /// <inheritdoc/>
     public (string Query, IDictionary<string, object> Parameters) BuildDeleteCaseNode(string caseId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(caseId);
@@ -235,7 +268,8 @@ public sealed class GraphQueryBuilder : IGraphQueryBuilder
         string edgeLabel = ToUpperSnakeCase(edgeType);
         (string sourceLabel, string targetLabel) = GetNodeLabels(edgeType);
 
-        string query = $"MATCH (s:{sourceLabel} {{id: $sourceId}}), (t:{targetLabel} {{id: $targetId}}) MERGE (s)-[r:{edgeLabel}]->(t) SET r.createdAt = coalesce(r.createdAt, $createdAt), r.confidence = $confidence, r.origin = $origin";
+        string versionFilter = CompatibilityProjectionEdgeGuard(edgeType);
+        string query = $"MATCH (s:{sourceLabel} {{id: $sourceId}}), (t:{targetLabel} {{id: $targetId}}){versionFilter} MERGE (s)-[r:{edgeLabel}]->(t) SET r.createdAt = coalesce(r.createdAt, $createdAt), r.confidence = $confidence, r.origin = $origin";
 
         Dictionary<string, object> parameters = new()
         {
@@ -259,7 +293,7 @@ public sealed class GraphQueryBuilder : IGraphQueryBuilder
         // Story 9.2 Task 7.1 — ON CREATE SET is atomic and only fires on node creation. Existing
         // stub nodes preserve their original stubCreatedAt (post-mortem-friendly), and already-
         // resolved real nodes are not regressed to isStub=true (Risk #12).
-        const string query = "OPTIONAL MATCH (t:MemoryUnitTombstone {id:$id}) FOREACH (_ IN CASE WHEN t IS NULL THEN [1] ELSE [] END | MERGE (m:MemoryUnit {id: $id}) ON CREATE SET m.isStub = true, m.stubCreatedAt = $stubCreatedAt)";
+        const string query = "OPTIONAL MATCH (t:MemoryUnitTombstone {id:$id}) OPTIONAL MATCH (f:MemoryUnitProjectionFence {id:$id, initialPair:true}) FOREACH (_ IN CASE WHEN t IS NULL AND f IS NULL THEN [1] ELSE [] END | MERGE (m:MemoryUnit {id: $id}) ON CREATE SET m.isStub = true, m.stubCreatedAt = $stubCreatedAt)";
 
         Dictionary<string, object> parameters = new()
         {
@@ -290,7 +324,14 @@ public sealed class GraphQueryBuilder : IGraphQueryBuilder
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(memoryUnitId);
 
-        const string query = "MATCH (m:MemoryUnit {id: $id}) DETACH DELETE m";
+        const string query = """
+            OPTIONAL MATCH (t:MemoryUnitTombstone {id:$id})
+            WITH t
+            MATCH (m {id:$id})
+            WHERE (m:MemoryUnit AND m.sourceVersion IS NULL)
+               OR (t IS NOT NULL AND (m:MemoryUnit OR m:MemoryUnitProjection OR m:MemoryUnitProjectionFence))
+            DETACH DELETE m
+            """;
 
         Dictionary<string, object> parameters = new()
         {
@@ -547,10 +588,16 @@ public sealed class GraphQueryBuilder : IGraphQueryBuilder
             setClause += ", r.previousConfidence = $previousConfidence";
         }
 
-        string query = $"MATCH (s:{sourceLabel} {{id: $sourceId}}), (t:{targetLabel} {{id: $targetId}}) MERGE (s)-[r:{edgeLabel}]->(t) {setClause}";
+        string versionFilter = CompatibilityProjectionEdgeGuard(edgeType);
+        string query = $"MATCH (s:{sourceLabel} {{id: $sourceId}}), (t:{targetLabel} {{id: $targetId}}){versionFilter} MERGE (s)-[r:{edgeLabel}]->(t) {setClause}";
 
         return (query, parameters);
     }
+
+    private static string CompatibilityProjectionEdgeGuard(EdgeType edgeType)
+        => edgeType is EdgeType.Contains or EdgeType.CausedBy or EdgeType.CorrelatedWith
+            ? " OPTIONAL MATCH (f:MemoryUnitProjectionFence {id:$targetId, initialPair:true}) WITH s, t, f WHERE t.sourceVersion IS NULL AND f IS NULL"
+            : string.Empty;
 
     /// <inheritdoc/>
     public (string Query, IDictionary<string, object> Parameters) BuildCountAnnotations(string memoryUnitId)

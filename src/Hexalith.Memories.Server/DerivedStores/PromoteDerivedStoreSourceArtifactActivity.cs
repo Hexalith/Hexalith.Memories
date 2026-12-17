@@ -56,7 +56,7 @@ internal sealed class PromoteDerivedStoreSourceArtifactActivity(
                 input.CausationId,
                 input.CorrelationId,
                 input.GenerationConfigurationJson,
-                input.CapturedAtUtc),
+                input.CapturedAtUtc) { Revision = input.Revision },
             CancellationToken.None).ConfigureAwait(false);
         return true;
     }

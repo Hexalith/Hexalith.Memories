@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.EventStoreIntegration;
 using System.Collections.Concurrent;
 using System.Text.Json;
 
+using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore.Domain.Aggregates;
 using Hexalith.Memories.EventStore.Domain.Commands;
 using Hexalith.Memories.EventStore.Domain.Events;
@@ -15,11 +16,12 @@ using Hexalith.Memories.EventStore.Domain.Results;
 using Hexalith.Memories.EventStore.Domain.States;
 
 /// <summary>Test fallback command store used when the EventStore gateway is not composed.</summary>
-internal sealed class InMemoryMemoriesCommandStore : IMemoriesCommandStore
+internal sealed class InMemoryMemoriesCommandStore : IMemoriesCommandStore, IAcceptedProjectionRevisionReader
 {
     private static readonly JsonSerializerOptions SerializerOptions = JsonSerializerOptions.Web;
 
     private readonly ConcurrentDictionary<string, (string OperationId, string Payload)> _entries = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string TenantId, string UnitId), (string OperationId, string Payload, long Sequence)> _ingestions = new();
     private readonly Dictionary<string, MemoriesTenantAggregateState> _tenants = new(StringComparer.Ordinal);
     private int _mutationCount;
 
@@ -117,6 +119,11 @@ internal sealed class InMemoryMemoriesCommandStore : IMemoriesCommandStore
         ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
         cancellationToken.ThrowIfCancellationRequested();
 
+        if (command is AcceptMemoryUnitIngestionCommand ingestion)
+        {
+            return Task.FromResult(CommitIngestion(tenantId, ingestion, messageId));
+        }
+
         string key = string.IsNullOrWhiteSpace(idempotencyKey)
             ? $"{tenantId}|{TCommand.Domain}|{command.AggregateId}|msg:{messageId}"
             : $"{tenantId}|{TCommand.Domain}|{command.AggregateId}|key:{idempotencyKey}";
@@ -145,5 +152,53 @@ internal sealed class InMemoryMemoriesCommandStore : IMemoriesCommandStore
             messageId,
             reasonCode: "idempotency_outcome_unknown",
             detail: "Concurrent idempotency state could not be confirmed."));
+    }
+
+    /// <inheritdoc/>
+    public Task<ProjectionRevision?> ReadAsync(
+        AcceptMemoryUnitIngestionCommand command, string operationId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_tenants)
+        {
+            if (_ingestions.TryGetValue((command.TenantId, command.MemoryUnitId), out var committed)
+                && committed.OperationId == operationId && committed.Payload == JsonSerializer.Serialize(command, SerializerOptions)
+                && _tenants.TryGetValue(command.TenantId, out MemoriesTenantAggregateState? tenant)
+                && tenant is { Status: TenantStatus.Active, SchemaGeneration: > 0, EmbeddingConfigurationEpoch: > 0 })
+            {
+                return Task.FromResult<ProjectionRevision?>(new(committed.Sequence,
+                    tenant.SchemaGeneration.Value, tenant.EmbeddingConfigurationEpoch.Value));
+            }
+        }
+
+        return Task.FromResult<ProjectionRevision?>(null);
+    }
+
+    private CommandAcceptanceResult CommitIngestion(string tenantId, AcceptMemoryUnitIngestionCommand command, string messageId)
+    {
+        if (command.TenantId != tenantId)
+        {
+            return CommandAcceptanceResult.Rejected(messageId, isConflict: false);
+        }
+
+        string payload = JsonSerializer.Serialize(command, SerializerOptions);
+        var key = (tenantId, command.MemoryUnitId);
+        if (!_ingestions.TryGetValue(key, out var existing))
+        {
+            // This test store supports the first ingestion mutation only. Preserve its sequence from
+            // the actual aggregate decision and record acceptance and readback evidence together.
+            int sequence = MemoryUnitAggregate.Handle(command, state: null).Events.Count;
+            if (_ingestions.TryAdd(key, (messageId, payload, sequence)))
+            {
+                _ = Interlocked.Increment(ref _mutationCount);
+                return CommandAcceptanceResult.Accepted(messageId);
+            }
+
+            existing = _ingestions[key];
+        }
+
+        return existing.Payload == payload
+            ? CommandAcceptanceResult.Accepted(existing.OperationId)
+            : CommandAcceptanceResult.Rejected(existing.OperationId, isConflict: true, reasonCode: "idempotency-conflict");
     }
 }

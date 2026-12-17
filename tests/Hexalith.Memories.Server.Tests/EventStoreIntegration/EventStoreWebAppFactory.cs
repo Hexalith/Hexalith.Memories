@@ -8,7 +8,9 @@ namespace Hexalith.Memories.Server.Tests.EventStoreIntegration;
 using Dapr.Client;
 
 using Hexalith.Memories.Server.Tests.Admission;
+using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore;
+using Hexalith.Memories.EventStore.Domain.Commands;
 using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.Tests.Infrastructure;
@@ -99,6 +101,8 @@ internal sealed class EventStoreWebAppFactory : WebApplicationFactory<Program>
 
     internal IMemoriesCommandStore MemoriesCommandStore { get; set; } = new InMemoryMemoriesCommandStore();
 
+    internal IAcceptedProjectionRevisionReader ProjectionRevisionReader { get; } = Substitute.For<IAcceptedProjectionRevisionReader>();
+
     internal ICaseProjectionWorkflowScheduler CaseProjectionWorkflowScheduler { get; set; } = new InMemoryCaseProjectionWorkflowScheduler();
 
     internal IFailedUnitsRegistry? FailedUnitsRegistryOverride { get; set; }
@@ -129,6 +133,8 @@ internal sealed class EventStoreWebAppFactory : WebApplicationFactory<Program>
     {
         RedisMultiplexer.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(RedisDatabase);
         FalkorDbMultiplexer.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(FalkorDbDatabase);
+        ProjectionRevisionReader.ReadAsync(Arg.Any<AcceptMemoryUnitIngestionCommand>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(new ProjectionRevision(1, ProjectionRevision.InitialSchemaGeneration, ProjectionRevision.InitialEmbeddingConfigurationEpoch));
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -197,6 +203,8 @@ internal sealed class EventStoreWebAppFactory : WebApplicationFactory<Program>
             services.AddSingleton(PreflightDedup);
             services.AddSingleton(IngestionWorkflowStateReader);
             services.AddSingleton(MemoriesCommandStore);
+            services.RemoveAll<IAcceptedProjectionRevisionReader>();
+            services.AddSingleton(ProjectionRevisionReader);
             services.AddSingleton(CaseProjectionWorkflowScheduler);
 
             if (FailedUnitsRegistryOverride is not null)

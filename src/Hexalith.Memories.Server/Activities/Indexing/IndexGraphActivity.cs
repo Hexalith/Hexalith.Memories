@@ -62,6 +62,31 @@ public sealed partial class IndexGraphActivity : WorkflowTraceLinkedActivity<Ind
         string graphId = input.TenantId;
 
         IDatabase ownershipStore = _redis.GetDatabase();
+        if (input.Revision is not null)
+        {
+            DateTimeOffset projectedAt = DateTimeOffset.UtcNow;
+            (string projectionQuery, IDictionary<string, object> projectionParameters) = _graphQueryBuilder.BuildWriteProjection(
+                input,
+                content,
+                JsonSerializer.Serialize(
+                    PersistenceModelMapper.ToStored(input.Metadata),
+                    MemoriesPersistenceJsonContext.Options),
+                projectedAt);
+            await TenantIngestionOwnership.GraphWriteAsync(
+                ownershipStore,
+                input.TenantId,
+                async () =>
+                {
+                    NFalkorDB.ResultSet projectionResult = await falkor.SelectGraph(graphId)
+                        .QueryAsync(projectionQuery, projectionParameters)
+                        .WaitAsync(GraphOperationTimeout)
+                        .ConfigureAwait(false);
+                    TryEmitStubResolvedTelemetry(projectionResult, input, projectedAt);
+                },
+                CancellationToken.None).ConfigureAwait(false);
+            return new IndexResult("graph", input.MemoryUnitId, input.TenantId);
+        }
+
         string writeIdentity = await TenantIngestionOwnership.BeginOperationAsync(ownershipStore, input.TenantId, CancellationToken.None).ConfigureAwait(false);
 
         try

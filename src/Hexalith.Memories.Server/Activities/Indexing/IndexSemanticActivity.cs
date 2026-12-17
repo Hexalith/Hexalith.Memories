@@ -12,6 +12,7 @@ using System.Runtime.InteropServices;
 using Dapr.Workflow;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.EventStore.Keys;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.Migration;
@@ -73,13 +74,16 @@ public sealed class IndexSemanticActivity : WorkflowTraceLinkedActivity<IndexInp
             input.EmbeddingDimensions);
 
         string? cloudEventSubject = TryGetMetadataValue(input.Metadata, "cloudevent.subject");
-        string hashKey = IndexSchemaDefinitions.BuildSemanticKey(input.TenantId, input.MemoryUnitId);
+        string hashKey = IndexSchemaDefinitions.BuildSemanticKey(input.TenantId, input.CaseId, input.MemoryUnitId, input.Revision);
 
         // Story 23.7 (A34): verify the tenant's raw semantic index once per process (existence + prefix + fields +
         // vector dimensions) instead of issuing FT.CREATE per document. TenantProvisioningWorkflow owns creation.
-        await _readinessVerifier
-            .EnsureReadyAsync(db, input.TenantId, TenantIndexFamily.Semantic, input.EmbeddingDimensions, CancellationToken.None)
-            .ConfigureAwait(false);
+        if (input.Revision is null or { IsInitialPair: true })
+        {
+            await _readinessVerifier
+                .EnsureReadyAsync(db, input.TenantId, TenantIndexFamily.Semantic, input.EmbeddingDimensions, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
 
         List<HashEntry> hashEntries =
         [
@@ -97,7 +101,16 @@ public sealed class IndexSemanticActivity : WorkflowTraceLinkedActivity<IndexInp
             hashEntries.Add(new HashEntry("cloudeventSubject", cloudEventSubject));
         }
 
-        await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, hashKey, [.. hashEntries], input.SourceInventoryTracked, input.CaseId, input.SourceUri, migrationAuthority: migrationAuthority).ConfigureAwait(false);
+        if (input.Revision is { } revision)
+        {
+            await SourcePublicationVisibility.WriteRevisionAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId, revision,
+                KeyFamily.RawVector, [(hashKey, [.. hashEntries])], input.SourceInventoryTracked, input.SourceUri, migrationAuthority).ConfigureAwait(false);
+        }
+        else
+        {
+            await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, hashKey, [.. hashEntries],
+                input.SourceInventoryTracked, input.CaseId, input.SourceUri, migrationAuthority: migrationAuthority, family: KeyFamily.RawVector).ConfigureAwait(false);
+        }
 
         _logger.LogInformation(
             "Indexed memory unit {MemoryUnitId} in Redis Vector for tenant {TenantId}",

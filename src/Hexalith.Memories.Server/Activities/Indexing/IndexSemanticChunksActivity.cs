@@ -14,6 +14,7 @@ using Dapr.Workflow;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Activities.Ingestion;
+using Hexalith.Memories.EventStore.Keys;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.Migration;
@@ -83,16 +84,20 @@ public sealed class IndexSemanticChunksActivity : WorkflowTraceLinkedActivity<Se
         // Story 23.7 (A34): verify the tenant's raw semantic index once per process instead of issuing FT.CREATE
         // before every chunked write. Creation stays owned by TenantProvisioningWorkflow; the marker check above
         // still runs on every invocation and is never skipped by the readiness cache.
-        await _readinessVerifier
-            .EnsureReadyAsync(db, input.TenantId, TenantIndexFamily.Semantic, input.EmbeddingDimensions, CancellationToken.None)
-            .ConfigureAwait(false);
+        if (input.Revision is null or { IsInitialPair: true })
+        {
+            await _readinessVerifier
+                .EnsureReadyAsync(db, input.TenantId, TenantIndexFamily.Semantic, input.EmbeddingDimensions, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
 
+        List<(string Key, HashEntry[] Entries)> documents = [];
         foreach (ChunkEmbeddingResult chunk in input.Chunks.OrderBy(static c => c.Sequence))
         {
             ResolvedSemanticChunk resolved = await ResolveChunkAsync(input, chunk).ConfigureAwait(false);
             ValidateChunk(input, resolved);
             byte[] vectorBytes = MemoryMarshal.AsBytes(resolved.Vector.AsSpan()).ToArray();
-            string hashKey = IndexSchemaDefinitions.BuildSemanticChunkKey(input.TenantId, input.MemoryUnitId, chunk.Sequence);
+            string hashKey = IndexSchemaDefinitions.BuildSemanticChunkKey(input.TenantId, input.CaseId, input.MemoryUnitId, chunk.Sequence, input.Revision);
 
             List<HashEntry> hashEntries =
             [
@@ -114,7 +119,21 @@ public sealed class IndexSemanticChunksActivity : WorkflowTraceLinkedActivity<Se
                 hashEntries.Add(new HashEntry("cloudeventSubject", cloudEventSubject));
             }
 
-            await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, hashKey, [.. hashEntries], input.SourceInventoryTracked, migrationAuthority: migrationAuthority).ConfigureAwait(false);
+            if (input.Revision is null)
+            {
+                await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, hashKey, [.. hashEntries],
+                    input.SourceInventoryTracked, migrationAuthority: migrationAuthority, family: KeyFamily.RawVector).ConfigureAwait(false);
+            }
+            else
+            {
+                documents.Add((hashKey, [.. hashEntries]));
+            }
+        }
+
+        if (input.Revision is { } revision)
+        {
+            await SourcePublicationVisibility.WriteRevisionAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId, revision,
+                KeyFamily.RawVector, documents, input.SourceInventoryTracked, migrationAuthority: migrationAuthority).ConfigureAwait(false);
         }
 
         _logger.LogInformation(

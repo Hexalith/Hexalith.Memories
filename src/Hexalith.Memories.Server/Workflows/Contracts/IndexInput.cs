@@ -8,6 +8,10 @@ namespace Hexalith.Memories.Server.Workflows.Contracts;
 /// <summary>Shared input for all three indexing activities (syntactic, semantic, graph).</summary>
 public sealed record IndexInput : IWorkflowTraceContextCarrier
 {
+    /// <summary>Gets the server-captured projection revision. Historical and compatibility inputs may omit it.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ProjectionRevision? Revision { get; init; }
+
     /// <summary>Gets whether writes are staged under durable source admission and unit erasure fences.</summary>
     public bool SourceInventoryTracked { get; init; }
 

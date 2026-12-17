@@ -102,15 +102,11 @@ public partial class GraphNodeMerger : IGraphNodeMerger
 
         FalkorDB falkor = new(_falkorDb.GetDatabase());
 
-        // 1. Merge case node
-        (string query, IDictionary<string, object> parameters) = _graphQueryBuilder.BuildMergeCaseNode(caseId);
-        await falkor.SelectGraph(tenantId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout, ct).ConfigureAwait(false);
-
-        // 2. Merge memory unit node
+        // Confirm the guarded node mutation before creating case or relationship records.
         // embeddingDimensions is not stored on the syntactic hash; use 0 as a placeholder so the
         // repaired node matches the non-dimensions schema. The authoritative dims live on the
         // semantic hash; dims on the graph node are informational only.
-        (query, parameters) = _graphQueryBuilder.BuildMergeMemoryUnitNode(
+        (string query, IDictionary<string, object> parameters) = _graphQueryBuilder.BuildMergeMemoryUnitNode(
             memoryUnitId,
             caseId,
             content,
@@ -123,9 +119,16 @@ public partial class GraphNodeMerger : IGraphNodeMerger
             ingestedBy,
             ingestedAt,
             metadataJson);
+        ResultSet merged = await falkor.SelectGraph(tenantId).QueryAsync(query, parameters)
+            .WaitAsync(GraphOperationTimeout, ct).ConfigureAwait(false);
+        if (merged.Statistics.PropertiesSet <= 0)
+        {
+            throw new InvalidOperationException("repair-graph-projection-write-refused");
+        }
+
+        (query, parameters) = _graphQueryBuilder.BuildMergeCaseNode(caseId);
         await falkor.SelectGraph(tenantId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout, ct).ConfigureAwait(false);
 
-        // 3. Contains edge case → memory unit
         (query, parameters) = _graphQueryBuilder.BuildMergeEdge(
             caseId,
             memoryUnitId,

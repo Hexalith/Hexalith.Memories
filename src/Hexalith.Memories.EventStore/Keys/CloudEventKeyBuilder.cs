@@ -33,7 +33,7 @@ internal sealed class CloudEventKeyBuilder
     {
         token.ThrowIfCancellationRequested();
         KeyFamily? family = _registry.Find(tag);
-        if (family is null || family.Destination == KeyFamily.DigestReservation.Destination)
+        if (family?.Destination != KeyFamily.CommandDestination)
         {
             return (null, KeyRefusal.UnknownFamily);
         }

@@ -10,9 +10,14 @@ internal sealed class RecordSourceInventoryOutputActivity(SourceInventoryStore i
     /// <inheritdoc />
     public override async Task<bool> RunAsync(WorkflowActivityContext context, SourceInventoryOutputInput input)
     {
-        await publication.CommitOrdinaryAsync(input.TenantId, input.CaseId, input.SourceUri, input.MemoryUnitId, CancellationToken.None).ConfigureAwait(false);
+        if (!await publication.CommitOrdinaryAsync(input.TenantId, input.CaseId, input.SourceUri, input.MemoryUnitId, CancellationToken.None,
+            input.Revision).ConfigureAwait(false))
+        {
+            return false;
+        }
+
         await inventory.CompleteAsync(input.TenantId, input.SourceUri, input.WorkflowInstanceId, input.CaseId, input.MemoryUnitId,
-            CancellationToken.None).ConfigureAwait(false);
+            CancellationToken.None, input.Revision).ConfigureAwait(false);
         if (environment?.IsProduction() == false && configuration?.GetValue("Memories:Testing:EnableSourceInventoryQualification", false) == true
             && configuration.GetValue("Memories:Testing:UseFakeEmbedding", false))
         {
