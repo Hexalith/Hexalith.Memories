@@ -5,12 +5,15 @@
 
 namespace Hexalith.Memories.IntegrationTests.EventStore;
 
+using System.Runtime.CompilerServices;
+
 using Dapr;
 using Dapr.Client;
 
 using Grpc.Core;
 
 using Hexalith.Memories.EventStore;
+using Hexalith.Memories.EventStore.Keys;
 using Hexalith.Memories.IntegrationTests.Fixtures;
 
 using Microsoft.Extensions.Logging.Abstractions;
@@ -32,6 +35,70 @@ public sealed class DaprStateStoreLiveSidecarTests
     private readonly DaprStateSidecarFixture _fixture;
 
     public DaprStateStoreLiveSidecarTests(DaprStateSidecarFixture fixture) => _fixture = fixture;
+
+    /// <summary>A collision cannot reach the consumer or change the winner, even after reopening the builder.</summary>
+    [Fact]
+    public async Task CloudEventKeys_OnlyPersistedOwnerReachesConsumerAndOtherTenantIsIndependent()
+    {
+        const string caseId = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        const string id = "shared-id";
+        string suffix = Guid.NewGuid().ToString("N")[..19];
+        string tenant = "a" + suffix;
+        string other = "b" + suffix;
+        string digest = new('0', 52);
+        CancellationToken token = TestContext.Current.CancellationToken;
+        var consumer = new List<(string Source, string Key)>();
+
+        [UnsafeAccessor(UnsafeAccessorKind.Constructor)]
+        static extern CloudEventKeyBuilder CreateBuilder(
+            DaprDigestReservation reservation, KeyFamilyRegistry registry, string? testDigest);
+
+        CloudEventKeyBuilder OpenBuilder() => CreateBuilder(
+            new DaprDigestReservation(_fixture.DaprClient,
+                Options.Create(new EventStoreStateStoreOptions { StateStoreName = _fixture.StateStoreName })),
+            KeyFamilyRegistry.Default, digest);
+
+        async Task<KeyRefusal> DeliverAsync(CloudEventKeyBuilder builder, string target, string source)
+        {
+            var result = await builder.BuildAsync(target, caseId, source, id, token);
+            if (result.Key is not null)
+            {
+                lock (consumer)
+                {
+                    consumer.Add((source, result.Key));
+                }
+            }
+
+            return result.Refusal;
+        }
+
+        Task<string> ReadOwnerAsync(string target) => _fixture.DaprClient.GetStateAsync<string>(
+            _fixture.StateStoreName, $"cdrv1u{target}u{digest}", ConsistencyMode.Strong, cancellationToken: token);
+
+        string[] sources = ["/Orders", "/orders"];
+        KeyRefusal[] outcomes = await Task.WhenAll(sources.Select(source => DeliverAsync(OpenBuilder(), tenant, source)));
+        outcomes.ShouldBe([KeyRefusal.None, KeyRefusal.DigestCollision], ignoreOrder: true);
+        string winner = sources[Array.IndexOf(outcomes, KeyRefusal.None)];
+        string loser = sources[Array.IndexOf(outcomes, KeyRefusal.DigestCollision)];
+        var admitted = consumer.ShouldHaveSingleItem();
+        admitted.Source.ShouldBe(winner);
+        admitted.Key.ShouldStartWith($"cev1u{tenant}u{caseId}u{digest}u");
+        (await ReadOwnerAsync(tenant)).ShouldBe("source\0" + winner);
+
+        CloudEventKeyBuilder reopened = OpenBuilder();
+        (await DeliverAsync(reopened, tenant, loser)).ShouldBe(KeyRefusal.DigestCollision);
+        consumer.ShouldHaveSingleItem();
+        (await DeliverAsync(reopened, tenant, winner)).ShouldBe(KeyRefusal.None);
+        consumer.ShouldBe([admitted, admitted]);
+
+        (await DeliverAsync(reopened, other, loser)).ShouldBe(KeyRefusal.None);
+        consumer.Count.ShouldBe(3);
+        consumer[2].Source.ShouldBe(loser);
+        consumer[2].Key.ShouldStartWith($"cev1u{other}u{caseId}u{digest}u");
+        consumer[2].Key.ShouldNotBe(admitted.Key);
+        (await ReadOwnerAsync(other)).ShouldBe("source\0" + loser);
+        (await ReadOwnerAsync(tenant)).ShouldBe("source\0" + winner);
+    }
 
     [Fact]
     public async Task AggregateCaseMapping_FirstWrite_IsFirstWriterWinsAgainstLiveStatestore()
