@@ -35,13 +35,17 @@ Enable or disable enrollment in a fresh topology or after pending provisioning a
 
 ### Confirmed ingestion projection admission
 
-After EventStore confirms a file or URL ingestion, the Server reads the matching event from the verified native `memories-memory-units` stream. It obtains the committed schema generation and embedding epoch from the tenant configuration actor before scheduling. An unavailable proof or active pair returns `503 INGESTION_SCHEDULING_PENDING_RECOVERY` with the accepted unit and operation IDs. Retrying with the same idempotency token reconciles the acceptance. A tokenless retry creates a new ingestion identity and cannot resume the accepted unit. The inline ingestion route rejects a client-supplied `revision` with `400 INVALID_INPUT`.
+After EventStore confirms file or URL ingestion, the Server reads the matching event from the verified native `memories-memory-units` stream. It obtains the committed schema generation and embedding epoch from the tenant configuration actor before scheduling. An unavailable proof or active pair returns `503 INGESTION_SCHEDULING_PENDING_RECOVERY` with `Retry-After`, `X-Memories-Memory-Unit-Id`, and `X-Memories-Operation-Id`. Keep both IDs and the original request.
 
-Enroll the Server workload for bound native stream reads on both `memories-tenants` and `memories-memory-units` at the EventStore gateway. Set its comma-delimited `Authentication:BoundStreamRead:AllowedDomains:<workload>` entry and public key at the gateway, and configure the corresponding Server-side `Authentication:BoundStreamRead:PrivateKey` through the deployment's secret delivery. Use the existing Dapr EventStore invocation route. Tenant registrations from before projection-pair provisioning require the approved pre-release reset to obtain committed pair evidence. Derived-store case correction needs an authoritative reassignment for revisioned source artifacts. The current correction worker returns `CORRECTION_PROJECTION_REVISION_REQUIRED` for those artifacts.
+After the retry interval, send the original `IngestionInput` to `POST /api/v1/ingest/resume/{memoryUnitId}/{operationId}` or the original `UrlIngestionRequest` to `POST /api/v1/ingest/url/resume/{memoryUnitId}/{operationId}`. Use the original bearer subject and file bytes or a verifiable source reference. The Server checks current tenant access, the case projection and its native EventStore stream, and the exact committed operation, principal, and request before reusing the original workflow ID. It returns the usual `202` response with the original operation ID or a retryable `503` while proof or scheduling is unavailable. An ineligible case or unit, different principal, or mismatched intent returns `409 INGESTION_RESUME_REFUSED` when the conflict can be verified.
+
+Submissions with an idempotency token can still reconcile by retrying the original submission with the same token. Ordinary tokenless submissions retain fresh identities and the existing file preflight. The inline ingestion route rejects a client-supplied `revision` with `400 INVALID_INPUT`.
+
+Enroll the Server workload for bound native stream reads on `memories-tenants`, `memories-memory-units`, and `memories-cases` at the EventStore gateway. Set its comma-delimited `Authentication:BoundStreamRead:AllowedDomains:<workload>` entry and public key at the gateway, and configure the corresponding Server-side `Authentication:BoundStreamRead:PrivateKey` through the deployment's secret delivery. Use the existing Dapr EventStore invocation route. Tenant registrations from before projection-pair provisioning require the approved pre-release reset to obtain committed pair evidence. Derived-store case correction needs an authoritative reassignment for revisioned source artifacts. The current correction worker returns `CORRECTION_PROJECTION_REVISION_REQUIRED` for those artifacts.
 
 ## REST `/api/v1/*` operation surface
 
-All 59 routes below are minimal-API endpoints mapped in `src/Hexalith.Memories.Server/Program.cs` (`app.MapGet/Post/Put/Delete/Patch`). There are no `MapGroup`/route-group prefixes; each path is the full template. The drift-guard test derives this list from the source, so a newly added endpoint that is not documented here fails the build.
+All 61 routes below are minimal-API endpoints mapped in `src/Hexalith.Memories.Server/Program.cs` (`app.MapGet/Post/Put/Delete/Patch`). There are no `MapGroup`/route-group prefixes; each path is the full template. The drift-guard test derives this list from the source, so a newly added endpoint that is not documented here fails the build.
 
 For the directory submission and status routes, see the allowlist, batch scheduling, and
 recovery contract in [Directory Ingestion Operations](./directory-ingestion.md).
@@ -53,6 +57,8 @@ recovery contract in [Directory Ingestion Operations](./directory-ingestion.md).
 | Source inventory | `POST /api/v1/tenants/{tenantId}/source-inventory/fence` | Durably close exact-source admission for transient cleanup or permanent erasure. |
 | Ingestion | `GET /api/v1/ingest/{instanceId}` | Read a tenant-authorized safe ingestion workflow status projection (`IngestionWorkflowStatus`), not raw Dapr `WorkflowState`. |
 | Ingestion | `POST /api/v1/ingest/url` | Ingest content from a URL. |
+| Ingestion | `POST /api/v1/ingest/resume/{memoryUnitId}/{operationId}` | Resume scheduling of durably accepted file ingestion. |
+| Ingestion | `POST /api/v1/ingest/url/resume/{memoryUnitId}/{operationId}` | Resume scheduling of durably accepted URL ingestion. |
 | Ingestion | `POST /api/v1/ingest/directory` | Ingest a directory batch. |
 | Ingestion | `GET /api/v1/ingest/batches/{batchId}` | Read directory-batch ingestion status after authorizing the stored batch tenant before per-file status fan-out. |
 | Tenants | `GET /api/v1/tenants/{tenantId}/embedding-config` | Read the tenant embedding configuration. |
@@ -241,7 +247,7 @@ A structure-aware drift-guard test protects this contract:
 [`tests/Hexalith.Memories.Server.Tests/Deployment/RouteSurfaceContractTests.cs`](../../tests/Hexalith.Memories.Server.Tests/Deployment/RouteSurfaceContractTests.cs). It runs on every build in the Docker-free Server test project and enforces:
 
 - **Forward tie (code → exact row), the core sync guard:** every registered application HTTP method and route pattern from the Production Server endpoint data source must be unique and appear exactly once as the normalized Method + path cell in the exact REST table.
-- **Count tie:** the number of registered application `/api/v1/*` routes (currently **59**, excluding the separate Dapr health probe) must equal the REST table's data-row count — defending against silent omission, duplicate rows, and phantom rows.
+- **Count tie:** the number of registered application `/api/v1/*` routes (currently **61**, excluding the separate Dapr health probe) must equal the REST table's data-row count — defending against silent omission, duplicate rows, and phantom rows.
 - **Pub/sub constant tie (bidirectional):** the exact two-row pub/sub table is tied to `MapSubscribeHandler()`, `EventIngestionController.PubSubName`, `TopicEnvVar`, `[Route("events")]`, and `[HttpPost("ingest")]`.
 - **Health constant tie:** the exact three-row health table binds each path cell to its adjacent `HealthEndpointPaths.Health` / `.Alive` / `.Ready` constant cell.
 - **`/process` negative tie:** inspects registered native Server endpoints and recursively scans production C# and Razor route declarations. The owning section also records the dedicated EventStore SDK route.

@@ -14,6 +14,7 @@ using Dapr.Client;
 using Dapr.Workflow;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Contracts.V1.Identifiers;
 using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Actors;
@@ -54,16 +55,25 @@ internal static class IngestionEndpoints
     {
         ArgumentNullException.ThrowIfNull(app);
 
-        app.MapPost(MemoriesRoutes.Ingest, async (
+        foreach (string route in new[] { MemoriesRoutes.Ingest, MemoriesRoutes.ResumeIngest })
+        {
+            app.MapPost(route, IngestFileAsync)
+                .WithMetadata(new RequestSizeLimitAttribute(2 * 1024 * 1024))
+                .AddEndpointFilter<TenantAuthorizationEndpointFilter>()
+                .AddEndpointFilter<InboundRateLimitEndpointFilter>();
+        }
+
+        async Task<IResult> IngestFileAsync(
             V1IngestionAcceptanceCoordinator acceptanceCoordinator,
             TenantStatusGuard tenantGuard,
+            CaseService cases,
             SourceInventoryStore sourceInventory,
             RefreshPublicationStore refreshPublication,
             ILogger<AccessTelemetryCategory> auditLogger,
             HttpContext httpContext,
-            IngestionInput? input) =>
+            IngestionInput? input)
         {
-            long scheduledDocumentCount = 1;
+            long scheduledDocumentCount = httpContext.Request.RouteValues.ContainsKey("operationId") ? 0 : 1;
             using EndpointTelemetryScope scope = CreateEndpointAuditScope(
                 auditLogger,
                 httpContext,
@@ -107,6 +117,11 @@ internal static class IngestionEndpoints
                     return Results.BadRequest(validationError);
                 }
 
+                if (ValidateResumeTenant(httpContext, input.TenantId, scope) is { } forbidden)
+                {
+                    return forbidden;
+                }
+
                 ErrorResponse? tenantStatusError = await tenantGuard.ValidateTenantActiveAsync(input.TenantId, CancellationToken.None);
                 if (tenantStatusError is not null)
                 {
@@ -128,24 +143,19 @@ internal static class IngestionEndpoints
                 }
 
                 string operationScope = IngestionAcceptanceIdentity.ResolveOperationScope(input);
-                return await acceptanceCoordinator
-                    .ExecuteAsync(
-                        httpContext,
-                        input,
-                        operationScope,
-                        createAcceptedResult: (instanceId, operationId) =>
+                return await DispatchAsync(acceptanceCoordinator, cases, httpContext, input, operationScope,
+                    (instanceId, operationId) =>
+                    {
+                        if (input.RefreshExistingSource)
                         {
-                            if (input.RefreshExistingSource)
-                            {
-                                httpContext.Response.Headers[SourceRefreshProtocol.AcknowledgementHeader] = SourceRefreshProtocol.Version;
-                            }
+                            httpContext.Response.Headers[SourceRefreshProtocol.AcknowledgementHeader] = SourceRefreshProtocol.Version;
+                        }
 
-                            return Results.Accepted(
-                                MemoriesRoutes.IngestStatusLocation(instanceId),
-                                new IngestionAcceptedResponse(instanceId, instanceId, operationId));
-                        },
-                        onErrorCode: scope.MarkValidationError,
-                        cancellationToken: httpContext.RequestAborted)
+                        return Results.Accepted(
+                            MemoriesRoutes.IngestStatusLocation(instanceId),
+                            new IngestionAcceptedResponse(instanceId, instanceId, operationId));
+                    },
+                    scope.MarkValidationError, onScheduled: null, onDispatched: () => TelemetryMetricsRecorder.RecordIngestSuccess(scope.TenantIdTag), httpContext.RequestAborted)
                     .ConfigureAwait(false);
             }
             catch (InvalidOperationException ex) when (ex.Message == "source-inventory-admission-closed")
@@ -171,14 +181,17 @@ internal static class IngestionEndpoints
                 return Results.Conflict(new ErrorResponse("SOURCE_REVISION_CONFLICT", "The canonical source predecessor changed before admission.",
                     "Read the current canonical source identity and retry the same logical revision with that predecessor."));
             }
+            catch (Exception ex) when (IsTransientResumeFailure(httpContext, ex, out string memoryUnitId, out string operationId))
+            {
+                return V1IngestionAcceptanceCoordinator.CreateSchedulingPendingRecoveryResult(
+                    httpContext, memoryUnitId, operationId, scope.MarkValidationError, confirmed: false);
+            }
             catch (Exception ex)
             {
                 scope.MarkUnhandledException(ex);
                 throw;
             }
-        }).WithMetadata(new RequestSizeLimitAttribute(2 * 1024 * 1024))
-            .AddEndpointFilter<TenantAuthorizationEndpointFilter>()
-            .AddEndpointFilter<InboundRateLimitEndpointFilter>();
+        }
 
         app.MapGet(MemoriesRoutes.IngestStatus, async (
             IIngestionWorkflowStateReader workflowStateReader,
@@ -235,7 +248,7 @@ internal static class IngestionEndpoints
                         return Results.Json(new ErrorResponse(
                             "INGESTION_HANDOFF_UNCONFIRMED",
                             "The admission owner retained this operation, but its workflow status is not yet confirmed.",
-                            "Reconcile the original acceptance and retry with the exact original payload and idempotency token. Do not start a new operation."),
+                            "Use the matching resume route with the original acceptance IDs and request, or retry the original submission with its idempotency token if one was supplied."),
                             statusCode: StatusCodes.Status503ServiceUnavailable);
                     }
                 }
@@ -280,18 +293,26 @@ internal static class IngestionEndpoints
             return Results.Ok(status);
         });
 
-        app.MapPost(MemoriesRoutes.IngestUrl, async (
+        foreach (string route in new[] { MemoriesRoutes.IngestUrl, MemoriesRoutes.ResumeIngestUrl })
+        {
+            app.MapPost(route, IngestUrlAsync)
+                .AddEndpointFilter<TenantAuthorizationEndpointFilter>()
+                .AddEndpointFilter<InboundRateLimitEndpointFilter>();
+        }
+
+        async Task<IResult> IngestUrlAsync(
             V1IngestionAcceptanceCoordinator acceptanceCoordinator,
             TenantStatusGuard tenantGuard,
+            CaseService cases,
             SourceInventoryStore sourceInventory,
             Microsoft.Extensions.Options.IOptions<UrlFetcherOptions> urlFetcherOptions,
             ILoggerFactory loggerFactory,
             ILogger<AccessTelemetryCategory> auditLogger,
             HttpContext httpContext,
             UrlIngestionRequest? request,
-            CancellationToken cancellationToken) =>
+            CancellationToken cancellationToken)
         {
-            long scheduledDocumentCount = 1;
+            long scheduledDocumentCount = httpContext.Request.RouteValues.ContainsKey("operationId") ? 0 : 1;
             using EndpointTelemetryScope scope = CreateEndpointAuditScope(
                 auditLogger,
                 httpContext,
@@ -332,6 +353,11 @@ internal static class IngestionEndpoints
                     return Results.BadRequest(validationError);
                 }
 
+                if (ValidateResumeTenant(httpContext, request.TenantId, scope) is { } forbidden)
+                {
+                    return forbidden;
+                }
+
                 ErrorResponse? tenantStatusError = await tenantGuard.ValidateTenantActiveAsync(request.TenantId, cancellationToken);
                 if (tenantStatusError is not null)
                 {
@@ -362,11 +388,8 @@ internal static class IngestionEndpoints
                     IdempotencyToken = request.IdempotencyToken,
                 };
 
-                return await acceptanceCoordinator
-                    .ExecuteAsync(
-                        httpContext,
-                        input,
-                        IngestionAcceptanceIdentity.OperationIngestUrl,
+                return await DispatchAsync(
+                        acceptanceCoordinator, cases, httpContext, input, IngestionAcceptanceIdentity.OperationIngestUrl,
                         createAcceptedResult: (instanceId, operationId) => Results.Accepted(
                             MemoriesRoutes.IngestStatusLocation(instanceId),
                             new UrlIngestionResponse(instanceId, request.Url, instanceId)
@@ -383,6 +406,7 @@ internal static class IngestionEndpoints
                             request.TenantId,
                             request.CaseId,
                             instanceId),
+                        onDispatched: () => TelemetryMetricsRecorder.RecordIngestSuccess(scope.TenantIdTag),
                         cancellationToken: cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -392,13 +416,17 @@ internal static class IngestionEndpoints
                 IngestionEndpointLog.LogUrlIngestionRejected(urlLogger, request?.TenantId ?? "(missing)", request?.CaseId ?? "(missing)", "SOURCE_ADMISSION_CLOSED");
                 return Results.Conflict(new ErrorResponse("SOURCE_ADMISSION_CLOSED", "This source is fenced against new producers.", "Permanent erasure fences cannot be reopened."));
             }
+            catch (Exception ex) when (IsTransientResumeFailure(httpContext, ex, out string memoryUnitId, out string operationId))
+            {
+                return V1IngestionAcceptanceCoordinator.CreateSchedulingPendingRecoveryResult(
+                    httpContext, memoryUnitId, operationId, scope.MarkValidationError, confirmed: false);
+            }
             catch (Exception ex)
             {
                 scope.MarkUnhandledException(ex);
                 throw;
             }
-        }).AddEndpointFilter<TenantAuthorizationEndpointFilter>()
-            .AddEndpointFilter<InboundRateLimitEndpointFilter>();
+        }
 
         app.MapPost(MemoriesRoutes.IngestDirectory, async (
             DirectoryIngestionService directoryService,
@@ -758,6 +786,64 @@ internal static class IngestionEndpoints
         }
 
         return null;
+    }
+
+    private static bool IsTransientResumeFailure(
+        HttpContext context, Exception exception, out string memoryUnitId, out string operationId)
+    {
+        memoryUnitId = context.Request.RouteValues["memoryUnitId"] as string ?? string.Empty;
+        operationId = context.Request.RouteValues["operationId"] as string ?? string.Empty;
+        return memoryUnitId.Length > 0 && operationId.Length > 0
+            && (exception is RedisConnectionException or RedisTimeoutException || WorkAdmissionHttp.IsUnavailable(exception));
+    }
+
+    private static IResult? ValidateResumeTenant(HttpContext context, string tenantId, EndpointTelemetryScope scope)
+    {
+        if (context.Request.RouteValues.ContainsKey("operationId")
+            && !Equals(context.Items[AuthorizedTenantAccessor.HttpContextItemKey], tenantId))
+        {
+            scope.MarkTenantRejected("TENANT_FORBIDDEN");
+            return ErrorResults.TenantForbiddenResult();
+        }
+
+        return null;
+    }
+
+    private static async Task<IResult> DispatchAsync(
+        V1IngestionAcceptanceCoordinator coordinator,
+        CaseService cases,
+        HttpContext context,
+        IngestionInput input,
+        string operationScope,
+        Func<string, string, IResult> createAcceptedResult,
+        Action<string> onErrorCode,
+        Action<string>? onScheduled,
+        Action onDispatched,
+        CancellationToken cancellationToken)
+    {
+        if (context.Request.RouteValues["operationId"] is not string operationId)
+        {
+            return await coordinator.ExecuteAsync(context, input, operationScope, createAcceptedResult, onErrorCode, onScheduled, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        if (context.Request.RouteValues["memoryUnitId"] is not string memoryUnitId
+            || !CaseAndMemoryUnitIdentifierValidator.IsValid(memoryUnitId)
+            || operationId.Length is 0 or > 200
+            || !operationId.All(c => char.IsAsciiLetterOrDigit(c) || c == '-'))
+        {
+            onErrorCode("INVALID_INPUT");
+            return Results.BadRequest(ErrorResults.InvalidInput("Invalid ingestion resume locator.", "Use the original acceptance IDs."));
+        }
+
+        Case? target = await cases.ReadCaseRecordAsync(input.TenantId, input.CaseId).ConfigureAwait(false);
+        if (target is not { Status: CaseStatus.Active } || target.Id != input.CaseId || target.TenantId != input.TenantId)
+        {
+            return V1IngestionAcceptanceCoordinator.RefuseResume(onErrorCode);
+        }
+
+        return await coordinator.ResumeAsync(context, input, operationScope, memoryUnitId, operationId,
+            createAcceptedResult, onErrorCode, onScheduled, onDispatched, cancellationToken).ConfigureAwait(false);
     }
 
     private static ErrorResponse? ValidateIngestionRequest(IngestionInput input)

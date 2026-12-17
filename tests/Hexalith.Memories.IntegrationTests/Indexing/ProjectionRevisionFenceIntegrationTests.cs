@@ -189,6 +189,15 @@ public sealed class ProjectionRevisionFenceIntegrationTests(RedisStackFixture re
                 concurrentNew with { SourceVersion = concurrentNew.SourceVersion + 1 }, "dependent revision")
                 with { CausationId = unit };
             await WriteAsync(adapter, dependent, wholeVectorUnit, chunkCount: 1);
+
+            string stubId = CaseAndMemoryUnitIdIssuer.Issue();
+            IndexInput otherDependent = Input(tenant, caseId, CaseAndMemoryUnitIdIssuer.Issue(),
+                concurrentNew, "dependent with unversioned cause stub") with { CausationId = stubId };
+            await WriteAsync(adapter, otherDependent, wholeVectorUnit, chunkCount: 1);
+            NFalkorDB.Graph tenantGraph = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase()).SelectGraph(tenant);
+            (string cleanup, IDictionary<string, object> cleanupParameters) = _graphQueries.BuildDeleteMemoryUnitNode(stubId);
+            await tenantGraph.QueryAsync(cleanup, cleanupParameters);
+            await AssertGraphEdgeCountsAsync(tenantGraph, otherDependent.MemoryUnitId, contains: 1, causedBy: 1, correlatedWith: 0);
         }
 
         await RemoveAsync(concurrentNew);

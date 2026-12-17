@@ -10,6 +10,12 @@ using Dapr.Actors;
 /// <summary>Serializes each tenant's work identities and owned capacity changes.</summary>
 public interface ITenantWorkQuotaActor : IActor
 {
+    /// <summary>Claims the start of an accepted ingestion until its scheduling deadline.</summary>
+    Task<bool> TryClaimIngestionScheduleAsync(string workflowId, string owner);
+
+    /// <summary>Releases only this caller's accepted scheduling lease.</summary>
+    Task<bool> ReleaseIngestionScheduleAsync(string workflowId, string owner);
+
     /// <summary>Repairs or reserves pending capacity for the same identity.</summary>
     Task<WorkReservation?> ReserveAsync(string workId, WorkKind kind, string? workflowId);
 

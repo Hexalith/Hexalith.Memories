@@ -53,6 +53,7 @@ public sealed class CaseAndMemoryUnitIdIssuanceTests
         }
 
         AssertHandoff("Ingestion/V1IngestionAcceptanceCoordinator.cs", "ExecuteAsync", "memoryUnitId", "instanceId");
+        AssertHandoff("Ingestion/V1IngestionAcceptanceCoordinator.cs", "ResumeAsync", "memoryUnitId", "operationId", "instanceId");
         AssertHandoff("Ingestion/DaprIngestionWorkflowScheduler.cs", "ScheduleAsync", "instanceId");
         AssertHandoff("Ingestion/DaprIngestionWorkflowScheduler.cs", "ScheduleAdmittedAsync", "instanceId");
         AssertHandoff("Ingestion/DaprIngestionWorkflowScheduler.cs", "ScheduleCoreAsync", "instanceId");
@@ -75,6 +76,8 @@ public sealed class CaseAndMemoryUnitIdIssuanceTests
                 "Ingestion/DirectoryIngestionService.cs:ScheduleAdmittedAsync:requestedInstanceId",
                 "Ingestion/DirectoryIngestionService.cs:ScheduleAsync:requestedInstanceId",
                 "Ingestion/V1IngestionAcceptanceCoordinator.cs:ScheduleAcceptedAdmittedAsync:memoryUnitId",
+                "Ingestion/V1IngestionAcceptanceCoordinator.cs:ScheduleAcceptedAsync:memoryUnitId",
+                "Ingestion/V1IngestionAcceptanceCoordinator.cs:ScheduleAcceptedAsync:memoryUnitId",
                 "Ingestion/V1IngestionAcceptanceCoordinator.cs:ScheduleAcceptedAsync:memoryUnitId",
             ]);
 
@@ -121,6 +124,11 @@ public sealed class CaseAndMemoryUnitIdIssuanceTests
             .Concat(root.DescendantNodes().OfType<ParameterSyntax>()
                 .Where(parameter => IsSchedulerType(parameter.Type))
                 .Select(parameter => parameter.Identifier.ValueText))
+            .Concat(root.DescendantNodes().OfType<DeclarationPatternSyntax>()
+                .Where(pattern => IsSchedulerType(pattern.Type))
+                .Select(pattern => pattern.Designation)
+                .OfType<SingleVariableDesignationSyntax>()
+                .Select(variable => variable.Identifier.ValueText))
             .ToHashSet(StringComparer.Ordinal);
 
         foreach (var invocation in root.DescendantNodes().OfType<InvocationExpressionSyntax>())

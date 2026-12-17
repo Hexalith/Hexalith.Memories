@@ -86,6 +86,12 @@ package still passes the raw dedup instance directly to Dapr.
 New REST, directory and annotation histories use their pre-issued instance ID as
 the business output ID. REST token derivation retains tenant, case and operation
 scope and preserves the EventStore operation ID and idempotency key derivation.
+Explicit V1 resume reconstructs the original command for native readback and
+schedules only the committed unit ID. The accepted-start scheduler holds a
+tenant-scoped lease across workflow state inspection and dispatch, then
+reconciles retries with the existing instance and source inventory. The lease
+owner releases it after a settled handoff. An ambiguous handoff retains it
+until expiry so another request can check workflow state before starting.
 Annotation children use the ID on the parent input. Their optional generation
 evidence reaches the admission activity in its internal input and stays outside
 the public ingestion contract.

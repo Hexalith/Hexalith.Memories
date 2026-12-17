@@ -21,7 +21,7 @@ internal sealed class InMemoryMemoriesCommandStore : IMemoriesCommandStore, IAcc
     private static readonly JsonSerializerOptions SerializerOptions = JsonSerializerOptions.Web;
 
     private readonly ConcurrentDictionary<string, (string OperationId, string Payload)> _entries = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<(string TenantId, string UnitId), (string OperationId, string Payload, long Sequence)> _ingestions = new();
+    private readonly ConcurrentDictionary<(string TenantId, string UnitId), (string OperationId, string Payload, long Sequence, string ActorId)> _ingestions = new();
     private readonly Dictionary<string, MemoriesTenantAggregateState> _tenants = new(StringComparer.Ordinal);
     private int _mutationCount;
 
@@ -121,7 +121,7 @@ internal sealed class InMemoryMemoriesCommandStore : IMemoriesCommandStore, IAcc
 
         if (command is AcceptMemoryUnitIngestionCommand ingestion)
         {
-            return Task.FromResult(CommitIngestion(tenantId, ingestion, messageId));
+            return Task.FromResult(CommitIngestion(tenantId, ingestion, messageId, actorId));
         }
 
         string key = string.IsNullOrWhiteSpace(idempotencyKey)
@@ -155,26 +155,36 @@ internal sealed class InMemoryMemoriesCommandStore : IMemoriesCommandStore, IAcc
     }
 
     /// <inheritdoc/>
-    public Task<ProjectionRevision?> ReadAsync(
+    public async Task<ProjectionRevision?> ReadAsync(
         AcceptMemoryUnitIngestionCommand command, string operationId, CancellationToken cancellationToken)
+        => (await ReadForResumeAsync(command, operationId, actorId: null, cancellationToken).ConfigureAwait(false)).Revision;
+
+    /// <inheritdoc/>
+    public Task<(ProjectionRevision? Revision, bool Refused)> ReadForResumeAsync(
+        AcceptMemoryUnitIngestionCommand command, string operationId, string? actorId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (_tenants)
         {
             if (_ingestions.TryGetValue((command.TenantId, command.MemoryUnitId), out var committed)
-                && committed.OperationId == operationId && committed.Payload == JsonSerializer.Serialize(command, SerializerOptions)
                 && _tenants.TryGetValue(command.TenantId, out MemoriesTenantAggregateState? tenant)
                 && tenant is { Status: TenantStatus.Active, SchemaGeneration: > 0, EmbeddingConfigurationEpoch: > 0 })
             {
-                return Task.FromResult<ProjectionRevision?>(new(committed.Sequence,
-                    tenant.SchemaGeneration.Value, tenant.EmbeddingConfigurationEpoch.Value));
+                if (committed.OperationId != operationId || committed.Payload != JsonSerializer.Serialize(command, SerializerOptions)
+                    || (actorId is not null && committed.ActorId != actorId))
+                {
+                    return Task.FromResult<(ProjectionRevision?, bool)>((null, true));
+                }
+
+                return Task.FromResult<(ProjectionRevision?, bool)>((new(committed.Sequence,
+                    tenant.SchemaGeneration.Value, tenant.EmbeddingConfigurationEpoch.Value), false));
             }
         }
 
-        return Task.FromResult<ProjectionRevision?>(null);
+        return Task.FromResult<(ProjectionRevision?, bool)>((null, false));
     }
 
-    private CommandAcceptanceResult CommitIngestion(string tenantId, AcceptMemoryUnitIngestionCommand command, string messageId)
+    private CommandAcceptanceResult CommitIngestion(string tenantId, AcceptMemoryUnitIngestionCommand command, string messageId, string actorId)
     {
         if (command.TenantId != tenantId)
         {
@@ -188,7 +198,7 @@ internal sealed class InMemoryMemoriesCommandStore : IMemoriesCommandStore, IAcc
             // This test store supports the first ingestion mutation only. Preserve its sequence from
             // the actual aggregate decision and record acceptance and readback evidence together.
             int sequence = MemoryUnitAggregate.Handle(command, state: null).Events.Count;
-            if (_ingestions.TryAdd(key, (messageId, payload, sequence)))
+            if (_ingestions.TryAdd(key, (messageId, payload, sequence, actorId)))
             {
                 _ = Interlocked.Increment(ref _mutationCount);
                 return CommandAcceptanceResult.Accepted(messageId);

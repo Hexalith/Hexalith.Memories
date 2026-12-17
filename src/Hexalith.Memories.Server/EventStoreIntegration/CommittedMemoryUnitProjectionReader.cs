@@ -35,8 +35,61 @@ internal sealed class CommittedMemoryUnitProjectionReader(
     /// <inheritdoc/>
     public async Task<ProjectionRevision?> ReadAsync(
         AcceptMemoryUnitIngestionCommand command, string operationId, CancellationToken cancellationToken)
+        => (await ReadCoreAsync(command, operationId, actorId: null, cancellationToken).ConfigureAwait(false)).Revision;
+
+    /// <inheritdoc/>
+    public Task<(ProjectionRevision? Revision, bool Refused)> ReadForResumeAsync(
+        AcceptMemoryUnitIngestionCommand command, string operationId, string actorId, CancellationToken cancellationToken)
+        => ReadCoreAsync(command, operationId, actorId, cancellationToken);
+
+    private async Task<(ProjectionRevision? Revision, bool Refused)> ReadCoreAsync(
+        AcceptMemoryUnitIngestionCommand command, string operationId, string? actorId, CancellationToken cancellationToken)
     {
         var identity = new AggregateIdentity(command.TenantId, MemoriesDomain.MemoryUnits, command.MemoryUnitId);
+        AuthoritativeEventStream? stream = await ReadVerifiedStreamAsync(identity, cancellationToken).ConfigureAwait(false);
+        if (stream is null)
+        {
+            return (null, false);
+        }
+
+        (long? sequence, bool refused) = FindAcceptedSequence(stream, command, operationId, actorId, cancellationToken);
+        if (sequence is null)
+        {
+            return (null, refused);
+        }
+
+        if (actorId is not null)
+        {
+            bool? liveCase = await ReadCaseEligibilityAsync(command, cancellationToken).ConfigureAwait(false);
+            if (liveCase != true)
+            {
+                return (null, liveCase == false);
+            }
+        }
+
+        ITenantConfigurationActor actor = actorProxyFactory.CreateActorProxy<ITenantConfigurationActor>(
+            new ActorId(command.TenantId), nameof(TenantConfigurationActor));
+        TenantProjectionPair? pair = await actor.GetProjectionPairAsync(cancellationToken).ConfigureAwait(false);
+        return pair is { SchemaGeneration: > 0, EmbeddingConfigurationEpoch: > 0 }
+            ? (new(sequence.Value, pair.SchemaGeneration, pair.EmbeddingConfigurationEpoch), false)
+            : (null, false);
+    }
+
+    private async Task<bool?> ReadCaseEligibilityAsync(AcceptMemoryUnitIngestionCommand command, CancellationToken cancellationToken)
+    {
+        var identity = new AggregateIdentity(command.TenantId, MemoriesDomain.Cases, command.CaseId);
+        AuthoritativeEventStream? stream = await ReadVerifiedStreamAsync(identity, cancellationToken).ConfigureAwait(false);
+        if (stream is null)
+        {
+            return null;
+        }
+
+        return stream.Events.Count(item => IsEvent<CaseCreatedEvent>(item)) == 1
+            && !stream.Events.Any(IsEvent<CaseDeletionRequestedEvent>);
+    }
+
+    private async Task<AuthoritativeEventStream?> ReadVerifiedStreamAsync(AggregateIdentity identity, CancellationToken cancellationToken)
+    {
         AuthoritativeStreamReadResult result = await source.ReadAsync(identity, cancellationToken).ConfigureAwait(false);
         if (!result.IsAuthoritative
             || result.Stream is not { NativeProof: { Erased: false, RetainedFloor: 1 } proof } stream
@@ -47,61 +100,69 @@ internal sealed class CommittedMemoryUnitProjectionReader(
             return null;
         }
 
-        long? sequence = FindAcceptedSequence(stream, command, operationId, cancellationToken);
-        if (sequence is null)
+        for (int index = 0; index < stream.Events.Count; index++)
         {
-            return null;
+            if (stream.Events[index].SequenceNumber != index + 1L)
+            {
+                return null;
+            }
         }
 
-        ITenantConfigurationActor actor = actorProxyFactory.CreateActorProxy<ITenantConfigurationActor>(
-            new ActorId(command.TenantId), nameof(TenantConfigurationActor));
-        TenantProjectionPair? pair = await actor.GetProjectionPairAsync(cancellationToken).ConfigureAwait(false);
-        return pair is { SchemaGeneration: > 0, EmbeddingConfigurationEpoch: > 0 }
-            ? new(sequence.Value, pair.SchemaGeneration, pair.EmbeddingConfigurationEpoch)
-            : null;
+        return stream;
     }
 
-    private static long? FindAcceptedSequence(
-        AuthoritativeEventStream stream, AcceptMemoryUnitIngestionCommand command, string operationId, CancellationToken cancellationToken)
+    private static bool IsEvent<TEvent>(StreamReadEvent item)
+        => item.EventTypeName == typeof(TEvent).FullName || item.EventTypeName == typeof(TEvent).Name;
+
+    private static (long? Sequence, bool Refused) FindAcceptedSequence(
+        AuthoritativeEventStream stream, AcceptMemoryUnitIngestionCommand command, string operationId, string? actorId, CancellationToken cancellationToken)
     {
         var expected = (MemoryUnitIngestionAcceptedEvent)MemoryUnitAggregate.Handle(command, state: null).Events[0];
-        long? sequence = null;
+        StreamReadEvent? accepted = null;
+        bool deleted = false;
         for (int index = 0; index < stream.Events.Count; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             StreamReadEvent item = stream.Events[index];
-            if (item.SequenceNumber != index + 1L)
-            {
-                return null;
-            }
+            deleted |= IsEvent<MemoryUnitDeletionRequestedEvent>(item);
 
-            if (item.EventTypeName != typeof(MemoryUnitIngestionAcceptedEvent).FullName
-                && item.EventTypeName != nameof(MemoryUnitIngestionAcceptedEvent))
+            if (!IsEvent<MemoryUnitIngestionAcceptedEvent>(item))
             {
                 continue;
             }
 
-            if (sequence is not null || item.CorrelationId != operationId
-                || item.SerializationFormat != "json" || item.PayloadVersion is not (null or 1))
+            if (accepted is not null || item.SerializationFormat != "json" || item.PayloadVersion is not (null or 1))
             {
-                return null;
+                return (null, false);
             }
 
-            try
-            {
-                if (JsonSerializer.Deserialize<MemoryUnitIngestionAcceptedEvent>(item.Payload, _json) != expected)
-                {
-                    return null;
-                }
-            }
-            catch (JsonException)
-            {
-                return null;
-            }
-
-            sequence = item.SequenceNumber;
+            accepted = item;
         }
 
-        return sequence;
+        if (accepted is null)
+        {
+            return (null, false);
+        }
+
+        try
+        {
+            MemoryUnitIngestionAcceptedEvent? actual = JsonSerializer.Deserialize<MemoryUnitIngestionAcceptedEvent>(accepted.Payload, _json);
+            if (actual is null)
+            {
+                return (null, false);
+            }
+
+            if (accepted.CorrelationId != operationId || actual != expected
+                || (actorId is not null && (deleted || accepted.UserId != actorId)))
+            {
+                return (null, true);
+            }
+        }
+        catch (JsonException)
+        {
+            return (null, false);
+        }
+
+        return (accepted.SequenceNumber, false);
     }
 }

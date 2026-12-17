@@ -51,6 +51,7 @@ public sealed class ErrorCatalogTests
         ["RESTORE_TARGET_NOT_CLEAN", 1, "empty tenant"],
         ["TENANT_UPDATE_CONFLICT", 1, "memories tenant list"],
         ["INGESTION_IDEMPOTENCY_CONFLICT", 1, "idempotency token"],
+        ["INGESTION_RESUME_REFUSED", 1, "original memory-unit"],
         ["INGESTION_COMMAND_REJECTED", 1, "EventStore rejected"],
     ];
 

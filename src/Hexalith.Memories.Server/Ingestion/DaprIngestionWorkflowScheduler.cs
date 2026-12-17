@@ -71,12 +71,75 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
 
     public Task<string> ScheduleAcceptedAsync(string instanceId, IngestionInput input, ProjectionRevision revision,
         CancellationToken cancellationToken, string? capturedOwnershipGeneration)
-        => ScheduleCoreAsync(instanceId, BindAcceptedRevision(input, revision), null, cancellationToken,
-            ownershipGeneration: capturedOwnershipGeneration);
+        => ScheduleAcceptedCoreAsync(instanceId, BindAcceptedRevision(input, revision), work: null, cancellationToken,
+            capturedOwnershipGeneration);
 
     internal Task<string> ScheduleAcceptedAdmittedAsync(string instanceId, IngestionInput input, ProjectionRevision revision,
         WorkReservation work, CancellationToken cancellationToken, string? capturedOwnershipGeneration)
-        => ScheduleAdmittedCoreAsync(instanceId, BindAcceptedRevision(input, revision), work, cancellationToken, capturedOwnershipGeneration);
+        => ScheduleAcceptedCoreAsync(instanceId, BindAcceptedRevision(input, revision), work, cancellationToken, capturedOwnershipGeneration);
+
+    /// <summary>Reports the actual Dapr start separately from a recovered acknowledgement.</summary>
+    internal Task<string> ScheduleAcceptedAsync(string instanceId, IngestionInput input, ProjectionRevision revision,
+        CancellationToken cancellationToken, string? capturedOwnershipGeneration, Action onDispatched)
+        => ScheduleAcceptedCoreAsync(instanceId, BindAcceptedRevision(input, revision), work: null, cancellationToken,
+            capturedOwnershipGeneration, onDispatched);
+
+    private async Task<string> ScheduleAcceptedCoreAsync(string instanceId, IngestionInput input, WorkReservation? work,
+        CancellationToken cancellationToken, string? ownershipGeneration, Action? onDispatched = null)
+    {
+        if (_sourceInventory is null || _admission is null)
+        {
+            return await ScheduleAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        // Dapr can reuse a terminal instance ID. Serialize the state check and start across
+        // replicas, with a shorter local dispatch deadline than the recoverable lease.
+        IngestionIdentityGuard.Input(input, instanceId);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15), _timeProvider);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, cancellationToken);
+        if (await _sourceInventory.IsUnitTombstonedAsync(input.TenantId, instanceId).WaitAsync(budget.Token).ConfigureAwait(false))
+        {
+            throw new InvalidOperationException("source-inventory-producer-identity-terminal");
+        }
+
+        ITenantWorkQuotaActor schedulingOwner = _admission.Tenant(WorkAdmission.Partition(input.TenantId));
+        string owner = Guid.NewGuid().ToString("N");
+        if (!await schedulingOwner.TryClaimIngestionScheduleAsync(instanceId, owner)
+            .WaitAsync(budget.Token).ConfigureAwait(false))
+        {
+            throw new InvalidOperationException("accepted-ingestion-schedule-in-progress");
+        }
+
+        bool release = true;
+        try
+        {
+            return await ScheduleAsync(budget.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (IsHandoffAmbiguous(ex))
+        {
+            release = false;
+            throw;
+        }
+        finally
+        {
+            if (release)
+            {
+                try
+                {
+                    await schedulingOwner.ReleaseIngestionScheduleAsync(instanceId, owner)
+                        .WaitAsync(budget.Token).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    LogAcceptedScheduleLeaseReleaseFailed(_logger, ex, input.TenantId, instanceId);
+                }
+            }
+        }
+
+        Task<string> ScheduleAsync(CancellationToken token) => work is null
+            ? ScheduleCoreAsync(instanceId, input, null, token, ownershipGeneration: ownershipGeneration, onDispatched: onDispatched)
+            : ScheduleAdmittedCoreAsync(instanceId, input, work, token, ownershipGeneration);
+    }
 
     private static IngestionInput BindAcceptedRevision(IngestionInput input, ProjectionRevision revision)
     {
@@ -164,7 +227,7 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
     }
 
     private async Task<string> ScheduleCoreAsync(string instanceId, IngestionInput input, SourceInventoryEntry? previous,
-        CancellationToken cancellationToken, bool alreadyAdmitted = false, string? ownershipGeneration = null)
+        CancellationToken cancellationToken, bool alreadyAdmitted = false, string? ownershipGeneration = null, Action? onDispatched = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(instanceId);
         ArgumentNullException.ThrowIfNull(input);
@@ -185,13 +248,13 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
                 existingWorkflowTerminal = existing.RuntimeStatus is WorkflowRuntimeStatus.Completed or WorkflowRuntimeStatus.Failed;
             }
         }
-        if (!requireExistingAdmission && !alreadyAdmitted && _admission is not null
-            && await _admission.ReserveAsync(input.TenantId, instanceId, WorkKind.Ingestion, instanceId, cancellationToken).ConfigureAwait(false) is null)
+        input = await IngestionPayloadClaimCheck.NormalizeSourceAsync(_payloadStore, input, cancellationToken).ConfigureAwait(false);
+        bool needsReservation = !requireExistingAdmission && !alreadyAdmitted && _admission is not null;
+        if (needsReservation && input.Revision is null)
         {
-            throw new WorkAdmissionRefusedException();
+            await ReserveWorkAsync().ConfigureAwait(false);
         }
 
-        input = await IngestionPayloadClaimCheck.NormalizeSourceAsync(_payloadStore, input, cancellationToken).ConfigureAwait(false);
         if (input.RefreshExistingSource)
         {
             IngestionInputValidator.Validate(input, requireInlineRefreshContent: true);
@@ -265,7 +328,8 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
                 .ConfigureAwait(false);
             if (_sourceInventory is not null)
             {
-                await _sourceInventory.SetSchedulingAsync(input.TenantId, input.SourceUri, instanceId, "Scheduling", cancellationToken).ConfigureAwait(false);
+                await _sourceInventory.SetSchedulingAsync(input.TenantId, input.SourceUri, instanceId, "Scheduling", cancellationToken,
+                    requireLiveUnit: input.Revision is not null && input.FailedRetry is null).ConfigureAwait(false);
             }
         }
         catch (InvalidOperationException ex) when (ex.Message == "source-inventory-scheduling-conflict" && _sourceInventory is not null && input.FailedRetry is null)
@@ -293,8 +357,16 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
             }
             throw;
         }
+        // A confirmed operation may already have completed or fail during preparation.
+        // Consume a new pending slot only once every local scheduling precondition holds.
+        if (needsReservation && input.Revision is not null)
+        {
+            await ReserveWorkAsync().ConfigureAwait(false);
+        }
+
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             string accepted = await _workflowClient.ScheduleNewWorkflowAsync(nameof(IngestionWorkflow), instanceId, slimInput, null, cancellationToken).ConfigureAwait(false);
             if (accepted != instanceId)
             {
@@ -302,6 +374,7 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
                 mismatch.Data[AmbiguousHandoffKey] = true;
                 throw mismatch;
             }
+            onDispatched?.Invoke();
             if (_sourceInventory is not null)
             {
                 await _sourceInventory.SetSchedulingAsync(input.TenantId, input.SourceUri, instanceId, "Scheduled", cancellationToken).ConfigureAwait(false);
@@ -350,6 +423,15 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
 
             LogWorkflowSchedulingFailed(_logger, ex, input.TenantId, instanceId);
             throw;
+        }
+
+        async Task ReserveWorkAsync()
+        {
+            if (await _admission!.ReserveAsync(input.TenantId, instanceId, WorkKind.Ingestion, instanceId, cancellationToken)
+                .ConfigureAwait(false) is null)
+            {
+                throw new WorkAdmissionRefusedException();
+            }
         }
     }
 
@@ -483,6 +565,11 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
     private bool MatchesScheduledIdentity(WorkflowState observed, IngestionInput input)
     {
         IngestionInput? prior = observed.ReadInputAs<IngestionInput>();
+        if (input.Revision is not null && prior is null)
+        {
+            throw new InvalidOperationException("accepted-ingestion-workflow-input-pending");
+        }
+
         return observed.WorkflowName == nameof(IngestionWorkflow)
             && prior is not null
             && (_sourceInventory is null || prior.SourceInventoryTracked)
@@ -517,6 +604,9 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
         IngestionInput configuredInput = workflowTraceContextCapture.Apply(workflowConfigurationCapture.Apply(input));
         return IngestionPayloadClaimCheck.PrepareAsync(payloadStore, instanceId, configuredInput, cancellationToken);
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Could not release the bounded scheduling lease for workflow {InstanceId} in tenant {TenantId}.")]
+    private static partial void LogAcceptedScheduleLeaseReleaseFailed(ILogger logger, Exception exception, string tenantId, string instanceId);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to settle unscheduled ingestion workflow {InstanceId} for tenant {TenantId}; its durable obligation remains retained.")]
     private static partial void LogUnscheduledProofFailed(ILogger logger, Exception exception, string tenantId, string instanceId);

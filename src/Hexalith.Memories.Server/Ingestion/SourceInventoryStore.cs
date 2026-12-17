@@ -22,6 +22,10 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
     private const string CompareExchange = "if redis.call('GET',KEYS[1]) == ARGV[1] then redis.call('SET',KEYS[1],ARGV[2]); return 1 else return 0 end";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
+    /// <summary>Checks the tenant-owned unit tombstone before reopening scheduling.</summary>
+    internal Task<bool> IsUnitTombstonedAsync(string tenantId, string unitId)
+        => redis.GetDatabase().KeyExistsAsync(SourcePublicationVisibility.Tombstone(tenantId, unitId));
+
     /// <summary>Persists admission before scheduling; no failure or lost acknowledgement removes this obligation.</summary>
     internal Task AdmitAsync(string instanceId, IngestionInput input, CancellationToken cancellationToken, bool requireExistingAdmission = false, string? ownershipGeneration = null)
         => AdmitWithOwnershipAsync(instanceId, input, cancellationToken, requireExistingAdmission, ownershipGeneration);
@@ -120,7 +124,7 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
                 && (entry.State == "Admitted" || (entry.State == "Deleted" && entry.TerminalVerified))));
 
     /// <summary>Commits scheduling provenance before the only remote scheduling call.</summary>
-    internal Task SetSchedulingAsync(string tenant, string source, string workflow, string scheduling, CancellationToken token)
+    internal Task SetSchedulingAsync(string tenant, string source, string workflow, string scheduling, CancellationToken token, bool requireLiveUnit = false)
         => ChangeAsync(tenant, source, current =>
         {
             SourceInventoryEntry entry = (current.Entries ?? []).Single(item => item.WorkflowInstanceId == workflow);
@@ -148,7 +152,7 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
             if (entry.SchedulingState == scheduling) { return current; }
             if (!valid) { throw new InvalidOperationException("source-inventory-scheduling-conflict"); }
             return current with { Entries = [.. current.Entries!.Select(item => item == entry ? item with { SchedulingState = scheduling } : item)] };
-        }, token);
+        }, token, liveMemoryUnitId: requireLiveUnit ? workflow : null, enforcePreconditionOnNoChange: requireLiveUnit);
 
     /// <summary>Acknowledges an independently observed annotation execution against its exact retained admission.</summary>
     internal Task AcknowledgeAnnotationScheduleAsync(
@@ -623,7 +627,8 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
 
     private async Task ChangeAsync(string tenantId, string sourceUri, Func<SourceInventorySnapshot, SourceInventorySnapshot> change, CancellationToken cancellationToken,
         string? liveMemoryUnitId = null, (string Workflow, string Candidate)? freshCandidate = null, (string Workflow, string? IssuanceKind)? freshAdmission = null,
-        (RedisKey[] Keys, RedisValue[] Values)? erasureProof = null, (string CaseId, string UnitId, string Version)? completedProjection = null)
+        (RedisKey[] Keys, RedisValue[] Values)? erasureProof = null, (string CaseId, string UnitId, string Version)? completedProjection = null,
+        bool enforcePreconditionOnNoChange = false)
     {
         string key = BuildKey(tenantId, sourceUri);
         IDatabase db = redis.GetDatabase();
@@ -633,7 +638,7 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
             RedisValue raw = await db.StringGetAsync(key).WaitAsync(cancellationToken).ConfigureAwait(false);
             SourceInventorySnapshot current = Parse(raw, tenantId, sourceUri);
             SourceInventorySnapshot updated = change(current);
-            if (updated == current) { return; }
+            if (updated == current && !enforcePreconditionOnNoChange) { return; }
             string? initializeCandidate = freshCandidate is { } fresh && (current.FreshCandidateWorkflows ?? []).Contains(fresh.Workflow, StringComparer.Ordinal)
                 && (current.Entries ?? []).Any(entry =>
                 entry.WorkflowInstanceId == fresh.Workflow && entry.CandidateMemoryUnitId is null && entry.FailedRetryMemoryUnitId is null)

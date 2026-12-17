@@ -99,6 +99,22 @@ Six high, four medium, zero low, one false and zero unverified findings. Eight r
 | Complete Redis key limit | medium | patch | Enforce the declared destination limit on the rendered Redis document address including the tenant prefix and chunk ordinal. |
 | Cross-tenant query and admission evidence | medium | patch | Assert tenant B's actual query window in the shared test and cite the separate committed-reader identity mismatch coverage. |
 
+### Resumed quick review — 2026-12-17
+
+| Finding | Verdict | Route | Evidence and disposition |
+| ------- | ------- | ----- | ------------------------ |
+| Tokenless recovery after accepted readback failure | high | patch | The approved replan resolves the original intent gap. Both resume routes use original IDs and compare the committed payload and actor without accepting another command. Ordinary tokenless submissions and same-token retries still use the existing acceptance branch. |
+| Case deletion before the case projection updates | high | patch | An active case projection can lag the independent case stream. Resume requires native case proof and refuses a committed deletion as well as a deleted unit. |
+| Successful file resume leaves the preflight winner unset | high | patch | Resume promotes its own file preflight reservation after successful scheduling. The endpoint test then repeats an ordinary file submission and observes the original IDs and one command. |
+| Unverifiable file reference consumes pending quota | high | patch | Verify referenced bytes, reconcile completed admissions and finish local scheduling preparation before reserving a new pending slot in the accepted scheduler. The exact quota identity and scheduler admission checks remain in use. |
+| Transient authority reads lose the recovery response | medium | patch | Resume returns its IDs and retry interval if a case, tenant or source-admission dependency fails transiently before the native proof check. |
+| Acceptance and recovery resolve different principal claims | medium | patch | Resume requires an authenticated JWT subject and rejects a conflicting name identifier. A submission using a legacy fallback claim can still use ordinary acceptance and the existing same-token path. A retained actor value from that fallback format carries no claim-type evidence, so this hosted run qualifies operations accepted with a JWT subject. |
+| Direct Redis coordination for the workflow lease | high | patch | The existing tenant quota actor persists and owner-checks the bounded lease through Dapr. It serializes state inspection and dispatch across replicas. Pending Dapr inputs and lease contention return retryable recovery. |
+| Compatibility graph cleanup removes a newer edge | high | patch | Preserve unversioned endpoints with an incident revision-owned relationship during compatibility cleanup. The FalkorDB contract test creates a causation stub, attempts cleanup, and confirms the relationship persists. An explicit tombstone still permits full deletion. |
+| Converged resumes inflate ingestion throughput | medium | patch | The endpoint counts a resumed document when the scheduler receives its Dapr start, even if persistence of the scheduling acknowledgement then fails. A converged response carries zero additional document count. |
+| Earlier revision tuple has no full wire closure in the register | medium | carry | Registered the new public refusal code and the observed `ProjectionRevision` field names. The parent `IngestionInput.revision` omits null to preserve historical workflow history. The current additive V1 REST guard requires every new parent field to be emitted. Keep the workflow-parent reservation open pending an explicit compatibility disposition. |
+| Revised story paths and phase evidence | medium | patch | Reconciled from the original ledger revision. Local receipt counts distinguish test methods from expanded xUnit execution cases. |
+
 ## Design Notes
 
 The pair belongs in physical document identity and the source version belongs in the comparison. Reuse existing backend mutations and shared Redis publication mechanics. Keep alternate documents in the tenant's existing resources under AD-14 Phase 1. Preserve pair-local publication and unit erasure reachability independently.
@@ -107,6 +123,8 @@ The pair belongs in physical document identity and the source version belongs in
 
 - Within `run-with-temp`, build `tests/Hexalith.Memories.IntegrationTests/Hexalith.Memories.IntegrationTests.csproj` in Debug with `-m:1 --artifacts-path "$TMPDIR/artifacts"` and run the resulting assembly with `-class Hexalith.Memories.IntegrationTests.Indexing.ProjectionRevisionFenceIntegrationTests -noLogo` using the existing Redis Stack and FalkorDB fixtures.
 - Run the focused key registry, tenant lifecycle, V1 acceptance, source-publication, ownership and workflow determinism tests by class. Repeat baseline discovery with the same configuration for each affected project.
+
+The resumed verification uses `run-with-temp bash TestResults/story-34.3/resume-focused.sh resume-final`. That script builds the Server and Contracts projects in an isolated checkout with the catalog pinned by this module, runs Debug xUnit v3 `-list full -noLogo`, counts `^    Test method:` rows, then invokes the focused classes with `-class`. The disposable native-readback fault and proof are reproducible with `MEMORIES_RESUME_PROBE_BODY="$PWD/TestResults/story-34.3/resume-native-probe-body.cs" run-with-temp bash TestResults/story-34.3/resume-native-probe.sh`.
 
 ## Dev Notes
 
@@ -141,17 +159,21 @@ Verified 2026-12-17 against remote main `131a912f01ff16d429da4b3778e38f00063c9c5
 
 Exercise durable fan-out through the registered ingestion activities. Prove stale delivery and late compensation leave the newer document, ownership inventory, graph edges, publication visibility and chunk set intact. Exercise the existing tombstone and migration-marker rejection paths where they compose with the new fence.
 
+The resume amendment applies to dispatch and owner-checked deduplication. It adds no workflow start site or activity registration. The hosted probe verifies native authority, a bounded Dapr lease, no dispatch during refusal and one dispatch after concurrent resumes. The file test covers the preflight winner, principal and tenant mismatch, mismatched data and a unit tombstone. The live graph test verifies the late compatibility cleanup does not remove a revision-owned relationship. C1 below covers the touched files.
+
 ### File List
 
-- `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-fence-projection-writes-by-revision-tuple-plan.md`
-- `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/tickets.toml`
 - `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/epic-keep-tenant-memory-durable-and-isolated.md`
 - `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-correct-case-ownership-for-revisioned-source-artifacts.md`
+- `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-fence-projection-writes-by-revision-tuple-plan.md`
+- `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/tickets.toml`
 - `docs/dev/ingestion-workflow-determinism.md`
 - `docs/operations/route-surface.md`
 - `src/Hexalith.Memories.Contracts/V1/IngestionInput.cs`
 - `src/Hexalith.Memories.Contracts/V1/MemoriesJsonContext.cs`
+- `src/Hexalith.Memories.Contracts/V1/MemoriesRoutes.cs`
 - `src/Hexalith.Memories.Contracts/V1/ProjectionRevision.cs`
+- `src/Hexalith.Memories.Contracts/V1/WireContractRegister.json`
 - `src/Hexalith.Memories.EventStore/Domain/Aggregates/MemoriesTenantAggregate.cs`
 - `src/Hexalith.Memories.EventStore/Domain/Events/TenantRegisteredEvent.cs`
 - `src/Hexalith.Memories.EventStore/Domain/States/MemoriesTenantAggregateState.cs`
@@ -182,6 +204,9 @@ Exercise durable fan-out through the registered ingestion activities. Prove stal
 - `src/Hexalith.Memories.Server/Actors/ITenantConfigurationActor.cs`
 - `src/Hexalith.Memories.Server/Actors/TenantConfigurationActor.cs`
 - `src/Hexalith.Memories.Server/Actors/TenantProjectionPair.cs`
+- `src/Hexalith.Memories.Server/Admission/ITenantWorkQuotaActor.cs`
+- `src/Hexalith.Memories.Server/Admission/IngestionSchedulingLease.cs`
+- `src/Hexalith.Memories.Server/Admission/TenantWorkQuotaActor.cs`
 - `src/Hexalith.Memories.Server/Cases/CaseService.cs`
 - `src/Hexalith.Memories.Server/Consistency/GraphNodeMerger.cs`
 - `src/Hexalith.Memories.Server/DerivedStores/DurableDerivedStoreSourceArtifact.cs`
@@ -203,6 +228,7 @@ Exercise durable fan-out through the registered ingestion activities. Prove stal
 - `src/Hexalith.Memories.Server/Infrastructure/IndexSchemaDefinitions.cs`
 - `src/Hexalith.Memories.Server/Ingestion/DaprIngestionWorkflowScheduler.cs`
 - `src/Hexalith.Memories.Server/Ingestion/IIngestionWorkflowScheduler.cs`
+- `src/Hexalith.Memories.Server/Ingestion/IngestionAcceptanceIdentity.cs`
 - `src/Hexalith.Memories.Server/Ingestion/RedisProjectionFence.cs`
 - `src/Hexalith.Memories.Server/Ingestion/RefreshPublicationStore.cs`
 - `src/Hexalith.Memories.Server/Ingestion/SourceInventoryFailureReconciler.cs`
@@ -219,6 +245,7 @@ Exercise durable fan-out through the registered ingestion activities. Prove stal
 - `src/Hexalith.Memories.Server/Workflows/Contracts/QueueNaturalLanguageEmbeddingRetryInput.cs`
 - `src/Hexalith.Memories.Server/Workflows/IngestionWorkflow.cs`
 - `tests/Hexalith.Memories.Contracts.Tests/V1/IngestionInputSerializationTests.cs`
+- `tests/Hexalith.Memories.Contracts.Tests/V1/WireContractSnapshot.cs`
 - `tests/Hexalith.Memories.EventStore.Tests/Domain/AggregateCommandHandlerTests.cs`
 - `tests/Hexalith.Memories.EventStore.Tests/Keys/CloudEventKeyBuilderTests.cs`
 - `tests/Hexalith.Memories.EventStore.Tests/Keys/KeyFamilyRegistryTests.cs`
@@ -230,6 +257,7 @@ Exercise durable fan-out through the registered ingestion activities. Prove stal
 - `tests/Hexalith.Memories.Server.Tests/Activities/Restore/RestoreDataPlaneActivityTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Activities/Restore/RestoreReindexUnitActivityTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Actors/TenantConfigurationActorTests.cs`
+- `tests/Hexalith.Memories.Server.Tests/Admission/WorkAdmissionActorSubstitute.cs`
 - `tests/Hexalith.Memories.Server.Tests/Architecture/CaseAndMemoryUnitIdIssuanceTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Architecture/IngestionWorkflowDeterminismGuardTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Cases/CaseServiceTests.cs`
@@ -257,6 +285,8 @@ Exercise durable fan-out through the registered ingestion activities. Prove stal
 | 2026-12-17 | create-story | Revalidated the registered v7 ticket and captured the implementation baseline. Existing live Redis and FalkorDB refresh tests passed 8/8. | Debug xUnit v3 `-list full -noLogo`, phase and cumulative delta +0 in each discovery unit. Contracts.Tests 374, EventStore.Tests 217, DomainService.Tests 11, Server.Tests 2886, DerivedStores.Tests 12, IntegrationTests 580 test cases. Command below. | Matched 1/1 against `d7cf9a772db6fae8956868d772f46a4eed051cac` using `git diff --name-status --no-renames -z d7cf9a772db6fae8956868d772f46a4eed051cac --` and `git ls-files --others --exclude-standard -z`. |
 | 2026-12-17 | dev-story | Implemented committed-event capture and verified tenant pair admission. Fenced syntactic, raw and natural-language vector, graph and source-artifact mutation and compensation. Verified native fixtures and legacy replay. | The same Debug xUnit v3 `-list full -noLogo` method-row command below measured Contracts.Tests 374 → 375 (+1), EventStore.Tests 217 → 218 (+1), DomainService.Tests 11 → 11 (+0), Server.Tests 2886 → 2892 (+6), DerivedStores.Tests 12 → 12 (+0), IntegrationTests 580 → 581 (+1). Phase and cumulative deltas agree. Focused execution passed Contracts.Tests 14, EventStore.Tests 106, DomainService.Tests 22, Server.Tests 518, DerivedStores.Tests 22, and live IntegrationTests 4 revision-contract rows plus 8 refresh cases. | Matched 86/86 using `git diff --name-status --no-renames -z d7cf9a772db6fae8956868d772f46a4eed051cac --` and `git ls-files --others --exclude-standard -z`, with the named Builds exclusion. |
 | 2026-12-17 | code-review | Reviewed all adapter paths, patched the eight in-scope review findings and re-ran the focused matrix. Kept in-review while resolving the two compatibility decisions. | Debug xUnit v3 `-list full -noLogo`, counting the same discovery rows. Contracts 375 → 375 (phase +0, cumulative +1), EventStore 218 → 218 (+0, +1), DomainService 11 → 11 (+0, +0), Server 2892 → 2896 (+4, +10), DerivedStores 12 → 12 (+0, +0), IntegrationTests 581 → 583 (+2, +3). Final execution passed 14, 106, 22, 629, 22 and 14 cases respectively. | Matched 95/95 from the original ledger revision with the same two Git commands and the Builds exclusion. |
+| 2026-12-17 | dev-story | Implemented the approved accepted-ingestion resume amendment, native memory-unit and case proof and actor identity checks, preflight promotion, durable owner-checked scheduling, and the hosted probe. | `run-with-temp bash TestResults/story-34.3/resume-focused.sh resume-baseline a69fe36b393cacad125bee3ae4362978c11b8135` and `run-with-temp bash TestResults/story-34.3/resume-focused.sh resume-final` ran comparable Debug xUnit v3 `-list full -noLogo` method-row discovery. Server 2896 → 2898 (phase +2, cumulative +12) and Contracts 375 → 375 (phase +0, cumulative +1). The adapter project stayed at 583 (phase +0, cumulative +3). The scratch hosted probe is excluded from product discovery. | Matched 107/107 cumulatively from the original ledger revision with the two recorded Git commands and the four named gitlink exclusions. |
+| 2026-12-17 | code-review | Reviewed the amended diff, corrected stale case reads and claim-check ordering, moved the dispatch lease to Dapr, verified the graph cleanup fence, registered the refusal and the revision tuple fields, and verified the source guards. | The code-review verification and final repeat used the same `resume-focused.sh` Debug discovery lane. Server 2898 → 2898 (phase +0, cumulative +12), Contracts 375 → 375 (phase +0, cumulative +1), and Integration 583 → 583 (phase +0, cumulative +3). Focused execution passed 172 Server cases, 61 Contracts cases and 14 real-adapter cases. | Matched 107/107 from `d7cf9a772db6fae8956868d772f46a4eed051cac` using `git diff --name-status --no-renames -z d7cf9a772db6fae8956868d772f46a4eed051cac --` and `git ls-files --others --exclude-standard -z`, applying the declared exclusions. |
 
 Discovery for each named project `$project` in the same `run-with-temp` workspace uses `dotnet build "tests/$project/$project.csproj" --configuration Debug -m:1 --artifacts-path "$TMPDIR/artifacts"`, then `DiffEngine_Disabled=true dotnet exec "$TMPDIR/artifacts/bin/$project/debug/$project.dll" -list full -noLogo`, counting `^    Test method:` rows with `rg -c`. Runner logs are under `TestResults/story-34.3/`. After the external Builds pin change at `cd04c6af54f25663e43c734ca5c035abd67314a0`, all six discovery totals matched and the same live refresh suite passed 8/8 again.
 
@@ -270,6 +300,8 @@ Discovery for each named project `$project` in the same `run-with-temp` workspac
 **Command:** `run-with-temp bash -c 'dotnet build tests/Hexalith.Memories.IntegrationTests/Hexalith.Memories.IntegrationTests.csproj --configuration Debug -m:1 --artifacts-path "$TMPDIR/artifacts" && DiffEngine_Disabled=true dotnet exec "$TMPDIR/artifacts/bin/Hexalith.Memories.IntegrationTests/debug/Hexalith.Memories.IntegrationTests.dll" -class Hexalith.Memories.IntegrationTests.Indexing.ProjectionRevisionFenceIntegrationTests -noLogo'`
 
 **Result:** Four theory rows passed against live Redis Stack and FalkorDB. Writes, retries, compensation, and erasure for one tenant preserved the second tenant's persisted payload and version for the identical case, unit and pair. First-pair search queries in each tenant returned only their own active documents and excluded sibling pairs. Results are in `TestResults/story-34.3/review-IntegrationTests-focused.log`.
+
+**Resume negative:** In `V1IngestionEventStoreAcceptanceTests.TokenlessResumeUsesTheCommittedIdsWithoutAnotherAcceptance`, a bearer scoped only to tenant B supplies tenant B in the query and tenant A in the original accepted body. The route returns `403` before invoking workflow state or scheduling. The same test independently refuses a different subject from tenant A, mismatched original data, and a tombstoned unit. See the Server receipt from `run-with-temp bash TestResults/story-34.3/resume-focused.sh resume-final`.
 
 ## Local Review Readiness
 
@@ -293,6 +325,89 @@ On 2026-12-17, C1 revalidated all 95 paths and C2 reconciled the comparable disc
 - Revisioned source-artifact correction refuses a legacy case relocation. The Memories domain owner must decide how to authorize and commit the reassignment before the workflow can preserve both the correction behavior and projection identity.
 - The standalone Aspire fixture started the two projection backends but EventStore exited with status 1 before Memories was ready. The fixture was stopped. Hosted verification depends on healthy EventStore and enrolled native memory-unit reads. The passing adapter tests use dedicated live Redis Stack and FalkorDB fixtures.
 
+### Resumed native EventStore execution
+
+A disposable source topology ran the real Memories and EventStore Gateway and DomainService processes, Dapr 1.19.3 under mTLS, Redis Stack, and FalkorDB. The probe enrolled bound native tenant, case and memory-unit reads. Its scratch Gateway fault returned HTTP 503 after verifying the memory-unit stream and recording its exact sequence and operation, without interrupting command acceptance or other stream reads. The fixture used a tenant ID that satisfies the registered projection-key grammar. The scratch-only observer counted actual Dapr start calls for the tested units.
+
+For both file and URL, the initial submission and explicit resume during the fault returned recovery 503s. The durable stream held one accepted event at sequence 1 and Dapr recorded zero starts during the outage. After restoration, concurrent resumes and a repeat returned the original IDs after one dispatch. The observed workflow inputs carried the captured revision tuple `(1, 1, 1)`. The first run exposed a missing Dapr data contract for the projection pair. A subsequent race exposed a partially visible workflow during a concurrent resume. The pair now serializes through actor remoting, and lease contention or a temporarily unreadable workflow input remains retryable.
+
+| Ingress | Original memory-unit ID | Original EventStore operation ID | Accepted events | Starts with readback blocked | Starts after restoration |
+| ------- | ----------------------- | -------------------------------- | --------------- | ---------------------------- | ------------------------ |
+| File | `01MA27TMA1ZY72R5H6E8AF44HB` | `01MA27TMA1XRP10G4FG7QFFJN4` | 1 | 0 | 1 |
+| Url | `01MA27V4QWFSGE92ME4C55XQNZ` | `01MA27V4QWC4VPAPTZBH2FRA81` | 1 | 0 | 1 |
+
+Evidence is in `TestResults/story-34.3/resume-native-probe-run.log`, `resume-native-read-receipts.log`, and `resume-native-dispatch-receipts.log`. The probe executes one expanded xUnit case containing the file and URL scenarios from a scratch-only fixture amendment. It does not change discovery in the product integration test project.
+
+The separately declared Platform run remains blocked. From the standalone Platform checkout, `dotnet tool run hexalith-module -- debug --manifest references/Hexalith.Memories/module/hexalith.module-manifest.v2.json` exited 2 with `PrerequisiteUnavailable` diagnostics `HXW009` and `HXR015`. Its checked-out Builds catalog `da1456df95616075a909d9e6aadb074a4ef3e49a` differs from the staged pin `1baff7c591cc184838d7b269301626b1b13c9ee3`, and Aspire `17.0.0` differs from the required `17.0.1`. Its catalog bootstrap provisions Memories for bound commands and still needs verified bound-read enrollment for all three domains. Platform Operations owns the named topology qualification. Reopen when that exact launcher starts the candidate with the pinned prerequisites and the gateway verifies the three domains. The rerun does not change the Platform workspace.
+
+### Resumed Review Readiness
+
+The exact artifact is this v7 plan for ticket 3, resolved by `uv run _bmad/method/scripts/tickets.py --project-root "$PWD" find 34.3`. Its actual status is `in-review`. The prospective completion status is `done`, and the Platform and workflow wire dispositions prevent that transition.
+
+| Check | Disposition |
+| ----- | ----------- |
+| C1 | Passed. The cumulative non-empty Git path set matches all 107 File List entries, including the untracked scheduling-lease source. The four named gitlinks are omitted from this count. |
+| C2 | Passed for the observed discovery lanes. The append-only ledger records comparable Debug xUnit results and the exact reference revision. Scratch-only fault instrumentation and local result files are ignored evidence under `TestResults/story-34.3/`. |
+| C3 | Remains `in-review`. Platform-owned topology verification and the workflow-parent wire reservation remain open. No completion transition was published. |
+| C4 | Passed. The ticket finder joins ticket 3 to this in-review plan and identifies prerequisites 34.1 and 34.7. |
+| C6 | No checkpoint-state table is declared. The hosted command and the unresolved Platform disposition are recorded with their owner and reopen trigger above. |
+
 ### Approved handoff from review
 
 Story 34.3 supplies the authenticated resume contract and its hosted evidence. Story 34.62 supplies the authorized correction contract and its evidence. The Administrator starts [Story 34.4](tickets.toml) after both paths pass their owner verification. The handoff supplies the confirmed tenant, case, unit, EventStore sequence, schema generation, and embedding epoch. Resumed work uses the original committed identity. Corrected work uses the replacement identity after old ownership is closed. Story 34.4 owns coordinator-issued attempts and three current projection acknowledgements.
+
+## Code Review
+
+### 2026-12-17 — Chunk Group 1 (Contracts, EventStore domain/keys, docs/planning; 19/107 files)
+
+**Code review complete.** 7 `decision-needed`, 22 `patch`, 0 `defer`, 6 rejected. (`edge-case-hunter` returned empty results `[]`.)
+
+#### Decision-Needed (Resolved — 2026-12-17)
+
+- [x] [Review][Decision] Non-AD-23 canonical tenant IDs pass provisioning and EventStore acceptance but deterministically crash all projection activities — **Resolved (Option 1 → Patch):** Reject non-AD-23 tenant IDs before EventStore acceptance on revisioned V1 ingestion (fail closed with clear guidance).
+- [x] [Review][Decision] Public V1 wire-contract closure incomplete: `IngestionInput.Revision` is unregistered in `WireContractRegister.json` — **Resolved (Option 1 → Patch):** Explicitly approve and register `IngestionInput` and `revision` (`omitNull`) in `WireContractRegister.json` and `WireContractSnapshot.cs` under AD-12.
+- [x] [Review][Decision] Story 34.3 bundles two independently demonstrable slices (>5 gates, 107 files) without splitting, checkpoint table, or `tickets.toml` sync — **Resolved (Option 1 → Patch):** Explicitly approve Story 34.3 as a checkpointed umbrella story, add a per-gate checkpoint table, and synchronize `Slice Proof` and `tickets.toml` entry `id = 3`.
+- [x] [Review][Decision] Split-created Story 34.62 reproduces broad multi-slice / >5-gate anti-template scope without splitting, dependency edges, or a checkpoint table — **Resolved (Option 1 → Patch):** Split Story 34.62 into Stories 34.62 (authoritative deletion & replacement-ingestion orchestration) and 34.63 (destination graph rebuild, old-scope cleanup, and conditional binding CAS) with `after` edges to Stories 34.9/34.46 and aligned `R9 — Revalidation`.
+- [x] [Review][Decision] Chunked review incomplete (`group1` covers 19 of 107 cumulative in-scope paths) — **Resolved (Option 1):** Keep status `in-review`, do not finalize the `code-review` ledger row, and continue sequentially through Groups 2, 3, and 4.
+- [x] [Review][Decision] Missing source-payload durability and multi-entry partial-failure contract in Story 34.62; Story 34.4 risk remains `low` — **Resolved (Option 1 → Patch):** Add source-payload retention-until-destination-commit and multi-entry partial-progress requirements to split Stories 34.62 / 34.63 and raise Story 34.4 to `risk = "high"` in `tickets.toml`.
+- [x] [Review][Decision] Missing client `*Path` builders for `ResumeIngest` and `ResumeIngestUrl` in `MemoriesRoutes.cs` — **Resolved (Option 1 → Patch):** Add public `ResumeIngestPath` and `ResumeIngestUrlPath` relative segment-escaped builders + `MemoriesRoutesTests` cases.
+
+#### Patch
+
+- [ ] [Review][Patch] Reject non-AD-23 canonical tenant IDs before EventStore acceptance on revisioned V1 ingestion [src/Hexalith.Memories.Server/Ingestion/V1IngestionAcceptanceCoordinator.cs]
+- [ ] [Review][Patch] Register `IngestionInput` and `revision` (`omitNull`) in `WireContractRegister.json` and `WireContractSnapshot.cs` under AD-12 [src/Hexalith.Memories.Contracts/V1/WireContractRegister.json]
+- [ ] [Review][Patch] Approve Story 34.3 as a checkpointed umbrella story, add per-gate checkpoint table, and synchronize `Slice Proof` and `tickets.toml` entry `id = 3` [_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-fence-projection-writes-by-revision-tuple-plan.md:140-142]
+- [ ] [Review][Patch] Split Story 34.62 into focused Stories 34.62 and 34.63 with `after` edges to 34.9/34.46, payload-durability and partial-failure contracts, mandatory `Historical Context Classification`/`Slice Proof`, and Story 34.4 `risk = "high"` [_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-correct-case-ownership-for-revisioned-source-artifacts.md:1-66]
+- [ ] [Review][Patch] Add public `ResumeIngestPath` and `ResumeIngestUrlPath` builders in `MemoriesRoutes.cs` plus `MemoriesRoutesTests` cases [src/Hexalith.Memories.Contracts/V1/MemoriesRoutes.cs:59-62]
+
+- [ ] [Review][Patch] Resume endpoints are rate-limited twice and mis-partitioned before tenant authorization [src/Hexalith.Memories.Server/Hosting/InboundRateLimitPartitionFactory.cs:67-73]
+- [ ] [Review][Patch] Newly authored Story 34.62 omits mandatory `Historical Context Classification` and `Slice Proof` sections [_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-correct-case-ownership-for-revisioned-source-artifacts.md:1-66]
+- [ ] [Review][Patch] Hosted native-readback proof lives only in git-ignored scratch scripts while declared Platform topology remains blocked [_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-fence-projection-writes-by-revision-tuple-plan.md:330-341]
+- [ ] [Review][Patch] Missing `correct-course` Change Log row for the approved 2026-12-17 replan (`96448e7f`/`a69fe36b`) and `2b102fa5` [_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-fence-projection-writes-by-revision-tuple-plan.md:287-288]
+- [ ] [Review][Patch] Resumed `dev-story` Change Log row (Row 4) backfills post-review evidence (`resume-final`), post-review File List (`107/107`), and unexecuted `IntegrationTests` discovery [_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-fence-projection-writes-by-revision-tuple-plan.md:288]
+- [ ] [Review][Patch] `ProjectionRevision.IsInitialPair` returns `true` for invalid revisions with `SourceVersion <= 0` [src/Hexalith.Memories.Contracts/V1/ProjectionRevision.cs:24-25]
+- [ ] [Review][Patch] `KeyFamilyRegistry.Register` and `ProjectionDocumentKey.Build` validate unprefixed token length against `RedisProjectionMaxBytes` (`153`) [src/Hexalith.Memories.EventStore/Keys/ProjectionDocumentKey.cs:44]
+- [ ] [Review][Patch] `CommittedTenantAdmissionReader.IsValidRegistration` accepts half-populated or non-positive projection pair values [src/Hexalith.Memories.Server/EventStoreIntegration/CommittedTenantAdmissionReader.cs:119-140]
+- [ ] [Review][Patch] Stale route count (`59` vs `61`), stale review date (`2026-12-07`), and incomplete resume error/ACL documentation [docs/operations/route-surface.md:1-48]
+- [ ] [Review][Patch] Stale scheduler names, missing `ProjectionRevision` serializer checklist entry, inverted phrasing, and missing guard test classes [docs/dev/ingestion-workflow-determinism.md:25-228]
+- [ ] [Review][Patch] Client-supplied `IngestionInput.Revision` rejection is unverified at the HTTP and scheduler boundaries [tests/Hexalith.Memories.Server.Tests/Endpoints/V1IngestionEventStoreAcceptanceTests.cs:472-489]
+- [ ] [Review][Patch] `ProjectionRevision.IsValid` rejection of zero and negative tuple components is untested [tests/Hexalith.Memories.Contracts.Tests/V1/IngestionInputSerializationTests.cs:15]
+- [ ] [Review][Patch] `CloudEventKeyBuilder` refusal of newly registered projection key families is untested [tests/Hexalith.Memories.EventStore.Tests/Keys/CloudEventKeyBuilderTests.cs:91-95]
+- [ ] [Review][Patch] `KeyFamilyRegistry` projection destination schema validation is untested [tests/Hexalith.Memories.EventStore.Tests/Keys/KeyFamilyRegistryTests.cs:17-40]
+- [ ] [Review][Patch] `ProjectionDocumentKey.Build` rejection of non-projection registered families is untested [tests/Hexalith.Memories.EventStore.Tests/Keys/KeyFamilyRegistryTests.cs:30-36]
+- [ ] [Review][Patch] Resume `409 Conflict` endpoint tests do not verify `INGESTION_RESUME_REFUSED` wire code at runtime [tests/Hexalith.Memories.Server.Tests/Endpoints/V1IngestionEventStoreAcceptanceTests.cs:207-261]
+- [ ] [Review][Patch] Baseline `create-story` Change Log row mislabels `Test method:` counts as `test cases` [_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-fence-projection-writes-by-revision-tuple-plan.md:285]
+- [ ] [Review][Patch] Resumed `code-review` row omits exact `IntegrationTests` discovery/run command and Cross-Tenant Negative Evidence cites stale pre-patch log [_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-fence-projection-writes-by-revision-tuple-plan.md:289-302]
+- [ ] [Review][Patch] Blocked Platform record omits explicit `consequence`; carried wire-register disposition omits owner/consequence/reopen trigger [_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-fence-projection-writes-by-revision-tuple-plan.md:115-353]
+- [ ] [Review][Patch] Two `corrected` Epic AC Verification rows lack planning-artifact corrections in `tickets.toml` and cite floating `origin/main` [_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-fence-projection-writes-by-revision-tuple-plan.md:146-156]
+- [ ] [Review][Patch] `IngestionInput.Revision` declared above `MaxContentBytes` and `ProjectionRevision` unsorted in `WireContractRegister.json` [src/Hexalith.Memories.Contracts/V1/IngestionInput.cs:11-16]
+- [ ] [Review][Patch] Plan tracking hygiene drift (unchecked completed tasks on lines 67 & 69, `review_loop_iteration: 0`, present-tense superseded disposition, unanchored Story 34.4 link) [_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-fence-projection-writes-by-revision-tuple-plan.md:14-357]
+
+#### Rejected
+
+- Failed-provisioning retry omits projection pair and `TenantProvisioningReceipt` drops pair confirmation (`false`) — newly registered tenants commit `(1, 1)` on initial `TenantRegisteredEvent` and preserve it across retries; pre-34.3 tenants intentionally require the approved pre-release reset rather than guessing a pair; no caller or AC requires the pair on `TenantProvisioningReceipt`.
+- Group 1 patch contains primitives/docs only with 0 Server/test files (`false`) — artifact of user-requested Chunk Group 1 partitioning; Server runtime files and tests are in Groups 2–4.
+- Nullable `IngestionInput.Revision` leaves compatibility writers unfenced (`false`) — explicitly approved in frozen plan `<frozen-after-approval>` (`Boundaries & Constraints` and `Tasks & Acceptance` line 67).
+- Initial pair `(1, 1)` keeps legacy Redis addresses / graph labels (`false`) — explicitly approved in frozen plan `Always: Preserve retrieval and maintenance for the first pair`.
+- Active-ingestion coordinator reads only initial pair; multi-pair non-suppression is adapter-only (`false`) — explicitly bounded out to Story 34.31 in frozen plan `Boundaries & Constraints`.
+- Parent epic R1/R3 three-axis checkpoint coordination / `indexed` completion absent (`false`) — explicitly bounded out to Story 34.4 in Story 34.3 `Slice Proof` and frozen plan `Boundaries & Constraints`.

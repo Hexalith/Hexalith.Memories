@@ -5,6 +5,8 @@
 
 namespace Hexalith.Memories.Server.Tests.Admission;
 
+using System.Collections.Concurrent;
+
 using Dapr.Actors;
 using Dapr.Actors.Client;
 
@@ -34,6 +36,11 @@ internal static class WorkAdmissionActorSubstitute
         tenant.ReserveAsync(Arg.Any<string>(), Arg.Any<WorkKind>(), Arg.Any<string?>())
             .Returns(call => new WorkReservation(call.ArgAt<string>(0), "test-fence", call.ArgAt<WorkKind>(1),
                 call.ArgAt<string?>(2), DateTimeOffset.UtcNow));
+        var schedulingLeases = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+        tenant.TryClaimIngestionScheduleAsync(Arg.Any<string>(), Arg.Any<string>())
+            .Returns(call => schedulingLeases.TryAdd(call.ArgAt<string>(0), call.ArgAt<string>(1)));
+        tenant.ReleaseIngestionScheduleAsync(Arg.Any<string>(), Arg.Any<string>())
+            .Returns(call => schedulingLeases.TryRemove(KeyValuePair.Create(call.ArgAt<string>(0), call.ArgAt<string>(1))));
         static WorkReservation? Grant(InteractiveWorkReserve work)
             => new(work.WorkId, work.Fence, WorkKind.Interactive, null, DateTimeOffset.UtcNow, Running: true);
 

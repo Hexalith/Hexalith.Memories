@@ -21,6 +21,7 @@ internal sealed class TenantWorkQuotaActor(
     : Actor(host), ITenantWorkQuotaActor
 {
     private const string StateKey = "units";
+    private const string SchedulingLeasesKey = "ingestion-scheduling-leases";
     private IDeploymentWorkQuotaActor? _deployment;
     private Dictionary<string, WorkReservation>? _cachedEntries;
 
@@ -32,6 +33,55 @@ internal sealed class TenantWorkQuotaActor(
     {
         _cachedEntries = null;
         return base.OnDeactivateAsync();
+    }
+
+    /// <inheritdoc/>
+    public async Task<bool> TryClaimIngestionScheduleAsync(string workflowId, string owner)
+    {
+        Dictionary<string, IngestionSchedulingLease> leases = await ReadSchedulingLeasesAsync().ConfigureAwait(false);
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        if (leases.TryGetValue(workflowId, out IngestionSchedulingLease? lease) && lease.ExpiresAt > now)
+        {
+            return false;
+        }
+
+        foreach (string expired in leases.Where(entry => entry.Value.ExpiresAt <= now).Select(entry => entry.Key).ToArray())
+        {
+            leases.Remove(expired);
+        }
+
+        if (leases.Count >= options.Value.TenantPending)
+        {
+            return false;
+        }
+
+        leases.Add(workflowId, new(owner, now.AddSeconds(30)));
+        await PersistSchedulingLeasesAsync(leases).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public async Task<bool> ReleaseIngestionScheduleAsync(string workflowId, string owner)
+    {
+        Dictionary<string, IngestionSchedulingLease> leases = await ReadSchedulingLeasesAsync().ConfigureAwait(false);
+        if (!leases.TryGetValue(workflowId, out IngestionSchedulingLease? lease) || lease.Owner != owner)
+        {
+            return false;
+        }
+
+        leases.Remove(workflowId);
+        await PersistSchedulingLeasesAsync(leases).ConfigureAwait(false);
+        return true;
+    }
+
+    private async Task<Dictionary<string, IngestionSchedulingLease>> ReadSchedulingLeasesAsync()
+        => new((await StateManager.TryGetStateAsync<Dictionary<string, IngestionSchedulingLease>>(SchedulingLeasesKey)
+            .ConfigureAwait(false)).Value ?? [], StringComparer.Ordinal);
+
+    private async Task PersistSchedulingLeasesAsync(Dictionary<string, IngestionSchedulingLease> leases)
+    {
+        await StateManager.SetStateAsync(SchedulingLeasesKey, leases).ConfigureAwait(false);
+        await StateManager.SaveStateAsync().ConfigureAwait(false);
     }
 
     /// <inheritdoc/>

@@ -117,6 +117,154 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         await _scheduler.Received(1).ScheduleAcceptedAsync(pendingUnit, Arg.Any<IngestionInput>(), recoveredRevision, CancellationToken.None, null);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TokenlessResumeUsesTheCommittedIdsWithoutAnotherAcceptance(bool url)
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        const string Subject = "operator-1";
+        var recoveredRevision = new ProjectionRevision(81, 3, 5);
+        var originalFile = IngestionInputFactory.Create(tenantId: TenantA, caseId: Case1);
+        var originalUrl = new UrlIngestionRequest
+        {
+            TenantId = TenantA,
+            CaseId = Case1,
+            Url = "https://example.test/source.txt",
+            IngestedBy = Subject,
+        };
+        JsonElement original = url
+            ? JsonSerializer.SerializeToElement(originalUrl, MemoriesJsonContext.Options)
+            : JsonSerializer.SerializeToElement(originalFile, MemoriesJsonContext.Options);
+        var redisStore = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+        using var host = new EventStoreWebAppFactory { MemoriesCommandStore = _commandStore };
+        host.ConfigurationOverrides["EventStoreIntegration:Routing:PreflightDedupEnabled"] = "true";
+        host.ConfigurationOverrides["Ingestion:UrlFetcher:AllowPrivateHosts"] = "true";
+        StubTenantActive(host, TenantA);
+        ConfigureInMemoryDatabase(host.RedisDatabase, redisStore);
+        host.RedisDatabase.HashGetAllAsync((RedisKey)$"{TenantA}:case:{Case1}", Arg.Any<CommandFlags>())
+            .Returns([new("id", Case1), new("tenantId", TenantA), new("status", "active")]);
+        host.ProjectionRevisionReader.ReadAsync(Arg.Any<AcceptMemoryUnitIngestionCommand>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                _commandStore.MutationCount.ShouldBe(1);
+                return Task.FromResult<ProjectionRevision?>(null);
+            });
+        bool readAvailable = false;
+        host.ProjectionRevisionReader.ReadForResumeAsync(
+            Arg.Any<AcceptMemoryUnitIngestionCommand>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var committed = _commandStore.Submissions.Single();
+                bool matches = Equals(call.ArgAt<AcceptMemoryUnitIngestionCommand>(0), committed.Command)
+                    && call.ArgAt<string>(1) == committed.MessageId && call.ArgAt<string>(2) == committed.ActorId;
+                return readAvailable ? (matches ? recoveredRevision : null, !matches) : (null, false);
+            });
+
+        IDaprWorkflowClient workflowClient = Substitute.For<IDaprWorkflowClient>();
+        WorkflowState? started = null;
+        var dispatchEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseDispatch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        workflowClient.GetWorkflowStateAsync(Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult(started!));
+        workflowClient.ScheduleNewWorkflowAsync(nameof(IngestionWorkflow), Arg.Any<string>(), Arg.Any<IngestionInput>(),
+            Arg.Any<DateTimeOffset?>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                dispatchEntered.SetResult();
+                await releaseDispatch.Task.WaitAsync(token);
+                string unit = call.ArgAt<string>(1);
+                started = CreateWorkflowState(unit, nameof(IngestionWorkflow), call.ArgAt<IngestionInput>(2));
+                return unit;
+            });
+        IWorkflowPayloadStore payloadStore = Substitute.For<IWorkflowPayloadStore>();
+        payloadStore.SaveAsync(Arg.Any<string>(), Arg.Any<string>(), WorkflowPayloadKind.SourceBytes,
+            Arg.Any<ReadOnlyMemory<byte>>(), "source", Arg.Any<CancellationToken>())
+            .Returns(call => IngestionPayloadClaimCheck.GetSourceReference(call.ArgAt<string>(1), originalFile)!);
+        host.WorkflowPayloadStoreOverride = payloadStore;
+        using WebApplicationFactory<Program> server = host.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IDaprWorkflowClient>();
+            services.AddSingleton(workflowClient);
+        }));
+        using HttpClient client = server.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer", ServerTestBearerToken.Create(subject: Subject, tenants: [TenantA]));
+        using HttpResponseMessage pending = await client.PostAsJsonAsync(url ? MemoriesRoutes.IngestUrl : MemoriesRoutes.Ingest, original, token);
+        pending.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        string unitId = pending.Headers.GetValues(V1IngestionAcceptanceCoordinator.MemoryUnitIdHeader).Single();
+        string operationId = pending.Headers.GetValues(V1IngestionAcceptanceCoordinator.OperationIdHeader).Single();
+        string route = (url ? MemoriesRoutes.ResumeIngestUrl : MemoriesRoutes.ResumeIngest)
+            .Replace("{memoryUnitId}", unitId, StringComparison.Ordinal)
+            .Replace("{operationId}", operationId, StringComparison.Ordinal);
+
+        using HttpResponseMessage unavailable = await client.PostAsJsonAsync(route, original, token);
+        unavailable.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        _commandStore.CallCount.ShouldBe(1);
+        workflowClient.ReceivedCalls().ShouldBeEmpty();
+
+        readAvailable = true;
+        using var otherPrincipal = new HttpRequestMessage(HttpMethod.Post, route) { Content = JsonContent.Create(original) };
+        otherPrincipal.Headers.Authorization = new AuthenticationHeaderValue(
+            "Bearer", ServerTestBearerToken.Create(subject: "another-operator", tenants: [TenantA]));
+        using HttpResponseMessage principalDenied = await client.SendAsync(otherPrincipal, token);
+        principalDenied.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+
+        using var otherTenant = new HttpRequestMessage(HttpMethod.Post, route + "?tenantId=" + TenantB) { Content = JsonContent.Create(original) };
+        otherTenant.Headers.Authorization = new AuthenticationHeaderValue(
+            "Bearer", ServerTestBearerToken.Create(subject: Subject, tenants: [TenantB]));
+        using HttpResponseMessage tenantDenied = await client.SendAsync(otherTenant, token);
+        tenantDenied.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+
+        JsonElement changed = url
+            ? JsonSerializer.SerializeToElement(originalUrl with { Url = "https://example.test/different.txt" }, MemoriesJsonContext.Options)
+            : JsonSerializer.SerializeToElement(originalFile with { ContentBytes = "mismatched bytes"u8.ToArray() }, MemoriesJsonContext.Options);
+        using HttpResponseMessage different = await client.PostAsJsonAsync(route, changed, token);
+        different.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        workflowClient.ReceivedCalls().ShouldBeEmpty();
+
+        Task<HttpResponseMessage> first = client.PostAsJsonAsync(route, original, token);
+        try
+        {
+            Task completed = await Task.WhenAny(first, dispatchEntered.Task).WaitAsync(token);
+            completed.ShouldBe(dispatchEntered.Task);
+            using HttpResponseMessage concurrent = await client.PostAsJsonAsync(route, original, token);
+            concurrent.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        }
+        finally
+        {
+            releaseDispatch.TrySetResult();
+        }
+
+        using HttpResponseMessage accepted = await first;
+        using HttpResponseMessage repeated = await client.PostAsJsonAsync(route, original, token);
+        foreach (HttpResponseMessage response in new[] { accepted, repeated })
+        {
+            response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+            JsonElement body = await response.Content.ReadFromJsonAsync<JsonElement>(token);
+            body.GetProperty("memoryUnitId").GetString().ShouldBe(unitId);
+            body.GetProperty("operationId").GetString().ShouldBe(operationId);
+        }
+
+        if (!url)
+        {
+            using HttpResponseMessage preflightWinner = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, original, token);
+            preflightWinner.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+            JsonElement body = await preflightWinner.Content.ReadFromJsonAsync<JsonElement>(token);
+            body.GetProperty("memoryUnitId").GetString().ShouldBe(unitId);
+            body.GetProperty("operationId").GetString().ShouldBe(operationId);
+        }
+
+        redisStore[SourcePublicationVisibility.Tombstone(TenantA, unitId)] = "deleted";
+        using HttpResponseMessage tombstoned = await client.PostAsJsonAsync(route, original, token);
+        tombstoned.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+
+        _commandStore.CallCount.ShouldBe(1);
+        _commandStore.MutationCount.ShouldBe(1);
+        await workflowClient.Received(1).ScheduleNewWorkflowAsync(nameof(IngestionWorkflow), unitId,
+            Arg.Is<IngestionInput>(input => input.Revision == recoveredRevision), Arg.Any<DateTimeOffset?>(), Arg.Any<CancellationToken>());
+    }
+
     /// <summary>AC 1: First call, concurrent repeat, and post-restart retry with same token yield one mutation and identical IDs.</summary>
     [Fact]
     public async Task FileIngest_WithIdempotencyToken_FirstConcurrentAndRestartRetryYieldSingleMutationAndIdenticalIdentity()

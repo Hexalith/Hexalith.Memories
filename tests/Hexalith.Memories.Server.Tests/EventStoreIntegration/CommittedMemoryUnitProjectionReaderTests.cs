@@ -100,14 +100,44 @@ public sealed class CommittedMemoryUnitProjectionReaderTests
         await _actor.Received(1).GetProjectionPairAsync(Arg.Any<CancellationToken>());
     }
 
+    [Theory]
+    [InlineData("original-principal", false, false)]
+    [InlineData("other-principal", false, false)]
+    [InlineData("original-principal", true, false)]
+    [InlineData("original-principal", false, true)]
+    public async Task ResumeMatchesTheCommittedPrincipalAndRefusesDeletedUnitsAndCases(string actorId, bool deleted, bool caseDeleted)
+    {
+        StreamReadEvent accepted = Event(_accepted, 1, Operation) with { UserId = "original-principal" };
+        StreamReadEvent later = deleted
+            ? Event(new MemoryUnitDeletionRequestedEvent(_command.TenantId, _command.CaseId, _command.MemoryUnitId, [], _now), 2, "delete")
+            : Event(new MemoryUnitIngestionConflictRejectionEvent(_command.TenantId, _command.CaseId, _command.MemoryUnitId, "later"), 2, "later");
+        Setup(Stream(accepted, later), new TenantProjectionPair(3, 5));
+        var caseIdentity = new AggregateIdentity(_command.TenantId, MemoriesDomain.Cases, _command.CaseId);
+        StreamReadEvent created = Event(new CaseCreatedEvent(_command.TenantId, _command.CaseId, "A case", null, _now), 1, "create");
+        StreamReadEvent[] caseEvents = caseDeleted
+            ? [created, Event(new CaseDeletionRequestedEvent(_command.TenantId, _command.CaseId, [], _now), 2, "delete")]
+            : [created];
+        _source.ReadAsync(caseIdentity, Arg.Any<CancellationToken>())
+            .Returns(new AuthoritativeStreamReadResult(Stream(caseIdentity, caseEvents), null));
+
+        (ProjectionRevision? revision, bool refused) = await new CommittedMemoryUnitProjectionReader(_source, _actorFactory)
+            .ReadForResumeAsync(_command, Operation, actorId, TestContext.Current.CancellationToken);
+
+        bool eligible = actorId == "original-principal" && !deleted && !caseDeleted;
+        refused.ShouldBe(!eligible);
+        revision.ShouldBe(eligible ? new ProjectionRevision(1, 3, 5) : null);
+    }
+
     private static StreamReadEvent Event(object payload, long sequence, string operation)
         => new(sequence, payload.GetType().FullName!, JsonSerializer.SerializeToUtf8Bytes(payload, JsonSerializerOptions.Web),
             "json", 1, $"event-{sequence}", operation, null, _now, null);
 
-    private static AuthoritativeEventStream Stream(params StreamReadEvent[] events)
-        => new(_identity, events.Length, _now, events, "observation")
+    private static AuthoritativeEventStream Stream(params StreamReadEvent[] events) => Stream(_identity, events);
+
+    private static AuthoritativeEventStream Stream(AggregateIdentity identity, StreamReadEvent[] events)
+        => new(identity, events.Length, _now, events, "observation")
         {
-            NativeProof = new(1, _identity.TenantId, _identity.Domain, _identity.AggregateId, "incarnation",
+            NativeProof = new(1, identity.TenantId, identity.Domain, identity.AggregateId, "incarnation",
                 events.Length, events[^1].MessageId, "digest", 1, false),
         };
 

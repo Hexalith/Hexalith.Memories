@@ -115,6 +115,7 @@ internal static partial class IngestionAcceptanceIdentity
 
     /// <summary>Maximum allowed length for EventStore <c>BoundWorkloadCommandProof.Scope</c> principal identifiers.</summary>
     private const int MaxActorIdLength = 200;
+    private const string UnresolvedActorId = "authenticated-principal";
 
     private static readonly char[] DangerousActorChars = ['<', '>', '&', '\'', '"'];
 
@@ -125,7 +126,7 @@ internal static partial class IngestionAcceptanceIdentity
     {
         if (principal?.Identity?.IsAuthenticated != true)
         {
-            return "authenticated-principal";
+            return UnresolvedActorId;
         }
 
         string? actor = FindFirstNonWhitespaceClaim(principal, ClaimTypes.NameIdentifier)
@@ -139,7 +140,7 @@ internal static partial class IngestionAcceptanceIdentity
 
         if (string.IsNullOrWhiteSpace(actor))
         {
-            return "authenticated-principal";
+            return UnresolvedActorId;
         }
 
         if (actor.Length > MaxActorIdLength
@@ -151,6 +152,25 @@ internal static partial class IngestionAcceptanceIdentity
         }
 
         return actor;
+    }
+
+    /// <summary>Resolves an authenticated subject eligible to resume an exact EventStore acceptance.</summary>
+    internal static string? ResolveResumeActorId(ClaimsPrincipal principal)
+    {
+        if (principal.Identity?.IsAuthenticated != true
+            || FindFirstNonWhitespaceClaim(principal, "sub") is not { } subject)
+        {
+            return null;
+        }
+
+        string? mappedSubject = FindFirstNonWhitespaceClaim(principal, ClaimTypes.NameIdentifier);
+        if (mappedSubject is not null && mappedSubject != subject)
+        {
+            return null;
+        }
+
+        string actorId = ResolveActorId(principal);
+        return actorId == UnresolvedActorId ? null : actorId;
     }
 
     /// <summary>

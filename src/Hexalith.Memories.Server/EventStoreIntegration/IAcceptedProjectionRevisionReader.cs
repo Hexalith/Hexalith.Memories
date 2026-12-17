@@ -17,4 +17,13 @@ internal interface IAcceptedProjectionRevisionReader
     /// <param name="cancellationToken">Cancels proof capture.</param>
     /// <returns>The verified revision, or null if either authority is missing.</returns>
     Task<ProjectionRevision?> ReadAsync(AcceptMemoryUnitIngestionCommand command, string operationId, CancellationToken cancellationToken);
+
+    /// <summary>Verifies the original principal and the current eligibility of the committed ingestion.</summary>
+    /// <param name="command">The reconstructed ingestion command.</param>
+    /// <param name="operationId">The original command correlation.</param>
+    /// <param name="actorId">The currently authenticated principal's EventStore actor identifier.</param>
+    /// <param name="cancellationToken">Cancels proof capture.</param>
+    /// <returns>The verified revision, or whether the committed stream definitively refuses the request.</returns>
+    Task<(ProjectionRevision? Revision, bool Refused)> ReadForResumeAsync(
+        AcceptMemoryUnitIngestionCommand command, string operationId, string actorId, CancellationToken cancellationToken);
 }

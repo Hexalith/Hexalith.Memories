@@ -45,6 +45,7 @@ internal sealed class WireContractSnapshot(JsonSerializerOptions options)
             typeof(TenantProvisioningInput),
             typeof(TenantProvisioningWorkflowStatus),
             typeof(IngestionAcceptedResponse),
+            typeof(ProjectionRevision),
             typeof(UrlIngestionRequest),
             typeof(UrlIngestionResponse));
 

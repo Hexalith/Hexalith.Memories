@@ -55,6 +55,12 @@ public static class MemoriesRoutes
     /// <summary>URL ingestion submission route (<c>POST /api/v1/ingest/url</c>).</summary>
     public const string IngestUrl = "/api/v1/ingest/url";
 
+    /// <summary>Resumes an accepted file ingestion using its original memory-unit and operation IDs.</summary>
+    public const string ResumeIngest = "/api/v1/ingest/resume/{memoryUnitId}/{operationId}";
+
+    /// <summary>Resumes an accepted URL ingestion using its original memory-unit and operation IDs.</summary>
+    public const string ResumeIngestUrl = "/api/v1/ingest/url/resume/{memoryUnitId}/{operationId}";
+
     /// <summary>Directory ingestion submission route (<c>POST /api/v1/ingest/directory</c>).</summary>
     public const string IngestDirectory = "/api/v1/ingest/directory";
 

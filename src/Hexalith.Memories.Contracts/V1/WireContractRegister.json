@@ -203,6 +203,11 @@
       "axisDetails": {"member": "AxisDetails", "shape": "map<string,object:AxisExplanation>", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 1, "introducedIn": "1.0"},
       "weightsUsed": {"member": "WeightsUsed", "shape": "object:FusionWeights", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 2, "introducedIn": "1.0"}
     },
+    "ProjectionRevision": {
+      "sourceVersion": {"member": "SourceVersion", "shape": "number:int64", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.6"},
+      "schemaGeneration": {"member": "SchemaGeneration", "shape": "number:int32", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.6"},
+      "embeddingConfigurationEpoch": {"member": "EmbeddingConfigurationEpoch", "shape": "number:int32", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.6"}
+    },
     "SearchResult": {
       "results": {"member": "Results", "shape": "array<object:ScoredResult>", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 0, "introducedIn": "1.0"},
       "totalCount": {"member": "TotalCount", "shape": "number:int64", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 1, "introducedIn": "1.0"},
@@ -460,6 +465,7 @@
       "INGESTION_COMMAND_REJECTED": {"identity": "INGESTION_COMMAND_REJECTED", "shape": "string", "introducedIn": "1.2"},
       "INGESTION_HANDOFF_UNCONFIRMED": {"identity": "INGESTION_HANDOFF_UNCONFIRMED", "shape": "string", "introducedIn": "1.3"},
       "INGESTION_IDEMPOTENCY_CONFLICT": {"identity": "INGESTION_IDEMPOTENCY_CONFLICT", "shape": "string", "introducedIn": "1.2"},
+      "INGESTION_RESUME_REFUSED": {"identity": "INGESTION_RESUME_REFUSED", "shape": "string", "introducedIn": "1.6"},
       "INGESTION_SCHEDULING_PENDING_RECOVERY": {"identity": "INGESTION_SCHEDULING_PENDING_RECOVERY", "shape": "string", "introducedIn": "1.2"},
       "INGESTION_STATUS_NOT_FOUND": {"identity": "INGESTION_STATUS_NOT_FOUND", "shape": "string", "introducedIn": "1.0"},
       "INGESTION_STATUS_UNREADABLE": {"identity": "INGESTION_STATUS_UNREADABLE", "shape": "string", "introducedIn": "1.0"},

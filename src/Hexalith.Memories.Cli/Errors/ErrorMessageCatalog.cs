@@ -361,6 +361,10 @@ public static class ErrorMessageCatalog
                 CliMessage: null,
                 CliSuggestion: "Reuse the exact original request payload for this idempotency token, or supply a new idempotency token for distinct content.",
                 ExitCode: 1),
+            ["INGESTION_RESUME_REFUSED"] = new(
+                CliMessage: null,
+                CliSuggestion: "Verify the original memory-unit and operation IDs, initiating principal, active case/unit status, and original request payload before retrying ingestion resume.",
+                ExitCode: 1),
             ["INGESTION_COMMAND_REJECTED"] = new(
                 CliMessage: null,
                 CliSuggestion: "Review the ingestion request and aggregate state; EventStore rejected the ingestion command without scheduling projection.",

@@ -20,7 +20,7 @@ public static partial class IngestionWorkflowDeterminismGuardTests
         (string RelativePath, int Line, string Method, string NameExpression)[] expected =
         [
             ("src/Hexalith.Memories.Server/Activities/Cases/ScheduleAnnotationIngestionActivity.cs", 95, "direct", "nameof(IngestionWorkflow)"),
-            ("src/Hexalith.Memories.Server/Ingestion/DaprIngestionWorkflowScheduler.cs", 298, "direct", "nameof(IngestionWorkflow)"),
+            ("src/Hexalith.Memories.Server/Ingestion/DaprIngestionWorkflowScheduler.cs", 370, "direct", "nameof(IngestionWorkflow)"),
             ("src/Hexalith.Memories.Server/Workflows/AnnotationProjectionWorkflow.cs", 47, "child", "nameof(IngestionWorkflow)"),
         ];
 
@@ -96,12 +96,12 @@ public static partial class IngestionWorkflowDeterminismGuardTests
             endpoints,
             "await refreshPublication .ValidateBeforeAcceptanceAsync(input, httpContext.RequestAborted)",
             "await sourceInventory.EnsureAdmissionOpenAsync(input.TenantId, input.SourceUri, httpContext.RequestAborted)",
-            "await acceptanceCoordinator .ExecuteAsync( httpContext, input, operationScope,");
+            "await DispatchAsync(acceptanceCoordinator, cases, httpContext, input, operationScope,");
         AssertOrdered(
             endpoints,
             "await sourceInventory.EnsureAdmissionOpenAsync(request.TenantId, request.Url, cancellationToken)",
             "SourceUri = request.Url, ContentBytes = null,",
-            "await acceptanceCoordinator .ExecuteAsync( httpContext, input, IngestionAcceptanceIdentity.OperationIngestUrl,");
+            "await DispatchAsync( acceptanceCoordinator, cases, httpContext, input, IngestionAcceptanceIdentity.OperationIngestUrl,");
         AssertOrdered(
             coordinator,
             "work = await _admission.ReserveAsync(input.TenantId, memoryUnitId, WorkKind.Ingestion, memoryUnitId, cancellationToken)",
@@ -111,7 +111,18 @@ public static partial class IngestionWorkflowDeterminismGuardTests
             "await (work is not null && _workflowScheduler is DaprIngestionWorkflowScheduler shared",
             "? shared.ScheduleAcceptedAdmittedAsync(memoryUnitId, input, revision, work, CancellationToken.None, ownershipGeneration)",
             ": _workflowScheduler.ScheduleAcceptedAsync(memoryUnitId, input, revision, CancellationToken.None, ownershipGeneration)",
-            "await _ingestReservation .PromoteToScheduledAsync(");
+            "await PromoteHeldReservationAsync(heldReservation, input, operationScope, normalizedToken, instanceId,");
+        AssertContains(coordinator, "await _ingestReservation.PromoteToScheduledAsync(");
+
+        AssertOrdered(endpoints, "return await coordinator.ExecuteAsync(context, input, operationScope,",
+            "return await coordinator.ResumeAsync(context, input, operationScope, memoryUnitId, operationId,");
+        AssertOrdered(coordinator, "internal async Task<IResult> ResumeAsync(",
+            ".ReadForResumeAsync(command, operationId, actorId, cancellationToken)",
+            ".ScheduleAcceptedAsync(memoryUnitId, verifiedInput, revision,");
+        AssertOrdered(scheduler,
+            "await schedulingOwner.TryClaimIngestionScheduleAsync(instanceId, owner)",
+            "return await ScheduleAsync(budget.Token)",
+            "await schedulingOwner.ReleaseIngestionScheduleAsync(instanceId, owner)");
 
         AssertOrdered(
             annotationActivity,
@@ -224,7 +235,7 @@ public static partial class IngestionWorkflowDeterminismGuardTests
         string scheduler = LoadNormalizedSource(repoRoot, "src/Hexalith.Memories.Server/Ingestion/DaprIngestionWorkflowScheduler.cs");
         endpoints.ShouldNotContain("ScheduleNewWorkflowAsync(nameof(IngestionWorkflow)");
         coordinator.ShouldNotContain("ScheduleNewWorkflowAsync(nameof(IngestionWorkflow)");
-        AssertContains(endpoints, "await acceptanceCoordinator .ExecuteAsync( httpContext, input, IngestionAcceptanceIdentity.OperationIngestUrl,");
+        AssertContains(endpoints, "await DispatchAsync( acceptanceCoordinator, cases, httpContext, input, IngestionAcceptanceIdentity.OperationIngestUrl,");
         AssertOrdered(coordinator, "await (work is not null && _workflowScheduler is DaprIngestionWorkflowScheduler shared",
             "? shared.ScheduleAcceptedAdmittedAsync(memoryUnitId, input, revision, work, CancellationToken.None, ownershipGeneration)",
             ": _workflowScheduler.ScheduleAcceptedAsync(memoryUnitId, input, revision, CancellationToken.None, ownershipGeneration)");

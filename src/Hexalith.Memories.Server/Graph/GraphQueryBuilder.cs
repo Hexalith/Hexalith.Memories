@@ -328,7 +328,10 @@ public sealed partial class GraphQueryBuilder : IGraphQueryBuilder
             OPTIONAL MATCH (t:MemoryUnitTombstone {id:$id})
             WITH t
             MATCH (m {id:$id})
-            WHERE (m:MemoryUnit AND m.sourceVersion IS NULL)
+            OPTIONAL MATCH (m)-[retained]-()
+            WHERE retained.projectionKey IS NOT NULL
+            WITH t, m, count(retained) AS retainedRelationships
+            WHERE (m:MemoryUnit AND m.sourceVersion IS NULL AND retainedRelationships=0)
                OR (t IS NOT NULL AND (m:MemoryUnit OR m:MemoryUnitProjection OR m:MemoryUnitProjectionFence))
             DETACH DELETE m
             """;
