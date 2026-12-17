@@ -25,11 +25,12 @@ An authorized correction places a replacement memory unit in the intended case a
 
 - **R9 — Correction authority.** WHEN a correction is requested, Memories shall verify explicit tenant-scoped correction authority before reading source content.
 - **R9 — Scope.** WHEN verifying a correction, Memories shall resolve the binding, each unit's current EventStore owner, and an eligible destination case in the same active tenant.
-- **R9 — Revalidation.** WHEN correction work resumes, Memories shall revalidate captured authority before accessing tenant data.
+- **R9 — Revalidation.** WHEN correction work resumes or enters an activity, Memories shall revalidate captured authority within AD-5’s revocation bound.
 - **R9 — Conflicts.** IF authority, ownership, or the expected binding or committed revision cannot be verified, THEN Memories shall refuse the conflicting operation before mutation.
 - **R3 — Source reference.** BEFORE deleting any bound unit, Memories shall retain a verified tenant-scoped source reference for every admitted entry.
 - **R3 — Single-case ownership (FR32).** WHEN reassigning an artifact, Memories shall confirm and fence the EventStore deletion before accepting ingestion of a fresh destination unit.
 - **R3 — Stable correction identity.** WHEN retrying a correction, Memories shall reuse each entry's recorded replacement unit ID.
+- **R3 — Commit recognition.** WHEN a correction resumes, Memories shall recognize the same correction's confirmed commits before checking eligibility for its next step.
 - **R3 — Pending recovery.** IF correction is interrupted after a durable commit, THEN Memories shall expose actionable status for resuming the same correction.
 - **R3 — Scoped rebuild.** WHEN rebuilding the replacement, Memories shall derive graph edges within the destination case from supported evidence.
 - **R3 — Binding completion.** WHEN old-scope cleanup and destination projections are verified, Memories shall conditionally commit the updated binding.
@@ -39,7 +40,7 @@ An authorized correction places a replacement memory unit in the intended case a
 
 - FR32 and AD-7 govern single-case ownership. Case membership supplies attribution metadata.
 - EventStore owns the deletion and replacement-ingestion commits. Correction state coordinates retries. The request's correction/binding version and the EventStore revision represent distinct facts.
-- Use the replacement's committed tenant, case, unit, sequence, schema generation, and embedding epoch for projection work. Story 34.4 owns the attempt coordinator and the public `indexed` transition.
+- Use Story 34.3's verified tuple contract for the replacement's committed tenant, case, unit, sequence, schema generation, and embedding epoch for projection work. Story 34.4 owns the attempt coordinator and the public `indexed` transition.
 
 ## Verification
 
@@ -50,7 +51,7 @@ An authorized correction places a replacement memory unit in the intended case a
 | Unauthorized caller, revoked authority, inactive or erased tenant, wrong source ownership, or cross-tenant destination | Requests are refused before protected content access or mutation. Verify persisted state and the actual query window of an unaffected control tenant. |
 | Old-case writes, replay, or late compensation | The source unit and old edges remain unavailable. Destination data and case-local edges remain intact. Record the replacement tuple for Story 34.4. |
 
-Verify on a hosted route with authoritative EventStore readback and live projection backends. Inspect the old and new streams, the binding, and both cases' persisted and query-visible evidence.
+Verify on a hosted route with authoritative EventStore readback and live projection backends. Inspect the old and new streams, the binding, and both cases' persisted and query-visible evidence. Read each destination axis under Story 34.3's exact tuple for this handoff. Story 34.4 will qualify the coordinator and public completion status.
 
 ## References
 

@@ -77,6 +77,8 @@ Provide an explicit native V1 resume operation for file and URL ingestion after 
 
 - Decision: 2026-12-17 — The user approved native V1 resume of accepted ingestion, a separate EventStore-backed case correction story (34.62), and the Story 34.4 handoff gate. The Memories ingestion owner leads the resume contract at the existing Story 34.1 acceptance boundary. Platform Operations owns hosted readiness and native-read enrollment with EventStore. The story reviewer verifies recovery evidence. Review remains open. See [the Epic 34 decision](../epic-keep-tenant-memory-durable-and-isolated.md#notes) for the approved order.
 
+- 2026-12-17 — The current File List includes the three approved planning paths for this replan and the accepted-scheduling issuance guard updated in `2b102fa5`. The external gitlink changes in `3e93e388` are declared below. The earlier review counts describe their original snapshots. The resumed runtime review must reconcile against the original baseline and include the issuance guard.
+
 ## Review Triage Log
 
 ### Quick review — 2026-12-17
@@ -228,6 +230,7 @@ Exercise durable fan-out through the registered ingestion activities. Prove stal
 - `tests/Hexalith.Memories.Server.Tests/Activities/Restore/RestoreDataPlaneActivityTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Activities/Restore/RestoreReindexUnitActivityTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Actors/TenantConfigurationActorTests.cs`
+- `tests/Hexalith.Memories.Server.Tests/Architecture/CaseAndMemoryUnitIdIssuanceTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Architecture/IngestionWorkflowDeterminismGuardTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Cases/CaseServiceTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Endpoints/IngestionEndpointE2ETests.cs`
@@ -243,6 +246,9 @@ Exercise durable fan-out through the registered ingestion activities. Prove stal
 ### File List Exclusions
 
 - `references/Hexalith.Builds` — owner: Hexalith.CiCd; external shared catalog pin restored by the concurrent workspace sync. Compared from the original ledger baseline and excluded from Story 34.3.
+- `references/Hexalith.CiCd` — owner: Hexalith.CiCd; external gitlink recorded by the independent workspace sync `3e93e388`.
+- `references/Hexalith.EventStore` — owner: Hexalith.EventStore; external gitlink recorded by the independent workspace sync `3e93e388`.
+- `references/Hexalith.Platform` — owner: Hexalith.Platform; external gitlink recorded by the independent workspace sync `3e93e388`.
 
 ## Change Log
 
