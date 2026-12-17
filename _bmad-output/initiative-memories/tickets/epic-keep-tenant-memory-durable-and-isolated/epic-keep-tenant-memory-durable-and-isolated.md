@@ -50,6 +50,10 @@ Only the source scope, gates and dependency decisions apply. Do not infer comple
 
 - planning — `_bmad-output/initiative-memories/archive-v6/epics.md` (Epic 34)
 
+## Notes
+
+- Decision: 2026-12-17 — After Story 34.3's final review, the user approved explicit V1 resume using the accepted unit and operation IDs and matching original inputs. The Memories ingestion owner owns this amendment. The Memories domain owner owns [Story 34.62](tickets/story-correct-case-ownership-for-revisioned-source-artifacts.md), which applies existing FR32 through authorized EventStore deletion and fresh destination ingestion. Story 34.62 consumes 34.3's verified acceptance and projection identity. Story 34.4 consumes both paths after owner acceptance, including hosted native readback, and owns attempt fencing and current-revision completion. Existing product and architecture requirements apply.
+
 ## Original scope and routing notes
 
 **Status:** approved epic; the story slices below are approved backlog planning units, not sprint-selected or G2/G6-qualified. **Owner:** Administrator. The existing C1 producer stories and Epic 31 secret-store migration keep their separate approved owners and gates. Stories 34.1–34.40 retain their registered IDs. Their execution must follow a dependency-verified sequence in which every slice uses existing or earlier completed capabilities; this run does not treat numeric ordering as proof of that condition.
