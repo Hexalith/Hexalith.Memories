@@ -28,4 +28,9 @@ public sealed record WorkReservation(
     [property: DataMember(Name = "rn"), JsonPropertyName("rn"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Running = false,
     [property: DataMember(Name = "rl"), JsonPropertyName("rl"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Releasing = false,
     [property: DataMember(Name = "s"), JsonPropertyName("s"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? StartedAt = null,
-    [property: DataMember(Name = "d"), JsonPropertyName("d"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? InteractiveDeadline = null);
+    [property: DataMember(Name = "d"), JsonPropertyName("d"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? InteractiveDeadline = null)
+{
+    /// <summary>Gets whether only the producer that opened this pending admission can have observed its fence.</summary>
+    [DataMember(Name = "exclusive"), JsonPropertyName("exclusive"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ExclusivePending { get; init; }
+}

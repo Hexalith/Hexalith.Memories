@@ -9,6 +9,20 @@ using Shouldly;
 
 public class IngestionInputSerializationTests
 {
+    [Theory]
+    [InlineData(0, 1, 1)]
+    [InlineData(-1, 1, 1)]
+    [InlineData(1, 0, 1)]
+    [InlineData(1, -1, 1)]
+    [InlineData(1, 1, 0)]
+    [InlineData(1, 1, -1)]
+    public void InvalidComponentsNeverSelectTheInitialPair(long sequence, int schema, int epoch)
+    {
+        ProjectionRevision revision = new(sequence, schema, epoch);
+        revision.IsValid.ShouldBeFalse();
+        revision.IsInitialPair.ShouldBeFalse();
+    }
+
     [Fact]
     public void ProjectionRevisionRoundTripsExactlyAndCanBeAbsentFromHistory()
     {

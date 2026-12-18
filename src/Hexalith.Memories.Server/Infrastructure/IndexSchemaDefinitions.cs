@@ -114,6 +114,8 @@ internal static class IndexSchemaDefinitions
     internal static IReadOnlyDictionary<string, IReadOnlyList<SemanticKeyFamily>> SemanticKeyNamespaceRegistrations
         => SemanticKeyNamespaceRegistrationValues;
 
+    internal static string PairProjectionPrefix(string tenant) => ValidateTenantId(tenant) + ":memories:projection:";
+
     /// <summary>Renders a document identity outside the first pair's native search prefixes.</summary>
     internal static string BuildPairProjectionKey(string tenant, string caseId, string unit, ProjectionRevision revision, KeyFamily family,
         int? chunkOrdinal = null)
@@ -121,7 +123,7 @@ internal static class IndexSchemaDefinitions
         ArgumentOutOfRangeException.ThrowIfNegative(chunkOrdinal.GetValueOrDefault());
         string token = ProjectionDocumentKey.Build(family.Tag, tenant, caseId, unit, revision.SchemaGeneration, revision.EmbeddingConfigurationEpoch)
             ?? throw new ArgumentException("projection-document-identity-invalid", nameof(revision));
-        string key = ValidateTenantId(tenant) + ":memories:projection:" + token
+        string key = PairProjectionPrefix(tenant) + token
             + (chunkOrdinal is int ordinal ? ":" + ordinal.ToString(CultureInfo.InvariantCulture) : string.Empty);
         return Encoding.UTF8.GetByteCount(key) <= family.MaxBytes
             ? key

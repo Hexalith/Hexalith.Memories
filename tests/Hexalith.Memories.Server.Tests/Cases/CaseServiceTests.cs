@@ -1317,6 +1317,36 @@ public class CaseServiceTests
         builder.DidNotReceive().BuildDeleteMemoryUnitNode(Arg.Any<string>());
     }
 
+    [Theory]
+    [InlineData(1, "", true)]
+    [InlineData(0, "case-001", false)]
+    [InlineData(-1, "case-001", true)]
+    [InlineData(-1, "foreign", false)]
+    [InlineData(-1, "case-001,foreign", false)]
+    public async Task DeleteMemoryUnitAsync_UsesGraphOnlyForResidualInventory(int ownership, string owners, bool allowed)
+    {
+        var (redis, database) = CreateMockRedis();
+        var (graph, graphDb) = CreateMockFalkorDb();
+        var builder = CreateMockBuilder();
+        var commands = new CapturingCommandStore();
+        var workflows = new CapturingProjectionWorkflowScheduler();
+        var service = new CaseService(redis, graph, builder, CreateMockActivityService(), CreateMockWorkflowClient(),
+            CreateMockActorProxyFactory(), NullLogger<CaseService>.Instance, commands, workflows);
+        database.SetLengthAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(1L);
+        database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(RedisResult.Create((RedisValue)ownership));
+        builder.BuildListProjectedUnitCasesForDeletion("unit").Returns(("MATCH owners", new Dictionary<string, object>()));
+        RedisResult rows = CreateFalkorDbResultWithMuIds(owners.Split(',', StringSplitOptions.RemoveEmptyEntries), "caseId");
+        graphDb.ExecuteAsync(Arg.Any<string>(), Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>())
+            .Returns(rows, CreateEmptyFalkorDbResult());
+        graphDb.ExecuteAsync(Arg.Any<string>(), Arg.Any<object[]>()).Returns(rows, CreateEmptyFalkorDbResult());
+
+        (await service.DeleteMemoryUnitAsync("tenant-1", "case-001", "unit", TestContext.Current.CancellationToken)).ShouldBe(allowed);
+        builder.Received(ownership < 0 ? 1 : 0).BuildListProjectedUnitCasesForDeletion("unit");
+        commands.AcceptedCommands.Count.ShouldBe(allowed ? 1 : 0);
+        workflows.ScheduledWorkflows.Count.ShouldBe(allowed ? 1 : 0);
+    }
+
     [Fact]
     public async Task DeleteMemoryUnitAsync_MuNotFound_ShouldReturnFalse()
     {
@@ -1647,7 +1677,7 @@ public class CaseServiceTests
         ]),
     ]);
 
-    private static RedisResult CreateFalkorDbResultWithMuIds(string[] muIds)
+    private static RedisResult CreateFalkorDbResultWithMuIds(string[] muIds, string column = "memoryUnitId")
     {
         // FalkorDB compact format: [headers, data_rows, statistics]
         // Header: [[1, "memoryUnitId"]] (1=COLUMN_SCALAR)
@@ -1657,7 +1687,7 @@ public class CaseServiceTests
             RedisResult.Create(
             [
                 RedisResult.Create((RedisValue)1),
-                RedisResult.Create(new RedisValue("memoryUnitId")),
+                RedisResult.Create(new RedisValue(column)),
             ]),
         ]);
 

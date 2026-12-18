@@ -140,6 +140,10 @@
       "freshness": {"member": "Freshness", "shape": "object:EvidencePacketFreshness", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 10, "introducedIn": "1.0"},
       "ingestion": {"member": "Ingestion", "shape": "object:EvidencePacketIngestionMetadata", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 11, "introducedIn": "1.0"}
     },
+    "FailedIngestionRetry": {
+      "previousWorkflowInstanceId": {"member": "PreviousWorkflowInstanceId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.7"},
+      "memoryUnitId": {"member": "MemoryUnitId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.7"}
+    },
     "FusedScoredResult": {
       "memoryUnitId": {"member": "MemoryUnitId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 0, "introducedIn": "1.0"},
       "compositeScore": {"member": "CompositeScore", "shape": "number:float64", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 1, "introducedIn": "1.0"},
@@ -182,10 +186,50 @@
       "memoryUnitId": {"member": "MemoryUnitId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.2"},
       "operationId": {"member": "OperationId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.2"}
     },
+    "IngestionActivityRetryConfiguration": {
+      "default": {"member": "Default", "shape": "object:WorkflowActivityRetryPolicy", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.7"},
+      "activityOverrides": {"member": "ActivityOverrides", "shape": "map<string,object:WorkflowActivityRetryPolicy>", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.7"}
+    },
+    "IngestionInput": {
+      "revision": {"member": "Revision", "shape": "object:ProjectionRevision", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 0, "introducedIn": "1.7"},
+      "failedRetry": {"member": "FailedRetry", "shape": "object:FailedIngestionRetry", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.7"},
+      "tenantId": {"member": "TenantId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 2, "introducedIn": "1.7"},
+      "caseId": {"member": "CaseId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 3, "introducedIn": "1.7"},
+      "sourceUri": {"member": "SourceUri", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 4, "introducedIn": "1.7"},
+      "contentBytes": {"member": "ContentBytes", "shape": "string:base64", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 5, "introducedIn": "1.7"},
+      "payloadReference": {"member": "PayloadReference", "shape": "object:WorkflowPayloadReference", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 6, "introducedIn": "1.7"},
+      "contentType": {"member": "ContentType", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 7, "introducedIn": "1.7"},
+      "sourceType": {"member": "SourceType", "shape": "string:enum:SourceType", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 8, "introducedIn": "1.7"},
+      "ingestedBy": {"member": "IngestedBy", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 9, "introducedIn": "1.7"},
+      "metadata": {"member": "Metadata", "shape": "map<string,object:MetadataField>", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 10, "introducedIn": "1.7"},
+      "causationId": {"member": "CausationId", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 11, "introducedIn": "1.7"},
+      "correlationId": {"member": "CorrelationId", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 12, "introducedIn": "1.7"},
+      "workflowConfiguration": {"member": "WorkflowConfiguration", "shape": "object:IngestionWorkflowConfiguration", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 13, "introducedIn": "1.7"},
+      "traceContext": {"member": "TraceContext", "shape": "object:WorkflowTraceContext", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 14, "introducedIn": "1.7"},
+      "idempotencyToken": {"member": "IdempotencyToken", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 15, "introducedIn": "1.7"},
+      "sourceInventoryTracked": {"member": "SourceInventoryTracked", "shape": "boolean", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 16, "introducedIn": "1.7"},
+      "refreshExistingSource": {"member": "RefreshExistingSource", "shape": "boolean", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 17, "introducedIn": "1.7"},
+      "sourceRevisionNumber": {"member": "SourceRevisionNumber", "shape": "number:int64", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 18, "introducedIn": "1.7"},
+      "refreshIdentityDigest": {"member": "RefreshIdentityDigest", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 19, "introducedIn": "1.7"},
+      "expectedMemoryUnitId": {"member": "ExpectedMemoryUnitId", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 20, "introducedIn": "1.7"},
+      "reopenSourceVersion": {"member": "ReopenSourceVersion", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 21, "introducedIn": "1.7"}
+    },
+    "IngestionWorkflowConfiguration": {
+      "retry": {"member": "Retry", "shape": "object:IngestionActivityRetryConfiguration", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.7"},
+      "naturalLanguage": {"member": "NaturalLanguage", "shape": "object:NaturalLanguageWorkflowOptions", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.7"}
+    },
     "MetadataField": {
       "value": {"member": "Value", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.2"},
       "origin": {"member": "Origin", "shape": "string:enum:MetadataOrigin", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.2"},
       "confidence": {"member": "Confidence", "shape": "number:float32", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.2"}
+    },
+    "NaturalLanguageWorkflowOptions": {
+      "persistInMetadata": {"member": "PersistInMetadata", "shape": "boolean", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.7"}
+    },
+    "ProjectionRevision": {
+      "sourceVersion": {"member": "SourceVersion", "shape": "number:int64", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.6"},
+      "schemaGeneration": {"member": "SchemaGeneration", "shape": "number:int32", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.6"},
+      "embeddingConfigurationEpoch": {"member": "EmbeddingConfigurationEpoch", "shape": "number:int32", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.6"}
     },
     "ScoredResult": {
       "memoryUnitId": {"member": "MemoryUnitId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 0, "introducedIn": "1.0"},
@@ -202,11 +246,6 @@
       "caveat": {"member": "Caveat", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 0, "introducedIn": "1.0"},
       "axisDetails": {"member": "AxisDetails", "shape": "map<string,object:AxisExplanation>", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 1, "introducedIn": "1.0"},
       "weightsUsed": {"member": "WeightsUsed", "shape": "object:FusionWeights", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 2, "introducedIn": "1.0"}
-    },
-    "ProjectionRevision": {
-      "sourceVersion": {"member": "SourceVersion", "shape": "number:int64", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.6"},
-      "schemaGeneration": {"member": "SchemaGeneration", "shape": "number:int32", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.6"},
-      "embeddingConfigurationEpoch": {"member": "EmbeddingConfigurationEpoch", "shape": "number:int32", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.6"}
     },
     "SearchResult": {
       "results": {"member": "Results", "shape": "array<object:ScoredResult>", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 0, "introducedIn": "1.0"},
@@ -241,14 +280,14 @@
       "grantAppIds": {"member": "GrantAppIds", "shape": "array<string>", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 3, "introducedIn": "1.5"}
     },
     "TenantProvisioningWorkflowStatus": {
-      "workflowName": {"member": "WorkflowName","shape": "string","nullable": false,"presence": "always","requiredOnRead": false,"order": 0,"introducedIn": "1.4"},
-      "exists": {"member": "Exists","shape": "boolean","nullable": false,"presence": "always","requiredOnRead": false,"order": 1,"introducedIn": "1.4"},
-      "isWorkflowRunning": {"member": "IsWorkflowRunning","shape": "boolean","nullable": false,"presence": "always","requiredOnRead": false,"order": 2,"introducedIn": "1.4"},
-      "isWorkflowCompleted": {"member": "IsWorkflowCompleted","shape": "boolean","nullable": false,"presence": "always","requiredOnRead": false,"order": 3,"introducedIn": "1.4"},
-      "createdAt": {"member": "CreatedAt","shape": "string:date-time","nullable": false,"presence": "always","requiredOnRead": false,"order": 4,"introducedIn": "1.4"},
-      "lastUpdatedAt": {"member": "LastUpdatedAt","shape": "string:date-time","nullable": false,"presence": "always","requiredOnRead": false,"order": 5,"introducedIn": "1.4"},
-      "runtimeStatus": {"member": "RuntimeStatus","shape": "number:int32","nullable": false,"presence": "always","requiredOnRead": false,"order": 6,"introducedIn": "1.4"},
-      "provisioningStatus": {"member": "ProvisioningStatus","shape": "string:enum:TenantStatus","nullable": true,"presence": "always","requiredOnRead": false,"order": 7,"introducedIn": "1.4"}
+      "workflowName": {"member": "WorkflowName", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.4"},
+      "exists": {"member": "Exists", "shape": "boolean", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.4"},
+      "isWorkflowRunning": {"member": "IsWorkflowRunning", "shape": "boolean", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.4"},
+      "isWorkflowCompleted": {"member": "IsWorkflowCompleted", "shape": "boolean", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 3, "introducedIn": "1.4"},
+      "createdAt": {"member": "CreatedAt", "shape": "string:date-time", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 4, "introducedIn": "1.4"},
+      "lastUpdatedAt": {"member": "LastUpdatedAt", "shape": "string:date-time", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 5, "introducedIn": "1.4"},
+      "runtimeStatus": {"member": "RuntimeStatus", "shape": "number:int32", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 6, "introducedIn": "1.4"},
+      "provisioningStatus": {"member": "ProvisioningStatus", "shape": "string:enum:TenantStatus", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 7, "introducedIn": "1.4"}
     },
     "TraversalEdgeInfo": {
       "edgeType": {"member": "EdgeType", "shape": "string:enum:EdgeType", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.0"},
@@ -303,6 +342,24 @@
       "memoryUnitId": {"member": "MemoryUnitId", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.2"},
       "sourceType": {"member": "SourceType", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 3, "introducedIn": "1.2"},
       "operationId": {"member": "OperationId", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 4, "introducedIn": "1.2"}
+    },
+    "WorkflowActivityRetryPolicy": {
+      "maxAttempts": {"member": "MaxAttempts", "shape": "number:int32", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.7"},
+      "firstRetryIntervalSeconds": {"member": "FirstRetryIntervalSeconds", "shape": "number:float64", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.7"},
+      "backoffCoefficient": {"member": "BackoffCoefficient", "shape": "number:float64", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.7"},
+      "maxRetryIntervalSeconds": {"member": "MaxRetryIntervalSeconds", "shape": "number:float64", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 3, "introducedIn": "1.7"}
+    },
+    "WorkflowPayloadReference": {
+      "id": {"member": "Id", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.7"},
+      "sha256Hash": {"member": "Sha256Hash", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.7"},
+      "byteLength": {"member": "ByteLength", "shape": "number:int64", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.7"},
+      "contentKind": {"member": "ContentKind", "shape": "number:enum:WorkflowPayloadKind", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 3, "introducedIn": "1.7"},
+      "tenantId": {"member": "TenantId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 4, "introducedIn": "1.7"},
+      "memoryUnitId": {"member": "MemoryUnitId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 5, "introducedIn": "1.7"}
+    },
+    "WorkflowTraceContext": {
+      "traceparent": {"member": "TraceParent", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 0, "introducedIn": "1.7"},
+      "tracestate": {"member": "TraceState", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.7"}
     }
   },
   "closedSets": {
@@ -545,13 +602,6 @@
       "DELETION_STATUS_NOT_FOUND": {"identity": "deletion-workflow-not-found", "shape": "string", "introducedIn": "1.1"},
       "PROVISIONING_STATUS_NOT_FOUND": {"identity": "provisioning-workflow-not-found", "shape": "string", "introducedIn": "1.1"}
     },
-    "TenantStatus": {
-      "active": {"identity": "Active=1", "shape": "string", "introducedIn": "1.4"},
-      "compensationFailed": {"identity": "CompensationFailed=4", "shape": "string", "introducedIn": "1.4"},
-      "deleting": {"identity": "Deleting=2", "shape": "string", "introducedIn": "1.4"},
-      "failed": {"identity": "Failed=3", "shape": "string", "introducedIn": "1.4"},
-      "provisioning": {"identity": "Provisioning=0", "shape": "string", "introducedIn": "1.4"}
-    },
     "SourceType": {
       "annotation": {"identity": "Annotation=6", "shape": "string", "introducedIn": "1.0"},
       "command": {"identity": "Command=3", "shape": "string", "introducedIn": "1.0"},
@@ -560,6 +610,21 @@
       "file": {"identity": "File=0", "shape": "string", "introducedIn": "1.0"},
       "projection": {"identity": "Projection=4", "shape": "string", "introducedIn": "1.0"},
       "url": {"identity": "Url=1", "shape": "string", "introducedIn": "1.0"}
+    },
+    "TenantStatus": {
+      "active": {"identity": "Active=1", "shape": "string", "introducedIn": "1.4"},
+      "compensationFailed": {"identity": "CompensationFailed=4", "shape": "string", "introducedIn": "1.4"},
+      "deleting": {"identity": "Deleting=2", "shape": "string", "introducedIn": "1.4"},
+      "failed": {"identity": "Failed=3", "shape": "string", "introducedIn": "1.4"},
+      "provisioning": {"identity": "Provisioning=0", "shape": "string", "introducedIn": "1.4"}
+    },
+    "WorkflowPayloadKind": {
+      "0": {"identity": "Unknown=0", "shape": "number", "introducedIn": "1.7"},
+      "1": {"identity": "SourceBytes=1", "shape": "number", "introducedIn": "1.7"},
+      "2": {"identity": "FetchedUrlBytes=2", "shape": "number", "introducedIn": "1.7"},
+      "3": {"identity": "ExtractedText=3", "shape": "number", "introducedIn": "1.7"},
+      "4": {"identity": "ChunkText=4", "shape": "number", "introducedIn": "1.7"},
+      "5": {"identity": "ChunkVector=5", "shape": "number", "introducedIn": "1.7"}
     }
   }
 }

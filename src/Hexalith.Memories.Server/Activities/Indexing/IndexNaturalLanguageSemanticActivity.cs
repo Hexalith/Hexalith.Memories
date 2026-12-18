@@ -123,7 +123,7 @@ public sealed class IndexNaturalLanguageSemanticActivity : WorkflowTraceLinkedAc
         if (input.Revision is { } revision)
         {
             await SourcePublicationVisibility.WriteRevisionAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId, revision,
-                KeyFamily.NaturalLanguageVector, [(hashKey, [.. hashEntries])], input.SourceInventoryTracked, migrationAuthority: migrationAuthority, expectedRetryPayload: expectedPayload).ConfigureAwait(false);
+                KeyFamily.NaturalLanguageVector, [(hashKey, [.. hashEntries])], input.SourceInventoryTracked, input.SourceUri, migrationAuthority: migrationAuthority, expectedRetryPayload: expectedPayload).ConfigureAwait(false);
         }
         else
         {

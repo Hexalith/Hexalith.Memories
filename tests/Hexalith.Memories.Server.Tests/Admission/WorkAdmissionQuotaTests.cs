@@ -28,6 +28,20 @@ using Shouldly;
 public sealed class WorkAdmissionQuotaTests
 {
     [Fact]
+    public async Task SchedulingSubstituteKeepsActorPartitionsSeparate()
+    {
+        var proxies = Substitute.For<IActorProxyFactory>();
+        WorkAdmissionActorSubstitute.Install(proxies);
+        var admission = new WorkAdmission(proxies);
+        var first = admission.Tenant(WorkAdmission.Partition("first"));
+        var second = admission.Tenant(WorkAdmission.Partition("second"));
+        (await first.TryClaimIngestionScheduleAsync("same", "one")).ShouldBeTrue();
+        (await second.TryClaimIngestionScheduleAsync("same", "two")).ShouldBeTrue();
+        await first.ReleaseIngestionScheduleAsync("same", "one");
+        (await second.TryClaimIngestionScheduleAsync("same", "other")).ShouldBeFalse();
+    }
+
+    [Fact]
     public async Task DefaultPendingOwnersRejectTheFirstExcessUnitWithoutDiscardingTheQueue()
     {
         const int tenantCap = 1_000;
@@ -920,7 +934,7 @@ public sealed class WorkAdmissionQuotaTests
     [Fact]
     public async Task TokenizedCoordinatorReleasesFreshConflictReservationsWithoutReleasingActiveWorkflowAndSkipsBusyRefusalForScheduledRepeat()
     {
-        const string tenantId = "tenant-1";
+        const string tenantId = "a0123456789abcdefghj";
         (TenantWorkQuotaActor owner, _, _) = CreateOwners();
         using Hexalith.Memories.Server.Tests.EventStoreIntegration.EventStoreWebAppFactory factory = new();
         Hexalith.Memories.Server.EventStoreIntegration.IMemoriesCommandStore commandStore = Substitute.For<Hexalith.Memories.Server.EventStoreIntegration.IMemoriesCommandStore>();
@@ -956,7 +970,7 @@ public sealed class WorkAdmissionQuotaTests
         IngestionInput payload = new()
         {
             TenantId = tenantId,
-            CaseId = "case-1",
+            CaseId = "01ARZ3NDEKTSV4RRFFQ69G5FAV",
             SourceUri = "file:///doc.txt",
             ContentBytes = "hello"u8.ToArray(),
             ContentType = "text/plain",
@@ -984,7 +998,7 @@ public sealed class WorkAdmissionQuotaTests
         WorkReservation active = (await owner.ReserveAsync(derivedId, WorkKind.Ingestion, derivedId)).ShouldNotBeNull();
         using HttpResponseMessage secondConflict = await System.Net.Http.Json.HttpClientJsonExtensions.PostAsJsonAsync(client, "/api/v1/ingest", payload, MemoriesJsonContext.Options, ct);
         secondConflict.StatusCode.ShouldBe(System.Net.HttpStatusCode.Conflict);
-        (await owner.FindAsync(derivedId)).ShouldBe(active);
+        (await owner.FindAsync(derivedId)).ShouldBe(active with { ExclusivePending = false });
         (await owner.ReleaseAsync(active.WorkId, active.Fence)).ShouldBeTrue();
 
         // 3. Scheduled repeat in preflight dedup succeeds under pending-queue saturation without taking another slot.
@@ -1088,6 +1102,47 @@ public sealed class WorkAdmissionQuotaTests
         busyReIngest.Headers.RetryAfter.ShouldNotBeNull();
         (await busyReIngest.Content.ReadAsStringAsync(ct)).ShouldContain(WorkAdmissionHttp.BusyCode);
         await failedRegistry.Received(1).RestoreAsync(failedUnit, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task CompetingProofCannotReleaseAnotherDispatch()
+    {
+        var (owner, _, _) = CreateOwners();
+        (await owner.FindAsync("unit")).ShouldBeNull();
+        (await owner.FindAsync("unit")).ShouldBeNull();
+        WorkReservation first = (await owner.ReserveAsync("unit", WorkKind.Ingestion, "unit")).ShouldNotBeNull();
+        WorkReservation second = (await owner.ReserveAsync("unit", WorkKind.Ingestion, "unit")).ShouldNotBeNull();
+        second.Fence.ShouldBe(first.Fence);
+        (await owner.ReleaseUndispatchedAsync(first.WorkId, first.Fence)).ShouldBeFalse();
+        (await owner.TryStartAsync(second.WorkId, second.Fence)).ShouldBeTrue();
+        (await owner.ReleaseUndispatchedAsync(first.WorkId, first.Fence)).ShouldBeFalse();
+        (await owner.FindAsync("unit")).ShouldNotBeNull().Running.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task SchedulingLeaseIsDurableBoundedAndOwnerChecked()
+    {
+        var time = new FakeTimeProvider();
+        ActorHost host = ActorHost.CreateForTest<TenantWorkQuotaActor>(new ActorTestOptions { ActorId = new ActorId("partition") });
+        TenantWorkQuotaActor owner = new(host, Substitute.For<IActorProxyFactory>(), Options.Create(Limits()), time);
+        var persisted = new Dictionary<string, IngestionSchedulingLease>(StringComparer.Ordinal);
+        IActorStateManager state = SubstituteActorState<IngestionSchedulingLease>(owner);
+        state.TryGetStateAsync<Dictionary<string, IngestionSchedulingLease>>(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ => new Dapr.Actors.Runtime.ConditionalValue<Dictionary<string, IngestionSchedulingLease>>(true, persisted));
+        state.SetStateAsync(Arg.Any<string>(), Arg.Any<Dictionary<string, IngestionSchedulingLease>>(), Arg.Any<CancellationToken>())
+            .Returns(call => { persisted = call.Arg<Dictionary<string, IngestionSchedulingLease>>(); return Task.CompletedTask; });
+        await Should.ThrowAsync<ArgumentException>(() => owner.TryClaimIngestionScheduleAsync(" ", "a"));
+        await Should.ThrowAsync<ArgumentException>(() => owner.ReleaseIngestionScheduleAsync("unit", " "));
+        (await owner.TryClaimIngestionScheduleAsync("unit", "a")).ShouldBeTrue();
+        (await owner.TryClaimIngestionScheduleAsync("unit", "a")).ShouldBeTrue();
+        (await owner.TryClaimIngestionScheduleAsync("unit", "b")).ShouldBeFalse();
+        (await owner.TryClaimIngestionScheduleAsync("other", "b")).ShouldBeFalse();
+        time.Advance(TimeSpan.FromSeconds(30));
+        (await owner.TryClaimIngestionScheduleAsync("unit", "b")).ShouldBeTrue();
+        (await owner.ReleaseIngestionScheduleAsync("unit", "a")).ShouldBeFalse();
+        (await owner.ReleaseIngestionScheduleAsync("unit", "b")).ShouldBeTrue();
+        persisted.ShouldBeEmpty();
+        await state.Received(3).SaveStateAsync(Arg.Any<CancellationToken>());
     }
 
     private static WorkflowState CreateIngestionWorkflowState(string instanceId, string tenantId, WorkflowRuntimeStatus status, bool includePayload)

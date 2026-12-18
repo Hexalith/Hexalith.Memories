@@ -404,8 +404,13 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
 
     /// <summary>Records canonical output before completion acknowledgement; publication cannot erase superseded provenance.</summary>
     internal async Task CompleteAsync(string tenantId, string sourceUri, string workflowId, string caseId, string unitId,
-        CancellationToken cancellationToken, ProjectionRevision? revision = null)
+        CancellationToken cancellationToken, ProjectionRevision? revision = null, bool refresh = false)
     {
+        if (revision is { IsInitialPair: false })
+        {
+            throw new InvalidOperationException("source-inventory-non-initial-pair-unsupported");
+        }
+
         IngestionIdentityGuard.Handle(workflowId);
         IngestionIdentityGuard.Handle(caseId);
         IngestionIdentityGuard.Handle(unitId);
@@ -424,7 +429,8 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
             }
             return current with { Entries = [.. current.Entries!.Select(entry => entry == prior
                 ? entry with { MemoryUnitId = unitId, State = (current.Entries ?? []).Any(known => known.MemoryUnitId == unitId && known.State == "Deleted") ? "Deleted" : "Completed" } : entry)] };
-        }, cancellationToken, completedProjection: revision is null ? null : (caseId, unitId, RedisProjectionFence.Version(revision)))
+        }, cancellationToken, completedProjection: revision is null ? null : (caseId, unitId, RedisProjectionFence.Version(revision), refresh),
+            enforcePreconditionOnNoChange: revision is not null)
             .ConfigureAwait(false);
         if (revision is null)
         {
@@ -627,7 +633,7 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
 
     private async Task ChangeAsync(string tenantId, string sourceUri, Func<SourceInventorySnapshot, SourceInventorySnapshot> change, CancellationToken cancellationToken,
         string? liveMemoryUnitId = null, (string Workflow, string Candidate)? freshCandidate = null, (string Workflow, string? IssuanceKind)? freshAdmission = null,
-        (RedisKey[] Keys, RedisValue[] Values)? erasureProof = null, (string CaseId, string UnitId, string Version)? completedProjection = null,
+        (RedisKey[] Keys, RedisValue[] Values)? erasureProof = null, (string CaseId, string UnitId, string Version, bool Refresh)? completedProjection = null,
         bool enforcePreconditionOnNoChange = false)
     {
         string key = BuildKey(tenantId, sourceUri);
@@ -759,12 +765,17 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
             RedisKey? projectionKey = null;
             if (completedProjection is { } projection)
             {
-                keys = [.. keys, (RedisKey)UnitSourceKey(tenantId, projection.UnitId)];
-                args = [.. args, (RedisValue)projection.CaseId, (RedisValue)projection.Version, (RedisValue)sourceUri];
+                keys = [.. keys, (RedisKey)UnitSourceKey(tenantId, projection.UnitId),
+                    SourcePublicationVisibility.Tombstone(tenantId, projection.UnitId),
+                    Activities.Ingestion.DedupKeyBuilder.BuildKey(tenantId, projection.CaseId, sourceUri)];
+                args = [.. args, (RedisValue)projection.CaseId, (RedisValue)projection.Version, (RedisValue)sourceUri,
+                    projection.UnitId, projection.Refresh ? "1" : "0", tenantId];
                 projectionKey = Infrastructure.IndexSchemaDefinitions.BuildSyntacticKey(tenantId, projection.UnitId);
                 precondition = """
-                    local scope=redis.call('HMGET',KEYS[5],'caseId','projectionSourceVersion')
-                    if scope[1]~=ARGV[3] or scope[2]~=ARGV[4] then return 2 end
+                    local scope=redis.call('HMGET',KEYS[7],'caseId','projectionSourceVersion','schemaGeneration','embeddingConfigurationEpoch','tenantId','id')
+                    if redis.call('EXISTS',KEYS[3])==1 or (ARGV[7]=='0' and redis.call('GET',KEYS[4])~=ARGV[6])
+                        or scope[1]~=ARGV[3] or scope[2]~=ARGV[4] or scope[3]~='1' or scope[4]~='1'
+                        or scope[5]~=ARGV[8] or scope[6]~=ARGV[6] then return 2 end
                     if redis.call('SISMEMBER',KEYS[2],ARGV[5])==0 and redis.call('SCARD',KEYS[2])>=1024 then
                         return redis.error_reply('source-inventory-alias-capacity')
                     end
@@ -779,7 +790,7 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
 
             long saved = (long)await TenantIngestionOwnership.WriteAsync(db, tenantId, script, keys, args,
                 cancellationToken, precondition, projectionKey).ConfigureAwait(false);
-            if (saved == 2 && completedProjection is not null) { return; }
+            if (saved == 2 && completedProjection is not null) { throw new InvalidOperationException("source-inventory-projection-ownership-lost"); }
             if (saved == 1) { return; }
             if (saved == -1) { throw new InvalidOperationException("source-inventory-unscheduled-output-reconciliation-required"); }
         }

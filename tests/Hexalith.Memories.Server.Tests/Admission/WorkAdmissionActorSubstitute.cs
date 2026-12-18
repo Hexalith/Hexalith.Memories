@@ -32,13 +32,24 @@ internal static class WorkAdmissionActorSubstitute
     /// <summary>Stubs only admission actor responses while preserving the other actor substitutions.</summary>
     internal static void Install(IActorProxyFactory proxies)
     {
+        var tenants = new ConcurrentDictionary<string, ITenantWorkQuotaActor>(StringComparer.Ordinal);
+        proxies.CreateActorProxy<ITenantWorkQuotaActor>(Arg.Any<ActorId>(), nameof(TenantWorkQuotaActor), Arg.Any<ActorProxyOptions?>())
+            .Returns(call => tenants.GetOrAdd(call.Arg<ActorId>().GetId(), _ => CreateOwner()));
+        IDeploymentWorkQuotaActor deployment = Substitute.For<IDeploymentWorkQuotaActor>();
+        deployment.GetPartitionsAsync().Returns(Array.Empty<string>());
+        deployment.GetReconcilablePartitionsAsync().Returns(Array.Empty<string>());
+        proxies.CreateActorProxy<IDeploymentWorkQuotaActor>(Arg.Any<ActorId>(), nameof(DeploymentWorkQuotaActor), Arg.Any<ActorProxyOptions?>()).Returns(deployment);
+    }
+
+    private static ITenantWorkQuotaActor CreateOwner()
+    {
         ITenantWorkQuotaActor tenant = Substitute.For<ITenantWorkQuotaActor>();
         tenant.ReserveAsync(Arg.Any<string>(), Arg.Any<WorkKind>(), Arg.Any<string?>())
             .Returns(call => new WorkReservation(call.ArgAt<string>(0), "test-fence", call.ArgAt<WorkKind>(1),
-                call.ArgAt<string?>(2), DateTimeOffset.UtcNow));
+                call.ArgAt<string?>(2), DateTimeOffset.UtcNow) { ExclusivePending = true });
         var schedulingLeases = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
         tenant.TryClaimIngestionScheduleAsync(Arg.Any<string>(), Arg.Any<string>())
-            .Returns(call => schedulingLeases.TryAdd(call.ArgAt<string>(0), call.ArgAt<string>(1)));
+            .Returns(call => schedulingLeases.GetOrAdd(call.ArgAt<string>(0), call.ArgAt<string>(1)) == call.ArgAt<string>(1));
         tenant.ReleaseIngestionScheduleAsync(Arg.Any<string>(), Arg.Any<string>())
             .Returns(call => schedulingLeases.TryRemove(KeyValuePair.Create(call.ArgAt<string>(0), call.ArgAt<string>(1))));
         static WorkReservation? Grant(InteractiveWorkReserve work)
@@ -55,10 +66,6 @@ internal static class WorkAdmissionActorSubstitute
             .Returns(call => Array.ConvertAll(call.Arg<InteractiveWorkRelease[]>(), static _ => true));
         tenant.ReleaseDurableBatchAsync(Arg.Any<InteractiveWorkRelease[]>())
             .Returns(call => Array.ConvertAll(call.Arg<InteractiveWorkRelease[]>(), static _ => true));
-        IDeploymentWorkQuotaActor deployment = Substitute.For<IDeploymentWorkQuotaActor>();
-        deployment.GetPartitionsAsync().Returns(Array.Empty<string>());
-        deployment.GetReconcilablePartitionsAsync().Returns(Array.Empty<string>());
-        proxies.CreateActorProxy<ITenantWorkQuotaActor>(Arg.Any<ActorId>(), nameof(TenantWorkQuotaActor), Arg.Any<ActorProxyOptions?>()).Returns(tenant);
-        proxies.CreateActorProxy<IDeploymentWorkQuotaActor>(Arg.Any<ActorId>(), nameof(DeploymentWorkQuotaActor), Arg.Any<ActorProxyOptions?>()).Returns(deployment);
+        return tenant;
     }
 }

@@ -58,13 +58,10 @@ internal sealed class CommittedMemoryUnitProjectionReader(
             return (null, refused);
         }
 
-        if (actorId is not null)
+        bool? liveCase = await ReadCaseEligibilityAsync(command, cancellationToken).ConfigureAwait(false);
+        if (liveCase != true)
         {
-            bool? liveCase = await ReadCaseEligibilityAsync(command, cancellationToken).ConfigureAwait(false);
-            if (liveCase != true)
-            {
-                return (null, liveCase == false);
-            }
+            return (null, liveCase == false);
         }
 
         ITenantConfigurationActor actor = actorProxyFactory.CreateActorProxy<ITenantConfigurationActor>(
@@ -84,8 +81,22 @@ internal sealed class CommittedMemoryUnitProjectionReader(
             return null;
         }
 
-        return stream.Events.Count(item => IsEvent<CaseCreatedEvent>(item)) == 1
-            && !stream.Events.Any(IsEvent<CaseDeletionRequestedEvent>);
+        StreamReadEvent first = stream.Events[0];
+        if (!IsEvent<CaseCreatedEvent>(first) || first.SerializationFormat != "json" || first.PayloadVersion is not (null or 1)
+            || stream.Events.Skip(1).Any(item => IsEvent<CaseCreatedEvent>(item) || IsEvent<CaseDeletionRequestedEvent>(item)))
+        {
+            return false;
+        }
+
+        try
+        {
+            CaseCreatedEvent? created = JsonSerializer.Deserialize<CaseCreatedEvent>(first.Payload, _json);
+            return created?.TenantId == identity.TenantId && created.CaseId == identity.AggregateId;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private async Task<AuthoritativeEventStream?> ReadVerifiedStreamAsync(AggregateIdentity identity, CancellationToken cancellationToken)
@@ -153,7 +164,7 @@ internal sealed class CommittedMemoryUnitProjectionReader(
             }
 
             if (accepted.CorrelationId != operationId || actual != expected
-                || (actorId is not null && (deleted || accepted.UserId != actorId)))
+                || deleted || (actorId is not null && accepted.UserId != actorId))
             {
                 return (null, true);
             }

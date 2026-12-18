@@ -12,6 +12,9 @@ public interface IGraphQueryBuilder
     (string Query, IDictionary<string, object> Parameters) BuildWriteProjection(
         IndexInput input, string content, string metadataJson, DateTimeOffset projectedAt);
 
+    /// <summary>Confirms a refused write was already superseded within its own case and pair.</summary>
+    (string Query, IDictionary<string, object> Parameters) BuildCheckSupersededProjection(IndexInput input);
+
     /// <summary>Removes the node and its edges only while it still holds the failed revision.</summary>
     (string Query, IDictionary<string, object> Parameters) BuildCompensateProjection(
         string tenantId, string caseId, string memoryUnitId, ProjectionRevision revision);

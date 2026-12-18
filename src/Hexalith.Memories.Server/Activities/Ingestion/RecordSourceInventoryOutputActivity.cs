@@ -10,6 +10,11 @@ internal sealed class RecordSourceInventoryOutputActivity(SourceInventoryStore i
     /// <inheritdoc />
     public override async Task<bool> RunAsync(WorkflowActivityContext context, SourceInventoryOutputInput input)
     {
+        if (input.Revision is { IsInitialPair: false })
+        {
+            throw new InvalidOperationException("source-inventory-non-initial-pair-unsupported");
+        }
+
         if (!await publication.CommitOrdinaryAsync(input.TenantId, input.CaseId, input.SourceUri, input.MemoryUnitId, CancellationToken.None,
             input.Revision).ConfigureAwait(false))
         {

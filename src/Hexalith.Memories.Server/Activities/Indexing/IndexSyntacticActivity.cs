@@ -57,9 +57,12 @@ public sealed class IndexSyntacticActivity : WorkflowTraceLinkedActivity<IndexIn
         // Story 23.7 (A34): TenantProvisioningWorkflow owns index creation. Ingestion only verifies the tenant's
         // syntactic index exists and matches the expected schema, memoized once per tenant/index family/process —
         // no per-document FT.CREATE, no "index already exists" warning, no blocking Thread.Sleep retry.
-        await _readinessVerifier
-            .EnsureReadyAsync(db, input.TenantId, TenantIndexFamily.Syntactic, null, CancellationToken.None)
-            .ConfigureAwait(false);
+        if (input.Revision is null or { IsInitialPair: true })
+        {
+            await _readinessVerifier
+                .EnsureReadyAsync(db, input.TenantId, TenantIndexFamily.Syntactic, null, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
 
         // Story 26.2: the syntactic hash field contract is factored into SyntacticHashProjection so ingest and
         // restore write byte-identical hashes. Ingest stamps ingestedAt into both ingestedAt/lastUpdated.

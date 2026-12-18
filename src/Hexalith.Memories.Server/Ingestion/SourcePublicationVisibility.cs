@@ -57,7 +57,7 @@ internal static partial class SourcePublicationVisibility
 
     internal static async Task<bool> WriteAsync(IDatabase db, string tenant, string unit, string key, HashEntry[] entries, bool tracked,
         string? caseId = null, string? sourceUri = null, string? expectedRetryPayload = null, EmbeddingMigrationWriteAuthority? migrationAuthority = null,
-        KeyFamily? family = null)
+        KeyFamily? family = null, bool curated = false)
     {
         IngestionIdentityGuard.Handle(unit);
         if (!tracked && (string.IsNullOrWhiteSpace(sourceUri) || string.IsNullOrWhiteSpace(caseId)))
@@ -97,7 +97,8 @@ internal static partial class SourcePublicationVisibility
                 (RedisKey)(expectedRetryPayload is null ? "__unused-retry-unit" : IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit)),
                 (RedisKey)guard, (RedisKey)(family == KeyFamily.RawVector ? guard + ":documents" : "__unused-raw-projection-documents")],
                 arguments, precondition: (semantic ? RecoveryGuard + "\n" : string.Empty) + compatibilityGuard,
-                readOnlyKey: semantic ? (RedisKey?)EmbeddingMigrationMarkerReader.GetActiveMarkerKey(tenant) : null).ConfigureAwait(false);
+                readOnlyKey: semantic ? (RedisKey?)EmbeddingMigrationMarkerReader.GetActiveMarkerKey(tenant) : null,
+                ownedKeyCount: curated ? 1 : null).ConfigureAwait(false);
         }
         catch (RedisServerException exception) when (exception.Message.EndsWith("embedding-migration-phase-changed", StringComparison.Ordinal))
         {

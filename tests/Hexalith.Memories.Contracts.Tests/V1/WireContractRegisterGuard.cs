@@ -245,7 +245,12 @@ internal static class WireContractRegisterGuard
                     Difference(errors, key, "required on read for an additive field", false, field.RequiredOnRead);
                 }
 
-                Difference(errors, key, "presence for an additive field (AD-12)", "always", field.Presence);
+                // First registration of the persisted workflow input preserves historical replay bytes.
+                // All future additions to this owner still require explicit nulls.
+                string expectedPresence = priorFields is null && key == "IngestionInput.revision"
+                    && field is { Shape: "object:ProjectionRevision", Nullable: true, RequiredOnRead: false, IntroducedIn: "1.7" }
+                    ? "omitNull" : "always";
+                Difference(errors, key, "presence for an additive field (AD-12)", expectedPresence, field.Presence);
             }
         }
 

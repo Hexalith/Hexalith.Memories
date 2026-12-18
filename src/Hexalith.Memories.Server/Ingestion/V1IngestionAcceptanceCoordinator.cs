@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.Ingestion;
 using System.Security.Cryptography;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Contracts.V1.Identifiers;
 using Hexalith.Memories.EventStore;
 using Hexalith.Memories.EventStore.Domain.Commands;
 using Hexalith.Memories.Server.Endpoints;
@@ -110,6 +111,19 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
             throw new ArgumentException("Projection revisions are assigned by the ingestion service.", nameof(input));
         }
 
+        if (!TenantIdentifierValidator.IsValid(input.TenantId) || !CaseAndMemoryUnitIdentifierValidator.IsValid(input.CaseId))
+        {
+            onErrorCode?.Invoke("INVALID_INPUT");
+            return Results.BadRequest(ErrorResults.InvalidInput("Invalid tenant or case identifier.",
+                "Use the issued 20-character tenant ID and the canonical uppercase case ULID."));
+        }
+
+        if (IngestionAcceptanceIdentity.ResolveResumeActorId(httpContext.User) is not { } actorId)
+        {
+            onErrorCode?.Invoke("TENANT_FORBIDDEN");
+            return ErrorResults.TenantForbiddenResult();
+        }
+
         bool hasToken = !string.IsNullOrWhiteSpace(input.IdempotencyToken);
         string? normalizedToken = hasToken ? input.IdempotencyToken : null;
         (bool usePreflight, TimeSpan effectiveScheduledTtl, TimeSpan pendingLeaseTtl) = Preflight(input, operationScope, hasToken);
@@ -151,26 +165,11 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
         bool createdReservation = false;
         if (_admission is not null && !alreadyScheduled)
         {
-            WorkReservation? priorWork = null;
             try
             {
-                if (hasToken)
-                {
-                    priorWork = await _admission.Tenant(WorkAdmission.Partition(input.TenantId))
-                        .FindAsync(memoryUnitId)
-                        .ConfigureAwait(false);
-                }
-
-                if (priorWork is null)
-                {
-                    work = await _admission.ReserveAsync(input.TenantId, memoryUnitId, WorkKind.Ingestion, memoryUnitId, cancellationToken)
-                        .ConfigureAwait(false);
-                    createdReservation = work is not null;
-                }
-                else if (!priorWork.Releasing)
-                {
-                    work = priorWork;
-                }
+                work = await _admission.ReserveAsync(input.TenantId, memoryUnitId, WorkKind.Ingestion, memoryUnitId, cancellationToken)
+                    .ConfigureAwait(false);
+                createdReservation = work?.ExclusivePending == true;
             }
             catch (Exception ex) when (WorkAdmissionHttp.IsUnavailable(ex))
             {
@@ -178,14 +177,13 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
                 return WorkAdmissionHttp.Unavailable(httpContext);
             }
 
-            if (work is null && priorWork is null)
+            if (work is null)
             {
                 onErrorCode?.Invoke(WorkAdmissionHttp.BusyCode);
                 return WorkAdmissionHttp.Busy(httpContext);
             }
         }
 
-        string actorId = IngestionAcceptanceIdentity.ResolveActorId(httpContext.User);
         AcceptMemoryUnitIngestionCommand command = CreateCommand(input, operationScope, memoryUnitId, normalizedToken);
 
         CommandAcceptanceResult acceptance = await _commandStore
@@ -202,8 +200,7 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
         {
             if (createdReservation && work is not null)
             {
-                await _admission!.Tenant(WorkAdmission.Partition(input.TenantId)).ReleaseAsync(work.WorkId, work.Fence)
-                    .ConfigureAwait(false);
+                await ReleaseUndispatchedAsync(input.TenantId, work).ConfigureAwait(false);
             }
 
             if (acceptance.IsConflict)
@@ -258,8 +255,7 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
             {
                 if (createdReservation && work is not null)
                 {
-                    await _admission!.Tenant(WorkAdmission.Partition(input.TenantId)).ReleaseAsync(work.WorkId, work.Fence)
-                        .ConfigureAwait(false);
+                    await ReleaseUndispatchedAsync(input.TenantId, work).ConfigureAwait(false);
                 }
 
                 return CreateSchedulingPendingRecoveryResult(httpContext, memoryUnitId, confirmedOperationId, onErrorCode);
@@ -330,8 +326,7 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
         {
             if (createdReservation && work is not null && !DaprIngestionWorkflowScheduler.IsHandoffAmbiguous(ex))
             {
-                await _admission!.Tenant(WorkAdmission.Partition(input.TenantId)).ReleaseAsync(work.WorkId, work.Fence)
-                    .ConfigureAwait(false);
+                await ReleaseUndispatchedAsync(input.TenantId, work).ConfigureAwait(false);
             }
 
             await ReleaseHeldReservationAsync(
@@ -345,8 +340,7 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
         {
             if (createdReservation && work is not null && !DaprIngestionWorkflowScheduler.IsHandoffAmbiguous(ex))
             {
-                await _admission!.Tenant(WorkAdmission.Partition(input.TenantId)).ReleaseAsync(work.WorkId, work.Fence)
-                    .ConfigureAwait(false);
+                await ReleaseUndispatchedAsync(input.TenantId, work).ConfigureAwait(false);
             }
 
             await ReleaseHeldReservationAsync(
@@ -470,7 +464,7 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
             return createAcceptedResult(instanceId, operationId);
         }
         catch (InvalidOperationException ex) when (IsTerminalOrIdentityInventoryConflict(ex)
-            || ex.Message is "source-publication-existing-candidate" or "source-inventory-admission-closed")
+            || IsSourceInventoryOrRefreshConflict(ex) || ex.Message == "source-publication-existing-candidate")
         {
             return RefuseResume(onErrorCode);
         }
@@ -488,6 +482,24 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
             await ReleaseHeldReservationAsync(heldReservation, input, operationScope, normalizedToken).ConfigureAwait(false);
         }
     }
+
+    private async Task ReleaseUndispatchedAsync(string tenant, WorkReservation work)
+    {
+        try
+        {
+            await _admission!.Tenant(WorkAdmission.Partition(tenant)).ReleaseUndispatchedAsync(work.WorkId, work.Fence)
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            // The actor persists Releasing before crossing the deployment boundary and
+            // reconciles that intent on its next reserve. Preserve the recovery locators.
+            LogPendingReleaseFailure(_logger, exception, tenant, work.WorkId);
+        }
+    }
+
+    [LoggerMessage(9139, LogLevel.Warning, "Pending ingestion quota release needs reconciliation for {TenantId} and {WorkId}")]
+    private static partial void LogPendingReleaseFailure(ILogger logger, Exception exception, string tenantId, string workId);
 
     private (bool Enabled, TimeSpan ScheduledTtl, TimeSpan PendingTtl) Preflight(
         IngestionInput input, string operationScope, bool hasToken)

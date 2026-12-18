@@ -88,6 +88,11 @@ public sealed class CloudEventKeyBuilderTests
 
         (await builder.BuildAsync(Tenant, Case, "/" + new string('a', 2048), "!", default))
             .ShouldBe(((string?)null, KeyRefusal.InvalidSource));
+        foreach (string tag in new[] { "spv1", "rvv1", "nlvv1", "sav1", "gpv1" })
+        {
+            (await builder.BuildAsync(Tenant, Case, "/", "!", default, tag)).ShouldBe(((string?)null, KeyRefusal.UnknownFamily));
+        }
+
         (await builder.BuildAsync(Tenant, Case, "/", "!", default, "cdrv1"))
             .ShouldBe(((string?)null, KeyRefusal.UnknownFamily));
         (await builder.BuildAsync(Tenant, Case, "/", "!", default, "secretv1"))

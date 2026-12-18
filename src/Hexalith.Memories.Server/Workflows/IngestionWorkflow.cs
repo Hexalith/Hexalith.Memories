@@ -137,10 +137,14 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
 
                 if (input.SourceInventoryTracked)
                 {
-                    await context.CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity),
+                    bool confirmed = await context.CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity),
                         new SourceInventoryOutputInput(input.TenantId, input.SourceUri, context.InstanceId, input.CaseId, idempotency.ExistingMemoryUnitId!)
                         { Revision = memoryUnitId == idempotency.ExistingMemoryUnitId ? input.Revision : null },
                         For(nameof(SaveDedupKeyActivity)));
+                    if (!confirmed && input.Revision is not null && !idempotency.IsSuperseded)
+                    {
+                        throw new InvalidOperationException("source-publication-ownership-lost");
+                    }
                 }
 
                 // Story 9.2 Task 5.6: dedup returns NotApplicable — the existing memory unit was
@@ -394,6 +398,7 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
                 Revision = input.Revision,
                 TenantId = input.TenantId,
                 CaseId = input.CaseId,
+                SourceUri = input.SourceUri,
                 Chunks = embedding.Chunks,
                 EmbeddingProvider = embedding.Provider,
                 EmbeddingModel = GetEmbeddingModelIdentifier(embedding),
@@ -424,6 +429,7 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
                     Revision = input.Revision,
                     TenantId = input.TenantId,
                     CaseId = input.CaseId,
+                    SourceUri = input.SourceUri,
                     EmbeddingVector = nlEmbedding.Vector,
                     EmbeddingProvider = nlEmbedding.Provider,
                     EmbeddingModel = GetEmbeddingModelIdentifier(nlEmbedding),
@@ -695,12 +701,23 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
                 // Activity recording is best-effort — failure must not affect ingestion result
             }
 
+            if (input.SourceInventoryTracked && input.Revision is not null && !input.RefreshExistingSource)
+            {
+                bool committed = await context.CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity),
+                    new SourceInventoryOutputInput(input.TenantId, input.SourceUri, context.InstanceId, input.CaseId, memoryUnitId) { Revision = input.Revision },
+                    For(nameof(SaveDedupKeyActivity)));
+                if (!committed)
+                {
+                    throw new InvalidOperationException("source-publication-ownership-lost");
+                }
+            }
+
             currentStatus = TransitionStatus(logger, memoryUnitId, currentStatus, MemoryUnitStatus.Indexed);
             await UpdateCounter("indexing", "none");
             context.SetCustomStatus("indexed");
             await CleanupTransientPayloadsAsync(context, input.TenantId, memoryUnitId, transientPayloads, compensationRetry, traceContext: traceContext);
 
-            if (input.SourceInventoryTracked)
+            if (input.SourceInventoryTracked && input.Revision is null)
             {
                 await context.CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity),
                     new SourceInventoryOutputInput(input.TenantId, input.SourceUri, context.InstanceId, input.CaseId, memoryUnitId) { Revision = input.Revision },

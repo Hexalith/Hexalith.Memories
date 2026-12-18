@@ -78,6 +78,11 @@ public partial class GraphNodeMerger : IGraphNodeMerger
 
         Dictionary<string, string> map = HashEntriesToMap(entries);
 
+        if (map.ContainsKey(Ingestion.RedisProjectionFence.SourceVersionField))
+        {
+            throw new InvalidOperationException("repair-graph-projection-write-refused");
+        }
+
         string content = GetRequired(map, "content");
         string contentHash = GetRequired(map, "contentHash");
         string sourceUri = GetRequired(map, "sourceUri");
@@ -135,7 +140,11 @@ public partial class GraphNodeMerger : IGraphNodeMerger
             EdgeType.Contains,
             EdgeTypeDefaults.Contains,
             EdgeOrigin.Explicit);
-        await falkor.SelectGraph(tenantId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout, ct).ConfigureAwait(false);
+        ResultSet edge = await falkor.SelectGraph(tenantId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout, ct).ConfigureAwait(false);
+        if (edge.Statistics.PropertiesSet <= 0)
+        {
+            throw new InvalidOperationException("repair-graph-projection-write-refused");
+        }
 
         LogReMergeCompleted(_logger, tenantId, memoryUnitId);
     }

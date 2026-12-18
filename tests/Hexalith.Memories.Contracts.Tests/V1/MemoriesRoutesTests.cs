@@ -19,6 +19,13 @@ using Shouldly;
 public class MemoriesRoutesTests
 {
     [Fact]
+    public void ResumePathsEscapeBothAcceptedIdentifiers()
+    {
+        MemoriesRoutes.ResumeIngestPath("a/b", "x y").ShouldBe("api/v1/ingest/resume/a%2Fb/x%20y");
+        MemoriesRoutes.ResumeIngestUrlPath("a/b", "x y").ShouldBe("api/v1/ingest/url/resume/a%2Fb/x%20y");
+    }
+
+    [Fact]
     public void TemplateConstants_MatchTheExpectedServerTemplates()
     {
         MemoriesRoutes.ApiPrefix.ShouldBe("/api/v1");

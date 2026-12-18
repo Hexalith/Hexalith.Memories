@@ -48,7 +48,7 @@ serialized context; absent context preserves all previous histories and identity
 
 Every path that starts `IngestionWorkflow` has one of these obligations:
 
-- **Normal top-level path:** call `IIngestionWorkflowScheduler.ScheduleAsync` (including both `POST /api/v1/ingest` and `POST /api/v1/ingest/url` via `V1IngestionAcceptanceCoordinator`); it freshly captures current configuration before its claim-check and Dapr scheduling.
+- **Top-level scheduling** uses `IIngestionWorkflowScheduler.ScheduleAsync` for ordinary compatibility work. Confirmed V1 file and URL submissions use `ScheduleAcceptedAdmittedAsync` with a reservation or `ScheduleAcceptedAsync` with the verified revision. Explicit resumes reuse `ScheduleAcceptedAsync`. Only `ScheduleFailedRetryAsync` can assign retry lineage. All paths capture configuration before the final claim-check and Dapr dispatch.
 - **Child workflow path:** capture configuration before the parent workflow is
   scheduled, carry it on the parent's durable input, and copy the same value to every
   `IngestionInput` child. `AnnotationProjectionWorkflow` follows this rule. Never read
@@ -91,7 +91,17 @@ schedules only the committed unit ID. The accepted-start scheduler holds a
 tenant-scoped lease across workflow state inspection and dispatch, then
 reconciles retries with the existing instance and source inventory. The lease
 owner releases it after a settled handoff. An ambiguous handoff retains it
-until expiry so another request can check workflow state before starting.
+until the 30-second lease expires. The 15-second dispatch budget leaves time
+for a subsequent holder to inspect Dapr state. A failed, terminated, suspended
+or unproved completed workflow cannot acknowledge the schedule.
+
+`TenantConfigurationActor.GetProjectionPairAsync` serializes an uncached
+committed tenant read within the actor turn. A slow EventStore read holds up
+other operations for that tenant until the read completes or is cancelled.
+Story 34.31 must account for this delay when defining pair activation.
+The initial pair requires a successful publication and inventory update before
+`Indexed`. Other pairs fail closed at inventory completion. Story 34.4 owns
+the three independent current-revision acknowledgements.
 Annotation children use the ID on the parent input. Their optional generation
 evidence reaches the admission activity in its internal input and stays outside
 the public ingestion contract.
@@ -199,7 +209,7 @@ configuration deterministically falls back to new contract defaults:
 | Maximum retry interval | `300` seconds |
 | Persist generated natural-language description in metadata | `false` |
 
-Keep `IngestionInput`, `IngestionWorkflowConfiguration`,
+Keep `IngestionInput`, `ProjectionRevision`, `IngestionWorkflowConfiguration`,
 `IngestionActivityRetryConfiguration`, `WorkflowActivityRetryPolicy`, and
 `NaturalLanguageWorkflowOptions` registered in `MemoriesJsonContext`. New durable
 nested contract types need source-generation registration and round-trip/legacy JSON
@@ -214,6 +224,12 @@ not current, then run:
 ```bash
 DiffEngine_Disabled=true dotnet exec tests/Hexalith.Memories.Server.Tests/bin/Debug/net11.0/Hexalith.Memories.Server.Tests.dll \
   -class Hexalith.Memories.Server.Tests.Architecture.IngestionWorkflowDeterminismGuardTests \
+  -class Hexalith.Memories.Server.Tests.Architecture.CaseAndMemoryUnitIdIssuanceTests \
+  -class Hexalith.Memories.Server.Tests.Endpoints.V1IngestionEventStoreAcceptanceTests \
+  -class Hexalith.Memories.Server.Tests.EventStoreIntegration.CommittedMemoryUnitProjectionReaderTests \
+  -class Hexalith.Memories.Server.Tests.EventStoreIntegration.CommittedTenantAdmissionReaderTests \
+  -class Hexalith.Memories.Server.Tests.Workflows.IngestionWorkflowDualEmbeddingTests \
+  -class Hexalith.Memories.Server.Tests.Admission.WorkAdmissionQuotaTests \
   -class Hexalith.Memories.Server.Tests.Ingestion.DaprIngestionWorkflowSchedulerTests \
   -class Hexalith.Memories.Server.Tests.Ingestion.IngestionPayloadClaimCheckTests \
   -class Hexalith.Memories.Server.Tests.Cases.CaseServiceTests \
@@ -223,6 +239,7 @@ DiffEngine_Disabled=true dotnet exec tests/Hexalith.Memories.Server.Tests/bin/De
   -parallel none -noLogo
 
 dotnet exec tests/Hexalith.Memories.Contracts.Tests/bin/Debug/net11.0/Hexalith.Memories.Contracts.Tests.dll \
+  -class Hexalith.Memories.Contracts.Tests.V1.WireContractRegisterTests \
   -class Hexalith.Memories.Contracts.Tests.V1.IngestionInputSerializationTests \
   -parallel none -noLogo
 ```

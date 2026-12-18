@@ -37,8 +37,8 @@ using StackExchange.Redis;
 public sealed class IngestionEndpointE2ETests : IDisposable
 {
     private const string StoreName = "statestore";
-    private const string TenantId = "tenant-a";
-    private const string CaseId = "case-1";
+    private const string TenantId = "a0123456789abcdefghj";
+    private const string CaseId = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 
     private readonly EventStoreWebAppFactory _factory = new();
     private readonly IIngestionWorkflowScheduler _scheduler = Substitute.For<IIngestionWorkflowScheduler>();
@@ -220,7 +220,7 @@ public sealed class IngestionEndpointE2ETests : IDisposable
         ErrorResponse error = await ReadJsonAsync<ErrorResponse>(response);
         error.Code.ShouldBe("INVALID_INPUT");
         error.Message.ShouldContain("requires inline ContentBytes");
-        await _scheduler.DidNotReceive().ScheduleAcceptedAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<ProjectionRevision>(), Arg.Any<CancellationToken>(), Arg.Is<string?>(generation => generation == null));
+        _scheduler.ReceivedCalls().ShouldBeEmpty();
     }
 
     [Theory]
@@ -299,7 +299,7 @@ public sealed class IngestionEndpointE2ETests : IDisposable
         response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
         (await ReadJsonAsync<ErrorResponse>(response)).Code.ShouldBe(code);
         commandStore.CallCount.ShouldBe(0);
-        await _scheduler.DidNotReceive().ScheduleAcceptedAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<ProjectionRevision>(), Arg.Any<CancellationToken>(), Arg.Is<string?>(generation => generation == null));
+        _scheduler.ReceivedCalls().ShouldBeEmpty();
     }
 
     [Theory]
@@ -378,10 +378,7 @@ public sealed class IngestionEndpointE2ETests : IDisposable
         accepted.OperationId.ShouldBe(winnerInstanceId);
         response.Headers.Location.ShouldNotBeNull();
         response.Headers.Location!.ToString().ShouldBe($"/api/v1/ingest/{winnerInstanceId}");
-        await _scheduler.DidNotReceive().ScheduleAcceptedAsync(
-            Arg.Any<string>(),
-            Arg.Any<IngestionInput>(),
-            Arg.Any<ProjectionRevision>(), Arg.Any<CancellationToken>(), Arg.Is<string?>(generation => generation == null));
+        _scheduler.ReceivedCalls().ShouldBeEmpty();
     }
 
     [Fact]
@@ -559,10 +556,7 @@ public sealed class IngestionEndpointE2ETests : IDisposable
         response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
         ErrorResponse error = await ReadJsonAsync<ErrorResponse>(response);
         error.Code.ShouldBe("INVALID_INPUT");
-        await _scheduler.DidNotReceive().ScheduleAcceptedAsync(
-            Arg.Any<string>(),
-            Arg.Any<IngestionInput>(),
-            Arg.Any<ProjectionRevision>(), Arg.Any<CancellationToken>(), Arg.Is<string?>(generation => generation == null));
+        _scheduler.ReceivedCalls().ShouldBeEmpty();
     }
 
     public void Dispose() => _factory.Dispose();

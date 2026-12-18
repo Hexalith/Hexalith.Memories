@@ -218,6 +218,14 @@ public static class MemoriesRoutes
     /// <returns>The relative request path.</returns>
     public static string IngestPath() => Relative(Ingest);
 
+    /// <summary>Builds the relative file resume path using the accepted identifiers.</summary>
+    public static string ResumeIngestPath(string memoryUnitId, string operationId)
+        => Fill(ResumeIngest, ("memoryUnitId", memoryUnitId), ("operationId", operationId));
+
+    /// <summary>Builds the relative URL resume path using the accepted identifiers.</summary>
+    public static string ResumeIngestUrlPath(string memoryUnitId, string operationId)
+        => Fill(ResumeIngestUrl, ("memoryUnitId", memoryUnitId), ("operationId", operationId));
+
     /// <summary>Builds the relative request path for one ingestion workflow status.</summary>
     /// <param name="instanceId">The workflow instance identifier.</param>
     /// <returns>The relative status path with the instance segment escaped.</returns>

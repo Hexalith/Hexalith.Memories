@@ -38,10 +38,18 @@ internal sealed class TenantWorkQuotaActor(
     /// <inheritdoc/>
     public async Task<bool> TryClaimIngestionScheduleAsync(string workflowId, string owner)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workflowId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
         Dictionary<string, IngestionSchedulingLease> leases = await ReadSchedulingLeasesAsync().ConfigureAwait(false);
         DateTimeOffset now = timeProvider.GetUtcNow();
         if (leases.TryGetValue(workflowId, out IngestionSchedulingLease? lease) && lease.ExpiresAt > now)
         {
+            if (lease.Owner == owner)
+            {
+                return true;
+            }
+
+            Logger.LogDebug("The ingestion scheduling lease is held by another caller.");
             return false;
         }
 
@@ -52,6 +60,7 @@ internal sealed class TenantWorkQuotaActor(
 
         if (leases.Count >= options.Value.TenantPending)
         {
+            Logger.LogWarning("The tenant ingestion scheduling lease limit was reached.");
             return false;
         }
 
@@ -63,6 +72,8 @@ internal sealed class TenantWorkQuotaActor(
     /// <inheritdoc/>
     public async Task<bool> ReleaseIngestionScheduleAsync(string workflowId, string owner)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workflowId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
         Dictionary<string, IngestionSchedulingLease> leases = await ReadSchedulingLeasesAsync().ConfigureAwait(false);
         if (!leases.TryGetValue(workflowId, out IngestionSchedulingLease? lease) || lease.Owner != owner)
         {
@@ -97,6 +108,14 @@ internal sealed class TenantWorkQuotaActor(
             {
                 return null;
             }
+
+            if (work.ExclusivePending)
+            {
+                // Revoke unilateral cleanup before returning the same fence to another request.
+                work = work with { ExclusivePending = false };
+                entries[workId] = work;
+                await SaveAsync(entries).ConfigureAwait(false);
+            }
         }
         else
         {
@@ -107,7 +126,10 @@ internal sealed class TenantWorkQuotaActor(
                 return null;
             }
 
-            work = new(workId, Guid.NewGuid().ToString("N"), kind, workflowId, timeProvider.GetUtcNow());
+            work = new(workId, Guid.NewGuid().ToString("N"), kind, workflowId, timeProvider.GetUtcNow())
+            {
+                ExclusivePending = kind == WorkKind.Ingestion && workflowId == workId,
+            };
             entries.Add(workId, work);
             await SaveAsync(entries).ConfigureAwait(false);
         }
@@ -562,6 +584,15 @@ internal sealed class TenantWorkQuotaActor(
         }
 
         return results;
+    }
+
+    /// <inheritdoc/>
+    public async Task<bool> ReleaseUndispatchedAsync(string workId, string fence)
+    {
+        Dictionary<string, WorkReservation> entries = await ReadAsync().ConfigureAwait(false);
+        return entries.TryGetValue(workId, out WorkReservation? work)
+            && work.Fence == fence && work.ExclusivePending && !work.Running
+            && await ReleaseOwnedAsync(entries, work).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>

@@ -9,7 +9,7 @@ context:
   - _bmad-output/initiative-memories/architecture-memories-2026-09-09/architecture-memories-2026-09-09.md
   - _bmad-output/initiative-memories/prd-memories/prd-memories.md
   - docs/operations/route-surface.md
-after: [3]
+after: [3, 9, 46]
 refined: true
 hitl: false
 risk: high
@@ -19,22 +19,21 @@ risk: high
 
 ## Description
 
-An authorized correction places a replacement memory unit in the intended case after closing ownership in the source case. The Memories domain owner leads the correction, the architecture owner reviews the commit and fencing contract, and the story reviewer verifies persisted state and tenant isolation.
+For each authorized entry, verify same-tenant ownership, fence confirmed EventStore deletion and accept one fresh destination ingestion under its recorded ID. Revalidate on every resume and activity under 34.9 and 34.46. Retain the verified tenant-scoped payload outside the deletion set until 34.63 commits the destination binding. Persist per-entry progress across partial failure. Stop on conflicting ownership and resume unfinished entries without repeating confirmed commits. The Memories domain owner leads the correction, the architecture owner reviews the commit and fencing contract, and the story reviewer verifies persisted state and tenant isolation.
 
 ## Requirements
 
 - **R9 — Correction authority.** WHEN a correction is requested, Memories shall verify explicit tenant-scoped correction authority before reading source content.
 - **R9 — Scope.** WHEN verifying a correction, Memories shall resolve the binding, each unit's current EventStore owner, and an eligible destination case in the same active tenant.
-- **R9 — Revalidation.** WHEN correction work resumes or enters an activity, Memories shall revalidate captured authority within AD-5’s revocation bound.
+- **R9 — Revalidation.** WHEN correction work resumes or enters an activity, Memories shall revalidate the captured tenant authority and grant within AD-5’s revocation bound under Stories 34.9 and 34.46.
 - **R9 — Conflicts.** IF authority, ownership, or the expected binding or committed revision cannot be verified, THEN Memories shall refuse the conflicting operation before mutation.
 - **R3 — Source reference.** BEFORE deleting any bound unit, Memories shall retain a verified tenant-scoped source reference for every admitted entry.
 - **R3 — Single-case ownership (FR32).** WHEN reassigning an artifact, Memories shall confirm and fence the EventStore deletion before accepting ingestion of a fresh destination unit.
 - **R3 — Stable correction identity.** WHEN retrying a correction, Memories shall reuse each entry's recorded replacement unit ID.
 - **R3 — Commit recognition.** WHEN a correction resumes, Memories shall recognize the same correction's confirmed commits before checking eligibility for its next step.
 - **R3 — Pending recovery.** IF correction is interrupted after a durable commit, THEN Memories shall expose actionable status for resuming the same correction.
-- **R3 — Scoped rebuild.** WHEN rebuilding the replacement, Memories shall derive graph edges within the destination case from supported evidence.
-- **R3 — Binding completion.** WHEN old-scope cleanup and destination projections are verified, Memories shall conditionally commit the updated binding.
-- **R3 — Late work.** IF work targets a deleted source unit, THEN the projection adapters shall refuse to republish that unit.
+- **R3 — Payload durability.** Keep every verified payload readable through deletion, restart and partial failure until Story 34.63 confirms the destination commit.
+- **R3 — Partial progress.** Persist each entry’s completed steps and unresolved failure. Expose a resumable status and reuse the issued replacement ID on retry.
 
 ## Invariants & Boundaries
 
@@ -44,14 +43,16 @@ An authorized correction places a replacement memory unit in the intended case a
 
 ## Verification
 
-| Case | Expected persisted outcome |
-| --- | --- |
-| Authorized same-tenant correction | One confirmed deletion and one confirmed replacement ingestion per binding entry. Old ownership is fenced before destination acceptance. The binding points to replacement IDs only after old artifact, alias, search, vector, and graph cleanup and verified destination projections. |
-| Retry, concurrent submissions, or interruption after either commit | The same correction converges with stable replacement IDs. Competing stale or conflicting requests are refused. Partial progress stays actionable and resumable. |
-| Unauthorized caller, revoked authority, inactive or erased tenant, wrong source ownership, or cross-tenant destination | Requests are refused before protected content access or mutation. Verify persisted state and the actual query window of an unaffected control tenant. |
-| Old-case writes, replay, or late compensation | The source unit and old edges remain unavailable. Destination data and case-local edges remain intact. Record the replacement tuple for Story 34.4. |
+Interrupt after each commit and between entries. Verify stable IDs, retained readable payloads, authoritative deletion before replacement, no duplicate commits, and no mutations or content access on revoked or foreign authority. Use hosted native readback for both streams and compare an unaffected tenant.
 
-Verify on a hosted route with authoritative EventStore readback and live projection backends. Inspect the old and new streams, the binding, and both cases' persisted and query-visible evidence. Read each destination axis under Story 34.3's exact tuple for this handoff. Story 34.4 will qualify the coordinator and public completion status.
+
+## Historical Context Classification
+
+Story 34.3 is a current-narrow-pattern for committed tuple identity and exact fencing. Legacy in-place correction is historical-reference-only. The multi-outcome structure of Stories 1.5 and 1.6 is an anti-template.
+
+## Slice Proof
+
+One confirmed deletion followed by one confirmed replacement acceptance per entry is the observable handoff. Story 34.63 owns projection verification, cleanup and binding commit.
 
 ## References
 
@@ -63,4 +64,4 @@ Verify on a hosted route with authoritative EventStore readback and live project
 ## Notes
 
 - Decision: 2026-12-17 — Use the approved deletion and re-ingestion path for revisioned artifacts.
-- High risk because a partial correction can expose stale case ownership. As an additional check, inject a correction binding change between projection verification and the final binding write, and verify that the CAS preserves the later binding.
+- High risk because a partial correction can strand source content. Verify payload access after each source deletion and after restarting the worker.

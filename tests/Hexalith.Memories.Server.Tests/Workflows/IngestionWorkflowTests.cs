@@ -60,6 +60,28 @@ public class IngestionWorkflowTests
         });
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RevisionedWorkflowRequiresInventoryAcknowledgementBeforeIndexed(bool published)
+    {
+        IngestionInput input = IngestionInputFactory.Create() with { SourceInventoryTracked = true, Revision = new(9, 1, 1) };
+        WorkflowContext context = CreateMockContext();
+        SetupHappyPathActivities(context, input);
+        context.CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity), Arg.Any<SourceInventoryOutputInput>(), Arg.Any<WorkflowTaskOptions>()).Returns(published);
+        if (published)
+        {
+            (await new IngestionWorkflow().RunAsync(context, input)).Status.ShouldBe(MemoryUnitStatus.Indexed);
+        }
+        else
+        {
+            await Should.ThrowAsync<InvalidOperationException>(() => new IngestionWorkflow().RunAsync(context, input));
+        }
+
+        await context.Received().CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity),
+            Arg.Is<SourceInventoryOutputInput>(output => output.Revision == input.Revision), Arg.Any<WorkflowTaskOptions>());
+    }
+
     [Fact]
     public async Task RunAsync_HappyPath_ShouldCallAllActivitiesInOrder()
     {
@@ -222,7 +244,8 @@ public class IngestionWorkflowTests
     [InlineData(false)]
     public async Task RunAsync_EventStoreDedupInstanceId_PreservesIdentityAndClaimCheckOnReplay(bool canonicalPatchRecorded)
     {
-        IngestionInput input = IngestionInputFactory.Create(sourceType: SourceType.Event, sourceUri: "event-1");
+        IngestionInput input = IngestionInputFactory.Create(tenantId: "a0123456789abcdefghj", caseId: "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            sourceType: SourceType.Event, sourceUri: "event-1") with { Revision = canonicalPatchRecorded ? new(7, 1, 1) : null };
         string sourceOwner = DedupKeyBuilder.BuildKey(input.TenantId, input.CaseId, input.SourceUri);
         var dapr = NSubstitute.Substitute.For<Dapr.Client.DaprClient>();
         WorkflowPayloadStoreEntry? stored = null;
@@ -268,6 +291,12 @@ public class IngestionWorkflowTests
         artifact.ShouldNotBeNull();
         artifact.MemoryUnitId.ShouldBe(result.MemoryUnitId);
         artifact.SourceBytes.ShouldBe(sourceBytes);
+        promotion.Revision.ShouldBe(input.Revision);
+        artifact.Revision.ShouldBe(input.Revision);
+        if (canonicalPatchRecorded)
+        {
+            artifact.ProjectionKey.ShouldBe($"sav1u{input.TenantId}u{input.CaseId}u{result.MemoryUnitId}u1u1");
+        }
         CaseAndMemoryUnitIdentifierValidator.IsValid(result.MemoryUnitId).ShouldBe(canonicalPatchRecorded);
         if (!canonicalPatchRecorded)
         {

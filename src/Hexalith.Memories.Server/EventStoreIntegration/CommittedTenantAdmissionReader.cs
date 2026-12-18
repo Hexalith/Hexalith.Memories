@@ -123,7 +123,8 @@ internal sealed class CommittedTenantAdmissionReader(Func<IAuthoritativeEventStr
 
     private static bool IsValidRegistration(TenantRegisteredEvent registration, string tenantId)
     {
-        if (registration.TenantId != tenantId || string.IsNullOrWhiteSpace(registration.DisplayName)
+        if ((registration.SchemaGeneration, registration.EmbeddingConfigurationEpoch) is not ((null, null) or (> 0, > 0))
+            || registration.TenantId != tenantId || string.IsNullOrWhiteSpace(registration.DisplayName)
             || !TenantProvisioningGrant.IsCanonical(registration.GrantAppIds))
         {
             return false;

@@ -15,7 +15,16 @@ using StackExchange.Redis;
 internal static partial class SourcePublicationVisibility
 {
     private const string CheckRevisionWrite = """
-        if ARGV[7]~='' and (redis.call('HGET',KEYS[10],ARGV[3])~=ARGV[7] or redis.call('EXISTS',KEYS[11])~=1) then return 0 end
+        if not typeMatches(KEYS[2],'set') or not typeMatches(KEYS[4],'set') or not typeMatches(KEYS[5],'set')
+            or not typeMatches(KEYS[8],'string') then return -2 end
+        if ARGV[7]~='' then
+            local live=redis.call('HMGET',KEYS[11],'tenantId','caseId','id','projectionSourceVersion','schemaGeneration','embeddingConfigurationEpoch')
+            if redis.call('HGET',KEYS[10],ARGV[3])~=ARGV[7] or live[1]~=ARGV[11] or live[2]~=caseId
+                or live[3]~=ARGV[3] or live[4]~=incoming or live[5]~=ARGV[8] or live[6]~=ARGV[9] then return 0 end
+        end
+        local function matches(doc)
+            return owned(doc,ARGV[14],ARGV[12],ARGV[11],ARGV[3],caseId,current,ARGV[15]=='1',false)
+        end
         if ARGV[4]=='0' and ARGV[5]=='1' then
             local inventory=redis.call('GET',KEYS[6])
             if inventory and cjson.decode(inventory).admissionClosed then return 0 end
@@ -26,16 +35,16 @@ internal static partial class SourcePublicationVisibility
         local count=redis.call('SCARD',KEYS[5])
         for i=12,11+nextCount do
             local doc=KEYS[i]
-            local owner=redis.call('HMGET',doc,'tenantId','caseId','memoryUnitId')
-            if (owner[1] and owner[1]~=ARGV[11]) or (owner[2] and owner[2]~=caseId)
-                or (owner[3] and owner[3]~=ARGV[3]) then return -2 end
+            if not matches(doc) then return -2 end
             nextDocs[doc]=true
             if managed and redis.call('SISMEMBER',KEYS[5],doc)==0 then count=count+1 end
         end
         local previous=redis.call('SMEMBERS',KEYS[2])
         for _,doc in ipairs(previous) do
+            if not matches(doc) then return -2 end
             if not nextDocs[doc] and redis.call('SISMEMBER',KEYS[5],doc)==1 then count=count-1 end
         end
+        if duplicate then return 2 end
         if count>4096 then return 0 end
         """;
 
@@ -50,7 +59,7 @@ internal static partial class SourcePublicationVisibility
                 redis.call('SREM',registry,doc)
             end
         end
-        local cursor=14
+        local cursor=16
         for i=12,11+nextCount do
             local doc=KEYS[i]
             local visible=redis.call('HGET',doc,'publicationVisible')
@@ -76,7 +85,8 @@ internal static partial class SourcePublicationVisibility
             redis.call('SADD',KEYS[4],doc)
         end
         redis.call('SADD',KEYS[4],KEYS[1],KEYS[2],KEYS[5])
-        redis.call('HSET',KEYS[1],'sourceVersion',incoming,'caseId',caseId,'compensated','0')
+        redis.call('HSET',KEYS[1],'sourceVersion',incoming,'caseId',caseId,'compensated','0',
+            'tenantId',ARGV[11],'memoryUnitId',ARGV[3],'projectionKey',ARGV[12],'base',ARGV[14],'publication',KEYS[5])
         local activityAt=ARGV[13]
         if activityAt~='' then
             local metadata=KEYS[12+nextCount]
@@ -145,7 +155,8 @@ internal static partial class SourcePublicationVisibility
             revision.IsInitialPair ? "0" : "1", expectedRetryPayload ?? string.Empty,
             revision.SchemaGeneration.ToString(CultureInfo.InvariantCulture),
             revision.EmbeddingConfigurationEpoch.ToString(CultureInfo.InvariantCulture), documents.Count, tenant, projectionKey,
-            activityTicks ?? string.Empty,
+            activityTicks ?? string.Empty, RedisProjectionFence.DocumentRoot(tenant, caseId, unit, revision, family),
+            family == KeyFamily.RawVector ? "1" : "0",
         ];
         foreach (var (_, entries) in documents)
         {
@@ -171,7 +182,7 @@ internal static partial class SourcePublicationVisibility
         {
             result = await TenantIngestionOwnership.WriteAsync(db, tenant, ReplaceRevision, keys, [.. args],
                 precondition: (migrationAuthority is null ? string.Empty : RecoveryGuard + "\n")
-                    + tombstoneCheck + "\n" + RedisProjectionFence.Guard + "\n" + CheckRevisionWrite,
+                    + tombstoneCheck + "\nlocal guard=KEYS[1]\n" + RedisProjectionFence.ValidateDocument + "\n" + RedisProjectionFence.Guard + "\n" + CheckRevisionWrite,
                 readOnlyKey: migrationAuthority is null ? (RedisKey?)null : (RedisKey)EmbeddingMigrationMarkerReader.GetActiveMarkerKey(tenant)).ConfigureAwait(false);
         }
         catch (RedisServerException exception) when (exception.Message.EndsWith("embedding-migration-phase-changed", StringComparison.Ordinal))

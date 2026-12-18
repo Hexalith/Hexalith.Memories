@@ -353,6 +353,43 @@ public class RedisDerivedStoreServiceTests
     }
 
     [Fact]
+    public async Task RevisionedArtifactCannotBeCorrectedByCompatibilityWorker()
+    {
+        var entry = new DerivedStoreBindingEntry(DerivedStoreRecordKind.Message, 0, "mu-message");
+        var pending = CreatePendingStatus();
+        var (service, database, transaction) = CreateService();
+        var artifact = CreateArtifact(entry.MemoryUnitId) with { Revision = new(7, 1, 1) };
+        ConfigureCorrectionReads(database, CreateBinding([entry]), pending, new Dictionary<string, RedisValue>
+        {
+            [RedisDerivedStoreService.BuildSourceArtifactKey(TenantId, entry.MemoryUnitId)] = Serialize(artifact),
+        });
+        int regenerations = 0;
+        var result = await service.ApplyCorrectionAsync(TenantId, pending.OperationId, (_, _, _) =>
+        {
+            regenerations++;
+            return Task.CompletedTask;
+        }, TestContext.Current.CancellationToken);
+        result.State.ShouldBe(DerivedStoreCorrectionState.Failed);
+        result.FailureReasonCode.ShouldBe("correction_projection_revision_required");
+        regenerations.ShouldBe(0);
+        CountStringSetCalls(transaction, RedisDerivedStoreService.BuildIntakeFenceKey(TenantId, AssociationId, IntakeId)).ShouldBe(0);
+        var move = new Hexalith.Memories.Server.Graph.GraphQueryBuilder().BuildMoveUnversionedMemoryUnitCase(entry.MemoryUnitId, PriorCaseId, "corrected");
+        move.Parameters["priorCaseId"].ShouldBe(PriorCaseId);
+        move.Parameters["correctedCaseId"].ShouldBe("corrected");
+    }
+
+    [Fact]
+    public async Task SourceArtifactScopeRefusalIsReported()
+    {
+        var (service, database, _) = CreateService();
+        database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(RedisResult.Create((RedisValue)(-2)));
+        var error = await Should.ThrowAsync<DerivedStoreStateException>(() =>
+            service.SaveSourceArtifactAsync(CreateArtifact("mu-message"), TestContext.Current.CancellationToken));
+        error.Code.ShouldBe("SOURCE_ARTIFACT_SCOPE_INVALID");
+    }
+
+    [Fact]
     public async Task ApplyCorrectionAsync_LaterUnitFails_DoesNotPublishIntakeFenceOrRepeatCompletedUnit()
     {
         DerivedStoreBindingEntry first = new(DerivedStoreRecordKind.Message, 0, "mu-message");

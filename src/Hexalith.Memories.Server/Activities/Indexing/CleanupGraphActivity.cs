@@ -39,6 +39,11 @@ public sealed class CleanupGraphActivity : WorkflowTraceLinkedActivity<CleanupIn
     {
         ArgumentNullException.ThrowIfNull(input);
 
+        if (input.Revision is not null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(input.CaseId);
+        }
+
         NFalkorDB.FalkorDB falkor = new(_falkorDb.GetDatabase());
         (string query, IDictionary<string, object> parameters) = input.Revision is { } revision
             ? _graphQueryBuilder.BuildCompensateProjection(
@@ -48,7 +53,7 @@ public sealed class CleanupGraphActivity : WorkflowTraceLinkedActivity<CleanupIn
                 revision)
             : _graphQueryBuilder.BuildDeleteMemoryUnitNode(input.MemoryUnitId);
 
-        await falkor.SelectGraph(input.TenantId).QueryAsync(query, parameters).ConfigureAwait(false);
+        await falkor.SelectGraph(input.TenantId).QueryAsync(query, parameters).WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
 
         _logger.LogWarning(
             "Compensation: cleaned up FalkorDB node for {MemoryUnitId} in tenant {TenantId}",

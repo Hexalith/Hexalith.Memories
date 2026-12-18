@@ -395,7 +395,7 @@ public class IndexGraphActivityTests
             RedisResult.Create(
             [
                 RedisResult.Create(new RedisValue("Nodes created: 0")),
-                RedisResult.Create(new RedisValue("Properties set: 0")),
+                RedisResult.Create(new RedisValue("Properties set: 1")),
                 RedisResult.Create(new RedisValue("Relationships created: 0")),
                 RedisResult.Create(new RedisValue("Cached execution: 0")),
                 RedisResult.Create(new RedisValue("Query internal execution time: 0.1 milliseconds")),

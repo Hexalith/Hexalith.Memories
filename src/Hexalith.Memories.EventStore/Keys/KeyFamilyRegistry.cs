@@ -32,6 +32,8 @@ internal sealed partial class KeyFamilyRegistry
         if (family is null || string.IsNullOrEmpty(family.Tag) || !VersionedTag().IsMatch(family.Tag)
             || _families.ContainsKey(family.Tag) || string.IsNullOrWhiteSpace(family.Destination)
             || !HasSupportedSchema(family) || !family.Components.All(part => part.MatchesVector())
+            || (family.Destination is KeyFamily.RedisProjectionDestination or KeyFamily.GraphProjectionDestination
+                && family.MaxBytes < ProjectionDocumentKey.MaximumBytes(family))
             // Every component and the tag are ASCII. Even the golden output must fit the destination.
             || family.MaxBytes < family.Tag.Length + family.Components.Sum(part => 1 + part.Output.Length))
         {

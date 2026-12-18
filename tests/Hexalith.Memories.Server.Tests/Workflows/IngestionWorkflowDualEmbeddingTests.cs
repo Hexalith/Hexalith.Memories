@@ -41,6 +41,7 @@ public class IngestionWorkflowDualEmbeddingTests
     {
         IngestionInput input = CreateEventInput() with
         {
+            Revision = new(124, 1, 1),
             WorkflowConfiguration = IngestionWorkflowConfigurationCapture.Create(
                 new IngestionSettings(),
                 new NaturalLanguageDescriptionOptions()),
@@ -59,9 +60,9 @@ public class IngestionWorkflowDualEmbeddingTests
         await context.Received().CallActivityAsync<IndexResult>(
             nameof(IndexSemanticChunksActivity), Arg.Any<SemanticChunkIndexInput>(), Arg.Any<WorkflowTaskOptions>());
         await context.Received().CallActivityAsync<IndexResult>(
-            nameof(IndexGraphActivity), Arg.Any<IndexInput>(), Arg.Any<WorkflowTaskOptions>());
+            nameof(IndexGraphActivity), Arg.Is<IndexInput>(i => i.Revision == input.Revision), Arg.Any<WorkflowTaskOptions>());
         await context.Received().CallActivityAsync<IndexResult>(
-            nameof(IndexNaturalLanguageSemanticActivity), Arg.Any<NaturalLanguageIndexInput>(), Arg.Any<WorkflowTaskOptions>());
+            nameof(IndexNaturalLanguageSemanticActivity), Arg.Is<NaturalLanguageIndexInput>(i => i.Revision == input.Revision && i.SourceUri == input.SourceUri), Arg.Any<WorkflowTaskOptions>());
 
         // Second GenerateEmbeddingActivity call carries the NL content kind.
         await context.Received().CallActivityAsync<EmbeddingResult>(
@@ -73,7 +74,7 @@ public class IngestionWorkflowDualEmbeddingTests
     [Fact]
     public async Task SourceTypeEvent_LlmUnavailable_QueuesAndProceedsWithRawEmbedding()
     {
-        IngestionInput input = CreateEventInput();
+        IngestionInput input = CreateEventInput() with { Revision = new(124, 1, 1) };
         WorkflowContext context = CreateMockContext();
         SetupHappyPathIncludingNl(context, input);
 
@@ -92,7 +93,7 @@ public class IngestionWorkflowDualEmbeddingTests
 
         await context.Received().CallActivityAsync<bool>(
             nameof(QueueNaturalLanguageEmbeddingRetryActivity),
-            Arg.Any<QueueNaturalLanguageEmbeddingRetryInput>(),
+            Arg.Is<QueueNaturalLanguageEmbeddingRetryInput>(i => i.Revision == input.Revision),
             Arg.Any<WorkflowTaskOptions>());
 
         await context.Received().CallActivityAsync<IndexResult>(

@@ -101,7 +101,7 @@ public class QueueNaturalLanguageEmbeddingRetryActivityTests
             "gemini-embedding-001",
             768,
             1234L,
-            reference);
+            reference) { Revision = new(17, 1, 1) };
 
         bool result = await activity.RunAsync(Substitute.For<WorkflowActivityContext>(), input);
 
@@ -118,7 +118,7 @@ public class QueueNaturalLanguageEmbeddingRetryActivityTests
                 && record.MemoryUnitId == "mu-1"
                 && Encoding.UTF8.GetByteCount(record.TruncatedRawJsonPayload) <= 20
                 && record.TruncatedRawJsonPayload == "{\"counterId\":\"c-1\",\""
-                && record.QueuedAtTicks == 1234L),
+                && record.Revision == input.Revision && record.QueuedAtTicks == 1234L),
             Arg.Any<CancellationToken>());
     }
 }

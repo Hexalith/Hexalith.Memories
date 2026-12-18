@@ -133,7 +133,7 @@ public sealed class IndexSemanticChunksActivity : WorkflowTraceLinkedActivity<Se
         if (input.Revision is { } revision)
         {
             await SourcePublicationVisibility.WriteRevisionAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId, revision,
-                KeyFamily.RawVector, documents, input.SourceInventoryTracked, migrationAuthority: migrationAuthority).ConfigureAwait(false);
+                KeyFamily.RawVector, documents, input.SourceInventoryTracked, input.SourceUri, migrationAuthority: migrationAuthority).ConfigureAwait(false);
         }
 
         _logger.LogInformation(

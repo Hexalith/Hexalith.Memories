@@ -77,7 +77,7 @@ internal sealed class TenantConfigurationActor : Actor, ITenantConfigurationActo
     {
         if (_tenantReader is null)
         {
-            return null;
+            throw new InvalidOperationException("Committed tenant reader is required for projection admission.");
         }
 
         CommittedTenantAdmissionState? tenant = await _tenantReader.ReadAsync(Id.GetId(), cancellationToken).ConfigureAwait(false);

@@ -44,17 +44,41 @@ public sealed class RefreshPublicationIntegrationTests(RedisStackFixture redis, 
         await inventory.AdmitAsync(unit, IngestionInputFactory.Create(tenant, caseId, source), token);
         await database.StringSetAsync(DedupKeyBuilder.BuildKey(tenant, caseId, source), unit);
         string document = IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit);
-        await database.HashSetAsync(document, [new("caseId", caseId), new(RedisProjectionFence.SourceVersionField, "2"), new(SourcePublicationVisibility.Field, "0")]);
+        await database.HashSetAsync(document, [new("caseId", caseId), new("tenantId", tenant), new("id", unit),
+            new("schemaGeneration", "1"), new("embeddingConfigurationEpoch", "1"), new(RedisProjectionFence.SourceVersionField, "2"), new(SourcePublicationVisibility.Field, "0")]);
         await database.SetAddAsync(SourcePublicationVisibility.Keys(tenant, unit), document);
         string inventoryKey = SourceInventoryStore.BuildKey(tenant, source);
         RedisValue prior = await database.StringGetAsync(inventoryKey);
 
         var output = new SourceInventoryOutputInput(tenant, source, unit, caseId, unit) { Revision = new(1, 1, 1) };
         (await activity.RunAsync(null!, output)).ShouldBeFalse();
-        await inventory.CompleteAsync(tenant, source, unit, caseId, unit, token, output.Revision);
+        (await Should.ThrowAsync<InvalidOperationException>(() =>
+            inventory.CompleteAsync(tenant, source, unit, caseId, unit, token, output.Revision)))
+            .Message.ShouldBe("source-inventory-projection-ownership-lost");
         (await database.StringGetAsync(inventoryKey)).ShouldBe(prior);
         (await database.HashGetAsync(document, SourcePublicationVisibility.Field)).ShouldBe((RedisValue)"0");
 
+        var current = output with { Revision = new(2, 1, 1) };
+        await Should.ThrowAsync<InvalidOperationException>(() => activity.RunAsync(null!, output with { Revision = new(2, 2, 1) }));
+        string member = IndexSchemaDefinitions.BuildSemanticKey(tenant, unit);
+        await database.SetAddAsync(SourcePublicationVisibility.Keys(tenant, unit), member);
+        (await activity.RunAsync(null!, current)).ShouldBeFalse();
+        await database.HashSetAsync(member, [new("tenantId", tenant), new("memoryUnitId", unit), new("caseId", caseId),
+            new("schemaGeneration", "1"), new("embeddingConfigurationEpoch", "1"), new(RedisProjectionFence.SourceVersionField, "1"),
+            new(SourcePublicationVisibility.Field, "0")]);
+        (await activity.RunAsync(null!, current)).ShouldBeFalse();
+        (await database.HashGetAsync(document, SourcePublicationVisibility.Field)).ShouldBe((RedisValue)"0");
+        (await database.HashGetAsync(member, SourcePublicationVisibility.Field)).ShouldBe((RedisValue)"0");
+        await database.HashSetAsync(member, RedisProjectionFence.SourceVersionField, "2");
+        string pointer = DedupKeyBuilder.BuildKey(tenant, caseId, source);
+        await database.KeyDeleteAsync(pointer);
+        await Should.ThrowAsync<InvalidOperationException>(() => inventory.CompleteAsync(tenant, source, unit, caseId, unit, token, current.Revision));
+        await database.StringSetAsync(pointer, unit);
+        string tombstone = SourcePublicationVisibility.Tombstone(tenant, unit);
+        await database.StringSetAsync(tombstone, "1");
+        await Should.ThrowAsync<InvalidOperationException>(() => inventory.CompleteAsync(tenant, source, unit, caseId, unit, token, current.Revision));
+        (await database.StringGetAsync(inventoryKey)).ShouldBe(prior);
+        await database.KeyDeleteAsync(tombstone);
         (await activity.RunAsync(null!, output with { Revision = new(2, 1, 1) })).ShouldBeTrue();
         (await database.StringGetAsync(inventoryKey)).ToString().ShouldContain("\"state\":\"Completed\"");
         (await database.HashGetAsync(document, SourcePublicationVisibility.Field)).ShouldBe((RedisValue)"1");
@@ -90,15 +114,18 @@ public sealed class RefreshPublicationIntegrationTests(RedisStackFixture redis, 
         string siblingKey = IndexSchemaDefinitions.BuildSyntacticKey(tenant, caseId, unit, revision);
         await SourcePublicationVisibility.WriteRevisionAsync(database, tenant, caseId, unit, revision,
             Hexalith.Memories.EventStore.Keys.KeyFamily.Syntactic,
-            [(siblingKey, [new("caseId", caseId)])], tracked: true);
+            [(siblingKey, [new("caseId", caseId), new("tenantId", tenant), new("id", unit)])], tracked: true);
         (await database.KeyExistsAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit))).ShouldBeFalse();
-        (await RedisProjectionFence.HasOwnedCaseAsync(database, tenant, caseId, unit)).ShouldBeTrue();
-        (await RedisProjectionFence.HasOwnedCaseAsync(database, tenant, "another-case", unit)).ShouldBeFalse();
+        (await RedisProjectionFence.HasOwnedCaseAsync(database, tenant, caseId, unit)).ShouldBe(true);
+        (await RedisProjectionFence.HasOwnedCaseAsync(database, tenant, "another-case", unit)).ShouldBe(false);
 
         await new DeleteCaseProjectionActivity(redis.Connection, graph.Connection, queries, workflowClient: Substitute.For<IDaprWorkflowClient>())
             .RunAsync(null!, new CaseDeletionProjectionInput(tenant, caseId, [unit]));
         (await database.KeyExistsAsync(siblingKey)).ShouldBeFalse();
         (await activeGraph.QueryAsync(listQuery, listParameters)).ShouldBeEmpty();
+        NFalkorDB.ResultSet remaining = await activeGraph.QueryAsync(
+            "MATCH (c:CaseProjection {id:$caseId}) RETURN count(c) AS remaining", listParameters);
+        remaining.Single().GetValue<long>("remaining").ShouldBe(0);
     }
 
     [Fact]

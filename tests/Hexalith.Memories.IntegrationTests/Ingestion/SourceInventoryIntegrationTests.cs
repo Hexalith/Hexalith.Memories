@@ -229,6 +229,13 @@ public sealed class SourceInventoryIntegrationTests(RedisStackFixture redis, Fal
         (await Should.ThrowAsync<InvalidOperationException>(() => activity.RunAsync(null!, new(tenant, null, "owned-staging", "test"))))
             .Message.ShouldBe("source-inventory-admission-closed");
         (await redis.Connection.GetDatabase().KeyExistsAsync(Hexalith.Memories.Server.Infrastructure.IndexSchemaDefinitions.BuildSyntacticKey(tenant, "restored"))).ShouldBeFalse();
+        string document = Hexalith.Memories.Server.Infrastructure.IndexSchemaDefinitions.BuildSyntacticKey(tenant, "restored");
+        await redis.Connection.GetDatabase().HashSetAsync(document, [new("projectionSourceVersion", "7"), new("content", "current")]);
+        RedisValue prior = await redis.Connection.GetDatabase().StringGetAsync(SourceInventoryStore.BuildKey(tenant, source));
+        (await Should.ThrowAsync<InvalidOperationException>(() => activity.RunAsync(null!, new(tenant, null, "owned-staging", "test"))))
+            .Message.ShouldBe("restore-syntactic-projection-revision-fenced");
+        (await redis.Connection.GetDatabase().StringGetAsync(SourceInventoryStore.BuildKey(tenant, source))).ShouldBe(prior);
+        (await redis.Connection.GetDatabase().HashGetAsync(document, "content")).ToString().ShouldBe("current");
         (await inventory.ReadAsync(tenant, source, null, 100, token)).Entries.ShouldBeEmpty();
     }
 

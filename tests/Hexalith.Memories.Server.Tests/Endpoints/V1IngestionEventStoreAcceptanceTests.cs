@@ -63,10 +63,10 @@ using StackExchange.Redis;
 public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
 {
     private const string StoreName = "statestore";
-    private const string TenantA = "tenant-a";
-    private const string TenantB = "tenant-b";
-    private const string Case1 = "case-1";
-    private const string Case2 = "case-2";
+    private const string TenantA = "a0123456789abcdefghj";
+    private const string TenantB = "b0123456789abcdefghj";
+    private const string Case1 = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    private const string Case2 = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
 
     private readonly EventStoreWebAppFactory _factory = new();
     private readonly RecordingCommandStore _commandStore = new();
@@ -83,16 +83,96 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
             .Returns(call => call.ArgAt<string>(0));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InvalidScopeOrLocatorRefusesBeforeAcceptanceAndDispatch(bool url)
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        _factory.ConfigurationOverrides["Ingestion:UrlFetcher:AllowPrivateHosts"] = "true";
+        using HttpClient client = CreateAuthorizedClient(TenantA);
+        string endpoint = url ? MemoriesRoutes.IngestUrl : MemoriesRoutes.Ingest;
+        JsonElement Body(string tenant, string caseId) => url
+            ? JsonSerializer.SerializeToElement(new UrlIngestionRequest
+            {
+                TenantId = tenant, CaseId = caseId, Url = "https://example.test/source.txt", IngestedBy = "operator",
+            }, MemoriesJsonContext.Options)
+            : JsonSerializer.SerializeToElement(IngestionInputFactory.Create(tenantId: tenant, caseId: caseId), MemoriesJsonContext.Options);
+
+        using HttpResponseMessage mismatch = await client.PostAsJsonAsync(endpoint + "?tenantId=" + TenantA, Body(TenantB, Case1), token);
+        mismatch.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        using HttpResponseMessage invalid = await client.PostAsJsonAsync(endpoint, Body(TenantA, "invalid"), token);
+        invalid.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        foreach (string suffix in new[] { "invalid/valid", Case1 + "/invalid!" })
+        {
+            using HttpResponseMessage refused = await client.PostAsJsonAsync(endpoint + "/resume/" + suffix, Body(TenantA, Case1), token);
+            refused.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+            refused.Headers.Contains(V1IngestionAcceptanceCoordinator.MemoryUnitIdHeader).ShouldBeFalse();
+            refused.Headers.Contains(V1IngestionAcceptanceCoordinator.OperationIdHeader).ShouldBeFalse();
+        }
+
+        if (!url)
+        {
+            using HttpResponseMessage supplied = await client.PostAsJsonAsync(endpoint,
+                IngestionInputFactory.Create(tenantId: TenantA, caseId: Case1) with { Revision = new(7, 1, 1) },
+                MemoriesJsonContext.Options, token);
+            supplied.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        }
+
+        _commandStore.CallCount.ShouldBe(0);
+        _factory.ProjectionRevisionReader.ReceivedCalls().ShouldBeEmpty();
+        _scheduler.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(0, "another-predecessor")]
+    [InlineData(2, "10")]
+    [InlineData(3, "different-intent")]
+    public async Task RefreshChangedDuringResumePreparationIsPermanentlyRefused(int changedField, string value)
+    {
+        using var host = new EventStoreWebAppFactory { MemoriesCommandStore = _commandStore };
+        StubTenantActive(host, TenantA);
+        host.RedisDatabase.HashGetAllAsync((RedisKey)$"{TenantA}:case:{Case1}", Arg.Any<CommandFlags>())
+            .Returns([new("id", Case1), new("tenantId", TenantA), new("status", "active")]);
+        RedisValue[] changed = new RedisValue[6];
+        changed[changedField] = value;
+        host.RedisDatabase.StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>())
+            .Returns(new RedisValue[6], changed);
+        host.ProjectionRevisionReader.ReadForResumeAsync(Arg.Any<AcceptMemoryUnitIngestionCommand>(), Arg.Any<string>(),
+            Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns((new ProjectionRevision(7, 1, 1), false));
+        var workflows = Substitute.For<IDaprWorkflowClient>();
+        using var server = host.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IDaprWorkflowClient>();
+            services.AddSingleton(workflows);
+        }));
+        using HttpClient client = server.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer", ServerTestBearerToken.Create(subject: "operator-1", tenants: [TenantA]));
+        IngestionInput refresh = IngestionInputFactory.Create(tenantId: TenantA, caseId: Case1) with
+        {
+            RefreshExistingSource = true, SourceRevisionNumber = 3, IdempotencyToken = "refresh",
+        };
+        using HttpResponseMessage response = await client.PostAsJsonAsync(MemoriesRoutes.ResumeIngestPath(Case2, "operation"),
+            refresh, MemoriesJsonContext.Options, TestContext.Current.CancellationToken);
+        response.StatusCode.ShouldBe(HttpStatusCode.Conflict, await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        (await response.Content.ReadFromJsonAsync<ErrorResponse>(TestContext.Current.CancellationToken)).ShouldNotBeNull().Code.ShouldBe("INGESTION_RESUME_REFUSED");
+        await host.RedisDatabase.Received(2).StringGetAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>());
+        workflows.ReceivedCalls().ShouldNotContain(call => call.GetMethodInfo().Name == "ScheduleNewWorkflowAsync");
+        _commandStore.CallCount.ShouldBe(0);
+    }
+
     [Fact]
     public async Task CommittedIngestionWithMissingRevisionRemainsUnscheduledUntilReadbackRecovers()
     {
         StubTenantActive(TenantA);
+        int observedMutations = -1;
         var recoveredRevision = new ProjectionRevision(81, 3, 5);
         _factory.ProjectionRevisionReader.ReadAsync(
             Arg.Any<AcceptMemoryUnitIngestionCommand>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(_ =>
             {
-                _commandStore.MutationCount.ShouldBe(1);
+                observedMutations = _commandStore.MutationCount;
                 return Task.FromResult<ProjectionRevision?>(null);
             }, _ => Task.FromResult<ProjectionRevision?>(recoveredRevision));
         IngestionInput payload = IngestionInputFactory.Create(tenantId: TenantA, caseId: Case1) with
@@ -104,6 +184,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
 
         using HttpResponseMessage pending = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, payload, MemoriesJsonContext.Options, token);
         pending.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        observedMutations.ShouldBe(1);
         string pendingUnit = pending.Headers.GetValues(V1IngestionAcceptanceCoordinator.MemoryUnitIdHeader).Single();
         string pendingOperation = pending.Headers.GetValues(V1IngestionAcceptanceCoordinator.OperationIdHeader).Single();
         _scheduler.ReceivedCalls().ShouldBeEmpty();
@@ -124,6 +205,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
     {
         CancellationToken token = TestContext.Current.CancellationToken;
         const string Subject = "operator-1";
+        int observedMutations = -1;
         var recoveredRevision = new ProjectionRevision(81, 3, 5);
         var originalFile = IngestionInputFactory.Create(tenantId: TenantA, caseId: Case1);
         var originalUrl = new UrlIngestionRequest
@@ -147,7 +229,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         host.ProjectionRevisionReader.ReadAsync(Arg.Any<AcceptMemoryUnitIngestionCommand>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(_ =>
             {
-                _commandStore.MutationCount.ShouldBe(1);
+                observedMutations = _commandStore.MutationCount;
                 return Task.FromResult<ProjectionRevision?>(null);
             });
         bool readAvailable = false;
@@ -190,16 +272,33 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         using HttpClient client = server.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
             "Bearer", ServerTestBearerToken.Create(subject: Subject, tenants: [TenantA]));
+        var owner = server.Services.GetRequiredService<Hexalith.Memories.Server.Admission.WorkAdmission>()
+            .Tenant(Hexalith.Memories.Server.Admission.WorkAdmission.Partition(TenantA));
+        owner.ReleaseUndispatchedAsync(Arg.Any<string>(), Arg.Any<string>())
+            .Returns(Task.FromException<bool>(new IOException("release unavailable")));
         using HttpResponseMessage pending = await client.PostAsJsonAsync(url ? MemoriesRoutes.IngestUrl : MemoriesRoutes.Ingest, original, token);
         pending.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        observedMutations.ShouldBe(1);
         string unitId = pending.Headers.GetValues(V1IngestionAcceptanceCoordinator.MemoryUnitIdHeader).Single();
         string operationId = pending.Headers.GetValues(V1IngestionAcceptanceCoordinator.OperationIdHeader).Single();
-        string route = (url ? MemoriesRoutes.ResumeIngestUrl : MemoriesRoutes.ResumeIngest)
-            .Replace("{memoryUnitId}", unitId, StringComparison.Ordinal)
-            .Replace("{operationId}", operationId, StringComparison.Ordinal);
+        string route = url ? MemoriesRoutes.ResumeIngestUrlPath(unitId, operationId) : MemoriesRoutes.ResumeIngestPath(unitId, operationId);
+
+        async Task AssertPendingAsync(HttpResponseMessage response)
+        {
+            response.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+            response.Headers.RetryAfter?.Delta.ShouldBe(TimeSpan.FromSeconds(5));
+            response.Headers.GetValues(V1IngestionAcceptanceCoordinator.MemoryUnitIdHeader).Single().ShouldBe(unitId);
+            response.Headers.GetValues(V1IngestionAcceptanceCoordinator.OperationIdHeader).Single().ShouldBe(operationId);
+            var error = (await response.Content.ReadFromJsonAsync<ErrorResponse>(token)).ShouldNotBeNull();
+            error.Code.ShouldBe("INGESTION_SCHEDULING_PENDING_RECOVERY");
+            error.Suggestion.ShouldContain("both IDs and the original request");
+        }
+
+        await owner.Received(1).ReleaseUndispatchedAsync(unitId, Arg.Any<string>());
+        await AssertPendingAsync(pending);
 
         using HttpResponseMessage unavailable = await client.PostAsJsonAsync(route, original, token);
-        unavailable.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        await AssertPendingAsync(unavailable);
         _commandStore.CallCount.ShouldBe(1);
         workflowClient.ReceivedCalls().ShouldBeEmpty();
 
@@ -223,13 +322,54 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         different.StatusCode.ShouldBe(HttpStatusCode.Conflict);
         workflowClient.ReceivedCalls().ShouldBeEmpty();
 
+        foreach (HttpResponseMessage refusal in new[] { principalDenied, different })
+        {
+            (await refusal.Content.ReadFromJsonAsync<ErrorResponse>(token)).ShouldNotBeNull().Code.ShouldBe("INGESTION_RESUME_REFUSED");
+        }
+
+        StubTenantActive(host, TenantB);
+        host.RedisDatabase.HashGetAllAsync((RedisKey)$"{TenantB}:case:{Case2}", Arg.Any<CommandFlags>())
+            .Returns([new("id", Case2), new("tenantId", TenantB), new("status", "active")]);
+        JsonElement foreignBody = url
+            ? JsonSerializer.SerializeToElement(originalUrl with { TenantId = TenantB, CaseId = Case2 }, MemoriesJsonContext.Options)
+            : JsonSerializer.SerializeToElement(originalFile with { TenantId = TenantB, CaseId = Case2 }, MemoriesJsonContext.Options);
+        using var replay = new HttpRequestMessage(HttpMethod.Post, route) { Content = JsonContent.Create(foreignBody) };
+        replay.Headers.Authorization = new AuthenticationHeaderValue(
+            "Bearer", ServerTestBearerToken.Create(subject: Subject, tenants: [TenantB]));
+        host.ProjectionRevisionReader.ClearReceivedCalls();
+        host.RedisDatabase.ClearReceivedCalls();
+        using HttpResponseMessage replayDenied = await client.SendAsync(replay, token);
+        replayDenied.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        await host.ProjectionRevisionReader.Received(1).ReadForResumeAsync(
+            Arg.Is<AcceptMemoryUnitIngestionCommand>(command => command.TenantId == TenantB && command.CaseId == Case2),
+            operationId, Arg.Any<string>(), Arg.Any<CancellationToken>());
+        host.ProjectionRevisionReader.ReceivedCalls().Count().ShouldBe(1);
+        await host.RedisDatabase.DidNotReceive().HashGetAllAsync((RedisKey)$"{TenantA}:case:{Case1}", Arg.Any<CommandFlags>());
+        workflowClient.ReceivedCalls().ShouldBeEmpty();
+        _commandStore.CallCount.ShouldBe(1);
+
+        foreach (HashEntry[] incomplete in new HashEntry[][]
+        {
+            [new("id", Case1), new("status", "active")],
+            [new("id", Case1), new("tenantId", TenantA)],
+            [new("id", Case1), new("tenantId", TenantA), new("status", "unknown")],
+        })
+        {
+            host.RedisDatabase.HashGetAllAsync((RedisKey)$"{TenantA}:case:{Case1}", Arg.Any<CommandFlags>()).Returns(incomplete);
+            using HttpResponseMessage invalidCase = await client.PostAsJsonAsync(route, original, token);
+            invalidCase.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        }
+
+        workflowClient.ReceivedCalls().ShouldBeEmpty();
+        host.RedisDatabase.HashGetAllAsync((RedisKey)$"{TenantA}:case:{Case1}", Arg.Any<CommandFlags>())
+            .Returns([new("id", Case1), new("tenantId", TenantA), new("status", "active")]);
         Task<HttpResponseMessage> first = client.PostAsJsonAsync(route, original, token);
         try
         {
             Task completed = await Task.WhenAny(first, dispatchEntered.Task).WaitAsync(token);
             completed.ShouldBe(dispatchEntered.Task);
             using HttpResponseMessage concurrent = await client.PostAsJsonAsync(route, original, token);
-            concurrent.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+            await AssertPendingAsync(concurrent);
         }
         finally
         {
@@ -327,7 +467,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         // Exactly one durable EventStore mutation, actor derived from authenticated principal, zero raw ContentBytes.
         _commandStore.MutationCount.ShouldBe(1);
         var recorded = _commandStore.Submissions[0];
-        recorded.ActorId.ShouldBe("auth-subject-1");
+        recorded.ActorId.ShouldStartWith("v1-sub-");
         recorded.ActorId.ShouldNotBe("caller-supplied-actor");
         AcceptMemoryUnitIngestionCommand cmd = recorded.Command.ShouldBeOfType<AcceptMemoryUnitIngestionCommand>();
         cmd.PayloadByteLength.ShouldBe(payload.ContentBytes!.LongLength);
@@ -369,7 +509,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         u2.ShouldBe(u1);
         _commandStore.MutationCount.ShouldBe(1);
         var urlSub = _commandStore.Submissions[0];
-        urlSub.ActorId.ShouldBe("url-principal-1");
+        urlSub.ActorId.ShouldStartWith("v1-sub-");
         AcceptMemoryUnitIngestionCommand urlCmd = urlSub.Command.ShouldBeOfType<AcceptMemoryUnitIngestionCommand>();
         urlCmd.OperationScope.ShouldBe(IngestionAcceptanceIdentity.OperationIngestUrl);
         urlCmd.SourceType.ShouldBe(SourceType.Url);
@@ -543,7 +683,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         }
 
         // Zero scheduling AND zero preflight reservation/cleanup across all non-accepted outcomes.
-        await _scheduler.DidNotReceive().ScheduleAcceptedAsync(Arg.Any<string>(), Arg.Any<IngestionInput>(), Arg.Any<ProjectionRevision>(), Arg.Any<CancellationToken>(), Arg.Is<string?>(generation => generation == null));
+        _scheduler.ReceivedCalls().ShouldBeEmpty();
         redisStore.ShouldBeEmpty();
         await _factory.RedisDatabase.DidNotReceive().StringSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), Arg.Any<When>());
         await _factory.RedisDatabase.DidNotReceive().ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>());
@@ -1116,10 +1256,17 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         ];
         foreach (WorkflowRuntimeStatus refusedStatus in refusedStatuses)
         {
-            workflowClient.GetWorkflowStateAsync(badStatusUnitId, true, Arg.Any<CancellationToken>())
-                .Returns(Task.FromResult(CreateWorkflowState(badStatusUnitId, nameof(IngestionWorkflow), badStatusInput with { SourceInventoryTracked = true }, refusedStatus)));
             inFlight.ClearReceivedCalls();
 
+            var tuple = new ProjectionRevision(3, 1, 1);
+            workflowClient.GetWorkflowStateAsync(badStatusUnitId, true, Arg.Any<CancellationToken>())
+                .Returns(Task.FromResult(CreateWorkflowState(badStatusUnitId, nameof(IngestionWorkflow),
+                    badStatusInput with { SourceInventoryTracked = true, Revision = tuple }, refusedStatus)));
+            (await Should.ThrowAsync<InvalidOperationException>(() =>
+                scheduler.ScheduleAcceptedAsync(badStatusUnitId, badStatusInput, tuple, ct, null)))
+                .Message.ShouldBe("accepted-ingestion-workflow-not-convergeable");
+            workflowClient.GetWorkflowStateAsync(badStatusUnitId, true, Arg.Any<CancellationToken>())
+                .Returns(Task.FromResult(CreateWorkflowState(badStatusUnitId, nameof(IngestionWorkflow), badStatusInput with { SourceInventoryTracked = true }, refusedStatus)));
             (await scheduler.TryConvergeExistingWorkflowAsync(badStatusUnitId, badStatusInput, ct)).ShouldBeFalse();
             (bool absent, bool converged) = await scheduler.TryInspectOrConvergeAfterScheduleFailureAsync(badStatusUnitId, badStatusInput, ct);
             absent.ShouldBeFalse();
@@ -1381,7 +1528,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
 
             gatewayCapture.Address.ShouldBe("http://configured.invalid/target/api/v1/commands/bound/workload");
             BoundWorkloadCommandRequest bound = JsonSerializer.Deserialize<BoundWorkloadCommandRequest>(gatewayCapture.Body!, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
-            bound.PrincipalId.ShouldBe("connected-user");
+            bound.PrincipalId.ShouldStartWith("v1-sub-");
             bound.Command.MessageId.ShouldBe(accepted.OperationId);
             string pubKey = Convert.ToBase64String(rsa.ExportSubjectPublicKeyInfo());
             BoundWorkloadCommandProof.Verify(bound, gatewayCapture.CommandProof, "memories", pubKey, DateTimeOffset.UtcNow).ShouldBeTrue();

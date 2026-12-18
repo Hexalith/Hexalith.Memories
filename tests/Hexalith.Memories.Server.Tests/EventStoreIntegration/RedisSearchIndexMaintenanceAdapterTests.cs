@@ -116,7 +116,8 @@ public sealed class RedisSearchIndexMaintenanceAdapterTests
         await adapter.ApplyEntryRemovedAsync("tenants-index", entry, CancellationToken.None);
 
         await db.Received(1).ScriptEvaluateAsync(Arg.Is<string>(script => script.Contains("projectionSourceVersion", StringComparison.Ordinal)),
-            Arg.Is<RedisKey[]>(keys => keys!.Single() == IndexSchemaDefinitions.BuildSyntacticKey("tenants-index", "t-9")),
+            Arg.Is<RedisKey[]>(keys => keys!.Length == 4 && keys[0] == IndexSchemaDefinitions.BuildSyntacticKey("tenants-index", "t-9")
+                && keys[2] == Hexalith.Memories.Server.Ingestion.TenantIngestionOwnership.Key("tenants-index")),
             Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>());
     }
 

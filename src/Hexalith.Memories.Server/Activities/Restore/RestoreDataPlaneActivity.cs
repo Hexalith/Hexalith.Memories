@@ -307,9 +307,11 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
             unit.IngestedBy,
             unit.IngestedAt,
             unit.LastUpdated);
-        bool written = await SourcePublicationVisibility.WriteAsync(db, tenantId, unit.Id, hashKey, [.. hashEntries], false, unit.CaseId, unit.SourceUri,
-            family: Hexalith.Memories.EventStore.Keys.KeyFamily.Syntactic).ConfigureAwait(false);
-        if (!written)
+        // Preserve coverage on a fenced restore. The write repeats the fence atomically
+        // in case a projection wins while source coverage is being invalidated.
+        var family = Hexalith.Memories.EventStore.Keys.KeyFamily.Syntactic;
+        if (await db.HashExistsAsync(hashKey, RedisProjectionFence.SourceVersionField).ConfigureAwait(false)
+            || await db.KeyExistsAsync(RedisProjectionFence.GuardKey(tenantId, unit.CaseId, unit.Id, null, family)).ConfigureAwait(false))
         {
             throw new InvalidOperationException("restore-syntactic-projection-revision-fenced");
         }
@@ -317,6 +319,12 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
         if (_sourceInventory is not null)
         {
             await _sourceInventory.InvalidateForRestoreAsync(tenantId, unit.SourceUri, unit.CaseId, unit.Id, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        if (!await SourcePublicationVisibility.WriteAsync(db, tenantId, unit.Id, hashKey, [.. hashEntries], false, unit.CaseId, unit.SourceUri,
+            family: family).ConfigureAwait(false))
+        {
+            throw new InvalidOperationException("restore-syntactic-projection-revision-fenced");
         }
 
         // MemoryUnit graph node. BuildMergeMemoryUnitNode rejects blank provider/model; legacy units without
@@ -338,7 +346,7 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
             unit.IngestedAt,
             unit.LastUpdated,
             metadataJson);
-        await TenantIngestionOwnership.GraphWriteAsync(_redis.GetDatabase(), tenantId,
+        await WriteRestoredGraphAsync(_redis.GetDatabase(), tenantId,
             () => falkor.SelectGraph(tenantId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout), CancellationToken.None).ConfigureAwait(false);
 
         // CONTAINS edge case -> memory unit. Rebuilt from caseId (never present in the exported edges[]).
@@ -348,7 +356,7 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
             EdgeType.Contains,
             EdgeTypeDefaults.Contains,
             EdgeOrigin.Explicit);
-        await TenantIngestionOwnership.GraphWriteAsync(_redis.GetDatabase(), tenantId,
+        await WriteRestoredGraphAsync(_redis.GetDatabase(), tenantId,
             () => falkor.SelectGraph(tenantId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout), CancellationToken.None).ConfigureAwait(false);
         return true;
     }
@@ -418,13 +426,25 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
         // exported case (dangling target) — MERGE a stub so the edge MATCH resolves.
         await MergeStubIfMissingAsync(falkor, tenantId, edge.SourceId, edge.CreatedAt).ConfigureAwait(false);
         await MergeStubIfMissingAsync(falkor, tenantId, edge.TargetId, edge.CreatedAt).ConfigureAwait(false);
-        await TenantIngestionOwnership.GraphWriteAsync(
+        await WriteRestoredGraphAsync(
             _redis.GetDatabase(),
             tenantId,
             () => falkor.SelectGraph(tenantId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout),
             CancellationToken.None,
             restoreRelationship: GraphQueryBuilder.ToUpperSnakeCase(edgeType)).ConfigureAwait(false);
         return RestoreEdgeOutcome.Restored;
+    }
+
+    private static async Task WriteRestoredGraphAsync(IDatabase db, string tenantId,
+        Func<Task<NFalkorDB.ResultSet>> write, CancellationToken token, string? restoreRelationship = null)
+    {
+        NFalkorDB.ResultSet? result = null;
+        await TenantIngestionOwnership.GraphWriteAsync(db, tenantId,
+            async () => { result = await write().ConfigureAwait(false); }, token, restoreRelationship).ConfigureAwait(false);
+        if (result is null || result.Statistics.PropertiesSet <= 0)
+        {
+            throw new InvalidOperationException("restore-graph-projection-write-refused");
+        }
     }
 
     private static void EnsureEmbeddingCompatibility(

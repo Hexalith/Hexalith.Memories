@@ -67,6 +67,7 @@ internal static class InboundRateLimitPartitionFactory
         if (HttpMethods.IsPost(httpContext.Request.Method)
             && (path.Equals(MemoriesRoutes.Ingest, StringComparison.OrdinalIgnoreCase)
                 || path.Equals(MemoriesRoutes.IngestUrl, StringComparison.OrdinalIgnoreCase)
+                || httpContext.GetEndpoint() is RouteEndpoint { RoutePattern.RawText: MemoriesRoutes.ResumeIngest or MemoriesRoutes.ResumeIngestUrl }
                 || path.Equals(MemoriesRoutes.IngestDirectory, StringComparison.OrdinalIgnoreCase)))
         {
             return false;

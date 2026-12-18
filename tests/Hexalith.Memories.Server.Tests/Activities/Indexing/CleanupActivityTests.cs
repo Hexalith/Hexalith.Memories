@@ -24,6 +24,19 @@ public class CleanupActivityTests
     // --- CleanupSyntacticActivity ---
 
     [Fact]
+    public async Task RevisionCompensationRequiresCaseBeforeAnyMutation()
+    {
+        var redis = Substitute.For<IConnectionMultiplexer>();
+        var graph = Substitute.For<IGraphQueryBuilder>();
+        var input = new CleanupInput("mu-001", "tenant-1") { CaseId = " ", Revision = new(1, 1, 1) };
+        await Should.ThrowAsync<ArgumentException>(() => new CleanupGraphActivity(redis, graph, Substitute.For<ILogger<CleanupGraphActivity>>()).RunAsync(null!, input));
+        await Should.ThrowAsync<ArgumentException>(() => new CleanupSemanticActivity(redis, Substitute.For<ILogger<CleanupSemanticActivity>>()).RunAsync(null!, input));
+        await Should.ThrowAsync<ArgumentException>(() => new CleanupSyntacticActivity(redis, Substitute.For<ILogger<CleanupSyntacticActivity>>()).RunAsync(null!, input));
+        graph.ReceivedCalls().ShouldBeEmpty();
+        redis.GetDatabase().ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Fact]
     public async Task CleanupSyntactic_ShouldDeleteRedisHashKey()
     {
         IDatabase db = Substitute.For<IDatabase>();

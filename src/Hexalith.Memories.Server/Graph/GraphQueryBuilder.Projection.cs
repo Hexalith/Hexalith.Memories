@@ -39,7 +39,8 @@ public sealed partial class GraphQueryBuilder
             WITH t, prior, f
             WHERE t IS NULL
                 AND (prior.projectionKey IS NULL OR prior.projectionKey=$projectionKey)
-                AND (prior.caseId IS NULL OR prior.caseId=$caseId OR prior.isStub=true)
+                AND (prior.caseId IS NULL OR prior.caseId=$caseId)
+                AND (f.caseId IS NULL OR f.caseId=$caseId)
                 AND (prior.sourceVersion IS NULL OR prior.sourceVersion < $sourceVersion)
                 AND (f.sourceVersion IS NULL OR f.sourceVersion <= $sourceVersion)
             WITH coalesce(prior.isStub,false) AS previousIsStub, prior.stubCreatedAt AS stubCreatedAt
@@ -122,6 +123,30 @@ public sealed partial class GraphQueryBuilder
     }
 
     /// <inheritdoc/>
+    public (string Query, IDictionary<string, object> Parameters) BuildCheckSupersededProjection(IndexInput input)
+    {
+        ProjectionRevision revision = input.Revision ?? throw new ArgumentException("Missing revision.", nameof(input));
+        string label = revision.IsInitialPair ? "MemoryUnit" : "MemoryUnitProjection";
+        string pair = revision.IsInitialPair ? string.Empty : ", schemaGeneration:$schema, embeddingConfigurationEpoch:$epoch";
+        string query = $$"""
+            OPTIONAL MATCH (t:MemoryUnitTombstone {id:$id})
+            OPTIONAL MATCH (m:{{label}} {id:$id{{pair}}})
+            WITH t, m
+            MATCH (f:MemoryUnitProjectionFence {documentKey:$key,caseId:$caseId})
+            WHERE t IS NULL AND (m.caseId IS NULL OR m.caseId=$caseId)
+                AND (m.projectionKey IS NULL OR m.projectionKey=$key)
+                AND (f.sourceVersion>$version OR m.sourceVersion>=$version)
+            RETURN f.id
+            """;
+        return (query, new Dictionary<string, object>(StringComparer.Ordinal)
+        {
+            ["key"] = GetProjectionKey(input.TenantId, input.CaseId, input.MemoryUnitId, revision),
+            ["id"] = input.MemoryUnitId, ["caseId"] = input.CaseId, ["version"] = revision.SourceVersion,
+            ["schema"] = revision.SchemaGeneration, ["epoch"] = revision.EmbeddingConfigurationEpoch,
+        });
+    }
+
+    /// <inheritdoc/>
     public (string Query, IDictionary<string, object> Parameters) BuildCompensateProjection(
         string tenantId, string caseId, string memoryUnitId, ProjectionRevision revision)
     {
@@ -153,9 +178,12 @@ public sealed partial class GraphQueryBuilder
     {
         const string query = """
             MATCH (m:MemoryUnit {id:$memoryUnitId}), (next:Case {id:$correctedCaseId})
-            WHERE m.sourceVersion IS NULL
+            WHERE m.sourceVersion IS NULL AND m.caseId IN [$priorCaseId,$correctedCaseId]
             OPTIONAL MATCH (f:MemoryUnitProjectionFence {id:$memoryUnitId, initialPair:true})
             WITH m, next, f WHERE f IS NULL
+            MATCH (owner:Case)-[link:CONTAINS]->(m)
+            WITH m, next, collect(owner.id) AS owners, count(link.projectionKey) AS protectedLinks
+            WHERE size(owners)=1 AND owners[0]=m.caseId AND protectedLinks=0
             OPTIONAL MATCH (:Case {id:$priorCaseId})-[old:CONTAINS]->(m)
             DELETE old
             SET m.caseId=$correctedCaseId

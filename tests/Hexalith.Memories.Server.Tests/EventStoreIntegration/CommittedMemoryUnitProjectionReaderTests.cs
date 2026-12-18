@@ -58,6 +58,12 @@ public sealed class CommittedMemoryUnitProjectionReaderTests
     [InlineData("unavailable")]
     [InlineData("tenant")]
     [InlineData("proof")]
+    [InlineData("proof-tenant")]
+    [InlineData("proof-domain")]
+    [InlineData("proof-aggregate")]
+    [InlineData("proof-head")]
+    [InlineData("proof-floor")]
+    [InlineData("proof-erased")]
     [InlineData("gap")]
     [InlineData("operation")]
     [InlineData("case")]
@@ -73,6 +79,12 @@ public sealed class CommittedMemoryUnitProjectionReaderTests
             "unavailable" => null,
             "tenant" => stream with { Identity = new("tenant-2", MemoriesDomain.MemoryUnits, _command.MemoryUnitId) },
             "proof" => stream with { NativeProof = null },
+            "proof-tenant" => stream with { NativeProof = stream.NativeProof! with { TenantId = "other" } },
+            "proof-domain" => stream with { NativeProof = stream.NativeProof! with { Domain = "other" } },
+            "proof-aggregate" => stream with { NativeProof = stream.NativeProof! with { AggregateId = "other" } },
+            "proof-head" => stream with { NativeProof = stream.NativeProof! with { HeadSequence = 2 } },
+            "proof-floor" => stream with { NativeProof = stream.NativeProof! with { RetainedFloor = 2 } },
+            "proof-erased" => stream with { NativeProof = stream.NativeProof! with { Erased = true } },
             "gap" => Stream(accepted with { SequenceNumber = 2 }),
             "operation" => Stream(accepted with { CorrelationId = "other" }),
             "case" => Stream(Event(_accepted with { CaseId = "case-2" }, 1, Operation)),
@@ -123,9 +135,41 @@ public sealed class CommittedMemoryUnitProjectionReaderTests
         (ProjectionRevision? revision, bool refused) = await new CommittedMemoryUnitProjectionReader(_source, _actorFactory)
             .ReadForResumeAsync(_command, Operation, actorId, TestContext.Current.CancellationToken);
 
+        (await ReadAsync()).ShouldBe(deleted || caseDeleted ? null : new ProjectionRevision(1, 3, 5));
         bool eligible = actorId == "original-principal" && !deleted && !caseDeleted;
         refused.ShouldBe(!eligible);
         revision.ShouldBe(eligible ? new ProjectionRevision(1, 3, 5) : null);
+    }
+
+    [Theory]
+    [InlineData("format")]
+    [InlineData("version")]
+    [InlineData("position")]
+    [InlineData("payload")]
+    [InlineData("tenant")]
+    [InlineData("case")]
+    public async Task InvalidCaseCreationPreventsBothProofPaths(string fault)
+    {
+        Setup(Stream(Event(_accepted, 1, Operation) with { UserId = "owner" }), new TenantProjectionPair(3, 5));
+        var identity = new AggregateIdentity(_command.TenantId, MemoriesDomain.Cases, _command.CaseId);
+        var creation = new CaseCreatedEvent(_command.TenantId, _command.CaseId, "A case", null, _now);
+        StreamReadEvent first = Event(creation, 1, "create");
+        StreamReadEvent[] events = fault switch
+        {
+            "format" => [first with { SerializationFormat = "binary" }],
+            "version" => [first with { PayloadVersion = 2 }],
+            "position" => [first with { EventTypeName = "Other" }, first with { SequenceNumber = 2 }],
+            "payload" => [first with { Payload = [0] }],
+            "tenant" => [Event(creation with { TenantId = "foreign" }, 1, "create")],
+            _ => [Event(creation with { CaseId = "foreign" }, 1, "create")],
+        };
+        _source.ReadAsync(identity, Arg.Any<CancellationToken>()).Returns(new AuthoritativeStreamReadResult(Stream(identity, events), null));
+        (await ReadAsync()).ShouldBeNull();
+        var result = await new CommittedMemoryUnitProjectionReader(_source, _actorFactory)
+            .ReadForResumeAsync(_command, Operation, "owner", TestContext.Current.CancellationToken);
+        result.Revision.ShouldBeNull();
+        result.Refused.ShouldBeTrue();
+        await _actor.DidNotReceive().GetProjectionPairAsync(Arg.Any<CancellationToken>());
     }
 
     private static StreamReadEvent Event(object payload, long sequence, string operation)
@@ -143,6 +187,10 @@ public sealed class CommittedMemoryUnitProjectionReaderTests
 
     private void Setup(AuthoritativeEventStream? stream, TenantProjectionPair? pair)
     {
+        var caseIdentity = new AggregateIdentity(_command.TenantId, MemoriesDomain.Cases, _command.CaseId);
+        StreamReadEvent created = Event(new CaseCreatedEvent(_command.TenantId, _command.CaseId, "A case", null, _now), 1, "create");
+        _source.ReadAsync(caseIdentity, Arg.Any<CancellationToken>())
+            .Returns(new AuthoritativeStreamReadResult(Stream(caseIdentity, [created]), null));
         _source.ReadAsync(_identity, Arg.Any<CancellationToken>())
             .Returns(new AuthoritativeStreamReadResult(stream, stream is null ? "unavailable" : null));
         _actorFactory.CreateActorProxy<ITenantConfigurationActor>(

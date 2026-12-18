@@ -9,7 +9,6 @@ using System.Globalization;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
 
 using BaUlid = ByteAether.Ulid.Ulid;
 
@@ -20,7 +19,7 @@ using Hexalith.Memories.Server.Identifiers;
 /// Derives deterministic, ordinal-scoped EventStore and workflow identities for V1 ingestion acceptance
 /// without case folding, Unicode normalization, or an auxiliary mutable store.
 /// </summary>
-internal static partial class IngestionAcceptanceIdentity
+internal static class IngestionAcceptanceIdentity
 {
     /// <summary>Operation scope for ordinary file/content ingestion on <c>POST /api/v1/ingest</c>.</summary>
     internal const string OperationIngestFile = "ingest-file";
@@ -113,64 +112,22 @@ internal static partial class IngestionAcceptanceIdentity
         return (memoryUnitId, operationId, idempotencyKey);
     }
 
-    /// <summary>Maximum allowed length for EventStore <c>BoundWorkloadCommandProof.Scope</c> principal identifiers.</summary>
-    private const int MaxActorIdLength = 200;
-    private const string UnresolvedActorId = "authenticated-principal";
-
-    private static readonly char[] DangerousActorChars = ['<', '>', '&', '\'', '"'];
-
-    /// <summary>Derives the EventStore command <c>actorId</c> exclusively from the authenticated principal.</summary>
-    /// <param name="principal">The authenticated request principal.</param>
-    /// <returns>A non-empty actor identifier bound to the authenticated principal and safe for EventStore command validation.</returns>
-    internal static string ResolveActorId(ClaimsPrincipal? principal)
-    {
-        if (principal?.Identity?.IsAuthenticated != true)
-        {
-            return UnresolvedActorId;
-        }
-
-        string? actor = FindFirstNonWhitespaceClaim(principal, ClaimTypes.NameIdentifier)
-            ?? FindFirstNonWhitespaceClaim(principal, "sub")
-            ?? FindFirstNonWhitespaceClaim(principal, "preferred_username")
-            ?? FindFirstNonWhitespaceClaim(principal, ClaimTypes.Name)
-            ?? FindFirstNonWhitespaceClaim(principal, "name")
-            ?? FindFirstNonWhitespaceClaim(principal, "azp")
-            ?? FindFirstNonWhitespaceClaim(principal, "client_id")
-            ?? (!string.IsNullOrWhiteSpace(principal.Identity.Name) ? principal.Identity.Name : null);
-
-        if (string.IsNullOrWhiteSpace(actor))
-        {
-            return UnresolvedActorId;
-        }
-
-        if (actor.Length > MaxActorIdLength
-            || actor.AsSpan().IndexOfAny(DangerousActorChars) >= 0
-            || actor.Any(char.IsControl)
-            || ActorInjectionPattern().IsMatch(actor))
-        {
-            return "principal-sha256-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(actor)));
-        }
-
-        return actor;
-    }
-
     /// <summary>Resolves an authenticated subject eligible to resume an exact EventStore acceptance.</summary>
     internal static string? ResolveResumeActorId(ClaimsPrincipal principal)
     {
-        if (principal.Identity?.IsAuthenticated != true
-            || FindFirstNonWhitespaceClaim(principal, "sub") is not { } subject)
+        if (principal.Identity is not ClaimsIdentity { IsAuthenticated: true } identity
+            || principal.Identities.Count(i => i.IsAuthenticated) != 1
+            || identity.Claims.Where(c => c.Type == "sub").ToArray() is not [Claim subject]
+            || string.IsNullOrWhiteSpace(subject.Value)
+            || identity.Claims.Any(c => c.Type == ClaimTypes.NameIdentifier && c.Value != subject.Value))
         {
             return null;
         }
 
-        string? mappedSubject = FindFirstNonWhitespaceClaim(principal, ClaimTypes.NameIdentifier);
-        if (mappedSubject is not null && mappedSubject != subject)
-        {
-            return null;
-        }
-
-        string actorId = ResolveActorId(principal);
-        return actorId == UnresolvedActorId ? null : actorId;
+        // A legacy actor string alone cannot prove which fallback claim supplied it.
+        // Bind the validated issuer and exact subject under a separate namespace.
+        string principalKey = EncodeLengthPrefixed(subject.Issuer, subject.Value);
+        return "v1-sub-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(principalKey)));
     }
 
     /// <summary>
@@ -228,21 +185,4 @@ internal static partial class IngestionAcceptanceIdentity
 
         return builder.ToString();
     }
-
-    private static string? FindFirstNonWhitespaceClaim(ClaimsPrincipal principal, string claimType)
-    {
-        foreach (Claim claim in principal.Claims)
-        {
-            if (string.Equals(claim.Type, claimType, StringComparison.Ordinal)
-                && !string.IsNullOrWhiteSpace(claim.Value))
-            {
-                return claim.Value;
-            }
-        }
-
-        return null;
-    }
-
-    [GeneratedRegex(@"(?i)(javascript\s*:|on\w+\s*=|<\s*script)", RegexOptions.CultureInvariant)]
-    private static partial Regex ActorInjectionPattern();
 }

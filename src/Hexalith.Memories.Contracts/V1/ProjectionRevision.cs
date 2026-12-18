@@ -21,7 +21,7 @@ public sealed record ProjectionRevision(long SourceVersion, int SchemaGeneration
 
     /// <summary>Gets whether the revision refers to the first, currently searchable pair.</summary>
     [JsonIgnore]
-    public bool IsInitialPair => SchemaGeneration == InitialSchemaGeneration
+    public bool IsInitialPair => IsValid && SchemaGeneration == InitialSchemaGeneration
         && EmbeddingConfigurationEpoch == InitialEmbeddingConfigurationEpoch;
 
     /// <summary>Gets whether the tuple contains an authoritative sequence and positive destination components.</summary>

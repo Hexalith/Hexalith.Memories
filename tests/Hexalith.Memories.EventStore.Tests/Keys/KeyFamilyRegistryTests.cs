@@ -34,6 +34,11 @@ public sealed class KeyFamilyRegistryTests
         ProjectionDocumentKey.Build(tag, tenant, caseId, unit, 0, 23).ShouldBeNull();
         ProjectionDocumentKey.Build(tag, tenant, caseId, unit, 1, -1).ShouldBeNull();
         ProjectionDocumentKey.Build(tag, tenant, caseId, unit.ToLowerInvariant(), 1, 23).ShouldBeNull();
+        ProjectionDocumentKey.Build(KeyFamily.CloudEvent.Tag, tenant, caseId, unit, 1, 1).ShouldBeNull();
+        ProjectionDocumentKey.Build(KeyFamily.DigestReservation.Tag, tenant, caseId, unit, 1, 1).ShouldBeNull();
+        Reject(family with { Tag = "freshv1", Components = family.Components.RemoveAt(2) });
+        Reject(family with { Tag = "freshv1", MaxBytes = destination == KeyFamily.RedisProjectionDestination ? 144 : 103 });
+        ProjectionDocumentKey.MaximumBytes(KeyFamily.RawVector).ShouldBe(153);
         Reject(family with { Tag = "freshv1", Destination = "Unregistered" });
         Reject(family with { Tag = "freshv1", Components = family.Components.SetItem(3,
             family.Components[3] with { Example = "01", BytesHex = "3031", Output = "01" }) });

@@ -33,6 +33,12 @@ public sealed class DaprIngestionWorkflowSchedulerTests
             Microsoft.Extensions.Logging.Abstractions.NullLogger<DaprIngestionWorkflowScheduler>.Instance);
         var input = new IngestionInput { TenantId = "tenant", CaseId = "case", SourceUri = "file:///source", ContentType = "text/plain",
             SourceType = SourceType.File, IngestedBy = "user", ContentBytes = [1], FailedRetry = new("foreign", "foreign-output") };
+        IngestionInput ordinary = input with { FailedRetry = null };
+        var valid = new ProjectionRevision(9, 1, 1);
+        await Should.ThrowAsync<ArgumentException>(() => scheduler.ScheduleAcceptedAsync("ordinary", input, valid, default, null));
+        await Should.ThrowAsync<ArgumentException>(() => scheduler.ScheduleAcceptedAsync("ordinary", ordinary, new(0, 1, 1), default, null));
+        await Should.ThrowAsync<ArgumentException>(() => scheduler.ScheduleAcceptedAsync("ordinary", ordinary with { Revision = valid }, valid, default, null));
+        await Should.ThrowAsync<ArgumentException>(() => scheduler.ScheduleAsync("ordinary", ordinary with { Revision = valid }));
         await Should.ThrowAsync<ArgumentException>(() => scheduler.ScheduleAsync("ordinary", input));
         workflow.ReceivedCalls().ShouldBeEmpty();
         payloads.ReceivedCalls().ShouldBeEmpty();

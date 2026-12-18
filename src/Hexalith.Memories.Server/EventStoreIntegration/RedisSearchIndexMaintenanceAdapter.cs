@@ -113,10 +113,11 @@ internal sealed partial class RedisSearchIndexMaintenanceAdapter : ISearchIndexM
 
         // HashSet overwrites the existing key in place with the full field set (every write sets the same
         // fields), so a revised entry replaces the prior text + attributes with no orphaned fields — upsert.
-        await Ingestion.SourcePublicationVisibility.WriteAsync(db, indexTenantId, entry.AggregateId, hashKey, hashEntries, false,
-            caseId, sourceUri, family: Hexalith.Memories.EventStore.Keys.KeyFamily.Syntactic).WaitAsync(cancellationToken).ConfigureAwait(false);
-
-        LogEntryUpserted(_logger, indexTenantId, entry.AggregateId, sourceUri);
+        if (await Ingestion.SourcePublicationVisibility.WriteAsync(db, indexTenantId, entry.AggregateId, hashKey, hashEntries, false,
+            caseId, sourceUri, family: Hexalith.Memories.EventStore.Keys.KeyFamily.Syntactic, curated: true).WaitAsync(cancellationToken).ConfigureAwait(false))
+        {
+            LogEntryUpserted(_logger, indexTenantId, entry.AggregateId, sourceUri);
+        }
     }
 
     /// <inheritdoc/>
@@ -134,7 +135,16 @@ internal sealed partial class RedisSearchIndexMaintenanceAdapter : ISearchIndexM
 
         // Deleting the hash drops it from the RediSearch index automatically. Idempotent: deleting a
         // non-existent key is a no-op.
-        bool removed = await Ingestion.RedisProjectionFence.DeleteCompatibilityHashesAsync(db, [hashKey])
+        const string remove = """
+            if redis.call('HEXISTS',KEYS[1],'projectionSourceVersion')==1 or redis.call('EXISTS',KEYS[2])==1 then return 0 end
+            redis.call('SREM',KEYS[3],KEYS[1])
+            redis.call('SREM',KEYS[4],KEYS[1])
+            return redis.call('DEL',KEYS[1])
+            """;
+        string guard = Ingestion.RedisProjectionFence.GuardKey(indexTenantId, string.Empty, entry.AggregateId, null,
+            Hexalith.Memories.EventStore.Keys.KeyFamily.Syntactic);
+        bool removed = (long)await db.ScriptEvaluateAsync(remove,
+            [hashKey, guard, Ingestion.TenantIngestionOwnership.Key(indexTenantId), Ingestion.SourcePublicationVisibility.Keys(indexTenantId, entry.AggregateId)], [])
             .WaitAsync(cancellationToken).ConfigureAwait(false) > 0;
         LogEntryRemoved(_logger, indexTenantId, entry.AggregateId, removed);
     }

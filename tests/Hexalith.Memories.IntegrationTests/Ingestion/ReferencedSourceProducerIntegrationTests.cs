@@ -450,7 +450,7 @@ public sealed class ReferencedSourceProducerIntegrationTests(RedisStackFixture r
         var payloads = new DaprWorkflowPayloadStore(state.DaprClient, Options.Create(new WorkflowPayloadStoreOptions()), TimeProvider.System, redis.Connection);
         var reference = await payloads.SaveAsync(tenant, dedup, WorkflowPayloadKind.SourceBytes, new byte[] { 1, 2, 3 }, idSuffix: "source", cancellationToken: token);
         var historical = new IngestionInput { TenantId = tenant, CaseId = "case", SourceUri = sourceUri, SourceType = SourceType.Event,
-            ContentType = "application/json", IngestedBy = "events", PayloadReference = reference };
+            ContentType = "application/json", IngestedBy = "events", Revision = new(91, 3, 5), PayloadReference = reference };
         var original = new FailedUnitRecord(tenant, "case", unit, sourceUri, SourceType.Event, "events", "application/json",
             "extracting", "old-failure", "original", 1, null, DateTimeOffset.UtcNow.AddMinutes(-1), reference,
             new Dictionary<string, MetadataField> { ["generation"] = new("old", MetadataOrigin.Human, 1f) }, "old-cause", "old-correlation");
@@ -515,6 +515,11 @@ public sealed class ReferencedSourceProducerIntegrationTests(RedisStackFixture r
         client.GetWorkflowStateAsync(acceptedId!, true, Arg.Any<CancellationToken>()).Returns(WorkflowStateFor(acceptedId!, acceptedInput));
         var next = await coordinator.TryScheduleAsync(tenant, "case", unit, token);
         next.Outcome.ShouldBe(ReIngestionAttemptOutcome.Scheduled);
+        foreach (IngestionInput attempt in new[] { acceptedInput!, nextInput! })
+        {
+            string json = System.Text.Json.JsonSerializer.Serialize(attempt, MemoriesJsonContext.Options);
+            System.Text.Json.JsonSerializer.Deserialize<IngestionInput>(json, MemoriesJsonContext.Options)!.Revision.ShouldBe(historical.Revision);
+        }
         nextInput!.FailedRetry.ShouldBe(new FailedIngestionRetry(acceptedId!, unit));
         nextInput.PayloadReference!.MemoryUnitId.ShouldBe(unit);
         nextInput.Metadata["generation"].Value.ShouldBe("new");

@@ -121,8 +121,15 @@ public sealed partial class AspireIngestionPipelineFixture
     /// <summary>Gets the test-only allowlisted caller.</summary>
     internal string TrustedCallerAppId => _daprAppId + "-allowed";
 
+    private bool _enableResume;
+
+    /// <summary>Enables bound ingestion commands for the dedicated native resume fixture only.</summary>
+    internal void EnableNativeResume() => _enableResume = true;
+
     /// <summary>Gets a fixture tenant intended to admit the test-only caller.</summary>
-    internal string TrustedTenant => "admission-a-" + _daprAppId["memories-it-".Length..];
+    internal string TrustedTenant => _enableResume
+        ? "a" + _daprAppId.Substring("memories-it-".Length, 19)
+        : "admission-a-" + _daprAppId["memories-it-".Length..];
 
     /// <summary>Gets a second fixture tenant with independently committed membership.</summary>
     internal string OtherTrustedTenant => "admission-b-" + _daprAppId["memories-it-".Length..];
@@ -569,7 +576,7 @@ public sealed partial class AspireIngestionPipelineFixture
         string privateKey = Convert.ToBase64String(rsa.ExportPkcs8PrivateKey());
         string publicKey = Convert.ToBase64String(rsa.ExportSubjectPublicKeyInfo());
         string signingKey = _trustedAdmissionConfiguration![TrustedFixtureSection + "WorkloadSigningKey"]!;
-        string[] commandDomains = _enrollPubSub && _pubSubRestoreTenant
+        string[] commandDomains = (_enrollPubSub && _pubSubRestoreTenant) || _enableResume
             ? [MemoriesDomain.Tenants, MemoriesDomain.Cases, MemoriesDomain.MemoryUnits]
             : [MemoriesDomain.Tenants, MemoriesDomain.Cases];
         gateway.Annotations.Add(new EnvironmentCallbackAnnotation(context =>
@@ -579,7 +586,7 @@ public sealed partial class AspireIngestionPipelineFixture
                 ?? throw new InvalidOperationException("The fixture Gateway signer is unavailable.");
             context.EnvironmentVariables["Authentication__DaprInternal__AllowedCallers__0"] = _daprAppId;
             context.EnvironmentVariables[$"Authentication__BoundStreamRead__AllowedDomains__{_daprAppId}"] =
-                string.Join(',', MemoriesDomain.Tenants, MemoriesDomain.MemoryUnits);
+                string.Join(',', MemoriesDomain.Tenants, MemoriesDomain.MemoryUnits, MemoriesDomain.Cases);
             context.EnvironmentVariables[$"Authentication__BoundStreamRead__PublicKeys__{_daprAppId}"] = publicKey;
             context.EnvironmentVariables[$"Authentication__BoundCommand__AllowedDomains__{_daprAppId}"] =
                 string.Join(',', commandDomains);

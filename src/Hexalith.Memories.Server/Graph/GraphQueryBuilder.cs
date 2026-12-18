@@ -108,7 +108,7 @@ public sealed partial class GraphQueryBuilder : IGraphQueryBuilder
         // previousIsStub so IndexGraphActivity can emit 9154 when a stub transitions to real, and
         // isStub is cleared. stubCreatedAt is NOT reset (post-mortem-friendly; operators compute
         // retroactive resolution latency = resolvedAt - stubCreatedAt).
-        const string query = "OPTIONAL MATCH (t:MemoryUnitTombstone {id:$id}) OPTIONAL MATCH (prior:MemoryUnit {id:$id}) OPTIONAL MATCH (f:MemoryUnitProjectionFence {id:$id, initialPair:true}) WITH t, f, prior.sourceVersion AS sourceVersion, coalesce(prior.isStub, false) AS previousIsStub, prior.stubCreatedAt AS stubCreatedAt FOREACH (_ IN CASE WHEN t IS NULL AND f IS NULL AND sourceVersion IS NULL THEN [1] ELSE [] END | MERGE (m:MemoryUnit {id: $id}) SET m.caseId = $caseId, m.content = $content, m.contentHash = $contentHash, m.sourceUri = $sourceUri, m.sourceType = $sourceType, m.embeddingProvider = $provider, m.embeddingModel = $model, m.embeddingDimensions = $dims, m.indexedAt = $indexedAt, m.ingestedBy = $ingestedBy, m.ingestedAt = $ingestedAt, m.lastUpdated = $lastUpdated, m.metadataJson = $metadataJson, m.isStub = false) RETURN previousIsStub, stubCreatedAt";
+        const string query = "OPTIONAL MATCH (t:MemoryUnitTombstone {id:$id}) OPTIONAL MATCH (prior:MemoryUnit {id:$id}) OPTIONAL MATCH (f:MemoryUnitProjectionFence {id:$id, initialPair:true}) WITH t, f, prior.caseId AS priorCaseId, prior.sourceVersion AS sourceVersion, coalesce(prior.isStub, false) AS previousIsStub, prior.stubCreatedAt AS stubCreatedAt FOREACH (_ IN CASE WHEN t IS NULL AND f IS NULL AND sourceVersion IS NULL AND (priorCaseId IS NULL OR priorCaseId=$caseId) THEN [1] ELSE [] END | MERGE (m:MemoryUnit {id: $id}) SET m.caseId = $caseId, m.content = $content, m.contentHash = $contentHash, m.sourceUri = $sourceUri, m.sourceType = $sourceType, m.embeddingProvider = $provider, m.embeddingModel = $model, m.embeddingDimensions = $dims, m.indexedAt = $indexedAt, m.ingestedBy = $ingestedBy, m.ingestedAt = $ingestedAt, m.lastUpdated = $lastUpdated, m.metadataJson = $metadataJson, m.isStub = false) RETURN previousIsStub, stubCreatedAt";
 
         Dictionary<string, object> parameters = new()
         {
@@ -214,6 +214,9 @@ public sealed partial class GraphQueryBuilder : IGraphQueryBuilder
             MATCH (c {id:$caseId})-[:CONTAINS]->(m)
             WHERE (c:Case AND m:MemoryUnit) OR (c:CaseProjection AND m:MemoryUnitProjection)
             RETURN DISTINCT m.id AS memoryUnitId
+            UNION
+            MATCH (f:MemoryUnitProjectionFence {caseId:$caseId})
+            RETURN DISTINCT f.id AS memoryUnitId
             """;
         return (query, new Dictionary<string, object> { ["caseId"] = caseId });
     }
@@ -328,12 +331,17 @@ public sealed partial class GraphQueryBuilder : IGraphQueryBuilder
             OPTIONAL MATCH (t:MemoryUnitTombstone {id:$id})
             WITH t
             MATCH (m {id:$id})
-            OPTIONAL MATCH (m)-[retained]-()
-            WHERE retained.projectionKey IS NOT NULL
-            WITH t, m, count(retained) AS retainedRelationships
-            WHERE (m:MemoryUnit AND m.sourceVersion IS NULL AND retainedRelationships=0)
+            WHERE (m:MemoryUnit AND m.sourceVersion IS NULL)
                OR (t IS NOT NULL AND (m:MemoryUnit OR m:MemoryUnitProjection OR m:MemoryUnitProjectionFence))
-            DETACH DELETE m
+            OPTIONAL MATCH (m)-[obsolete]-()
+            WHERE t IS NOT NULL OR obsolete.projectionKey IS NULL
+            DELETE obsolete
+            WITH DISTINCT m
+            OPTIONAL MATCH (m)-[retained]-()
+            WITH m, count(retained) AS degree
+            FOREACH (_ IN CASE WHEN degree=0 THEN [1] ELSE [] END | DELETE m)
+            FOREACH (_ IN CASE WHEN degree>0 THEN [1] ELSE [] END |
+                SET m={id:m.id, caseId:m.caseId, stubCreatedAt:m.stubCreatedAt, isStub:true})
             """;
 
         Dictionary<string, object> parameters = new()

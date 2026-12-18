@@ -37,6 +37,9 @@ public interface ITenantWorkQuotaActor : IActor
     /// <summary>Reserves and offers a bounded workflow batch for this tenant partition in one turn.</summary>
     Task<WorkReservation?[]> StartWorkflowBatchAsync(string workflowId, string[] workIds, WorkKind[] kinds, WorkReservation?[] existing);
 
+    /// <summary>Releases an undispatched ingestion only while its admission is still exclusive.</summary>
+    Task<bool> ReleaseUndispatchedAsync(string workId, string fence);
+
     /// <summary>Releases a terminal work item only if the caller presents its current fence.</summary>
     Task<bool> ReleaseAsync(string workId, string fence);
 

@@ -44,6 +44,7 @@ public sealed class CleanupSyntacticActivity : WorkflowTraceLinkedActivity<Clean
         if (input.Revision is { } revision)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(input.CaseId);
+            hashKey = IndexSchemaDefinitions.BuildSyntacticKey(input.TenantId, input.CaseId, input.MemoryUnitId, revision);
             string keys = SourcePublicationVisibility.Keys(input.TenantId, input.CaseId, input.MemoryUnitId, revision);
             deleted = await RedisProjectionFence.CompensateAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId,
                 revision, KeyFamily.Syntactic, keys).ConfigureAwait(false);

@@ -244,6 +244,13 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
             {
                 if (!MatchesScheduledIdentity(existing, input))
                 { throw new InvalidOperationException("source-inventory-existing-workflow-identity"); }
+                if (input.Revision is not null
+                    && (!await _sourceInventory.CanConvergeWorkflowAsync(instanceId, input, cancellationToken).ConfigureAwait(false)
+                        || !await IsObservedWorkflowConvergeableAsync(instanceId, input, existing, cancellationToken).ConfigureAwait(false)))
+                {
+                    throw new InvalidOperationException("accepted-ingestion-workflow-not-convergeable");
+                }
+
                 requireExistingAdmission = true;
                 existingWorkflowTerminal = existing.RuntimeStatus is WorkflowRuntimeStatus.Completed or WorkflowRuntimeStatus.Failed;
             }
@@ -322,6 +329,12 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
                     cancellationToken)
                 .ConfigureAwait(false);
 
+            // A refused reservation must remain provably undispatched (Preparing).
+            if (needsReservation && input.Revision is not null)
+            {
+                await ReserveWorkAsync().ConfigureAwait(false);
+            }
+
             IngestionWorkflowInFlightEntry trackedEntry = new(input.TenantId, instanceId, _timeProvider.GetUtcNow());
             await _inFlightRegistry
                 .TrackAsync(trackedEntry, cancellationToken)
@@ -357,12 +370,6 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
             }
             throw;
         }
-        // A confirmed operation may already have completed or fail during preparation.
-        // Consume a new pending slot only once every local scheduling precondition holds.
-        if (needsReservation && input.Revision is not null)
-        {
-            await ReserveWorkAsync().ConfigureAwait(false);
-        }
 
         try
         {
@@ -390,10 +397,19 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
         {
             if (input.FailedRetry is null)
             {
-                (bool verifiedAbsent, bool converged) = await TryInspectOrConvergeAfterScheduleFailureAsync(
-                    instanceId,
-                    input,
-                    cancellationToken).ConfigureAwait(false);
+                bool verifiedAbsent;
+                bool converged;
+                try
+                {
+                    (verifiedAbsent, converged) = await TryInspectOrConvergeAfterScheduleFailureAsync(
+                        instanceId, input, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception inspectionFailure)
+                {
+                    inspectionFailure.Data[AmbiguousHandoffKey] = true;
+                    throw;
+                }
+
                 if (converged)
                 {
                     return instanceId;

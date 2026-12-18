@@ -1095,6 +1095,49 @@ public sealed class NaturalLanguageErasureIntegrationTests(RedisStackFixture red
         (await db.SortedSetScoreAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant), alias)).ShouldBe(1);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RetryRecordQualificationAndDeletionPreserveExactRevision(bool revisioned)
+    {
+        string tenant = "a" + Guid.NewGuid().ToString("N")[..19];
+        const string unit = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        const string caseId = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        var token = TestContext.Current.CancellationToken;
+        var db = redis.Connection.GetDatabase();
+        var registry = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance);
+        var record = Record(tenant, unit) with { CaseId = caseId, Revision = revisioned ? new(2, 1, 1) : null };
+        await registry.EnqueueAsync(record, token);
+        (await registry.DequeueBatchAsync(tenant, 10, token)).Single().ShouldBe(record);
+        string payload = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(record);
+        FailedNaturalLanguageEmbeddingRegistry.HasQualifiedShape(payload).ShouldBeTrue();
+        FailedNaturalLanguageEmbeddingRegistry.HasQualifiedShape(payload.Insert(1, "\"unknown\":1,")).ShouldBeFalse();
+        if (record.Revision is { } revision)
+        {
+            FailedNaturalLanguageEmbeddingRegistry.HasQualifiedShape(payload.Insert(1, "\"revision\":{},")).ShouldBeFalse();
+            FailedNaturalLanguageEmbeddingRegistry.HasQualifiedShape(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(
+                record with { Revision = new(0, 1, 1) })).ShouldBeFalse();
+            await db.HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit),
+                [new("tenantId", tenant), new("id", unit), new("caseId", caseId), new("projectionSourceVersion", "3"),
+                    new("schemaGeneration", "1"), new("embeddingConfigurationEpoch", "1")]);
+            string key = IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(tenant, unit);
+            await Should.ThrowAsync<RetryPublicationRejectedException>(() =>
+                SourcePublicationVisibility.WriteRevisionAsync(db, tenant, caseId, unit, revision,
+                    Hexalith.Memories.EventStore.Keys.KeyFamily.NaturalLanguageVector,
+                    [(key, [new HashEntry("embedding", "stale")])], false, expectedRetryPayload: payload));
+            (await db.KeyExistsAsync(key)).ShouldBeFalse();
+            await FailedNaturalLanguageEmbeddingRegistry.CompensateAsync(db, tenant, caseId, unit, new(1, 1, 1));
+            (await registry.DequeueBatchAsync(tenant, 10, token)).Single().ShouldBe(record);
+            await FailedNaturalLanguageEmbeddingRegistry.CompensateAsync(db, tenant, caseId, unit, revision);
+        }
+        else
+        {
+            await FailedNaturalLanguageEmbeddingRegistry.PurgeUnitAsync(db, tenant, unit, token);
+        }
+
+        (await registry.DequeueBatchAsync(tenant, 10, token)).ShouldBeEmpty();
+    }
+
     private static HashEntry[] Fields(string unit, string content) => [new("memoryUnitId", unit), new("caseId", "case"), new("embedding", new byte[] { 1, 0, 0, 0 }), new("naturalLanguageDescription", content)];
     private static FailedNaturalLanguageEmbeddingRecord Record(string tenant, string unit)
         => new(tenant, unit, "private-raw-" + unit, "TestEvent", null, "case", "test", "test", 1, 1, 0);

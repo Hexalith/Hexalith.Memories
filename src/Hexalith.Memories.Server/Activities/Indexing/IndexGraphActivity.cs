@@ -72,6 +72,7 @@ public sealed partial class IndexGraphActivity : WorkflowTraceLinkedActivity<Ind
                     PersistenceModelMapper.ToStored(input.Metadata),
                     MemoriesPersistenceJsonContext.Options),
                 projectedAt);
+            bool written = false;
             await TenantIngestionOwnership.GraphWriteAsync(
                 ownershipStore,
                 input.TenantId,
@@ -81,9 +82,30 @@ public sealed partial class IndexGraphActivity : WorkflowTraceLinkedActivity<Ind
                         .QueryAsync(projectionQuery, projectionParameters)
                         .WaitAsync(GraphOperationTimeout)
                         .ConfigureAwait(false);
-                    TryEmitStubResolvedTelemetry(projectionResult, input, projectedAt);
+                    written = projectionResult.Any();
+                    if (written)
+                    {
+                        TryEmitStubResolvedTelemetry(projectionResult, input, projectedAt);
+                    }
                 },
                 CancellationToken.None).ConfigureAwait(false);
+            if (!written)
+            {
+                var check = _graphQueryBuilder.BuildCheckSupersededProjection(input);
+                if (!(await falkor.SelectGraph(graphId).QueryAsync(check.Query, check.Parameters)
+                    .WaitAsync(GraphOperationTimeout).ConfigureAwait(false)).Any())
+                {
+                    throw new InvalidOperationException("graph-projection-write-refused");
+                }
+            }
+            else
+            {
+                if (input.CausationId == input.MemoryUnitId) { LogCausationIdSelfEdgeSkipped(_logger, input.MemoryUnitId); }
+                if (input.CorrelationId == input.MemoryUnitId) { LogCorrelationIdSelfEdgeSkipped(_logger, input.MemoryUnitId); }
+                _logger.LogInformation("Indexed memory unit {MemoryUnitId} in FalkorDB graph for tenant {TenantId}",
+                    input.MemoryUnitId, input.TenantId);
+            }
+
             return new IndexResult("graph", input.MemoryUnitId, input.TenantId);
         }
 
@@ -119,6 +141,11 @@ public sealed partial class IndexGraphActivity : WorkflowTraceLinkedActivity<Ind
                     PersistenceModelMapper.ToStored(input.Metadata),
                     MemoriesPersistenceJsonContext.Options));
             NFalkorDB.ResultSet mergeResult = await falkor.SelectGraph(graphId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout).ConfigureAwait(false);
+            if (mergeResult.Statistics.PropertiesSet <= 0)
+            {
+                await TenantIngestionOwnership.CompleteOperationAsync(ownershipStore, input.TenantId, writeIdentity, CancellationToken.None).ConfigureAwait(false);
+                return new IndexResult("graph", input.MemoryUnitId, input.TenantId);
+            }
             TryEmitStubResolvedTelemetry(mergeResult, input, nowUtc);
 
             // 3. Contains edge: case → memory unit

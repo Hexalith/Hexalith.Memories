@@ -272,18 +272,21 @@ internal sealed class RefreshPublicationStore([FromKeyedServices("redis")] IConn
             if redis.call('GET',KEYS[1])~=ARGV[1] or redis.call('EXISTS',KEYS[3])==1 then return 0 end
             if ARGV[2]~='' and redis.call('HGET',KEYS[6],'projectionSourceVersion')~=ARGV[2] then return 0 end
             local keys=redis.call('SMEMBERS',KEYS[2])
-            if #keys>4096 then return 0 end
+            if #keys>4096 or (ARGV[2]~='' and redis.call('SISMEMBER',KEYS[2],KEYS[6])==0) then return 0 end
             for _,key in ipairs(keys) do
-                if redis.call('EXISTS',key)==1 and (redis.call('HGET',key,'projectionSourceVersion') or '')==ARGV[2] then
-                    redis.call('HSET',key,'publicationVisible','1')
-                end
+                if redis.call('TYPE',key).ok~='hash' then return 0 end
+                local owner=redis.call('HMGET',key,'projectionSourceVersion','tenantId','caseId','memoryUnitId','id','schemaGeneration','embeddingConfigurationEpoch')
+                if (owner[1] or '')~=ARGV[2] then return 0 end
+                if ARGV[2]~='' and (owner[2]~=ARGV[3] or owner[3]~=ARGV[4] or (owner[4] or owner[5])~=ARGV[1]
+                    or owner[6]~='1' or owner[7]~='1') then return 0 end
             end
+            for _,key in ipairs(keys) do redis.call('HSET',key,'publicationVisible','1') end
             return 1
             """;
         RedisResult result = await TenantIngestionOwnership.WriteAsync(redis.GetDatabase(), tenantId, commit,
             [(RedisKey)DedupKeyBuilder.BuildKey(tenantId, caseId, sourceUri),
                 (RedisKey)SourcePublicationVisibility.Keys(tenantId, candidate), (RedisKey)SourcePublicationVisibility.Tombstone(tenantId, candidate)],
-            [(RedisValue)candidate, (RedisValue)(revision is null ? string.Empty : RedisProjectionFence.Version(revision))],
+            [(RedisValue)candidate, (RedisValue)(revision is null ? string.Empty : RedisProjectionFence.Version(revision)), tenantId, caseId],
             cancellationToken, readOnlyKey: (RedisKey)IndexSchemaDefinitions.BuildSyntacticKey(tenantId, candidate))
             .ConfigureAwait(false);
         return revision is null || (long)result == 1;

@@ -12,6 +12,10 @@ namespace Hexalith.Memories.Server.Workflows.Contracts;
 /// without grep.</summary>
 public sealed record NaturalLanguageIndexInput : IWorkflowTraceContextCarrier
 {
+    /// <summary>Gets the original source scope for admission checks during parallel indexing.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? SourceUri { get; init; }
+
     /// <summary>Gets the server-captured projection revision. Historical and compatibility inputs may omit it.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ProjectionRevision? Revision { get; init; }

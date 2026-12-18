@@ -60,6 +60,8 @@ public class RestoreDataPlaneActivityTests
     public async Task RunAsync_FencedSyntacticWriteDoesNotChangeSourceInventoryOrScheduleReindex()
     {
         Fixture fixture = Fixture.Create(TenantEnvelope, trackSourceInventory: true);
+        fixture.RedisDatabase.HashExistsAsync(Arg.Any<RedisKey>(), RedisProjectionFence.SourceVersionField, Arg.Any<CommandFlags>())
+            .Returns(true);
         fixture.RedisDatabase.ScriptEvaluateAsync(
             Arg.Is<string>(script => script.Contains("source-publication-write-v1", StringComparison.Ordinal)),
             Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
@@ -370,6 +372,7 @@ public class RestoreDataPlaneActivityTests
                 RedisResult.Create(Array.Empty<RedisResult>()),
                 RedisResult.Create(
                 [
+                    RedisResult.Create(new RedisValue("Properties set: 1")),
                     RedisResult.Create(new RedisValue("Nodes created: 0")),
                     RedisResult.Create(new RedisValue("Relationships created: 0")),
                     RedisResult.Create(new RedisValue("Cached execution: 0")),

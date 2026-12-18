@@ -346,8 +346,28 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
                 "tenantId", "memoryUnitId", "truncatedRawJsonPayload", "eventType", "aggregateType", "caseId",
                 "embeddingProvider", "embeddingModel", "embeddingDimensions", "queuedAtTicks", "attempts",
             };
+            bool hasRevision = false;
             foreach (JsonProperty property in document.RootElement.EnumerateObject())
-                if (!expected.Remove(property.Name)) return false;
+            {
+                if (!property.Name.Equals("revision", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!expected.Remove(property.Name)) return false;
+                    continue;
+                }
+
+                if (hasRevision || property.Value.ValueKind != JsonValueKind.Object) return false;
+                hasRevision = true;
+                HashSet<string> fields = new(StringComparer.OrdinalIgnoreCase)
+                {
+                    "sourceVersion", "schemaGeneration", "embeddingConfigurationEpoch",
+                };
+                foreach (JsonProperty part in property.Value.EnumerateObject())
+                {
+                    if (!fields.Remove(part.Name) || part.Value.ValueKind != JsonValueKind.Number) return false;
+                }
+
+                if (fields.Count != 0 || TryDeserialize(payload)?.Revision is not { IsValid: true }) return false;
+            }
             return expected.Count == 0;
         }
         catch (JsonException) { return false; }
@@ -643,6 +663,23 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
                 observedPayload.HasValue ? "1" : "0", observedPayload.HasValue ? observedPayload : RedisValue.EmptyString,
                 (RedisValue)Lineage(record), .. aliases ?? []]).ConfigureAwait(false);
         return (long)result == 1;
+    }
+
+    /// <summary>Removes only the observed retry for this failed revision, without a terminal tombstone.</summary>
+    internal static async Task CompensateAsync(IDatabase db, string tenant, string caseId, string unit, ProjectionRevision revision)
+    {
+        foreach ((string queue, string payloads) in new[] { (LiveKey(tenant), LivePayloadKey(tenant)), (DeadKey(tenant), DeadPayloadKey(tenant)) })
+        {
+            RedisValue payload = await db.HashGetAsync(payloads, unit).ConfigureAwait(false);
+            if (!payload.HasValue) { continue; }
+            var record = TryDeserialize(payload.ToString());
+            if (record?.TenantId == tenant && record.CaseId == caseId && record.MemoryUnitId == unit
+                && record.Revision == revision && HasQualifiedShape(payload.ToString()))
+            {
+                double? score = await db.SortedSetScoreAsync(queue, unit).ConfigureAwait(false);
+                await RemoveObservedAsync(db, tenant, queue, payloads, unit, payload, score, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
     }
 
     /// <summary>Fences and physically removes exact-unit modern and legacy live/dead payloads.</summary>

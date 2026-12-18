@@ -53,57 +53,29 @@ public sealed class IngestionAcceptanceIdentityTests
         op1.ShouldNotBe(op2);
     }
 
-    /// <summary>Proves ResolveActorId honors authenticated claim fallback order, skips blank claims, and hashes unsafe values.</summary>
     [Fact]
-    public void ResolveActorId_ChecksAuthentication_SkipsBlankClaims_AndSanitizesUnsafeValues()
+    public void ResumableActorRequiresOneAuthenticatedSubjectAndBindsItsIssuer()
     {
-        // Null or unauthenticated principal falls back safely.
-        IngestionAcceptanceIdentity.ResolveActorId(null).ShouldBe("authenticated-principal");
-        ClaimsPrincipal unauthenticated = new(new ClaimsIdentity([new Claim("sub", "spoofed")]));
-        IngestionAcceptanceIdentity.ResolveActorId(unauthenticated).ShouldBe("authenticated-principal");
-
-        // Skips empty/whitespace higher-priority claims and picks preferred_username before name/azp/client_id.
-        ClaimsPrincipal fallback = new(new ClaimsIdentity(
-        [
-            new Claim(ClaimTypes.NameIdentifier, "   "),
-            new Claim("sub", string.Empty),
-            new Claim("preferred_username", "alice@example.com"),
-            new Claim("client_id", "client-1"),
-        ], authenticationType: "Bearer"));
-        IngestionAcceptanceIdentity.ResolveActorId(fallback).ShouldBe("alice@example.com");
-
-        // Falls through to client_id when earlier claims are absent/blank.
-        ClaimsPrincipal clientOnly = new(new ClaimsIdentity(
-        [
-            new Claim("azp", " "),
-            new Claim("client_id", "svc-memories"),
-        ], authenticationType: "Bearer"));
-        IngestionAcceptanceIdentity.ResolveActorId(clientOnly).ShouldBe("svc-memories");
-
-        // Exact 200-char principal is preserved (fits BoundWorkloadCommandProof.Scope <= 200).
-        string exact200 = new('a', 200);
-        ClaimsPrincipal principal200 = new(new ClaimsIdentity([new Claim("sub", exact200)], authenticationType: "Bearer"));
-        IngestionAcceptanceIdentity.ResolveActorId(principal200).ShouldBe(exact200);
-
-        // Dangerous characters, >200 chars (201 boundary), control chars, or script patterns hash deterministically to a safe token (81 chars <= 200).
-        string[] unsafeSubjects =
-        [
-            "user<script>alert(1)</script>",
-            "user&name",
-            "javascript:alert(1)",
-            "onclick=evil()",
-            "user\ncontrol",
-            new string('a', 201),
-        ];
-        foreach (string unsafeSub in unsafeSubjects)
+        static ClaimsPrincipal Bearer(params Claim[] claims) => new(new ClaimsIdentity(claims, "Bearer"));
+        Claim subject = new("sub", "alice", ClaimValueTypes.String, "issuer");
+        string expected = "v1-sub-" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData("6:issuer|5:alice"u8));
+        IngestionAcceptanceIdentity.ResolveResumeActorId(Bearer(subject)).ShouldBe(expected);
+        IngestionAcceptanceIdentity.ResolveResumeActorId(Bearer(subject, new Claim(ClaimTypes.NameIdentifier, "alice"))).ShouldBe(expected);
+        IngestionAcceptanceIdentity.ResolveResumeActorId(Bearer(new Claim("sub", "alice", ClaimValueTypes.String, "second"))).ShouldNotBe(expected);
+        IngestionAcceptanceIdentity.ResolveResumeActorId(new ClaimsPrincipal(new ClaimsIdentity([subject]))).ShouldBeNull();
+        IngestionAcceptanceIdentity.ResolveResumeActorId(Bearer(subject, subject)).ShouldBeNull();
+        IngestionAcceptanceIdentity.ResolveResumeActorId(Bearer(subject, new Claim(ClaimTypes.NameIdentifier, "other"))).ShouldBeNull();
+        IngestionAcceptanceIdentity.ResolveResumeActorId(Bearer(new Claim("sub", " "))).ShouldBeNull();
+        foreach (string claim in new[] { ClaimTypes.NameIdentifier, "preferred_username", ClaimTypes.Name, "name", "azp", "client_id" })
         {
-            ClaimsPrincipal principal = new(new ClaimsIdentity([new Claim("sub", unsafeSub)], authenticationType: "Bearer"));
-            string resolved1 = IngestionAcceptanceIdentity.ResolveActorId(principal);
-            string resolved2 = IngestionAcceptanceIdentity.ResolveActorId(principal);
-            resolved1.ShouldBe(resolved2);
-            resolved1.ShouldStartWith("principal-sha256-");
-            resolved1.Length.ShouldBe("principal-sha256-".Length + 64);
-            resolved1.Length.ShouldBeLessThanOrEqualTo(200);
+            IngestionAcceptanceIdentity.ResolveResumeActorId(Bearer(new Claim(claim, "alice"))).ShouldBeNull();
+        }
+
+        foreach (string value in new[] { "<script>", "a\tb", new string('a', 256) })
+        {
+            string actor = IngestionAcceptanceIdentity.ResolveResumeActorId(Bearer(new Claim("sub", value))).ShouldNotBeNull();
+            actor.Length.ShouldBe(71);
+            actor.ShouldNotContain(value);
         }
     }
 

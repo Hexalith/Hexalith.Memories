@@ -117,7 +117,7 @@ internal static class IngestionEndpoints
                     return Results.BadRequest(validationError);
                 }
 
-                if (ValidateResumeTenant(httpContext, input.TenantId, scope) is { } forbidden)
+                if (ValidateIngestionScope(httpContext, input.TenantId, input.CaseId, scope) is { } forbidden)
                 {
                     return forbidden;
                 }
@@ -353,7 +353,7 @@ internal static class IngestionEndpoints
                     return Results.BadRequest(validationError);
                 }
 
-                if (ValidateResumeTenant(httpContext, request.TenantId, scope) is { } forbidden)
+                if (ValidateIngestionScope(httpContext, request.TenantId, request.CaseId, scope) is { } forbidden)
                 {
                     return forbidden;
                 }
@@ -793,17 +793,36 @@ internal static class IngestionEndpoints
     {
         memoryUnitId = context.Request.RouteValues["memoryUnitId"] as string ?? string.Empty;
         operationId = context.Request.RouteValues["operationId"] as string ?? string.Empty;
-        return memoryUnitId.Length > 0 && operationId.Length > 0
+        return ValidLocators(memoryUnitId, operationId)
             && (exception is RedisConnectionException or RedisTimeoutException || WorkAdmissionHttp.IsUnavailable(exception));
     }
 
-    private static IResult? ValidateResumeTenant(HttpContext context, string tenantId, EndpointTelemetryScope scope)
+    private static bool ValidLocators(string? unitId, string operationId)
+        => CaseAndMemoryUnitIdentifierValidator.IsValid(unitId)
+            && operationId.Length is > 0 and <= 200
+            && operationId.All(c => char.IsAsciiLetterOrDigit(c) || c == '-');
+
+    private static IResult? ValidateIngestionScope(HttpContext context, string tenantId, string caseId, EndpointTelemetryScope scope)
     {
-        if (context.Request.RouteValues.ContainsKey("operationId")
-            && !Equals(context.Items[AuthorizedTenantAccessor.HttpContextItemKey], tenantId))
+        if (context.Request.RouteValues["operationId"] is string operationId
+            && !ValidLocators(context.Request.RouteValues["memoryUnitId"] as string, operationId))
+        {
+            scope.MarkValidationError("INVALID_INPUT");
+            return Results.BadRequest(ErrorResults.InvalidInput("Invalid ingestion resume locator.", "Use the original acceptance IDs."));
+        }
+
+        if (!Equals(context.Items[AuthorizedTenantAccessor.HttpContextItemKey], tenantId)
+            || IngestionAcceptanceIdentity.ResolveResumeActorId(context.User) is null)
         {
             scope.MarkTenantRejected("TENANT_FORBIDDEN");
             return ErrorResults.TenantForbiddenResult();
+        }
+
+        if (!TenantIdentifierValidator.IsValid(tenantId) || !CaseAndMemoryUnitIdentifierValidator.IsValid(caseId))
+        {
+            scope.MarkValidationError("INVALID_INPUT");
+            return Results.BadRequest(ErrorResults.InvalidInput("Invalid tenant or case identifier.",
+                "Use the issued 20-character tenant ID and the canonical uppercase case ULID."));
         }
 
         return null;
@@ -828,15 +847,13 @@ internal static class IngestionEndpoints
         }
 
         if (context.Request.RouteValues["memoryUnitId"] is not string memoryUnitId
-            || !CaseAndMemoryUnitIdentifierValidator.IsValid(memoryUnitId)
-            || operationId.Length is 0 or > 200
-            || !operationId.All(c => char.IsAsciiLetterOrDigit(c) || c == '-'))
+            || !ValidLocators(memoryUnitId, operationId))
         {
             onErrorCode("INVALID_INPUT");
             return Results.BadRequest(ErrorResults.InvalidInput("Invalid ingestion resume locator.", "Use the original acceptance IDs."));
         }
 
-        Case? target = await cases.ReadCaseRecordAsync(input.TenantId, input.CaseId).ConfigureAwait(false);
+        Case? target = await cases.ReadCaseRecordAsync(input.TenantId, input.CaseId, requireActiveOwner: true).ConfigureAwait(false);
         if (target is not { Status: CaseStatus.Active } || target.Id != input.CaseId || target.TenantId != input.TenantId)
         {
             return V1IngestionAcceptanceCoordinator.RefuseResume(onErrorCode);

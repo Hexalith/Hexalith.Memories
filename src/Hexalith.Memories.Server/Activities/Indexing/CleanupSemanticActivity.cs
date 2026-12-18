@@ -49,12 +49,16 @@ public sealed class CleanupSemanticActivity : WorkflowTraceLinkedActivity<Cleanu
         IDatabase db = _redis.GetDatabase();
         if (input.Revision is { } revision)
         {
+            ArgumentException.ThrowIfNullOrWhiteSpace(input.TenantId);
+            ArgumentException.ThrowIfNullOrWhiteSpace(input.MemoryUnitId);
             ArgumentException.ThrowIfNullOrWhiteSpace(input.CaseId);
             string keys = SourcePublicationVisibility.Keys(input.TenantId, input.CaseId, input.MemoryUnitId, revision);
             bool raw = await RedisProjectionFence.CompensateAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId,
                 revision, KeyFamily.RawVector, keys).ConfigureAwait(false);
             bool naturalLanguage = await RedisProjectionFence.CompensateAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId,
                 revision, KeyFamily.NaturalLanguageVector, keys).ConfigureAwait(false);
+            _logger.LogWarning("Compensation for {MemoryUnitId} removed raw vector {Raw} and natural language vector {NaturalLanguage}",
+                input.MemoryUnitId, raw, naturalLanguage);
             return raw || naturalLanguage;
         }
 

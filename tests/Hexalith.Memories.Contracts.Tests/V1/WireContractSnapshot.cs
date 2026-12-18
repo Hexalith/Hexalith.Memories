@@ -45,6 +45,7 @@ internal sealed class WireContractSnapshot(JsonSerializerOptions options)
             typeof(TenantProvisioningInput),
             typeof(TenantProvisioningWorkflowStatus),
             typeof(IngestionAcceptedResponse),
+            typeof(IngestionInput),
             typeof(ProjectionRevision),
             typeof(UrlIngestionRequest),
             typeof(UrlIngestionResponse));
@@ -637,6 +638,11 @@ internal sealed class WireContractSnapshot(JsonSerializerOptions options)
 
     private static object ScalarExample(Type type)
     {
+        if (type == typeof(byte[]))
+        {
+            return new byte[] { 0, 255 };
+        }
+
         if (type == typeof(string))
         {
             return "wire probe";
@@ -690,6 +696,7 @@ internal sealed class WireContractSnapshot(JsonSerializerOptions options)
             JsonTypeInfoKind.Object when kind == "object" => $"object:{type.Name}",
             JsonTypeInfoKind.Dictionary when kind == "object" => $"map<string,{ElementShape(DictionaryArguments(type)[1], value.EnumerateObject().Single().Value, nullability?.GenericTypeArguments.LastOrDefault(), namedNumbers.Select(item => item.EnumerateObject().Single().Value).ToArray())}>",
             JsonTypeInfoKind.Enumerable when kind == "array" => $"array<{ElementShape(SequenceElement(type), value.EnumerateArray().Single(), nullability?.ElementType ?? nullability?.GenericTypeArguments.SingleOrDefault(), namedNumbers.Select(item => item.EnumerateArray().Single()).ToArray())}>",
+            _ when kind == "string" && type == typeof(byte[]) => "string:base64",
             _ when kind == "string" && (type == typeof(DateTimeOffset) || type == typeof(DateTime)) => "string:date-time",
             _ when kind == "number" || (kind == "string" && IsNumber(type)) => NumericShape(type, kind, namedNumbers),
             _ => kind,

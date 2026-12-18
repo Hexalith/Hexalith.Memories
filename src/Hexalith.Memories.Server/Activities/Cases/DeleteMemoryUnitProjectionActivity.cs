@@ -36,6 +36,13 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
 
         if (input.Revision is { } revision)
         {
+            if (input.AnnotationMemoryUnitIds.Count != 0)
+            {
+                throw new ArgumentException("Revision compensation cannot erase annotations.", nameof(input));
+            }
+
+            await FailedNaturalLanguageEmbeddingRegistry.CompensateAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId, revision)
+                .ConfigureAwait(false);
             string keys = SourcePublicationVisibility.Keys(input.TenantId, input.CaseId, input.MemoryUnitId, revision);
             (string query, IDictionary<string, object> parameters) = graphQueryBuilder.BuildCompensateProjection(
                 input.TenantId, input.CaseId, input.MemoryUnitId, revision);
@@ -44,7 +51,7 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
                 RedisProjectionFence.CompensateAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId, revision, KeyFamily.RawVector, keys),
                 RedisProjectionFence.CompensateAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId, revision, KeyFamily.NaturalLanguageVector, keys),
                 RedisProjectionFence.CompensateAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId, revision, KeyFamily.SourceArtifact, keys),
-                falkor.SelectGraph(input.TenantId).QueryAsync(query, parameters)).ConfigureAwait(false);
+                falkor.SelectGraph(input.TenantId).QueryAsync(query, parameters).WaitAsync(TimeSpan.FromSeconds(10))).ConfigureAwait(false);
             return true;
         }
 
@@ -63,7 +70,8 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
         // cannot recreate personal content after a terminal absence observation.
         await db.StringSetAsync(SourcePublicationVisibility.Tombstone(tenantId, memoryUnitId), "1").ConfigureAwait(false);
         await falkor.SelectGraph(tenantId).QueryAsync("MERGE (t:MemoryUnitTombstone {id:$id})",
-            new Dictionary<string, object> { ["id"] = memoryUnitId }).ConfigureAwait(false);
+            new Dictionary<string, object> { ["id"] = memoryUnitId }).WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        await RedisProjectionFence.VerifyInventoryAsync(db, tenantId, memoryUnitId).ConfigureAwait(false);
         if (payloadStore is not null)
         {
             await new WorkflowPayloadLedger(redis).PurgeAsync(tenantId, memoryUnitId, payloadStore, CancellationToken.None).ConfigureAwait(false);
@@ -87,11 +95,11 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
             }
         }
         await Task.WhenAll(
-            RedisProjectionFence.DeleteAllPairsAsync(db, tenantId, memoryUnitId),
             DeleteScopedHashesAsync(db, tenantId, memoryUnitId, semanticKeys),
             DeleteScopedHashesAsync(db, tenantId, memoryUnitId, [(RedisKey)nlVecKey, (RedisKey)IndexSchemaDefinitions.BuildLegacyNaturalLanguageSemanticKey(tenantId, memoryUnitId)]),
             db.KeyDeleteAsync(sourceArtifactKey),
-            falkor.SelectGraph(tenantId).QueryAsync(graphQuery, graphParams)).ConfigureAwait(false);
+            falkor.SelectGraph(tenantId).QueryAsync(graphQuery, graphParams).WaitAsync(TimeSpan.FromSeconds(10))).ConfigureAwait(false);
+        await RedisProjectionFence.DeleteAllPairsAsync(db, tenantId, memoryUnitId).ConfigureAwait(false);
         await db.KeyDeleteAsync(muKey).ConfigureAwait(false);
         if (inventory is not null)
         {

@@ -29,6 +29,17 @@ using Shouldly;
 
 public class TenantConfigurationActorTests
 {
+    [Fact]
+    public void ProjectionPairSurvivesActorSerialization()
+    {
+        var serializer = new System.Runtime.Serialization.DataContractSerializer(typeof(TenantProjectionPair));
+        var pair = new TenantProjectionPair(7, 13);
+        using var buffer = new MemoryStream();
+        serializer.WriteObject(buffer, pair);
+        buffer.Position = 0;
+        serializer.ReadObject(buffer).ShouldBe(pair);
+    }
+
     private const string TenantId = "test-tenant";
     private const string AlternateGoogleModel = "alternate-google-test-model";
 

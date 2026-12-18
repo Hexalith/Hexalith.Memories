@@ -357,24 +357,24 @@ public sealed class ServerEndpointAuthorizationTests : IDisposable
         factory.DaprClient
             .GetStateAsync<Hexalith.Memories.Server.Serialization.StoredTenantRegistryEntry?>(
                 "statestore",
-                "tenant-registry-tenant-a",
+                "tenant-registry-a0123456789abcdefghj",
                 Arg.Any<Dapr.Client.ConsistencyMode?>(),
                 Arg.Any<IReadOnlyDictionary<string, string>?>(),
                 Arg.Any<CancellationToken>())
             .Returns((Hexalith.Memories.Server.Serialization.StoredTenantRegistryEntry)new Hexalith.Memories.Server.Tenants.TenantRegistryEntry(
-                new TenantInfo("tenant-a", "tenant-a", TenantStatus.Deleting, DateTimeOffset.UtcNow),
+                new TenantInfo("a0123456789abcdefghj", "a0123456789abcdefghj", TenantStatus.Deleting, DateTimeOffset.UtcNow),
                 WorkflowInstanceId: null));
 
         using HttpClient client = factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
             "Bearer",
-            ServerTestBearerToken.Create(subject: "user-a", tenants: ["tenant-a"]));
+            ServerTestBearerToken.Create(subject: "user-a", tenants: ["a0123456789abcdefghj"]));
 
         // 1. Non-Active tenant (Deleting) refuses both file and URL ingestion with zero EventStore calls.
         IngestionInput deletingFile = new()
         {
-            TenantId = "tenant-a",
-            CaseId = "case-1",
+            TenantId = "a0123456789abcdefghj",
+            CaseId = "01ARZ3NDEKTSV4RRFFQ69G5FAV",
             SourceUri = "file:///deleting.txt",
             ContentBytes = Encoding.UTF8.GetBytes("bytes"),
             ContentType = "text/plain",
@@ -390,8 +390,8 @@ public sealed class ServerEndpointAuthorizationTests : IDisposable
 
         UrlIngestionRequest deletingUrl = new()
         {
-            TenantId = "tenant-a",
-            CaseId = "case-1",
+            TenantId = "a0123456789abcdefghj",
+            CaseId = "01ARZ3NDEKTSV4RRFFQ69G5FAV",
             Url = "https://example.com/deleting",
             IngestedBy = "user-a",
             IdempotencyToken = "del-url-tok",

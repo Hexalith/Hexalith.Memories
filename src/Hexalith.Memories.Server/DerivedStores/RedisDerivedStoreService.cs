@@ -125,6 +125,11 @@ internal sealed class RedisDerivedStoreService(
         }
 
         ProjectionRevision? revision = artifact.Revision;
+        if (revision is { IsValid: false })
+        {
+            throw new DerivedStoreStateException("SOURCE_ARTIFACT_SCOPE_INVALID", "The projection revision is invalid.");
+        }
+
         string version = revision is null ? string.Empty : RedisProjectionFence.Version(revision);
         string? identity = revision is null ? null :
             ProjectionDocumentKey.Build(KeyFamily.SourceArtifact.Tag, artifact.TenantId, artifact.CaseId, artifact.MemoryUnitId,
@@ -133,20 +138,40 @@ internal sealed class RedisDerivedStoreService(
         string json = JsonSerializer.Serialize(artifact with { ProjectionKey = identity }, MemoriesJsonContext.Options);
         string guard = RedisProjectionFence.GuardKey(artifact.TenantId, artifact.CaseId, artifact.MemoryUnitId, revision, KeyFamily.SourceArtifact);
         string document = BuildSourceArtifactKey(artifact.TenantId, artifact.CaseId, artifact.MemoryUnitId, revision);
+        const string verify = """
+            if not typeMatches(KEYS[4],'string') or not typeMatches(KEYS[2],'set') or not typeMatches(KEYS[5],'set') then return -2 end
+            local prior=redis.call('GET',KEYS[4])
+            if prior then
+                local stored=cjson.decode(prior)
+                if stored.tenantId~=ARGV[4] or stored.caseId~=caseId or stored.memoryUnitId~=ARGV[5] then return -2 end
+                if stored.revision and stored.revision~=cjson.null then
+                    if not current or string.match(prior,'"sourceVersion":([0-9]+)')~=current
+                        or (incoming~='' and stored.projectionKey~=ARGV[6]) then return -2 end
+                elseif current then return -2 end
+            end
+            for _,doc in ipairs(redis.call('SMEMBERS',KEYS[2])) do
+                if doc~=KEYS[4] then return -2 end
+            end
+            if duplicate then return 2 end
+            """;
         const string tombstoneCheck = "if redis.call('EXISTS',KEYS[3])==1 then return 0 end";
         const string save = """
             redis.call('SET',KEYS[4],ARGV[3])
             if incoming~='' then
-                redis.call('HSET',KEYS[1],'sourceVersion',incoming,'caseId',caseId,'compensated','0')
+                redis.call('HSET',KEYS[1],'sourceVersion',incoming,'caseId',caseId,'compensated','0',
+                    'tenantId',ARGV[4],'memoryUnitId',ARGV[5],'projectionKey',ARGV[6],'base',KEYS[4])
                 redis.call('SADD',KEYS[2],KEYS[4])
                 redis.call('SADD',KEYS[5],KEYS[1],KEYS[2],KEYS[4])
             end
             return 1
             """;
         RedisResult saved = await TenantIngestionOwnership.WriteAsync(_redis.GetDatabase(), artifact.TenantId, save,
-            [guard, guard + ":documents", SourcePublicationVisibility.Tombstone(artifact.TenantId, artifact.MemoryUnitId),
-                document, RedisProjectionFence.UnitInventory(artifact.TenantId, artifact.MemoryUnitId)],
-            [version, artifact.CaseId, json], cancellationToken, tombstoneCheck + "\n" + RedisProjectionFence.Guard).ConfigureAwait(false);
+            [revision is null ? "__unused-guard" : guard, revision is null ? "__unused-documents" : guard + ":documents",
+                SourcePublicationVisibility.Tombstone(artifact.TenantId, artifact.MemoryUnitId), document,
+                revision is null ? "__unused-inventory" : RedisProjectionFence.UnitInventory(artifact.TenantId, artifact.MemoryUnitId)],
+            [version, artifact.CaseId, json, artifact.TenantId, artifact.MemoryUnitId, identity ?? string.Empty], cancellationToken,
+            tombstoneCheck + "\nlocal guard=KEYS[8]\n" + RedisProjectionFence.ValidateDocument + "\n" + RedisProjectionFence.Guard + "\n" + verify,
+            readOnlyKey: guard).ConfigureAwait(false);
         if ((long)saved == 0)
         {
             throw new DerivedStoreStateException("SOURCE_ERASED", "The memory unit was deleted and cannot retain new source content.");
@@ -624,6 +649,17 @@ internal sealed class RedisDerivedStoreService(
         }
 
         string syntacticKey = IndexSchemaDefinitions.BuildSyntacticKey(tenantId, memoryUnitId);
+        RedisKey[] semantic = await SemanticKeyDiscovery.FindAsync(database, tenantId, memoryUnitId, cancellationToken).ConfigureAwait(false);
+        RedisKey[] documents = [syntacticKey, IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(tenantId, memoryUnitId), .. semantic];
+        foreach (RedisKey key in documents)
+        {
+            if (await database.HashExistsAsync(key, RedisProjectionFence.SourceVersionField).WaitAsync(cancellationToken).ConfigureAwait(false))
+            {
+                throw new DerivedStoreStateException("CORRECTION_PROJECTION_REVISION_REQUIRED",
+                    "Changing case requires a new authoritative projection.");
+            }
+        }
+
         RedisValue currentCase = await database.HashGetAsync(syntacticKey, "caseId").WaitAsync(cancellationToken).ConfigureAwait(false);
         if (!currentCase.HasValue
             || (!string.Equals(currentCase.ToString(), status.PriorCaseId, StringComparison.Ordinal)
@@ -675,6 +711,14 @@ internal sealed class RedisDerivedStoreService(
             .ConfigureAwait(false);
         if (!graphResult.Any())
         {
+            var check = _graphQueryBuilder.BuildListProjectedUnitCasesForDeletion(memoryUnitId);
+            if ((await graph.SelectGraph(tenantId).QueryAsync(check.Query, check.Parameters)
+                .WaitAsync(GraphOperationTimeout, cancellationToken).ConfigureAwait(false)).Any())
+            {
+                throw new DerivedStoreStateException("CORRECTION_PROJECTION_REVISION_REQUIRED",
+                    "The graph projection belongs to a committed revision.");
+            }
+
             throw new DerivedStoreStateException(
                 "CORRECTION_GRAPH_CASE_MISSING",
                 "The corrected case graph node is absent; MemoryUnit containment was not migrated.");

@@ -16,18 +16,18 @@ internal static class TenantIngestionOwnership
 
     /// <summary>Retains exact key ownership and checks the deletion fence in the same atomic operation as each write.</summary>
     internal static async Task<RedisResult> WriteAsync(IDatabase db, string tenant, string script, RedisKey[] keys,
-        RedisValue[] arguments, CancellationToken token = default, string? precondition = null, RedisKey? readOnlyKey = null)
+        RedisValue[] arguments, CancellationToken token = default, string? precondition = null, RedisKey? readOnlyKey = null, int? ownedKeyCount = null)
     {
         IngestionIdentityGuard.Handle(tenant, 128);
         int registry = keys.Length + 1, fence = keys.Length + 2;
         string tenantFence = $"if redis.call('EXISTS',KEYS[{fence}])==1 then return redis.error_reply('tenant-ingestion-erased') end";
         string retain = $$"""
             local missing=0
-            for i=1,{{keys.Length}} do
+            for i=1,{{ownedKeyCount ?? keys.Length}} do
                 if string.sub(KEYS[i],1,9)~='__unused-' and string.sub(KEYS[i],1,25)~='ingestion-unit-authority:' and string.sub(KEYS[i],1,31)~='ingestion-ownership-generation:' and redis.call('SISMEMBER',KEYS[{{registry}}],KEYS[i])==0 then missing=missing+1 end
             end
             if redis.call('SCARD',KEYS[{{registry}}])+missing>{{Capacity}} then return redis.error_reply('tenant-ingestion-ownership-capacity') end
-            for i=1,{{keys.Length}} do
+            for i=1,{{ownedKeyCount ?? keys.Length}} do
                 if string.sub(KEYS[i],1,9)~='__unused-' and string.sub(KEYS[i],1,25)~='ingestion-unit-authority:' and string.sub(KEYS[i],1,31)~='ingestion-ownership-generation:' then redis.call('SADD',KEYS[{{registry}}],KEYS[i]) end
             end
             """;

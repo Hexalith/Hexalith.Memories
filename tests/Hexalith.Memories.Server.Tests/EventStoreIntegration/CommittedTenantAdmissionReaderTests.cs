@@ -75,9 +75,14 @@ public sealed class CommittedTenantAdmissionReaderTests
             SchemaGeneration = schema,
             EmbeddingConfigurationEpoch = epoch,
         };
-        CommittedTenantAdmissionState committed = (await ReadAsync(Stream(registration, Status(TenantStatus.Active)))).ShouldNotBeNull();
+        CommittedTenantAdmissionState? committed = await ReadAsync(Stream(registration, Status(TenantStatus.Active)));
+        if (!valid && (schema.HasValue || epoch.HasValue))
+        {
+            committed.ShouldBeNull();
+            return;
+        }
 
-        committed.ProjectionPair.ShouldBe(valid ? new TenantProjectionPair(schema!.Value, epoch!.Value) : null);
+        committed.ShouldNotBeNull().ProjectionPair.ShouldBe(valid ? new TenantProjectionPair(schema!.Value, epoch!.Value) : null);
     }
 
     [Theory]

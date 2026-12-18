@@ -4,6 +4,9 @@ using System.Net.Http.Json;
 using System.Reflection;
 using System.Security.Claims;
 using System.Text.Json;
+using Dapr.Actors;
+using Dapr.Actors.Client;
+using Hexalith.Memories.Server.Admission;
 using Dapr.Common.Serialization;
 using Dapr.Workflow;
 using Hexalith.EventStore.Client.Queries;
@@ -487,6 +490,56 @@ public sealed class SourceInventoryProducerIntegrationTests(RedisStackFixture re
             else
                 (await restoredRegistry.GetAsync(tenant, "producer", token)).ShouldBeNull();
         }
+    }
+
+    [Theory]
+    [InlineData("quota")]
+    [InlineData("ambiguous")]
+    public async Task AcceptedSchedulingPreservesUnscheduledOrAmbiguousOwnership(string fault)
+    {
+        var token = TestContext.Current.CancellationToken;
+        string tenant = "accepted-schedule-" + Guid.NewGuid().ToString("N");
+        IngestionInput input = Input(tenant);
+        var inventory = new SourceInventoryStore(redis.Connection, new QueryCursorCodec(new EphemeralDataProtectionProvider(), "Acceptance"));
+        var client = Substitute.For<IDaprWorkflowClient>();
+        var registry = Substitute.For<IIngestionWorkflowInFlightRegistry>();
+        var proxies = Substitute.For<IActorProxyFactory>();
+        var owner = Substitute.For<ITenantWorkQuotaActor>();
+        proxies.CreateActorProxy<ITenantWorkQuotaActor>(Arg.Any<ActorId>(), nameof(TenantWorkQuotaActor), Arg.Any<ActorProxyOptions?>()).Returns(owner);
+        owner.TryClaimIngestionScheduleAsync("producer", Arg.Any<string>()).Returns(true, fault == "quota");
+        var reservation = new WorkReservation("producer", "fence", WorkKind.Ingestion, "producer", DateTimeOffset.UtcNow);
+        owner.ReserveAsync("producer", WorkKind.Ingestion, "producer").Returns(fault == "quota" ? null : reservation, reservation);
+        var scheduler = new DaprIngestionWorkflowScheduler(client, Payloads(new(StringComparer.Ordinal)),
+            new IngestionWorkflowConfigurationCapture(Options.Create(new IngestionSettings()), Options.Create(new NaturalLanguageDescriptionOptions())),
+            new WorkflowTraceContextCapture(), registry, TimeProvider.System, NullLogger<DaprIngestionWorkflowScheduler>.Instance, inventory,
+            admission: new WorkAdmission(proxies));
+        Task<string> Schedule() => scheduler.ScheduleAcceptedAsync("producer", input, new(7, 1, 1), token, null);
+
+        if (fault == "quota")
+        {
+            await Should.ThrowAsync<WorkAdmissionRefusedException>(Schedule);
+            registry.ReceivedCalls().ShouldBeEmpty();
+            (await inventory.ReadAsync(tenant, input.SourceUri, null, 100, token)).Entries.Single().SchedulingState.ShouldBe("Unscheduled");
+            client.ScheduleNewWorkflowAsync(nameof(IngestionWorkflow), "producer", Arg.Any<IngestionInput>(), null, Arg.Any<CancellationToken>())
+                .Returns("producer");
+            (await Schedule()).ShouldBe("producer");
+            await inventory.FenceAsync(tenant, input.SourceUri, false, token);
+            (await inventory.ReadAsync(tenant, input.SourceUri, null, 100, token)).AdmissionClosed.ShouldBeTrue();
+        }
+        else
+        {
+            var pending = State(null, WorkflowRuntimeStatus.Running);
+            client.GetWorkflowStateAsync("producer", true, Arg.Any<CancellationToken>())
+                .Returns(Task.FromResult<WorkflowState>(null!), Task.FromResult(pending));
+            client.ScheduleNewWorkflowAsync(nameof(IngestionWorkflow), "producer", Arg.Any<IngestionInput>(), null, Arg.Any<CancellationToken>())
+                .Returns(Task.FromException<string>(new IOException("lost acknowledgement")));
+            var failure = await Should.ThrowAsync<Exception>(Schedule);
+            DaprIngestionWorkflowScheduler.IsHandoffAmbiguous(failure).ShouldBeTrue();
+            (await Should.ThrowAsync<InvalidOperationException>(Schedule)).Message.ShouldBe("accepted-ingestion-schedule-in-progress");
+            await owner.DidNotReceive().ReleaseIngestionScheduleAsync("producer", Arg.Any<string>());
+        }
+
+        await client.Received(1).ScheduleNewWorkflowAsync(nameof(IngestionWorkflow), "producer", Arg.Any<IngestionInput>(), null, Arg.Any<CancellationToken>());
     }
 
     [Theory]
@@ -1143,12 +1196,12 @@ public sealed class SourceInventoryProducerIntegrationTests(RedisStackFixture re
         return store;
     }
 
-    private static WorkflowState State(IngestionInput input, WorkflowRuntimeStatus status, IngestionResult? result = null, string instanceId = "producer")
+    private static WorkflowState State(IngestionInput? input, WorkflowRuntimeStatus status, IngestionResult? result = null, string instanceId = "producer")
     {
         var serializer = new JsonDaprSerializer(MemoriesJsonContext.Options);
         Type metadataType = Type.GetType("Dapr.Workflow.Client.WorkflowMetadata, Dapr.Workflow", true)!;
         object metadata = Activator.CreateInstance(metadataType, instanceId, nameof(IngestionWorkflow), status, DateTime.UtcNow, DateTime.UtcNow, serializer)!;
-        metadataType.GetProperty("SerializedInput")!.SetValue(metadata, serializer.Serialize(input));
+        if (input is not null) { metadataType.GetProperty("SerializedInput")!.SetValue(metadata, serializer.Serialize(input)); }
         if (result is not null) { metadataType.GetProperty("SerializedOutput")!.SetValue(metadata, serializer.Serialize(result)); }
         return (WorkflowState)Activator.CreateInstance(typeof(WorkflowState), BindingFlags.Instance | BindingFlags.NonPublic, null, [metadata], null)!;
     }
