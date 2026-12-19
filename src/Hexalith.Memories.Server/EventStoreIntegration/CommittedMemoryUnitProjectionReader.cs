@@ -10,6 +10,7 @@ using System.Text.Json;
 using Dapr.Actors;
 using Dapr.Actors.Client;
 
+using Hexalith.EventStore.Client.Gateway;
 using Hexalith.EventStore.Client.Streams;
 using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Streams;
@@ -24,7 +25,8 @@ using Hexalith.Memories.Server.Actors;
 /// <param name="source">The authorized native MemoryUnit reader.</param>
 /// <param name="actorProxyFactory">Resolves the tenant configuration actor.</param>
 internal sealed class CommittedMemoryUnitProjectionReader(
-    IAuthoritativeEventStreamReader source, IActorProxyFactory actorProxyFactory) : IAcceptedProjectionRevisionReader
+    IAuthoritativeEventStreamReader source, IActorProxyFactory actorProxyFactory,
+    IEventStoreGatewayClient? gateway = null) : IAcceptedProjectionRevisionReader
 {
     private static readonly JsonSerializerOptions _json = new(JsonSerializerDefaults.Web)
     {
@@ -41,6 +43,71 @@ internal sealed class CommittedMemoryUnitProjectionReader(
     public Task<(ProjectionRevision? Revision, bool Refused)> ReadForResumeAsync(
         AcceptMemoryUnitIngestionCommand command, string operationId, string actorId, CancellationToken cancellationToken)
         => ReadCoreAsync(command, operationId, actorId, cancellationToken);
+
+    /// <inheritdoc/>
+    public async Task<bool> AllowsErasureAsync(string tenant, string caseId, string unit, CancellationToken token)
+    {
+        var identity = new AggregateIdentity(tenant, MemoriesDomain.MemoryUnits, unit);
+        AuthoritativeEventStream? stream = await ReadVerifiedStreamAsync(identity, token, allowEmpty: true).ConfigureAwait(false);
+        if (stream is null)
+        {
+            // A never-created stream has no native anchor. Only the exact bound
+            // metadata request's missing-stream response proves absence. No event
+            // returned on the compatibility route may establish ownership.
+            if (gateway is null) { return false; }
+            try
+            {
+                await gateway.ReadWorkloadStreamAsync(
+                    new StreamReadRequest(tenant, identity.Domain, unit, ToSequence: 0, PageSize: 1), token).ConfigureAwait(false);
+                return false;
+            }
+            catch (EventStoreGatewayException error)
+            {
+                token.ThrowIfCancellationRequested();
+                return error.StatusCode == 404 && error.ReasonCode == StreamReplayReasonCodes.MissingStream
+                    && (error.TenantId is null || error.TenantId == tenant);
+            }
+        }
+
+        bool created = false;
+        bool deleted = false;
+        try
+        {
+            foreach (StreamReadEvent item in stream.Events)
+            {
+                token.ThrowIfCancellationRequested();
+                if (IsEvent<MemoryUnitIngestionConflictRejectionEvent>(item)) { continue; }
+                if (item.SerializationFormat != "json" || item.PayloadVersion is not (null or 1) || deleted) { return false; }
+                if (IsEvent<MemoryUnitDeletionRequestedEvent>(item))
+                {
+                    var deletion = JsonSerializer.Deserialize<MemoryUnitDeletionRequestedEvent>(item.Payload, _json);
+                    if (deletion?.TenantId != tenant || deletion.MemoryUnitId != unit || deletion.CaseId != caseId) { return false; }
+                    deleted = true;
+                    continue;
+                }
+
+                if (created) { return false; }
+                if (IsEvent<MemoryUnitIngestionAcceptedEvent>(item))
+                {
+                    var accepted = JsonSerializer.Deserialize<MemoryUnitIngestionAcceptedEvent>(item.Payload, _json);
+                    if (accepted?.TenantId != tenant || accepted.MemoryUnitId != unit || accepted.CaseId != caseId) { return false; }
+                }
+                else if (IsEvent<AnnotationRequestedEvent>(item))
+                {
+                    var annotation = JsonSerializer.Deserialize<AnnotationRequestedEvent>(item.Payload, _json);
+                    if (annotation?.TenantId != tenant || annotation.AnnotationMemoryUnitId != unit || annotation.CaseId != caseId) { return false; }
+                }
+                else { return false; }
+                created = true;
+            }
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+
+        return stream.Head == 0 || created || deleted;
+    }
 
     private async Task<(ProjectionRevision? Revision, bool Refused)> ReadCoreAsync(
         AcceptMemoryUnitIngestionCommand command, string operationId, string? actorId, CancellationToken cancellationToken)
@@ -99,14 +166,14 @@ internal sealed class CommittedMemoryUnitProjectionReader(
         }
     }
 
-    private async Task<AuthoritativeEventStream?> ReadVerifiedStreamAsync(AggregateIdentity identity, CancellationToken cancellationToken)
+    private async Task<AuthoritativeEventStream?> ReadVerifiedStreamAsync(AggregateIdentity identity, CancellationToken cancellationToken, bool allowEmpty = false)
     {
         AuthoritativeStreamReadResult result = await source.ReadAsync(identity, cancellationToken).ConfigureAwait(false);
         if (!result.IsAuthoritative
             || result.Stream is not { NativeProof: { Erased: false, RetainedFloor: 1 } proof } stream
             || stream.Identity != identity || proof.TenantId != identity.TenantId || proof.Domain != identity.Domain
             || proof.AggregateId != identity.AggregateId || stream.Head != proof.HeadSequence
-            || stream.Head <= 0 || stream.Head != stream.Events.Count)
+            || (!allowEmpty && stream.Head == 0) || stream.Head != stream.Events.Count)
         {
             return null;
         }

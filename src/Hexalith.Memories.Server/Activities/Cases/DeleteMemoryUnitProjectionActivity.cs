@@ -9,10 +9,9 @@ using Hexalith.Memories.Server.NaturalLanguage;
 
 using Dapr.Workflow;
 
+using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Graph;
 using Hexalith.Memories.Server.Ingestion;
-using Hexalith.Memories.Server.Infrastructure;
-using Hexalith.Memories.Server.DerivedStores;
 using Hexalith.Memories.EventStore.Keys;
 
 using Microsoft.Extensions.Options;
@@ -25,7 +24,8 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
     IGraphQueryBuilder graphQueryBuilder,
     SourceInventoryStore? inventory = null, IConfiguration? configuration = null, IHostEnvironment? environment = null,
     IWorkflowPayloadStore? payloadStore = null, IDaprWorkflowClient? workflowClient = null,
-    IOptions<NaturalLanguageDescriptionOptions>? retryOptions = null) : WorkflowActivity<MemoryUnitDeletionProjectionInput, bool>
+    IOptions<NaturalLanguageDescriptionOptions>? retryOptions = null,
+    IAcceptedProjectionRevisionReader? revisionReader = null) : WorkflowActivity<MemoryUnitDeletionProjectionInput, bool>
 {
     /// <inheritdoc/>
     public override async Task<bool> RunAsync(WorkflowActivityContext context, MemoryUnitDeletionProjectionInput input)
@@ -55,36 +55,71 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
             return true;
         }
 
-        foreach (string annotationId in input.AnnotationMemoryUnitIds)
-        {
-            await DeleteOneAsync(db, falkor, input.TenantId, annotationId).ConfigureAwait(false);
-        }
-
-        await DeleteOneAsync(db, falkor, input.TenantId, input.MemoryUnitId).ConfigureAwait(false);
+        await DeleteUnitsAsync(db, falkor, input.TenantId, input.CaseId, [.. input.AnnotationMemoryUnitIds, input.MemoryUnitId])
+            .ConfigureAwait(false);
         return true;
     }
 
-    internal async Task DeleteOneAsync(IDatabase db, NFalkorDB.FalkorDB falkor, string tenantId, string memoryUnitId)
+    /// <summary>Refuses known conflicts across the entire request before installing any terminal fences.</summary>
+    internal async Task DeleteUnitsAsync(IDatabase db, NFalkorDB.FalkorDB falkor, string tenantId, string caseId,
+        IReadOnlyList<string> units, (RedisKey Inventory, RedisValue Snapshot, RedisValue Authority)? unscheduled = null,
+        CancellationToken token = default)
     {
-        // Tombstones precede all deletion and survive it. Retried/delayed staged writes
-        // cannot recreate personal content after a terminal absence observation.
-        await db.StringSetAsync(SourcePublicationVisibility.Tombstone(tenantId, memoryUnitId), "1").ConfigureAwait(false);
-        await falkor.SelectGraph(tenantId).QueryAsync("MERGE (t:MemoryUnitTombstone {id:$id})",
-            new Dictionary<string, object> { ["id"] = memoryUnitId }).WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-        await RedisProjectionFence.VerifyInventoryAsync(db, tenantId, memoryUnitId).ConfigureAwait(false);
+        Dictionary<string, (RedisValue[] Retries, RedisValue[] Producer)> observations = new(StringComparer.Ordinal);
+        foreach (string unit in units)
+        {
+            if (revisionReader is not null && !await revisionReader.AllowsErasureAsync(tenantId, caseId, unit, token).ConfigureAwait(false))
+            {
+                throw new InvalidOperationException("projection-committed-owner-unverified");
+            }
+            RedisValue[] retries = await FailedNaturalLanguageEmbeddingRegistry.ObserveErasureAsync(db, tenantId, caseId, unit, token)
+                .ConfigureAwait(false);
+            RedisValue[] producer = await UnitOwnershipAuthority.ObserveErasureAsync(db, tenantId, caseId, unit, unscheduled?.Authority ?? default)
+                .WaitAsync(token).ConfigureAwait(false);
+            observations[unit] = (retries, producer);
+            await RedisProjectionFence.VerifyInventoryAsync(db, tenantId, caseId, unit, producerProof: producer).WaitAsync(token).ConfigureAwait(false);
+            await CheckGraphAsync(falkor, tenantId, graphQueryBuilder.BuildCheckUnitErasure(caseId, unit, false, unscheduled is not null)).ConfigureAwait(false);
+        }
+
+        foreach (var (unit, proof) in observations)
+        {
+            await DeleteOneAsync(db, falkor, tenantId, caseId, unit, proof, unscheduled, token).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<bool> CheckGraphAsync(NFalkorDB.FalkorDB falkor, string tenant,
+        (string Query, IDictionary<string, object> Parameters) command)
+    {
+        var result = await falkor.SelectGraph(tenant).QueryAsync(command.Query, command.Parameters)
+            .WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        string? scope = result.Count == 1 ? result.Single().GetValue<string>("scope") : null;
+        return scope switch
+        {
+            "stub" => true,
+            "unit" => false,
+            _ => throw new InvalidOperationException("projection-graph-erasure-owner-invalid"),
+        };
+    }
+
+    private async Task DeleteOneAsync(IDatabase db, NFalkorDB.FalkorDB falkor, string tenantId, string caseId, string memoryUnitId,
+        (RedisValue[] Retries, RedisValue[] Producer) proof, (RedisKey Inventory, RedisValue Snapshot, RedisValue Authority)? unscheduled, CancellationToken token)
+    {
+        // Fence both writers with fresh ownership checks before any destructive operation.
+        bool history = (long)await RedisProjectionFence.VerifyInventoryAsync(db, tenantId, caseId, memoryUnitId,
+            installFence: true, retryProof: proof.Retries, unscheduled: unscheduled, producerProof: proof.Producer).WaitAsync(token).ConfigureAwait(false) != 0;
+        bool stub = await CheckGraphAsync(falkor, tenantId, graphQueryBuilder.BuildCheckUnitErasure(caseId, memoryUnitId, true, unscheduled is not null))
+            .ConfigureAwait(false);
+        RedisKey[] semanticKeys = unscheduled is not null || (stub && !history)
+            ? []
+            : await SemanticKeyDiscovery.FindAsync(db, tenantId, memoryUnitId, token).ConfigureAwait(false);
+        await FailedNaturalLanguageEmbeddingRegistry.PurgeObservedUnitAsync(db, tenantId, caseId, memoryUnitId, proof.Retries, token)
+            .ConfigureAwait(false);
         if (payloadStore is not null)
         {
-            await new WorkflowPayloadLedger(redis).PurgeAsync(tenantId, memoryUnitId, payloadStore, CancellationToken.None).ConfigureAwait(false);
+            await new WorkflowPayloadLedger(redis).PurgeAsync(tenantId, memoryUnitId, payloadStore, token).ConfigureAwait(false);
         }
-        await FailedNaturalLanguageEmbeddingRegistry.PurgeUnitAsync(db, tenantId, memoryUnitId, CancellationToken.None).ConfigureAwait(false);
-        await RetryWorkflowErasure.PurgeAsync(workflowClient, tenantId, memoryUnitId, CancellationToken.None,
+        await RetryWorkflowErasure.PurgeAsync(workflowClient, tenantId, memoryUnitId, token,
             retryOptions?.Value.LegacyRetrySchedulersDrainedForErasure == true).ConfigureAwait(false);
-        string muKey = IndexSchemaDefinitions.BuildSyntacticKey(tenantId, memoryUnitId);
-        RedisKey[] semanticKeys = await SemanticKeyDiscovery.FindAsync(db, tenantId, memoryUnitId, CancellationToken.None).ConfigureAwait(false);
-        string nlVecKey = IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(tenantId, memoryUnitId);
-        string sourceArtifactKey = RedisDerivedStoreService.BuildSourceArtifactKey(tenantId, memoryUnitId);
-        (string graphQuery, IDictionary<string, object> graphParams) = graphQueryBuilder.BuildDeleteMemoryUnitNode(memoryUnitId);
-
         if (environment?.IsProduction() == false && configuration?.GetValue("Memories:Testing:EnableSourceInventoryQualification", false) == true
             && configuration.GetValue("Memories:Testing:UseFakeEmbedding", false))
         {
@@ -94,41 +129,15 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
                 await Task.Delay(delay).ConfigureAwait(false);
             }
         }
-        await Task.WhenAll(
-            DeleteScopedHashesAsync(db, tenantId, memoryUnitId, semanticKeys),
-            DeleteScopedHashesAsync(db, tenantId, memoryUnitId, [(RedisKey)nlVecKey, (RedisKey)IndexSchemaDefinitions.BuildLegacyNaturalLanguageSemanticKey(tenantId, memoryUnitId)]),
-            db.KeyDeleteAsync(sourceArtifactKey),
-            falkor.SelectGraph(tenantId).QueryAsync(graphQuery, graphParams).WaitAsync(TimeSpan.FromSeconds(10))).ConfigureAwait(false);
-        await RedisProjectionFence.DeleteAllPairsAsync(db, tenantId, memoryUnitId).ConfigureAwait(false);
-        await db.KeyDeleteAsync(muKey).ConfigureAwait(false);
+        // The atomic pair erasure needs all physical documents intact for its final
+        // membership check. Only then remove any remaining compatibility addresses.
+        await CheckGraphAsync(falkor, tenantId, graphQueryBuilder.BuildEraseUnitProjections(caseId, memoryUnitId, unscheduled is not null)).ConfigureAwait(false);
+        // An unscheduled producer has no Redis output. The reconciler settles its exact retained admission.
+        if (unscheduled is not null) { return; }
+        await RedisProjectionFence.DeleteAllPairsAsync(db, tenantId, caseId, memoryUnitId, semanticKeys).ConfigureAwait(false);
         if (inventory is not null)
         {
-            await inventory.MarkDeletedAsync(tenantId, memoryUnitId, CancellationToken.None).ConfigureAwait(false);
+            await inventory.MarkDeletedAsync(tenantId, memoryUnitId, token).ConfigureAwait(false);
         }
     }
-
-    private static async Task DeleteScopedHashesAsync(IDatabase db, string tenant, string unit, RedisKey[] keys)
-    {
-        // Legacy NL names and raw-semantic names overlap in both ownership directions.
-        // Preflight every hash before deleting any; known foreign owners survive unchanged.
-        const string delete = """
-            -- scoped-semantic-hash-delete-v1
-            local owned={}
-            for _,key in ipairs(KEYS) do
-                local kind=redis.call('TYPE',key).ok
-                if kind~='none' then
-                    if kind~='hash' then return -1 end
-                    local owner=redis.call('HGET',key,'memoryUnitId')
-                    local tenant=redis.call('HGET',key,'tenantId')
-                    if not owner or owner=='' or (tenant and tenant~=ARGV[2]) then return -1 end
-                    if owner==ARGV[1] then table.insert(owned,key) end
-                end
-            end
-            for _,key in ipairs(owned) do redis.call('DEL',key) end
-            return 1
-            """;
-        long result = (long)await db.ScriptEvaluateAsync(delete, keys, [(RedisValue)unit, (RedisValue)tenant]).ConfigureAwait(false);
-        if (result != 1) throw new InvalidOperationException("semantic-namespace-owner-reconciliation-required");
-    }
-
 }

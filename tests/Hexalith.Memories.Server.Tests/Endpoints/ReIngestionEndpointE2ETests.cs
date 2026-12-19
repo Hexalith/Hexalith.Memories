@@ -55,7 +55,7 @@ public sealed class ReIngestionEndpointE2ETests : IDisposable
         StubCaseExists();
         FailedUnitRecord record = CreateRecord("mu-proof", SourceType.Url);
         _registry.GetAsync(TenantId, "mu-proof", Arg.Any<CancellationToken>()).Returns(record);
-        _registry.RemoveAsync(TenantId, CaseId, "mu-proof", record.SourceUri, Arg.Any<CancellationToken>()).Returns(true);
+        _registry.RemoveAsync(record, Arg.Any<CancellationToken>()).Returns(true);
         _scheduler.ScheduleFailedRetryAsync(record, Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<string>(new FailedRetryEligibilityException("failed-retry-inventory-proof-mismatch")));
         using HttpClient client = CreateAuthorizedClient();
@@ -97,12 +97,7 @@ public sealed class ReIngestionEndpointE2ETests : IDisposable
         error.Message.ShouldBe("Cannot re-ingest this non-URL failed unit because the original source content is unavailable.");
         error.Suggestion.ShouldBe("Re-ingest from the original file or event source if available, or ingest the content again.");
 
-        await _registry.DidNotReceive().RemoveAsync(
-            Arg.Any<string>(),
-            Arg.Any<string>(),
-            Arg.Any<string>(),
-            Arg.Any<string>(),
-            Arg.Any<CancellationToken>());
+        await _registry.DidNotReceive().RemoveAsync(Arg.Any<FailedUnitRecord>(), Arg.Any<CancellationToken>());
         await _scheduler.DidNotReceive().ScheduleFailedRetryAsync(Arg.Any<FailedUnitRecord>(),
             Arg.Any<IngestionInput>(),
             Arg.Any<CancellationToken>());
@@ -121,8 +116,8 @@ public sealed class ReIngestionEndpointE2ETests : IDisposable
                 "mu-conflict" => CreateRecord("mu-conflict", SourceType.Url),
                 _ => null,
             });
-        _registry.RemoveAsync(TenantId, CaseId, Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(callInfo => callInfo.ArgAt<string>(2) == "mu-ok");
+        _registry.RemoveAsync(Arg.Any<FailedUnitRecord>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo => callInfo.Arg<FailedUnitRecord>().MemoryUnitId == "mu-ok");
         _scheduler
             .ScheduleFailedRetryAsync(Arg.Is<FailedUnitRecord>(failure => failure.MemoryUnitId == "mu-ok"), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
             .Returns("wf-mu-ok");
@@ -154,12 +149,7 @@ public sealed class ReIngestionEndpointE2ETests : IDisposable
         await _scheduler.Received(1).ScheduleFailedRetryAsync(Arg.Is<FailedUnitRecord>(failure => failure.MemoryUnitId == "mu-ok"),
             Arg.Any<IngestionInput>(),
             Arg.Any<CancellationToken>());
-        await _registry.DidNotReceive().RemoveAsync(
-            TenantId,
-            CaseId,
-            "mu-unsupported",
-            Arg.Any<string>(),
-            Arg.Any<CancellationToken>());
+        await _registry.DidNotReceive().RemoveAsync(Arg.Is<FailedUnitRecord>(record => record.MemoryUnitId == "mu-unsupported"), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -178,16 +168,16 @@ public sealed class ReIngestionEndpointE2ETests : IDisposable
         foreach (FailedUnitRecord record in new[] { first, second })
         {
             _registry.GetAsync(TenantId, record.MemoryUnitId, Arg.Any<CancellationToken>()).Returns(record);
-            _registry.RemoveAsync(TenantId, CaseId, record.MemoryUnitId, record.SourceUri, Arg.Any<CancellationToken>()).Returns(true);
+            _registry.RemoveAsync(record, Arg.Any<CancellationToken>()).Returns(true);
             _scheduler.ScheduleFailedRetryAsync(record, Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
                 .Returns($"wf-{record.MemoryUnitId}");
         }
 
         _registry.GetAsync(TenantId, conflicted.MemoryUnitId, Arg.Any<CancellationToken>()).Returns(conflicted);
         // A concurrent caller removed the record after this request read it but before it could claim it.
-        _registry.RemoveAsync(TenantId, CaseId, conflicted.MemoryUnitId, conflicted.SourceUri, Arg.Any<CancellationToken>()).Returns(false);
+        _registry.RemoveAsync(conflicted, Arg.Any<CancellationToken>()).Returns(false);
         _registry.GetAsync(TenantId, erroredId, Arg.Any<CancellationToken>()).Returns(errored);
-        _registry.RemoveAsync(TenantId, CaseId, erroredId, errored.SourceUri, Arg.Any<CancellationToken>())
+        _registry.RemoveAsync(errored, Arg.Any<CancellationToken>())
             .Returns(Task.FromException<bool>(new RedisServerException(redisError)));
         using HttpClient client = CreateAuthorizedClient();
         ReIngestRequest request = new([first.MemoryUnitId, missingId, conflicted.MemoryUnitId, erroredId, second.MemoryUnitId]);
@@ -206,7 +196,7 @@ public sealed class ReIngestionEndpointE2ETests : IDisposable
             new(erroredId, null, "error", redisError),
             new(second.MemoryUnitId, $"wf-{second.MemoryUnitId}", "scheduled", null),
         ]);
-        await _registry.Received(1).RemoveAsync(TenantId, CaseId, conflicted.MemoryUnitId, conflicted.SourceUri, Arg.Any<CancellationToken>());
+        await _registry.Received(1).RemoveAsync(conflicted, Arg.Any<CancellationToken>());
         await _scheduler.DidNotReceive().ScheduleFailedRetryAsync(
             Arg.Is<FailedUnitRecord>(record => record == conflicted || record == errored),
             Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>());

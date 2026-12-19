@@ -52,6 +52,7 @@ public sealed partial class QueueNaturalLanguageEmbeddingRetryActivity
         QueueNaturalLanguageEmbeddingRetryInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
+        FailedNaturalLanguageEmbeddingRegistry.ValidateRetryRevision(input.Revision);
 
         string rawJsonPayload = input.RawJsonPayload;
         if (input.RawPayloadReference is not null)

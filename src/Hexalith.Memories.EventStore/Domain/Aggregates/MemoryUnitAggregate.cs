@@ -210,6 +210,15 @@ public static class MemoryUnitAggregate
     {
         ArgumentNullException.ThrowIfNull(command);
         ValidateRequired(command.TenantId, command.CaseId, command.MemoryUnitId);
+        if (state is not null && (state.IngestionAccepted || state.AnnotationRequested || state.DeletionRequested)
+            && (state.TenantId != command.TenantId || state.CaseId != command.CaseId || state.MemoryUnitId != command.MemoryUnitId))
+        {
+            return MemoriesDomainResult.Rejection([
+                new MemoryUnitIngestionConflictRejectionEvent(
+                    command.TenantId, command.CaseId, command.MemoryUnitId, "ingestion-identity-conflict"),
+            ]);
+        }
+
         return state is { DeletionRequested: true }
             ? MemoriesDomainResult.NoOp()
             : MemoriesDomainResult.Success([

@@ -10,6 +10,7 @@ using System.Text.Json;
 using Dapr.Actors;
 using Dapr.Actors.Client;
 
+using Hexalith.EventStore.Client.Gateway;
 using Hexalith.EventStore.Client.Streams;
 using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Streams;
@@ -38,6 +39,40 @@ public sealed class CommittedMemoryUnitProjectionReaderTests
     private readonly IAuthoritativeEventStreamReader _source = Substitute.For<IAuthoritativeEventStreamReader>();
     private readonly IActorProxyFactory _actorFactory = Substitute.For<IActorProxyFactory>();
     private readonly ITenantConfigurationActor _actor = Substitute.For<ITenantConfigurationActor>();
+
+    [Fact]
+    public async Task PendingReadbackProtectsCommittedOwnerUntilLegitimateResume()
+    {
+        var token = TestContext.Current.CancellationToken;
+        Setup(null, null);
+        var reader = new CommittedMemoryUnitProjectionReader(_source, _actorFactory);
+        (await reader.ReadAsync(_command, Operation, token)).ShouldBeNull();
+        (await reader.AllowsErasureAsync(_command.TenantId, "foreign", _command.MemoryUnitId, token)).ShouldBeFalse();
+        Setup(Stream(Event(_accepted, 1, Operation) with { UserId = "original" },
+            Event(new MemoryUnitIngestionConflictRejectionEvent(_command.TenantId, "foreign", _command.MemoryUnitId,
+                "ingestion-identity-conflict"), 2, "later")), new TenantProjectionPair(1, 1));
+        (await reader.AllowsErasureAsync(_command.TenantId, "foreign", _command.MemoryUnitId, token)).ShouldBeFalse();
+        (await reader.AllowsErasureAsync(_command.TenantId, _command.CaseId, _command.MemoryUnitId, token)).ShouldBeTrue();
+        (await reader.ReadForResumeAsync(_command, Operation, "original", token)).Revision.ShouldBe(new ProjectionRevision(1, 1, 1));
+    }
+
+    [Theory]
+    [InlineData(503, null, false)]
+    [InlineData(404, null, false)]
+    [InlineData(403, "missing-stream", false)]
+    [InlineData(404, "missing-stream", true)]
+    public async Task OnlyBoundMissingStreamEvidenceAllowsPureReferences(int status, string? reason, bool allowed)
+    {
+        Setup(null, null);
+        var token = TestContext.Current.CancellationToken;
+        var gateway = Substitute.For<IEventStoreGatewayClient>();
+        var reader = new CommittedMemoryUnitProjectionReader(_source, _actorFactory, gateway);
+        var request = new StreamReadRequest(_identity.TenantId, _identity.Domain, _identity.AggregateId, ToSequence: 0, PageSize: 1);
+        gateway.ReadWorkloadStreamAsync(request, token).Returns(Task.FromException<StreamReadPage>(
+            new EventStoreGatewayException(status, "test", reasonCode: reason)));
+        (await reader.AllowsErasureAsync(_command.TenantId, "foreign", _command.MemoryUnitId, token)).ShouldBe(allowed);
+        await gateway.Received(1).ReadWorkloadStreamAsync(request, token);
+    }
 
     [Fact]
     public async Task CapturesMatchingAcceptanceSequenceRatherThanLaterStreamHead()

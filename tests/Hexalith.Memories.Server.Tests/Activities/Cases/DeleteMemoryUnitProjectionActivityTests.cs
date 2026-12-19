@@ -41,16 +41,18 @@ public class DeleteMemoryUnitProjectionActivityTests
 
         // Assert
         result.ShouldBeTrue();
-        builder.Received(1).BuildDeleteMemoryUnitNode("ann-001");
-        builder.Received(1).BuildDeleteMemoryUnitNode("mu-001");
         Received.InOrder(() =>
         {
-            redisDb.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Is<RedisKey[]>(keys => ContainsOnly(keys!, IndexSchemaDefinitions.BuildSemanticKey("tenant-1", "ann-001"))), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>());
-            redisDb.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Is<RedisKey[]>(keys => keys.Length == 2 && keys[0] == IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey("tenant-1", "ann-001")), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>());
-            redisDb.KeyDeleteAsync((RedisKey)IndexSchemaDefinitions.BuildSyntacticKey("tenant-1", "ann-001"), Arg.Any<CommandFlags>());
-            redisDb.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Is<RedisKey[]>(keys => ContainsOnly(keys!, IndexSchemaDefinitions.BuildSemanticKey("tenant-1", "mu-001"))), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>());
-            redisDb.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Is<RedisKey[]>(keys => keys.Length == 2 && keys[0] == IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey("tenant-1", "mu-001")), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>());
-            redisDb.KeyDeleteAsync((RedisKey)IndexSchemaDefinitions.BuildSyntacticKey("tenant-1", "mu-001"), Arg.Any<CommandFlags>());
+            builder.BuildCheckUnitErasure("case-001", "ann-001", false);
+            builder.BuildCheckUnitErasure("case-001", "mu-001", false);
+            builder.BuildCheckUnitErasure("case-001", "ann-001", true);
+            builder.BuildEraseUnitProjections("case-001", "ann-001");
+            redisDb.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Is<RedisKey[]>(keys => keys.Contains((RedisKey)IndexSchemaDefinitions.BuildSemanticKey("tenant-1", "ann-001"))),
+                Arg.Is<RedisValue[]>(args => IsErasure(args, "ann-001")), Arg.Any<CommandFlags>());
+            builder.BuildCheckUnitErasure("case-001", "mu-001", true);
+            builder.BuildEraseUnitProjections("case-001", "mu-001");
+            redisDb.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Is<RedisKey[]>(keys => keys.Contains((RedisKey)IndexSchemaDefinitions.BuildSemanticKey("tenant-1", "mu-001"))),
+                Arg.Is<RedisValue[]>(args => IsErasure(args, "mu-001")), Arg.Any<CommandFlags>());
         });
     }
 
@@ -64,7 +66,8 @@ public class DeleteMemoryUnitProjectionActivityTests
         DeleteMemoryUnitProjectionActivity activity = new(redis, falkorDb, builder, workflowClient: Substitute.For<IDaprWorkflowClient>());
         MemoryUnitDeletionProjectionInput input = new("tenant-1", "case-001", "mu-001", []);
 
-        redisDb.ScriptEvaluateAsync(Arg.Is<string>(script => script.Contains("scoped-semantic-hash-delete-v1", StringComparison.Ordinal)), Arg.Is<RedisKey[]>(keys => ContainsOnly(keys!, IndexSchemaDefinitions.BuildSemanticKey("tenant-1", "mu-001"))), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+        redisDb.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(),
+                Arg.Is<RedisValue[]>(args => IsErasure(args, "mu-001")), Arg.Any<CommandFlags>())
             .Returns(Task.FromException<RedisResult>(new RedisConnectionException(ConnectionFailureType.UnableToConnect, StackExchange.Redis.CommandFlags.None, "Vector delete failed")));
 
         // Act / Assert — the failure surfaces for workflow retry and the syntactic hash survives,
@@ -99,10 +102,10 @@ public class DeleteMemoryUnitProjectionActivityTests
     private static IGraphQueryBuilder CreateMockBuilder()
     {
         IGraphQueryBuilder builder = Substitute.For<IGraphQueryBuilder>();
-        builder.BuildDeleteMemoryUnitNode(Arg.Any<string>())
-            .Returns(callInfo => (
-                "MATCH (m:MemoryUnit {id: $id}) DETACH DELETE m",
-                (IDictionary<string, object>)new Dictionary<string, object> { ["id"] = callInfo.Arg<string>()! }));
+        builder.BuildCheckUnitErasure(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<bool>())
+            .Returns(call => new GraphQueryBuilder().BuildCheckUnitErasure(call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<bool>(2)));
+        builder.BuildEraseUnitProjections(Arg.Any<string>(), Arg.Any<string>())
+            .Returns(call => new GraphQueryBuilder().BuildEraseUnitProjections(call.ArgAt<string>(0), call.ArgAt<string>(1)));
         return builder;
     }
 
@@ -110,6 +113,8 @@ public class DeleteMemoryUnitProjectionActivityTests
     {
         IDatabase db = Substitute.For<IDatabase>();
         db.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>()).Returns(RedisResult.Create(1L));
+        db.ScriptEvaluateAsync(Arg.Is<string>(script => script.EndsWith("return observeRetries(ARGV[1])", StringComparison.Ordinal)),
+            Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>()).Returns(RedisResult.Create(Array.Empty<RedisResult>()));
         foreach (string unit in new[] { "mu-001", "ann-001" })
         {
             string authority = UnitOwnershipAuthority.Serialize(new UnitOwnershipRecord(
@@ -132,7 +137,7 @@ public class DeleteMemoryUnitProjectionActivityTests
         IConnectionMultiplexer falkorDb = Substitute.For<IConnectionMultiplexer>();
         falkorDb.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
 
-        RedisResult fakeGraphResult = CreateEmptyFalkorDbResult();
+        RedisResult fakeGraphResult = CreateFalkorDbResult();
         db.ExecuteAsync(Arg.Any<string>(), Arg.Any<object[]>())
             .Returns(fakeGraphResult);
         db.ExecuteAsync(Arg.Any<string>(), Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>())
@@ -147,13 +152,15 @@ public class DeleteMemoryUnitProjectionActivityTests
         yield break;
     }
 
-    private static bool ContainsOnly(RedisKey[] keys, string expected)
-        => keys.Length == 1 && keys[0].ToString() == expected;
+    private static bool IsErasure(RedisValue[]? args, string unit)
+        => args is { Length: 21 } && args[18].HasValue && args[18] == args[19] && args[20] == RedisValue.EmptyString && args[1] == unit && args[5] == IndexSchemaDefinitions.BuildSyntacticKey("tenant-1", unit)
+            && args[11] == IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey("tenant-1", unit)
+            && args[16] == "erase" && args[17] == "case-001";
 
-    private static RedisResult CreateEmptyFalkorDbResult() => RedisResult.Create(
+    private static RedisResult CreateFalkorDbResult() => RedisResult.Create(
     [
-        RedisResult.Create(Array.Empty<RedisResult>()),
-        RedisResult.Create(Array.Empty<RedisResult>()),
+        RedisResult.Create([RedisResult.Create([RedisResult.Create((RedisValue)1), RedisResult.Create((RedisValue)"scope")])]),
+        RedisResult.Create([RedisResult.Create([RedisResult.Create([RedisResult.Create((RedisValue)2), RedisResult.Create((RedisValue)"unit")])])]),
         RedisResult.Create(
         [
             RedisResult.Create(new RedisValue("Nodes created: 0")),

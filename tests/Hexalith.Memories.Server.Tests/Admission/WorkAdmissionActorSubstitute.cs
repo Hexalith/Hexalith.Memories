@@ -47,6 +47,10 @@ internal static class WorkAdmissionActorSubstitute
         tenant.ReserveAsync(Arg.Any<string>(), Arg.Any<WorkKind>(), Arg.Any<string?>())
             .Returns(call => new WorkReservation(call.ArgAt<string>(0), "test-fence", call.ArgAt<WorkKind>(1),
                 call.ArgAt<string?>(2), DateTimeOffset.UtcNow) { ExclusivePending = true });
+        tenant.PrepareProducerClaimAsync(Arg.Any<string>()).Returns(_ => Guid.NewGuid().ToString("N"));
+        tenant.ReserveProducerAsync(Arg.Any<string>(), Arg.Any<string>())
+            .Returns(call => new WorkReservation(call.ArgAt<string>(0), "test-fence", WorkKind.Ingestion,
+                call.ArgAt<string>(0), DateTimeOffset.UtcNow) { ExclusivePending = true, PendingClaim = call.ArgAt<string>(1) });
         var schedulingLeases = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
         tenant.TryClaimIngestionScheduleAsync(Arg.Any<string>(), Arg.Any<string>())
             .Returns(call => schedulingLeases.GetOrAdd(call.ArgAt<string>(0), call.ArgAt<string>(1)) == call.ArgAt<string>(1));

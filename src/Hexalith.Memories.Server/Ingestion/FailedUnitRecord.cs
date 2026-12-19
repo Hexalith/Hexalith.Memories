@@ -26,4 +26,8 @@ internal sealed record FailedUnitRecord(
     WorkflowPayloadReference? SourcePayloadReference = null,
     IReadOnlyDictionary<string, MetadataField>? Metadata = null,
     string? CausationId = null,
-    string? CorrelationId = null);
+    string? CorrelationId = null)
+{
+    /// <summary>Exact hash observed before source validation, including optional and legacy fields.</summary>
+    internal StackExchange.Redis.HashEntry[]? ObservedFields { get; init; }
+}

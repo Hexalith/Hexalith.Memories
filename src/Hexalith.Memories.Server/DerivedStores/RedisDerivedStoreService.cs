@@ -159,7 +159,7 @@ internal sealed class RedisDerivedStoreService(
             redis.call('SET',KEYS[4],ARGV[3])
             if incoming~='' then
                 redis.call('HSET',KEYS[1],'sourceVersion',incoming,'caseId',caseId,'compensated','0',
-                    'tenantId',ARGV[4],'memoryUnitId',ARGV[5],'projectionKey',ARGV[6],'base',KEYS[4])
+                    'tenantId',ARGV[4],'memoryUnitId',ARGV[5],'projectionKey',ARGV[6],'base',KEYS[4],'documentCount','1')
                 redis.call('SADD',KEYS[2],KEYS[4])
                 redis.call('SADD',KEYS[5],KEYS[1],KEYS[2],KEYS[4])
             end
@@ -677,6 +677,7 @@ internal sealed class RedisDerivedStoreService(
 #pragma warning disable SER301 // The deployed Redis compatibility floor does not guarantee the Redis 8.4 conditional-set command.
         completionTransaction.AddCondition(Condition.StringEqual(unitFenceKey, claim));
         completionTransaction.AddCondition(Condition.StringEqual(artifactKey, artifactValue));
+        completionTransaction.AddCondition(Condition.KeyNotExists(SourcePublicationVisibility.Tombstone(tenantId, memoryUnitId)));
         _ = completionTransaction.StringSetAsync(
             artifactKey,
             JsonSerializer.Serialize(

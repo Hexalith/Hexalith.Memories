@@ -424,6 +424,46 @@ public sealed class RetryBackpressureIntegrationTests(RedisStackFixture redis)
         (await registry.GetBacklogCountAsync(corrupt, Token)).ShouldBe(1);
     }
 
+    /// <summary>A retired publication leaves the row intact and a later valid attempt can replace the refused execution.</summary>
+    [Theory]
+    [InlineData(true, "retry-payload-retired")]
+    [InlineData(false, "retry-payload-retired")]
+    [InlineData(true, "memory-unit-deleted-during-retry")]
+    [InlineData(false, "memory-unit-deleted-during-retry")]
+    public async Task RejectedPublicationRetainsRetryUntilFreshDispatch(bool guarded, string reason)
+    {
+        string tenant = NewTenant();
+        var db = redis.Connection.GetDatabase();
+        var registry = CreateRegistry();
+        var record = new FailedNaturalLanguageEmbeddingRecord(tenant, "unit", "{}", "Event", null, "case", "provider", "model", 3, 1, 0)
+        { Revision = new(7, 1, 1) };
+        await registry.EnqueueAsync(record, Token);
+        await db.HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, "unit"),
+            [new("tenantId", tenant), new("caseId", "case"), new("id", "unit"), new("projectionSourceVersion", "7"),
+                new("schemaGeneration", "1"), new("embeddingConfigurationEpoch", "1")]);
+        var scheduled = new ConcurrentQueue<NaturalLanguageEmbeddingRetryInput>();
+        var client = CreateRecordingClient(scheduled);
+        string id = NaturalLanguageEmbeddingRetryHostedService.GetRetryWorkflowInstanceId(tenant, "unit");
+        var rejected = TerminalPrior(id, record, new(false, reason));
+        var failed = TerminalPrior(id, record, new(false, "llm-still-unavailable"));
+        client.GetWorkflowStateAsync(id, true, Arg.Any<CancellationToken>()).Returns((WorkflowState)null!, rejected, rejected, null!);
+        client.WaitForWorkflowCompletionAsync(id, true, Arg.Any<CancellationToken>()).Returns(rejected, failed);
+        var options = new NaturalLanguageDescriptionOptions { RetryBackpressureEnabled = guarded, MaxRetryAttempts = 1 };
+        var worker = CreateWorker(registry, options, client, _ => BusyActor(Healthy), tenant);
+        await worker.TickAsync(options, Token);
+        scheduled.Count.ShouldBe(1);
+        (await FailedNaturalLanguageEmbeddingRegistry.ReadCurrentAsync(db, tenant, "unit")).ShouldBe(record);
+        (await db.SortedSetScoreAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant), "unit")).ShouldBe(1d);
+        (await db.HashGetAsync(FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(tenant), "unit")).HasValue.ShouldBeFalse();
+
+        if (guarded) { await MakeDueAsync(db, tenant); }
+        await worker.TickAsync(options, Token);
+        scheduled.Count.ShouldBe(2);
+        _ = client.Received(1).PurgeInstanceAsync(id, Arg.Any<CancellationToken>());
+        (await db.HashGetAsync(FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(tenant), "unit")).ToString()
+            .ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(record with { Attempts = 1 }));
+    }
+
     private static string NewTenant() => $"retry-pressure-{Guid.NewGuid():N}";
 
     private static IFailedNaturalLanguageEmbeddingRegistry ScopedDiscovery(FailedNaturalLanguageEmbeddingRegistry registry, params string[] tenants)
@@ -434,6 +474,10 @@ public sealed class RetryBackpressureIntegrationTests(RedisStackFixture redis)
             .Returns(call => registry.GetBacklogCountAsync(call.Arg<string>(), call.Arg<CancellationToken>()));
         scope.SelectGuardedBatchAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns(call => registry.SelectGuardedBatchAsync(call.Arg<string>(), call.Arg<int>(), call.Arg<CancellationToken>()));
+        scope.DequeueBatchAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(call => registry.DequeueBatchAsync(call.Arg<string>(), call.Arg<int>(), call.Arg<CancellationToken>()));
+        scope.IncrementAttemptsAsync(Arg.Any<FailedNaturalLanguageEmbeddingRecord>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(call => registry.IncrementAttemptsAsync(call.Arg<FailedNaturalLanguageEmbeddingRecord>(), call.Arg<int>(), call.Arg<CancellationToken>()));
         return scope;
 
         async IAsyncEnumerable<string> ListScopedAsync([EnumeratorCancellation] CancellationToken token)
@@ -448,7 +492,7 @@ public sealed class RetryBackpressureIntegrationTests(RedisStackFixture redis)
         }
     }
 
-    private static WorkflowState TerminalPrior(string id, FailedNaturalLanguageEmbeddingRecord entry)
+    private static WorkflowState TerminalPrior(string id, FailedNaturalLanguageEmbeddingRecord entry, NaturalLanguageEmbeddingRetryResult? result = null)
     {
         var serializer = new JsonDaprSerializer();
         Type type = Type.GetType("Dapr.Workflow.Client.WorkflowMetadata, Dapr.Workflow", throwOnError: true)!;
@@ -458,9 +502,10 @@ public sealed class RetryBackpressureIntegrationTests(RedisStackFixture redis)
         var input = new NaturalLanguageEmbeddingRetryInput(entry.TenantId, entry.MemoryUnitId, string.Empty, entry.EventType,
             entry.AggregateType, entry.CaseId, entry.EmbeddingProvider, entry.EmbeddingModel, entry.EmbeddingDimensions)
         {
-            PayloadVersion = "earlier-version",
+            PayloadVersion = result is null ? "earlier-version" : FailedNaturalLanguageEmbeddingRegistry.PayloadVersion(entry),
         };
         type.GetProperty("SerializedInput")!.SetValue(metadata, serializer.Serialize(input));
+        if (result is not null) { type.GetProperty("SerializedOutput")!.SetValue(metadata, serializer.Serialize(result)); }
         return (WorkflowState)Activator.CreateInstance(typeof(WorkflowState), BindingFlags.Instance | BindingFlags.NonPublic,
             binder: null, args: [metadata], culture: null)!;
     }

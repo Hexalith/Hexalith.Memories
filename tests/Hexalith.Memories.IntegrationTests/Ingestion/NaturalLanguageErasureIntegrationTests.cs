@@ -815,7 +815,7 @@ public sealed class NaturalLanguageErasureIntegrationTests(RedisStackFixture red
         (await db.HashGetAsync(FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant), "selected-unit")).ToString().ShouldBe(bytes);
         (await db.HashGetAsync(FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(tenant), "other-unit")).HasValue.ShouldBeFalse();
         (await db.SortedSetScoreAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant), "selected-unit")).ShouldBe(1);
-        (await db.HashGetAsync(FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant), "survivor")).HasValue.ShouldBeTrue();
+        (await db.HashGetAsync(FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant), "survivor")).HasValue.ShouldBeFalse();
     }
 
     /// <summary>
@@ -906,8 +906,8 @@ public sealed class NaturalLanguageErasureIntegrationTests(RedisStackFixture red
         bool entered = false;
         RedisValue retained = RedisValue.Null;
         IDatabase intercepted = RetryDatabaseInterception.Create(db,
-            (script, values) => !entered && (operation == "overflow" ? script.Contains("nl-retry-atomic-move-v3", StringComparison.Ordinal) && values[2] == "overflow"
-                : script.Contains("nl-retry-observed-prune-v1", StringComparison.Ordinal)),
+            (script, values) => !entered && script.Contains("nl-retry-atomic-move-v3", StringComparison.Ordinal)
+                && values.Length > 30 && values[dead ? 30 : 20] == "old",
             async () =>
             {
                 entered = true;
@@ -921,8 +921,14 @@ public sealed class NaturalLanguageErasureIntegrationTests(RedisStackFixture red
         var registry = new FailedNaturalLanguageEmbeddingRegistry(connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
             Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 1, DeadRetryQueueMaxEntries = 1 }));
         var fresh = Record(tenant, "fresh") with { QueuedAtTicks = 2 };
-        await registry.EnqueueAsync(fresh, token);
-        if (dead) await registry.IncrementAttemptsAsync(fresh, 1, token);
+        if (dead) await registry.EnqueueAsync(fresh, token);
+        Task AdmitAsync() => dead ? registry.IncrementAttemptsAsync(fresh, 1, token) : registry.EnqueueAsync(fresh, token);
+        if (changed == "membership") { await AdmitAsync(); }
+        else (await Should.ThrowAsync<InvalidOperationException>(AdmitAsync)).Message.ShouldBe(dead
+            ? "nl-retry-dead-capacity-protected" : "nl-retry-live-capacity-protected");
+        (await db.SortedSetScoreAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant), "fresh")).ShouldBe(changed == "membership" ? dead ? null : 2d : dead ? 2d : null);
+        (await db.HashGetAsync(FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant), "fresh")).HasValue.ShouldBe(dead != (changed == "membership"));
+        (await db.HashGetAsync(FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(tenant), "fresh")).HasValue.ShouldBe(dead && changed == "membership");
         entered.ShouldBeTrue();
         using var restarted = await ConnectionMultiplexer.ConnectAsync(redis.ConnectionString);
         (await restarted.GetDatabase().HashGetAsync(payloads, "old")).ShouldBe(retained);
@@ -985,8 +991,12 @@ public sealed class NaturalLanguageErasureIntegrationTests(RedisStackFixture red
         var registry = new FailedNaturalLanguageEmbeddingRegistry(connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
             Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 1, DeadRetryQueueMaxEntries = 1 }));
         var fresh = Record(tenant, "fresh") with { QueuedAtTicks = 2 };
-        await registry.EnqueueAsync(fresh, token);
-        if (dead) await registry.IncrementAttemptsAsync(fresh, 1, token);
+        if (dead) await registry.EnqueueAsync(fresh, token);
+        Task AdmitAsync() => dead ? registry.IncrementAttemptsAsync(fresh, 1, token) : registry.EnqueueAsync(fresh, token);
+        (await Should.ThrowAsync<InvalidOperationException>(AdmitAsync)).Message.ShouldBe(dead
+            ? "nl-retry-dead-capacity-protected" : "nl-retry-live-capacity-protected");
+        (await db.SortedSetScoreAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant), "fresh")).ShouldBe(dead ? 2d : null);
+        (await db.HashGetAsync(FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant), "fresh")).HasValue.ShouldBe(dead);
         refreshed.ShouldBeTrue();
         (await db.HashGetAsync(payloads, "old")).ToString().ShouldBe(replacement);
         (await db.SortedSetScoreAsync(queue, "old")).ShouldBe(999);
@@ -1127,8 +1137,11 @@ public sealed class NaturalLanguageErasureIntegrationTests(RedisStackFixture red
                     [(key, [new HashEntry("embedding", "stale")])], false, expectedRetryPayload: payload));
             (await db.KeyExistsAsync(key)).ShouldBeFalse();
             await FailedNaturalLanguageEmbeddingRegistry.CompensateAsync(db, tenant, caseId, unit, new(1, 1, 1));
-            (await registry.DequeueBatchAsync(tenant, 10, token)).Single().ShouldBe(record);
+            // Selection retires the superseded revision. Inspect the stored record to isolate compensation.
+            string payloads = FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant);
+            (await db.HashGetAsync(payloads, unit)).ToString().ShouldBe(payload);
             await FailedNaturalLanguageEmbeddingRegistry.CompensateAsync(db, tenant, caseId, unit, revision);
+            (await db.HashGetAsync(payloads, unit)).HasValue.ShouldBeFalse();
         }
         else
         {
@@ -1136,6 +1149,611 @@ public sealed class NaturalLanguageErasureIntegrationTests(RedisStackFixture red
         }
 
         (await registry.DequeueBatchAsync(tenant, 10, token)).ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UnversionedRetryCannotCrossSyntacticFenceEvenAfterPayloadRead(bool guardOnly)
+    {
+        string tenant = "a" + Guid.NewGuid().ToString("N")[..19];
+        const string unit = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        const string caseId = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        var token = TestContext.Current.CancellationToken;
+        var db = redis.Connection.GetDatabase();
+        var registry = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance);
+        var record = Record(tenant, unit) with { CaseId = caseId };
+        await registry.EnqueueAsync(record, token);
+        string syntax = IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit);
+        await db.HashSetAsync(syntax, [new("tenantId", tenant), new("id", unit), new("caseId", caseId), new("sourceUri", "urn:source")]);
+        var read = await FailedNaturalLanguageEmbeddingRegistry.ReadCurrentPayloadAsync(db, tenant, unit);
+        read.Record.ShouldBe(record);
+        string guard = RedisProjectionFence.GuardKey(tenant, caseId, unit, null, Hexalith.Memories.EventStore.Keys.KeyFamily.Syntactic);
+        if (guardOnly) { await db.HashSetAsync(guard, "sourceVersion", "2"); }
+        else { await db.HashSetAsync(syntax, RedisProjectionFence.SourceVersionField, "2"); }
+        (await FailedNaturalLanguageEmbeddingRegistry.ReadCurrentAsync(db, tenant, unit)).ShouldBeNull();
+        string key = IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(tenant, unit);
+        await Should.ThrowAsync<RetryPublicationRejectedException>(() => SourcePublicationVisibility.WriteAsync(
+            db, tenant, unit, key, Fields(unit, "stale"), false, expectedRetryPayload: read.Payload,
+            family: Hexalith.Memories.EventStore.Keys.KeyFamily.NaturalLanguageVector));
+        (await db.KeyExistsAsync(key)).ShouldBeFalse();
+        (await db.HashGetAsync(FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant), unit)).ToString().ShouldBe(read.Payload);
+    }
+
+    [Theory]
+    [InlineData("none")]
+    [InlineData("tenant")]
+    [InlineData("case")]
+    [InlineData("unit")]
+    public async Task EnqueueOrdersExactVersionsAndRefusesForeignPayloads(string mismatch)
+    {
+        string tenant = "retry-versions-" + Guid.NewGuid().ToString("N");
+        const string unit = "unit";
+        var token = TestContext.Current.CancellationToken;
+        var db = redis.Connection.GetDatabase();
+        var registry = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance);
+        string payloads = FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant);
+        string live = FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant);
+        var earlier = Record(tenant, unit) with { Revision = new(9007199254740992, 1, 1) };
+        var later = earlier with { Revision = new(9007199254740993, 1, 1), QueuedAtTicks = 2, TruncatedRawJsonPayload = "newer" };
+        await registry.EnqueueAsync(earlier, token);
+        if (mismatch != "none")
+        {
+            var foreign = mismatch switch
+            {
+                "tenant" => earlier with { TenantId = tenant + "-other" },
+                "case" => earlier with { CaseId = "other" },
+                _ => earlier with { MemoryUnitId = "other" },
+            };
+            string original = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(foreign);
+            await db.HashSetAsync(payloads, unit, original);
+            (await Should.ThrowAsync<InvalidOperationException>(() => registry.EnqueueAsync(later, token))).Message.ShouldBe("nl-retry-payload-scope");
+            (await db.HashGetAsync(payloads, unit)).ToString().ShouldBe(original);
+            (await db.SortedSetScoreAsync(live, unit)).ShouldBe(1d);
+            return;
+        }
+
+        await registry.EnqueueAsync(later, token);
+        await registry.EnqueueAsync(earlier, token);
+        await registry.EnqueueAsync(earlier with { Revision = null }, token);
+        await registry.EnqueueAsync(later with { Attempts = 5, QueuedAtTicks = 3 }, token);
+        foreach (var pair in new ProjectionRevision[] { new(4, 1, 2), new(4, 2, 1) })
+        {
+            (await Should.ThrowAsync<InvalidOperationException>(() => registry.EnqueueAsync(earlier with { Revision = pair }, token)))
+                .Message.ShouldBe("nl-retry-non-initial-pair-unsupported");
+        }
+
+        (await db.HashGetAsync(payloads, unit)).ToString().ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(later));
+        (await db.SortedSetScoreAsync(live, unit)).ShouldBe(2d);
+    }
+
+    [Theory]
+    [InlineData("completed")]
+    [InlineData("dead")]
+    [InlineData("syntax")]
+    [InlineData("guard")]
+    [InlineData("concurrent")]
+    public async Task EarlierRetryCannotReturnAfterAHigherRevisionLeavesTheLiveQueue(string evidence)
+    {
+        string tenant = "retry-high-water-" + Guid.NewGuid().ToString("N");
+        const string unit = "unit";
+        var token = TestContext.Current.CancellationToken;
+        var db = redis.Connection.GetDatabase();
+        var registry = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance);
+        var stale = Record(tenant, unit) with { Revision = new(9007199254740992, 1, 1) };
+        var current = stale with { Revision = new(9007199254740993, 1, 1), QueuedAtTicks = 2 };
+        var next = stale with { Revision = new(9007199254740994, 1, 1), QueuedAtTicks = 3 };
+        string live = FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant);
+        string payloads = FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant);
+        string dead = FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(tenant);
+        if (evidence == "syntax")
+        {
+            await db.HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit),
+                [new("tenantId", tenant), new("id", unit), new("caseId", current.CaseId), new("projectionSourceVersion", "9007199254740993")]);
+        }
+        else if (evidence == "guard")
+        {
+            string guard = RedisProjectionFence.GuardKey(tenant, current.CaseId, unit, null, Hexalith.Memories.EventStore.Keys.KeyFamily.Syntactic);
+            await db.HashSetAsync(guard, [new("tenantId", tenant), new("memoryUnitId", unit), new("caseId", current.CaseId),
+                new("sourceVersion", "9007199254740993"), new("compensated", "1")]);
+        }
+        else
+        {
+            await registry.EnqueueAsync(current, token);
+            await SetSyntaxAsync(current);
+            if (evidence == "dead") { (await registry.IncrementAttemptsAsync(current, 1, token)).ShouldBeTrue(); }
+            else { await registry.CompleteAsync(current, token); }
+            await db.KeyDeleteAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit));
+        }
+
+        RedisValue prior = await db.HashGetAsync(dead, unit);
+        await registry.EnqueueAsync(stale, token);
+        (await db.HashGetAsync(payloads, unit)).HasValue.ShouldBeFalse();
+        (await db.SortedSetScoreAsync(live, unit)).ShouldBeNull();
+        (await db.HashGetAsync(dead, unit)).ShouldBe(prior);
+
+        // A pre-upgrade stale row is still retired on selection, but a concurrent replacement survives.
+        await db.HashSetAsync(payloads, unit, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(stale));
+        await db.SortedSetAddAsync(live, unit, stale.QueuedAtTicks);
+        var waiting = Record(tenant, "waiting") with { QueuedAtTicks = 2 };
+        await registry.EnqueueAsync(waiting, token);
+        bool replaced = false;
+        IDatabase intercepted = RetryDatabaseInterception.Create(db,
+            (script, _) => evidence == "concurrent" && !replaced && script.Contains("nl-retry-observed-prune-v1", StringComparison.Ordinal),
+            async () => { replaced = true; await registry.EnqueueAsync(next, token); });
+        var connection = Substitute.For<IConnectionMultiplexer>();
+        connection.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(intercepted);
+        var worker = new FailedNaturalLanguageEmbeddingRegistry(connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance);
+        (await worker.SelectGuardedBatchAsync(tenant, 1, token)).ShouldHaveSingleItem().ShouldBe(waiting);
+        if (evidence == "concurrent")
+        {
+            replaced.ShouldBeTrue();
+            (await db.HashGetAsync(payloads, unit)).ToString().ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(next));
+        }
+        else
+        {
+            (await db.HashGetAsync(payloads, unit)).HasValue.ShouldBeFalse();
+            await registry.EnqueueAsync(next, token);
+        }
+
+        await SetSyntaxAsync(next);
+        (await registry.IncrementAttemptsAsync(next, 1, token)).ShouldBeTrue();
+        (await db.HashGetAsync(dead, unit)).ToString().ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(next with { Attempts = 1 }));
+
+        Task SetSyntaxAsync(FailedNaturalLanguageEmbeddingRecord record)
+            => db.HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit),
+                [new("tenantId", tenant), new("id", unit), new("caseId", record.CaseId),
+                    new("projectionSourceVersion", RedisProjectionFence.Version(record.Revision!)),
+                    new("schemaGeneration", "1"), new("embeddingConfigurationEpoch", "1")]);
+    }
+
+    [Theory]
+    [InlineData("syntax")]
+    [InlineData("guard")]
+    [InlineData("replacement")]
+    [InlineData("foreign")]
+    public async Task BoundedSelectionRetiresOnlyProvenObsoleteObservations(string mode)
+    {
+        string tenant = "retry-head-" + Guid.NewGuid().ToString("N");
+        const string unit = "unit";
+        var token = TestContext.Current.CancellationToken;
+        var db = redis.Connection.GetDatabase();
+        var registry = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance);
+        var stale = Record(tenant, unit);
+        var valid = Record(tenant, "next") with { QueuedAtTicks = 2 };
+        var replacement = stale with { Revision = new(4, 1, 1), QueuedAtTicks = 3 };
+        await registry.EnqueueAsync(stale, token);
+        await registry.EnqueueAsync(valid, token);
+        string syntax = IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit);
+        if (mode == "guard")
+        {
+            string guard = RedisProjectionFence.GuardKey(tenant, stale.CaseId, unit, null, Hexalith.Memories.EventStore.Keys.KeyFamily.Syntactic);
+            await db.HashSetAsync(guard, [new("tenantId", tenant), new("memoryUnitId", unit), new("caseId", stale.CaseId), new("sourceVersion", "4")]);
+        }
+        else
+        {
+            await db.HashSetAsync(syntax, [new("tenantId", mode == "foreign" ? "other" : tenant),
+                new("id", unit), new("caseId", stale.CaseId), new("projectionSourceVersion", "4")]);
+        }
+
+        IDatabase intercepted = RetryDatabaseInterception.Create(db,
+            (script, _) => mode == "replacement" && script.Contains("nl-retry-observed-prune-v1", StringComparison.Ordinal),
+            () => registry.EnqueueAsync(replacement, token));
+        var connection = Substitute.For<IConnectionMultiplexer>();
+        connection.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(intercepted);
+        var worker = new FailedNaturalLanguageEmbeddingRegistry(connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance);
+        var selected = await worker.SelectGuardedBatchAsync(tenant, 1, token);
+        if (mode is "syntax" or "guard")
+        {
+            selected.Single().ShouldBe(valid);
+        }
+
+        var saved = await db.HashGetAsync(FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant), unit);
+        if (mode is "replacement" or "foreign")
+        {
+            saved.ToString().ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(mode == "replacement" ? replacement : stale));
+        }
+        else
+        {
+            saved.HasValue.ShouldBeFalse();
+            (await db.SortedSetScoreAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant), unit)).ShouldBeNull();
+        }
+        (await db.HashGetAsync(FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant), valid.MemoryUnitId)).HasValue.ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData("compensated", false)]
+    [InlineData("pair", false)]
+    [InlineData("case", false)]
+    [InlineData("malformed", false)]
+    [InlineData("compensated", true)]
+    [InlineData("pair", true)]
+    [InlineData("case", true)]
+    [InlineData("malformed", true)]
+    public async Task HostedSelectionSkipsUnreadableWorkWithoutChangingEvidence(string mode, bool guarded)
+    {
+        string tenant = "a" + Guid.NewGuid().ToString("N")[..19];
+        const string unit = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        const string caseId = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        var token = TestContext.Current.CancellationToken;
+        var db = redis.Connection.GetDatabase();
+        var registry = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance);
+        ProjectionRevision revision = new(9007199254740993, 1, 1);
+        var head = Record(tenant, unit) with { CaseId = caseId, Revision = revision };
+        var valid = Record(tenant, "next") with { QueuedAtTicks = 2 };
+        await registry.EnqueueAsync(head, token);
+        await registry.EnqueueAsync(valid, token);
+        await db.HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, valid.MemoryUnitId), "caseId", valid.CaseId);
+        string dead = FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(tenant);
+        string? evidence = mode switch
+        {
+            "pair" => FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(head with { Revision = new(9007199254740994, 2, 1) }),
+            "case" => FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(head with { CaseId = "different" }),
+            "malformed" => "{",
+            _ => null,
+        };
+        if (evidence is null)
+        {
+            var syntax = Hexalith.Memories.EventStore.Keys.KeyFamily.Syntactic;
+            await SourcePublicationVisibility.WriteRevisionAsync(db, tenant, caseId, unit, revision, syntax,
+                [(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit), [new HashEntry("id", unit), new HashEntry("caseId", caseId), new HashEntry("tenantId", tenant)])], false);
+            await RedisProjectionFence.CompensateAsync(db, tenant, caseId, unit, revision, syntax, SourcePublicationVisibility.Keys(tenant, unit));
+            (await db.KeyExistsAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit))).ShouldBeFalse();
+        }
+        else
+        {
+            await db.HashSetAsync(dead, unit, evidence);
+        }
+
+        var selected = guarded ? await registry.SelectGuardedBatchAsync(tenant, 1, token) : await registry.DequeueBatchAsync(tenant, 1, token);
+        selected.Single().ShouldBe(valid);
+        (await db.HashGetAsync(FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant), unit)).ToString()
+            .ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(head));
+        (await db.SortedSetScoreAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant), unit)).ShouldBe(1d);
+        ((string?)await db.HashGetAsync(dead, unit)).ShouldBe(evidence);
+    }
+
+    /// <summary>Only a stable exact observation may be removed. Other units can continue to change.</summary>
+    [Theory]
+    [InlineData(true, "modern")]
+    [InlineData(true, "score")]
+    [InlineData(true, "legacy")]
+    [InlineData(true, "unrelated")]
+    [InlineData(false, "modern")]
+    [InlineData(false, "score")]
+    [InlineData(false, "legacy")]
+    [InlineData(false, "unrelated")]
+    public async Task CaseScopedErasureRechecksRetryEvidenceAtFenceAndRemoval(bool atFence, string change)
+    {
+        string tenant = "retry-race-" + Guid.NewGuid().ToString("N");
+        const string unit = "victim";
+        var token = TestContext.Current.CancellationToken;
+        var db = redis.Connection.GetDatabase();
+        string live = FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant);
+        string payloads = FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant);
+        string dead = FailedNaturalLanguageEmbeddingRegistry.DeadKey(tenant);
+        string current = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(Record(tenant, unit));
+        string replacement = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(Record(tenant, unit) with { CaseId = "other" });
+        string other = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(Record(tenant, "other"));
+        await OwnedSemanticInventory.ReconcileAsync(db, tenant, unit);
+        await db.SortedSetAddAsync(live, unit, 1);
+        await db.HashSetAsync(payloads, unit, current);
+        await db.SortedSetAddAsync(dead, other, 2);
+        await db.SortedSetAddAsync(dead, current, 3);
+        IDatabase intercepted = RetryDatabaseInterception.Create(db, (script, args) => atFence
+            ? args.Length >= 18 && args[16] == "fence"
+            : script.Contains("nl-retry-scoped-erasure", StringComparison.Ordinal), async () =>
+        {
+            switch (change)
+            {
+                case "modern": await db.HashSetAsync(payloads, unit, replacement); break;
+                case "score": await db.SortedSetAddAsync(live, unit, 5); break;
+                case "legacy": await db.SortedSetAddAsync(dead, replacement, 6); break;
+                case "unrelated": await db.SortedSetAddAsync(dead, other, 7); break;
+            }
+        });
+        var connection = Substitute.For<IConnectionMultiplexer>();
+        connection.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(intercepted);
+        var deletion = new DeleteMemoryUnitProjectionActivity(connection, graph.Connection, new GraphQueryBuilder(),
+            workflowClient: Substitute.For<IDaprWorkflowClient>());
+        Task<bool> DeleteAsync() => deletion.RunAsync(null!, new(tenant, "case", unit, []));
+        if (change == "unrelated")
+        {
+            (await DeleteAsync()).ShouldBeTrue();
+            (await db.HashGetAsync(payloads, unit)).HasValue.ShouldBeFalse();
+            (await db.SortedSetScoreAsync(live, unit)).ShouldBeNull();
+            (await db.SortedSetScoreAsync(dead, current)).ShouldBeNull();
+            (await db.SortedSetScoreAsync(dead, other)).ShouldBe(7d);
+        }
+        else
+        {
+            (await Should.ThrowAsync<RedisServerException>(DeleteAsync)).Message.ShouldContain("nl-retry-payload-changed-during-erasure");
+            (await db.HashGetAsync(payloads, unit)).ToString().ShouldBe(change == "modern" ? replacement : current);
+            (await db.SortedSetScoreAsync(live, unit)).ShouldBe(change == "score" ? 5d : 1d);
+            (await db.SortedSetScoreAsync(dead, current)).ShouldBe(3d);
+            (await db.SortedSetScoreAsync(dead, replacement)).ShouldBe(change == "legacy" ? 6d : null);
+            (await db.KeyExistsAsync(SourcePublicationVisibility.Tombstone(tenant, unit))).ShouldBe(!atFence);
+        }
+    }
+
+    /// <summary>Foreign or ambiguous syntax cannot cost an attempt even when it changes during finalization.</summary>
+    [Theory]
+    [InlineData(false, "caseId", "foreign", "requeue")]
+    [InlineData(true, "caseId", "foreign", "dead")]
+    [InlineData(false, "tenantId", "foreign", "complete")]
+    [InlineData(true, "id", "other", "complete")]
+    [InlineData(false, "schemaGeneration", "2", "dead")]
+    [InlineData(true, "embeddingConfigurationEpoch", "2", "requeue")]
+    [InlineData(true, "caseId", null, "dead")]
+    [InlineData(false, "projectionSourceVersion", "9007199254740992", "dead")]
+    public async Task RevisionedRetryRequiresExactSyntaxUntilSettlement(bool guarded, string field, string? wrong, string settlement)
+    {
+        string tenant = "a" + Guid.NewGuid().ToString("N")[..19];
+        const string unit = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        const string caseId = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        var token = TestContext.Current.CancellationToken;
+        var db = redis.Connection.GetDatabase();
+        var registry = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance);
+        ProjectionRevision revision = new(9007199254740993, 1, 1);
+        var head = Record(tenant, unit) with { CaseId = caseId, Revision = revision };
+        var next = Record(tenant, "next") with { QueuedAtTicks = 2 };
+        await registry.EnqueueAsync(head, token);
+        await registry.EnqueueAsync(next, token);
+        await db.HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, "next"), "caseId", next.CaseId);
+        string syntax = IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit);
+        await SourcePublicationVisibility.WriteRevisionAsync(db, tenant, caseId, unit, revision,
+            Hexalith.Memories.EventStore.Keys.KeyFamily.Syntactic,
+            [(syntax, [new HashEntry("id", unit), new HashEntry("caseId", caseId), new HashEntry("tenantId", tenant)])], false);
+        RedisValue valid = await db.HashGetAsync(syntax, field);
+        Task ChangeAsync() => wrong is null ? db.HashDeleteAsync(syntax, field) : db.HashSetAsync(syntax, field, wrong);
+        await ChangeAsync();
+        (await registry.SelectHostedBatchAsync(tenant, 1, guarded, token)).Single().ShouldBe(next);
+        (await FailedNaturalLanguageEmbeddingRegistry.ReadCurrentAsync(db, tenant, unit)).ShouldBeNull();
+        await db.HashSetAsync(syntax, field, valid);
+        (await registry.SelectHostedBatchAsync(tenant, 1, guarded, token)).Single().ShouldBe(head);
+        (await FailedNaturalLanguageEmbeddingRegistry.ReadCurrentAsync(db, tenant, unit)).ShouldBe(head);
+
+        IDatabase intercepted = RetryDatabaseInterception.Create(db, (script, args) =>
+            script.Contains("nl-retry-atomic-move-v3", StringComparison.Ordinal) && args[2] == settlement, ChangeAsync);
+        var connection = Substitute.For<IConnectionMultiplexer>();
+        connection.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(intercepted);
+        var racing = new FailedNaturalLanguageEmbeddingRegistry(connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance);
+        if (settlement == "complete") { await racing.CompleteAsync(head, token); }
+        else { (await racing.IncrementAttemptsAsync(head, settlement == "dead" ? 1 : 2, token)).ShouldBeFalse(); }
+        (await db.HashGetAsync(FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant), unit)).ToString()
+            .ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(head));
+        (await db.SortedSetScoreAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant), unit)).ShouldBe(1d);
+        (await db.HashGetAsync(FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(tenant), unit)).HasValue.ShouldBeFalse();
+        (await db.KeyExistsAsync(FailedNaturalLanguageEmbeddingRegistry.LineageKey(tenant, unit))).ShouldBeFalse();
+
+        await db.HashSetAsync(syntax, field, valid);
+        (await registry.IncrementAttemptsAsync(head, 2, token)).ShouldBeFalse();
+        (await FailedNaturalLanguageEmbeddingRegistry.ReadCurrentAsync(db, tenant, unit)).ShouldBe(head with { Attempts = 1 });
+        await registry.CompleteAsync(head with { Attempts = 1 }, token);
+        (await db.SortedSetScoreAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant), unit)).ShouldBeNull();
+    }
+
+    /// <summary>Both worker modes can reach the next unit before the head's first syntax write.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task HostedSelectionRevisitsMissingSyntaxAfterPublication(bool guarded, bool revisioned)
+    {
+        string tenant = "a" + Guid.NewGuid().ToString("N")[..19];
+        const string unit = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        const string caseId = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        var token = TestContext.Current.CancellationToken;
+        var db = redis.Connection.GetDatabase();
+        var registry = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance);
+        var head = Record(tenant, unit) with { CaseId = caseId, Revision = revisioned ? new(2, 1, 1) : null };
+        var next = Record(tenant, "next") with { QueuedAtTicks = 2 };
+        await registry.EnqueueAsync(head, token);
+        await registry.EnqueueAsync(next, token);
+        await db.HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, next.MemoryUnitId), "caseId", next.CaseId);
+
+        (await registry.DequeueBatchAsync(tenant, 1, token)).Single().ShouldBe(head);
+        (await registry.SelectHostedBatchAsync(tenant, 1, guarded, token)).Single().ShouldBe(next);
+        (await FailedNaturalLanguageEmbeddingRegistry.ReadCurrentAsync(db, tenant, unit)).ShouldBeNull();
+        (await db.HashGetAsync(FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant), unit)).ToString()
+            .ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(head));
+        (await db.SortedSetScoreAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant), unit)).ShouldBe(1d);
+
+        string syntax = IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit);
+        HashEntry[] fields = [new("id", unit), new("caseId", caseId), new("tenantId", tenant)];
+        if (head.Revision is { } revision)
+        {
+            await SourcePublicationVisibility.WriteRevisionAsync(db, tenant, caseId, unit, revision,
+                Hexalith.Memories.EventStore.Keys.KeyFamily.Syntactic, [(syntax, fields)], false);
+        }
+        else
+        {
+            await db.HashSetAsync(syntax, fields);
+        }
+
+        (await registry.SelectHostedBatchAsync(tenant, 1, guarded, token)).Single().ShouldBe(head);
+        (await FailedNaturalLanguageEmbeddingRegistry.ReadCurrentAsync(db, tenant, unit)).ShouldBe(head);
+    }
+
+    [Fact]
+    public async Task SingleRowSelectionProgressesAcrossRetainedDifferentCaseAndSiblingPair()
+    {
+        string tenant = "retry-retained-" + Guid.NewGuid().ToString("N");
+        var token = TestContext.Current.CancellationToken;
+        var db = redis.Connection.GetDatabase();
+        var registry = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance);
+        var differentCase = Record(tenant, "first");
+        var sibling = Record(tenant, "second") with { QueuedAtTicks = 2, Revision = new(3, 2, 1) };
+        var valid = Record(tenant, "third") with { QueuedAtTicks = 3 };
+        string queue = FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant);
+        string payloads = FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant);
+        await registry.EnqueueAsync(differentCase, token);
+        await db.HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, differentCase.MemoryUnitId),
+            [new("tenantId", tenant), new("id", differentCase.MemoryUnitId), new("caseId", "another"), new("projectionSourceVersion", "4")]);
+        await db.SortedSetAddAsync(queue, sibling.MemoryUnitId, 2);
+        await db.HashSetAsync(payloads, sibling.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(sibling));
+        await registry.EnqueueAsync(valid, token);
+
+        (await registry.SelectGuardedBatchAsync(tenant, 1, token)).ShouldBeEmpty();
+        (await registry.SelectGuardedBatchAsync(tenant, 1, token)).Single().ShouldBe(valid);
+        foreach (var retained in new[] { differentCase, sibling })
+        {
+            (await db.HashGetAsync(payloads, retained.MemoryUnitId)).ToString().ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(retained));
+            (await db.SortedSetScoreAsync(queue, retained.MemoryUnitId)).ShouldBe((double)retained.QueuedAtTicks);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HostedSelectionSkipsChangedScoreAndRevisitsLargeTicks(bool guarded)
+    {
+        const long ticks = 639331245677891234L;
+        var token = TestContext.Current.CancellationToken;
+        string tenant = "retry-score-" + Guid.NewGuid().ToString("N");
+        var db = redis.Connection.GetDatabase();
+        var registry = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance);
+        var head = Record(tenant, "first") with { QueuedAtTicks = ticks, Revision = new(7, 1, 1) };
+        var next = head with { MemoryUnitId = "second", QueuedAtTicks = ticks + 10000 };
+        foreach (var record in new[] { head, next })
+        {
+            await registry.EnqueueAsync(record, token);
+            await db.HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, record.MemoryUnitId),
+                [new("tenantId", tenant), new("id", record.MemoryUnitId), new("caseId", record.CaseId),
+                    new("projectionSourceVersion", "7"), new("schemaGeneration", "1"), new("embeddingConfigurationEpoch", "1")]);
+        }
+
+        string queue = FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant);
+        string payloads = FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant);
+        string bytes = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(head);
+        double changed = ticks - 5000;
+        await db.SortedSetAddAsync(queue, head.MemoryUnitId, changed);
+        (await registry.SelectHostedBatchAsync(tenant, 1, guarded, token)).Single().ShouldBe(next);
+        await registry.CompleteAsync(next, token);
+        (await FailedNaturalLanguageEmbeddingRegistry.ReadCurrentAsync(db, tenant, head.MemoryUnitId)).ShouldBeNull();
+        await registry.CompleteAsync(head, token);
+        (await registry.IncrementAttemptsAsync(head, 1, token)).ShouldBeFalse();
+        (await db.HashGetAsync(payloads, head.MemoryUnitId)).ToString().ShouldBe(bytes);
+        (await db.SortedSetScoreAsync(queue, head.MemoryUnitId)).ShouldBe(changed);
+        await db.SortedSetAddAsync(queue, head.MemoryUnitId, ticks);
+        (await registry.SelectHostedBatchAsync(tenant, 1, guarded, token)).Single().ShouldBe(head);
+        await registry.CompleteAsync(head, token);
+        (await db.SortedSetLengthAsync(queue)).ShouldBe(0);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task OverflowSkipsProtectedHeadWhenAnEligibleVictimExists(int capacity)
+    {
+        var token = TestContext.Current.CancellationToken;
+        string tenant = "retry-cap-" + Guid.NewGuid().ToString("N");
+        var db = redis.Connection.GetDatabase();
+        var registry = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = capacity }));
+        var head = Record(tenant, "a") with { Revision = new(7, 1, 1) };
+        var incoming = Record(tenant, "c") with { QueuedAtTicks = 3 };
+        await registry.EnqueueAsync(head, token);
+        if (capacity == 1)
+        {
+            await Should.ThrowAsync<InvalidOperationException>(() => registry.EnqueueAsync(incoming, token));
+            (await db.SortedSetLengthAsync(FailedNaturalLanguageEmbeddingRegistry.DeadKey(tenant))).ShouldBe(0);
+        }
+        else
+        {
+            await registry.EnqueueAsync(Record(tenant, "b") with { QueuedAtTicks = 2 }, token);
+            await registry.EnqueueAsync(incoming, token);
+            (await db.SortedSetRangeByRankAsync(FailedNaturalLanguageEmbeddingRegistry.DeadKey(tenant))).Single().ToString().ShouldBe("b");
+            (await db.SortedSetScoreAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant), "c")).ShouldBe(3d);
+        }
+        (await db.HashGetAsync(FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant), "a")).ToString()
+            .ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(head));
+        (await db.SortedSetScoreAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant), "a")).ShouldBe(1d);
+        (await registry.GetBacklogCountAsync(tenant, token)).ShouldBe(capacity);
+    }
+
+    [Theory]
+    [InlineData("case")]
+    [InlineData("missing")]
+    [InlineData("score")]
+    [InlineData("replacement")]
+    [InlineData("unsupported")]
+    [InlineData("intervening")]
+    [InlineData("dead")]
+    public async Task BoundedOverflowPreservesUnprovedRevisionUntilRepair(string mode)
+    {
+        var token = TestContext.Current.CancellationToken;
+        string tenant = "retry-overflow-" + Guid.NewGuid().ToString("N");
+        var db = redis.Connection.GetDatabase();
+        var options = Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 1, DeadRetryQueueMaxEntries = 1 });
+        var registry = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance, options);
+        var head = Record(tenant, "head") with { Revision = new(7, 1, 1), QueuedAtTicks = 639331245677891234L };
+        var next = head with { MemoryUnitId = "next", QueuedAtTicks = head.QueuedAtTicks + 10000 };
+        string queue = FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant);
+        string payloads = FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant);
+        string dead = FailedNaturalLanguageEmbeddingRegistry.DeadKey(tenant);
+        string deadPayloads = FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(tenant);
+        string syntax = IndexSchemaDefinitions.BuildSyntacticKey(tenant, head.MemoryUnitId);
+        Task PublishAsync(FailedNaturalLanguageEmbeddingRecord item) => db.HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, item.MemoryUnitId),
+            [new("tenantId", tenant), new("id", item.MemoryUnitId), new("caseId", item.CaseId),
+                new("projectionSourceVersion", "7"), new("schemaGeneration", "1"), new("embeddingConfigurationEpoch", "1")]);
+        await registry.EnqueueAsync(head, token);
+        await PublishAsync(head);
+        await PublishAsync(next);
+        string bytes = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(head);
+        double score = head.QueuedAtTicks;
+        if (mode == "dead")
+        {
+            (await registry.IncrementAttemptsAsync(head, 1, token)).ShouldBeTrue();
+            await registry.EnqueueAsync(next, token);
+            await db.HashSetAsync(syntax, "caseId", "foreign");
+            await Should.ThrowAsync<InvalidOperationException>(() => registry.IncrementAttemptsAsync(next, 1, token));
+            (await db.HashGetAsync(deadPayloads, head.MemoryUnitId)).ToString()
+                .ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(head with { Attempts = 1 }));
+            (await db.SortedSetLengthAsync(dead)).ShouldBe(1);
+            (await db.SortedSetLengthAsync(queue)).ShouldBe(1);
+            await PublishAsync(head);
+            (await registry.IncrementAttemptsAsync(next, 1, token)).ShouldBeTrue();
+            (await db.SortedSetRangeByRankAsync(dead)).Single().ToString().ShouldBe(next.MemoryUnitId);
+            return;
+        }
+
+        if (mode == "score") { score -= 10000; await db.SortedSetAddAsync(queue, head.MemoryUnitId, score); }
+        if (mode == "case") { await db.HashSetAsync(syntax, "caseId", "foreign"); }
+        if (mode == "missing") { await db.KeyDeleteAsync(syntax); }
+        if (mode == "unsupported")
+        {
+            bytes = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(head with { Revision = new(7, 2, 1) });
+            await db.HashSetAsync(payloads, head.MemoryUnitId, bytes);
+        }
+        var racing = registry;
+        if (mode is "replacement" or "intervening")
+        {
+            var intercepted = RetryDatabaseInterception.Create(db, (script, args) =>
+                script.Contains("nl-retry-atomic-move-v3", StringComparison.Ordinal) && args.Length > 30 && args[20] == "head", async () =>
+                {
+                    if (mode == "intervening") { await db.HashSetAsync(syntax, "caseId", "foreign"); return; }
+                    bytes = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(head with { Attempts = 1 });
+                    await db.HashSetAsync(payloads, head.MemoryUnitId, bytes);
+                });
+            var connection = Substitute.For<IConnectionMultiplexer>();
+            connection.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(intercepted);
+            racing = new FailedNaturalLanguageEmbeddingRegistry(connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance, options);
+        }
+        await Should.ThrowAsync<InvalidOperationException>(() => racing.EnqueueAsync(next, token));
+        (await db.SortedSetLengthAsync(queue)).ShouldBe(1);
+        (await db.HashLengthAsync(payloads)).ShouldBe(1);
+        (await db.SortedSetScoreAsync(queue, head.MemoryUnitId)).ShouldBe(score);
+        (await db.HashGetAsync(payloads, head.MemoryUnitId)).ToString().ShouldBe(bytes);
+        (await db.SortedSetLengthAsync(dead)).ShouldBe(0);
+        await PublishAsync(head);
+        await db.SortedSetAddAsync(queue, head.MemoryUnitId, head.QueuedAtTicks);
+        if (mode == "unsupported") { await db.HashSetAsync(payloads, head.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(head)); }
+        (await registry.SelectHostedBatchAsync(tenant, 1, true, token)).Single().MemoryUnitId.ShouldBe(head.MemoryUnitId);
+        await registry.EnqueueAsync(next, token);
+        (await db.SortedSetRangeByRankAsync(dead)).Single().ToString().ShouldBe(head.MemoryUnitId);
+        (await db.SortedSetRangeByRankAsync(queue)).Single().ToString().ShouldBe(next.MemoryUnitId);
     }
 
     private static HashEntry[] Fields(string unit, string content) => [new("memoryUnitId", unit), new("caseId", "case"), new("embedding", new byte[] { 1, 0, 0, 0 }), new("naturalLanguageDescription", content)];

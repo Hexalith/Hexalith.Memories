@@ -255,7 +255,10 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
         RedisValue[] proof = await redis.GetDatabase().StringGetAsync(proofKeys)
             .WaitAsync(token).ConfigureAwait(false);
         RedisValue authority = proof[0];
-        if (proof[1] != "1" || proof[2] != "1" || !UnitOwnershipAuthority.IsComplete(authority, authority, tenant, unit))
+        // Retain compatibility with prior receipts. New erasure fences bind the
+        // authorized case, and the CAS below compares the complete observed value.
+        if (proof[1] != "1" || (proof[2] != "1" && proof[2] != "case:" + expected.CaseId)
+            || !UnitOwnershipAuthority.IsComplete(authority, authority, tenant, unit))
         {
             throw new InvalidOperationException(incomplete);
         }
@@ -391,20 +394,26 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
         await RetainAliasAsync(tenantId, sourceUri, unitId, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Independently verifies persisted admission that never reached the scheduling boundary.</summary>
-    internal async Task<bool> IsNeverScheduledAsync(string tenant, string source, SourceInventoryEntry expected, CancellationToken token)
+    /// <summary>Returns the exact closed admission for the fence, or null for a previously acknowledged deletion.</summary>
+    internal async Task<RedisValue> ReadNeverScheduledProofAsync(string tenant, string source, SourceInventoryEntry expected, CancellationToken token)
     {
         RedisValue raw = await redis.GetDatabase().StringGetAsync(BuildKey(tenant, source)).WaitAsync(token).ConfigureAwait(false);
         SourceInventorySnapshot snapshot = Parse(raw, tenant, source);
-        return raw.HasValue && snapshot.AdmissionClosed && expected.SchedulingState == "Unscheduled"
-            && expected.State == "Admitted" && expected.MemoryUnitId is null && expected.CandidateMemoryUnitId is null
-            && expected.WorkflowInstanceId is not null
-            && (snapshot.Entries ?? []).Count(entry => entry == expected) == 1;
+        if (raw.HasValue && snapshot.AdmissionClosed && expected.SchedulingState == "Unscheduled"
+            && expected.State == "Admitted" && !expected.TerminalVerified && expected.MemoryUnitId is null
+            && expected.CandidateMemoryUnitId is null && expected.FailedRetryMemoryUnitId is null && expected.WorkflowInstanceId is { } unit)
+        {
+            var entry = (snapshot.Entries ?? []).SingleOrDefault(item => item.WorkflowInstanceId == unit);
+            if (entry == expected) { return raw; }
+            if (entry == expected with { MemoryUnitId = unit, State = "Deleted", TerminalVerified = true }) { return RedisValue.Null; }
+        }
+
+        throw new InvalidOperationException("source-inventory-unscheduled-output-reconciliation-required");
     }
 
     /// <summary>Records canonical output before completion acknowledgement; publication cannot erase superseded provenance.</summary>
     internal async Task CompleteAsync(string tenantId, string sourceUri, string workflowId, string caseId, string unitId,
-        CancellationToken cancellationToken, ProjectionRevision? revision = null, bool refresh = false)
+        CancellationToken cancellationToken, ProjectionRevision? revision = null, bool refresh = false, bool requirePublishedWinner = false)
     {
         if (revision is { IsInitialPair: false })
         {
@@ -414,7 +423,7 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
         IngestionIdentityGuard.Handle(workflowId);
         IngestionIdentityGuard.Handle(caseId);
         IngestionIdentityGuard.Handle(unitId);
-        if (revision is null)
+        if (revision is null && !requirePublishedWinner)
         {
             await RetainAliasAsync(tenantId, sourceUri, unitId, cancellationToken).ConfigureAwait(false);
         }
@@ -429,10 +438,11 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
             }
             return current with { Entries = [.. current.Entries!.Select(entry => entry == prior
                 ? entry with { MemoryUnitId = unitId, State = (current.Entries ?? []).Any(known => known.MemoryUnitId == unitId && known.State == "Deleted") ? "Deleted" : "Completed" } : entry)] };
-        }, cancellationToken, completedProjection: revision is null ? null : (caseId, unitId, RedisProjectionFence.Version(revision), refresh),
-            enforcePreconditionOnNoChange: revision is not null)
+        }, cancellationToken, completedProjection: revision is null && !requirePublishedWinner ? null
+            : (caseId, unitId, revision is null ? string.Empty : RedisProjectionFence.Version(revision), refresh, requirePublishedWinner),
+            enforcePreconditionOnNoChange: revision is not null || requirePublishedWinner)
             .ConfigureAwait(false);
-        if (revision is null)
+        if (revision is null && !requirePublishedWinner)
         {
             await RetainAliasAsync(tenantId, sourceUri, unitId, cancellationToken).ConfigureAwait(false);
         }
@@ -633,7 +643,7 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
 
     private async Task ChangeAsync(string tenantId, string sourceUri, Func<SourceInventorySnapshot, SourceInventorySnapshot> change, CancellationToken cancellationToken,
         string? liveMemoryUnitId = null, (string Workflow, string Candidate)? freshCandidate = null, (string Workflow, string? IssuanceKind)? freshAdmission = null,
-        (RedisKey[] Keys, RedisValue[] Values)? erasureProof = null, (string CaseId, string UnitId, string Version, bool Refresh)? completedProjection = null,
+        (RedisKey[] Keys, RedisValue[] Values)? erasureProof = null, (string CaseId, string UnitId, string Version, bool Refresh, bool RequireWinner)? completedProjection = null,
         bool enforcePreconditionOnNoChange = false)
     {
         string key = BuildKey(tenantId, sourceUri);
@@ -689,16 +699,20 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
                     (RedisKey)SourcePublicationVisibility.Tombstone(tenantId, issuedUnit),
                     Infrastructure.IndexSchemaDefinitions.BuildLegacyNaturalLanguageSemanticKey(tenantId, issuedUnit),
                     UnitOwnershipAuthority.Key(tenantId, issuedUnit),
-                    issued ? UnitOwnershipAuthority.GenerationKey(_ownershipSettings.OwnershipGeneration!) : "__unused-ownership-generation"];
+                    issued ? UnitOwnershipAuthority.GenerationKey(_ownershipSettings.OwnershipGeneration!) : "__unused-ownership-generation",
+                    UnitOwnershipAuthority.ProducerScopeKey(tenantId, issuedUnit)];
                 RedisValue[] authorityArguments = [(RedisValue)(raw.HasValue ? raw.ToString() : string.Empty), (RedisValue)serialized,
                     authority, _ownershipSettings.OwnershipWriterExclusionEvidenceId ?? string.Empty, initializeCandidate is null ? "0" : "1",
                     producerBinding, tenantId, issuedUnit, UnitOwnershipAuthority.CanonicalRecordKind,
-                    CaseAndMemoryUnitIdentifierValidator.IsValid(issuedUnit) ? "1" : "0"];
+                    CaseAndMemoryUnitIdentifierValidator.IsValid(issuedUnit) ? "1" : "0",
+                    UnitOwnershipAuthority.ProducerScope(tenantId, issuedUnit, producer.CaseId, producerBinding),
+                    UnitOwnershipAuthority.ProducerScope(tenantId, issuedUnit, producer.CaseId, string.Empty)];
 
                 script = """
                     local current=redis.call('GET',KEYS[1]) or ''
                     if current~=ARGV[1] then return 0 end
                     local retained=redis.call('GET',KEYS[9])
+                    local scope=ARGV[3]~='' and ARGV[11] or ARGV[12]
                     local canonical=false
                     if retained then
                         local ok,owner=pcall(cjson.decode,retained)
@@ -708,7 +722,10 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
                             return redis.error_reply('unit-ownership-producer-conflict')
                         end
                         canonical=owner.Kind==ARGV[9]
+                        if canonical or owner.Kind=='issued-v2' then scope=ARGV[11] end
                     end
+                    local priorScope=redis.call('GET',KEYS[11])
+                    if priorScope and priorScope~=scope then return redis.error_reply('unit-ownership-producer-conflict') end
                     if ARGV[10]=='1' and redis.call('EXISTS',KEYS[7])==1 then
                         return redis.error_reply('source-publication-existing-candidate')
                     end
@@ -742,6 +759,7 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
                             if redis.call('EXISTS',KEYS[i])==1 then return redis.error_reply('source-publication-existing-candidate') end
                         end
                     end
+                    redis.call('SET',KEYS[11],scope)
                     redis.call('SET',KEYS[1],ARGV[2]); return 1
                     """;
                 bool issuedSaved = (long)await TenantIngestionOwnership.WriteAsync(db, tenantId, script, keys, authorityArguments,
@@ -769,12 +787,16 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
                     SourcePublicationVisibility.Tombstone(tenantId, projection.UnitId),
                     Activities.Ingestion.DedupKeyBuilder.BuildKey(tenantId, projection.CaseId, sourceUri)];
                 args = [.. args, (RedisValue)projection.CaseId, (RedisValue)projection.Version, (RedisValue)sourceUri,
-                    projection.UnitId, projection.Refresh ? "1" : "0", tenantId];
+                    projection.UnitId, projection.Refresh ? "1" : "0", tenantId, projection.RequireWinner ? "1" : "0"];
                 projectionKey = Infrastructure.IndexSchemaDefinitions.BuildSyntacticKey(tenantId, projection.UnitId);
                 precondition = """
-                    local scope=redis.call('HMGET',KEYS[7],'caseId','projectionSourceVersion','schemaGeneration','embeddingConfigurationEpoch','tenantId','id')
+                    -- Recheck duplicate visibility even when the winning unit has its own version.
+                    local scope=redis.call('HMGET',KEYS[7],'caseId','projectionSourceVersion','schemaGeneration','embeddingConfigurationEpoch',
+                        'tenantId','id','sourceUri','publicationVisible')
                     if redis.call('EXISTS',KEYS[3])==1 or (ARGV[7]=='0' and redis.call('GET',KEYS[4])~=ARGV[6])
-                        or scope[1]~=ARGV[3] or scope[2]~=ARGV[4] or scope[3]~='1' or scope[4]~='1'
+                        or scope[1]~=ARGV[3] or (ARGV[4]~='' and scope[2]~=ARGV[4])
+                        or (scope[2] and (scope[3]~='1' or scope[4]~='1'))
+                        or (ARGV[9]=='1' and (scope[7]~=ARGV[5] or scope[8]~='1'))
                         or scope[5]~=ARGV[8] or scope[6]~=ARGV[6] then return 2 end
                     if redis.call('SISMEMBER',KEYS[2],ARGV[5])==0 and redis.call('SCARD',KEYS[2])>=1024 then
                         return redis.error_reply('source-inventory-alias-capacity')

@@ -16,7 +16,7 @@ internal interface IFailedUnitsRegistry
 
     Task<FailedUnitSummary?> GetSummaryAsync(string tenantId, string memoryUnitId, CancellationToken cancellationToken);
 
-    Task<bool> RemoveAsync(string tenantId, string caseId, string memoryUnitId, string sourceUri, CancellationToken cancellationToken);
+    Task<bool> RemoveAsync(FailedUnitRecord observed, CancellationToken cancellationToken);
 
     Task RestoreAsync(FailedUnitRecord record, CancellationToken cancellationToken);
 }

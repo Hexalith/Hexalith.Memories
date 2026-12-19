@@ -82,6 +82,90 @@ public class IngestionWorkflowTests
             Arg.Is<SourceInventoryOutputInput>(output => output.Revision == input.Revision), Arg.Any<WorkflowTaskOptions>());
     }
 
+    [Theory]
+    [InlineData("early", "refused", true)]
+    [InlineData("early", "exception", true)]
+    [InlineData("early", "confirmed", true)]
+    [InlineData("post", "refused", true)]
+    [InlineData("post", "exception", true)]
+    [InlineData("post", "confirmed", true)]
+    [InlineData("ordinary", "refused", true)]
+    [InlineData("ordinary", "exception", true)]
+    [InlineData("ordinary", "confirmed", true)]
+    [InlineData("early", "confirmed", false)]
+    [InlineData("post", "confirmed", false)]
+    [InlineData("ordinary", "confirmed", false)]
+    public async Task TrackedPublicationPreservesRetrySourceAndDurableActivityOrder(string branch, string outcome, bool patched)
+    {
+        WorkflowContext context = CreateMockContext();
+        context.IsReplaying.Returns(true);
+        context.IsPatched("memories-confirm-publication-before-success-v1").Returns(patched);
+        context.IsPatched("memories-post-index-duplicate-confirmation-v1").Returns(true);
+        context.IsPatched("memories-duplicate-published-winner-v1").Returns(true);
+        const string unit = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        context.InstanceId.Returns(unit);
+        var input = IngestionInputFactory.Create() with { SourceInventoryTracked = true, Revision = new(9, 1, 1) };
+        var dapr = Substitute.For<Dapr.Client.DaprClient>();
+        WorkflowPayloadStoreEntry? stored = null;
+        dapr.SaveStateAsync("statestore", Arg.Any<string>(), Arg.Do<WorkflowPayloadStoreEntry>(entry => stored = entry),
+            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(), cancellationToken: Arg.Any<CancellationToken>()).Returns(Task.CompletedTask);
+        dapr.GetStateAsync<WorkflowPayloadStoreEntry?>("statestore", Arg.Any<string>(), cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(_ => stored);
+        dapr.DeleteStateAsync("statestore", Arg.Any<string>(), cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(_ => { stored = null; return Task.CompletedTask; });
+        var payloads = new DaprWorkflowPayloadStore(dapr, Microsoft.Extensions.Options.Options.Create(new WorkflowPayloadStoreOptions()), TimeProvider.System);
+        byte[] source = "retry me"u8.ToArray();
+        input = input with { ContentBytes = null, PayloadReference = await payloads.SaveAsync(input.TenantId, unit,
+            WorkflowPayloadKind.SourceBytes, source, idSuffix: "source") };
+        SetupHappyPathActivities(context, input);
+        context.CallActivityAsync<bool>(nameof(CleanupWorkflowPayloadsActivity), Arg.Any<CleanupWorkflowPayloadsInput>(), Arg.Any<WorkflowTaskOptions>())
+            .Returns(call => new CleanupWorkflowPayloadsActivity(payloads).RunAsync(null!, call.Arg<CleanupWorkflowPayloadsInput>()));
+        if (branch == "early")
+        {
+            context.CallActivityAsync<IdempotencyResult>(nameof(CheckIdempotencyActivity), Arg.Any<IdempotencyInput>(), Arg.Any<WorkflowTaskOptions>())
+                .Returns(new IdempotencyResult(true, "winner"));
+        }
+        else if (branch == "post")
+        {
+            context.CallActivityAsync<DedupKeySaveResult>(nameof(SaveDedupKeyActivity), Arg.Any<DedupKeyInput>(), Arg.Any<WorkflowTaskOptions>())
+                .Returns(DedupKeySaveResult.DuplicateExisting("winner"));
+        }
+        context.CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity), Arg.Any<SourceInventoryOutputInput>(), Arg.Any<WorkflowTaskOptions>())
+            .Returns(_ => outcome == "exception" ? Task.FromException<bool>(new InvalidOperationException("lost acknowledgement"))
+                : Task.FromResult(outcome == "confirmed"));
+
+        if (outcome == "confirmed")
+        {
+            (await new IngestionWorkflow().RunAsync(context, input)).Status.ShouldBe(MemoryUnitStatus.Indexed);
+            stored.ShouldBeNull();
+            var calls = context.ReceivedCalls().Where(call => call.GetMethodInfo().Name == "CallActivityAsync")
+                .Select(call => (string)call.GetArguments()[0]!).ToList();
+            int output = calls.IndexOf(nameof(RecordSourceInventoryOutputActivity));
+            int success = calls.IndexOf(branch == "ordinary" ? nameof(RecordCaseActivityActivity) : nameof(CleanupWorkflowPayloadsActivity));
+            output.ShouldBeGreaterThanOrEqualTo(0);
+            success.ShouldBeGreaterThanOrEqualTo(0);
+            (output < success).ShouldBe(patched);
+        }
+        else
+        {
+            await Should.ThrowAsync<InvalidOperationException>(() => new IngestionWorkflow().RunAsync(context, input));
+            await context.Received(1).CallActivityAsync<bool>(nameof(PersistFailedUnitActivity),
+                Arg.Is<FailedUnitInput>(failure => failure.SourcePayloadReference == input.PayloadReference && failure.MemoryUnitId == unit),
+                Arg.Any<WorkflowTaskOptions>());
+            (await payloads.ReadAsync(input.PayloadReference!, input.TenantId, unit, WorkflowPayloadKind.SourceBytes)).ShouldBe(source);
+            await context.DidNotReceive().CallActivityAsync<bool>(nameof(RecordCaseActivityActivity),
+                Arg.Is<CaseActivityInput>(item => item.EventType == CaseActivityEventType.MemoryUnitIngested));
+        }
+
+        string bucket = branch == "early" ? "queued" : "indexing";
+        await context.Received(1).CallActivityAsync<bool>(nameof(UpdateCaseIngestionCounterActivity),
+            Arg.Is<CounterTransitionInput>(item => item.PreviousStage == bucket && item.NextStage == "none"), Arg.Any<WorkflowTaskOptions>());
+        foreach (string activity in new[] { nameof(CleanupSyntacticActivity), nameof(CleanupSemanticActivity), nameof(CleanupGraphActivity) })
+        {
+            await context.Received(branch == "post" ? 1 : 0).CallActivityAsync<bool>(activity, Arg.Any<CleanupInput>(), Arg.Any<WorkflowTaskOptions>());
+        }
+    }
+
     [Fact]
     public async Task RunAsync_HappyPath_ShouldCallAllActivitiesInOrder()
     {
@@ -1081,6 +1165,35 @@ public class IngestionWorkflowTests
 
     // --- AC6: Duplicate detection ---
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task EarlyRevisionedDuplicateRequiresPublishedWinner(bool confirmed, bool patched)
+    {
+        IngestionInput input = IngestionInputFactory.Create() with { SourceInventoryTracked = true, Revision = new(9, 1, 1) };
+        WorkflowContext context = CreateMockContext();
+        SetupHappyPathActivities(context, input);
+        context.IsPatched("memories-duplicate-published-winner-v1").Returns(patched);
+        context.CallActivityAsync<IdempotencyResult>(nameof(CheckIdempotencyActivity), Arg.Any<IdempotencyInput>(), Arg.Any<WorkflowTaskOptions>())
+            .Returns(new IdempotencyResult(true, "winner"));
+        context.CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity), Arg.Any<SourceInventoryOutputInput>(), Arg.Any<WorkflowTaskOptions>())
+            .Returns(confirmed);
+        if (confirmed)
+        {
+            (await new IngestionWorkflow().RunAsync(context, input)).WasDuplicate.ShouldBeTrue();
+        }
+        else
+        {
+            (await Should.ThrowAsync<InvalidOperationException>(() => new IngestionWorkflow().RunAsync(context, input)))
+                .Message.ShouldBe("source-publication-ownership-lost");
+        }
+
+        await context.Received(1).CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity),
+            Arg.Is<SourceInventoryOutputInput>(item => item.MemoryUnitId == "winner" && item.Revision == null && item.RequirePublishedWinner == patched),
+            Arg.Any<WorkflowTaskOptions>());
+    }
+
     [Fact]
     public async Task RunAsync_DuplicateSource_ShouldReturnEarlyWithExistingId()
     {
@@ -1293,6 +1406,40 @@ public class IngestionWorkflowTests
         // No token ⇒ exactly one SaveDedupKey call (sourceUri natural key) — behavior unchanged.
         await context.Received(1).CallActivityAsync<DedupKeySaveResult>(
             nameof(SaveDedupKeyActivity), Arg.Any<DedupKeyInput>(), Arg.Any<WorkflowTaskOptions>());
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task PostIndexDuplicateRequiresConfirmedWinnerForNewRevisionedHistories(bool confirmed, bool patched)
+    {
+        IngestionInput input = IngestionInputFactory.Create() with { SourceInventoryTracked = true, Revision = new(9, 1, 1) };
+        WorkflowContext context = CreateMockContext();
+        SetupHappyPathActivities(context, input);
+        context.IsPatched("memories-post-index-duplicate-confirmation-v1").Returns(patched);
+        context.IsPatched("memories-duplicate-published-winner-v1").Returns(patched);
+        context.CallActivityAsync<DedupKeySaveResult>(nameof(SaveDedupKeyActivity), Arg.Any<DedupKeyInput>(), Arg.Any<WorkflowTaskOptions>())
+            .Returns(DedupKeySaveResult.DuplicateExisting("mu-winner"));
+        context.CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity), Arg.Any<SourceInventoryOutputInput>(), Arg.Any<WorkflowTaskOptions>())
+            .Returns(confirmed);
+        if (!confirmed && patched)
+        {
+            (await Should.ThrowAsync<InvalidOperationException>(() => new IngestionWorkflow().RunAsync(context, input)))
+                .Message.ShouldBe("source-publication-ownership-lost");
+        }
+        else
+        {
+            IngestionResult result = await new IngestionWorkflow().RunAsync(context, input);
+            result.WasDuplicate.ShouldBeTrue();
+            result.MemoryUnitId.ShouldBe("mu-winner");
+            result.Status.ShouldBe(MemoryUnitStatus.Indexed);
+        }
+
+        await context.Received(1).CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity),
+            Arg.Is<SourceInventoryOutputInput>(item => item.MemoryUnitId == "mu-winner" && item.Revision == null && item.RequirePublishedWinner == patched), Arg.Any<WorkflowTaskOptions>());
+        await context.Received(1).CallActivityAsync<bool>(nameof(CleanupSyntacticActivity), Arg.Any<CleanupInput>(), Arg.Any<WorkflowTaskOptions>());
+        if (!confirmed && patched) { context.Received(1).SetCustomStatus("failed"); }
     }
 
     [Fact]

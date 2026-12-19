@@ -162,14 +162,12 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
         string? ownershipGeneration = _ownershipConfiguration.OwnershipGeneration;
 
         WorkReservation? work = null;
-        bool createdReservation = false;
         if (_admission is not null && !alreadyScheduled)
         {
             try
             {
                 work = await _admission.ReserveAsync(input.TenantId, memoryUnitId, WorkKind.Ingestion, memoryUnitId, cancellationToken)
                     .ConfigureAwait(false);
-                createdReservation = work?.ExclusivePending == true;
             }
             catch (Exception ex) when (WorkAdmissionHttp.IsUnavailable(ex))
             {
@@ -183,6 +181,10 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
                 return WorkAdmissionHttp.Busy(httpContext);
             }
         }
+
+        await using WorkAdmissionLease pending = new(() => work is null
+            ? Task.CompletedTask
+            : ReleaseUndispatchedAsync(input.TenantId, work));
 
         AcceptMemoryUnitIngestionCommand command = CreateCommand(input, operationScope, memoryUnitId, normalizedToken);
 
@@ -198,11 +200,6 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
 
         if (acceptance.Outcome == CommandAcceptanceOutcome.Rejected)
         {
-            if (createdReservation && work is not null)
-            {
-                await ReleaseUndispatchedAsync(input.TenantId, work).ConfigureAwait(false);
-            }
-
             if (acceptance.IsConflict)
             {
                 onErrorCode?.Invoke("INGESTION_IDEMPOTENCY_CONFLICT");
@@ -253,11 +250,6 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
 
             if (revision is not { IsValid: true })
             {
-                if (createdReservation && work is not null)
-                {
-                    await ReleaseUndispatchedAsync(input.TenantId, work).ConfigureAwait(false);
-                }
-
                 return CreateSchedulingPendingRecoveryResult(httpContext, memoryUnitId, confirmedOperationId, onErrorCode);
             }
         }
@@ -316,51 +308,38 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
                 : _workflowScheduler.ScheduleAcceptedAsync(memoryUnitId, input, revision, CancellationToken.None, ownershipGeneration))
                 .ConfigureAwait(false);
 
+            work = null; // The workflow now owns capacity, even if acknowledgement fails.
             await PromoteHeldReservationAsync(heldReservation, input, operationScope, normalizedToken, instanceId,
                 confirmedOperationId, effectiveScheduledTtl).ConfigureAwait(false);
 
             onScheduled?.Invoke(instanceId);
             return createAcceptedResult(instanceId, confirmedOperationId);
         }
-        catch (InvalidOperationException ex) when (IsSourceInventoryOrRefreshConflict(ex))
-        {
-            if (createdReservation && work is not null && !DaprIngestionWorkflowScheduler.IsHandoffAmbiguous(ex))
-            {
-                await ReleaseUndispatchedAsync(input.TenantId, work).ConfigureAwait(false);
-            }
-
-            await ReleaseHeldReservationAsync(
-                heldReservation,
-                input,
-                operationScope,
-                normalizedToken).ConfigureAwait(false);
-            throw;
-        }
-        catch (InvalidOperationException ex) when (IsTerminalOrIdentityInventoryConflict(ex))
-        {
-            if (createdReservation && work is not null && !DaprIngestionWorkflowScheduler.IsHandoffAmbiguous(ex))
-            {
-                await ReleaseUndispatchedAsync(input.TenantId, work).ConfigureAwait(false);
-            }
-
-            await ReleaseHeldReservationAsync(
-                heldReservation,
-                input,
-                operationScope,
-                normalizedToken).ConfigureAwait(false);
-            onErrorCode?.Invoke("INGESTION_IDEMPOTENCY_CONFLICT");
-            return Results.Conflict(new ErrorResponse(
-                "INGESTION_IDEMPOTENCY_CONFLICT",
-                "The accepted ingestion identity conflicts with a terminal or mismatched source inventory entry.",
-                "Supply a new idempotency token for a fresh ingestion or reconcile the source inventory state."));
-        }
         catch (Exception ex)
         {
-            await ReleaseHeldReservationAsync(
-                heldReservation,
-                input,
-                operationScope,
-                normalizedToken).ConfigureAwait(false);
+            if (DaprIngestionWorkflowScheduler.IsHandoffAmbiguous(ex))
+            {
+                work = null;
+            }
+
+            await ReleaseHeldReservationAsync(heldReservation, input, operationScope, normalizedToken).ConfigureAwait(false);
+            if (ex is InvalidOperationException conflict)
+            {
+                if (IsSourceInventoryOrRefreshConflict(conflict))
+                {
+                    throw;
+                }
+
+                if (IsTerminalOrIdentityInventoryConflict(conflict))
+                {
+                    onErrorCode?.Invoke("INGESTION_IDEMPOTENCY_CONFLICT");
+                    return Results.Conflict(new ErrorResponse(
+                        "INGESTION_IDEMPOTENCY_CONFLICT",
+                        "The accepted ingestion identity conflicts with a terminal or mismatched source inventory entry.",
+                        "Supply a new idempotency token for a fresh ingestion or reconcile the source inventory state."));
+                }
+            }
+
             LogSchedulingPendingRecovery(_logger, ex, input.TenantId, memoryUnitId, confirmedOperationId);
             return CreateSchedulingPendingRecoveryResult(
                 httpContext,
@@ -446,6 +425,14 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
                 IngestReservationResult reservation = await _ingestReservation.TryReservePendingAsync(
                     input.TenantId, input.CaseId, input.SourceUri, operationScope, normalizedToken,
                     memoryUnitId, operationId, pendingTtl, CancellationToken.None).ConfigureAwait(false);
+                // Only the owner can promote this pending source lease. A competing resume
+                // must not win dispatch and leave ordinary file submissions without a winner.
+                if (normalizedToken is null && reservation is { Outcome: IngestReservationOutcome.DuplicateInFlight, IsScheduled: false }
+                    && reservation.ExistingInstanceId == memoryUnitId && reservation.OperationId == operationId)
+                {
+                    return CreateSchedulingPendingRecoveryResult(httpContext, memoryUnitId, operationId, onErrorCode);
+                }
+
                 if (reservation.Outcome == IngestReservationOutcome.Reserved)
                 {
                     heldReservation = reservation;
@@ -468,6 +455,12 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
         {
             return RefuseResume(onErrorCode);
         }
+        catch (WorkflowPayloadException ex) when (ex.ErrorCode is "PAYLOAD_REFERENCE_MISMATCH"
+            or "PAYLOAD_LENGTH_MISMATCH" or "PAYLOAD_HASH_MISMATCH" or "PAYLOAD_TENANT_MISMATCH"
+            or "PAYLOAD_MEMORY_UNIT_MISMATCH" or "PAYLOAD_KIND_MISMATCH" or "PAYLOAD_LENGTH_INVALID")
+        {
+            return RefuseResume(onErrorCode);
+        }
         catch (ArgumentException)
         {
             return RefuseResume(onErrorCode);
@@ -487,7 +480,7 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
     {
         try
         {
-            await _admission!.Tenant(WorkAdmission.Partition(tenant)).ReleaseUndispatchedAsync(work.WorkId, work.Fence)
+            await _admission!.ReleaseUndispatchedAsync(tenant, work)
                 .ConfigureAwait(false);
         }
         catch (Exception exception)

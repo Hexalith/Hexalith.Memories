@@ -20,6 +20,8 @@ internal sealed class TenantWorkQuotaActor(
     WorkAdmissionReferenceTrace? referenceTrace = null)
     : Actor(host), ITenantWorkQuotaActor
 {
+    private const int MaxPendingClaims = 32;
+    private const string PreparedKey = "ingestion-prepared-claims";
     private const string StateKey = "units";
     private const string SchedulingLeasesKey = "ingestion-scheduling-leases";
     private IDeploymentWorkQuotaActor? _deployment;
@@ -96,12 +98,64 @@ internal sealed class TenantWorkQuotaActor(
     }
 
     /// <inheritdoc/>
-    public async Task<WorkReservation?> ReserveAsync(string workId, WorkKind kind, string? workflowId)
+    public async Task<string> PrepareProducerClaimAsync(string workId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workId);
+        var prepared = await ReadPreparedAsync().ConfigureAwait(false);
+        // An unanswered prepare occupies no quota. Discarding an unused ticket
+        // can only refuse a delayed reservation, never revoke a granted claim.
+        if (prepared.Count >= 1024) { prepared.Remove(prepared.Keys.First()); }
+        string claim = Guid.NewGuid().ToString("N");
+        prepared.Add(claim, workId);
+        await SavePreparedAsync(prepared).ConfigureAwait(false);
+        return claim;
+    }
+
+    /// <inheritdoc/>
+    public async Task<WorkReservation?> ReserveProducerAsync(string workId, string claim)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(claim);
+        if (!await ConsumePreparedAsync(workId, claim).ConfigureAwait(false))
+        {
+            // A duplicated call may observe only its own still-pending grant.
+            var entries = await ReadSnapshotAsync().ConfigureAwait(false);
+            return entries.TryGetValue(workId, out var work) && !work.Running && !work.Releasing
+                && (work.PendingClaim == claim || work.AdditionalClaims?.Contains(claim, StringComparer.Ordinal) == true)
+                ? work with { PendingClaim = claim, AdditionalClaims = null } : null;
+        }
+        return await ReserveCoreAsync(workId, WorkKind.Ingestion, workId, claim).ConfigureAwait(false);
+    }
+
+    private async Task<Dictionary<string, string>> ReadPreparedAsync()
+        => new(await StateManager.GetOrAddStateAsync(PreparedKey, new Dictionary<string, string>(StringComparer.Ordinal))
+            .ConfigureAwait(false), StringComparer.Ordinal);
+
+    private async Task SavePreparedAsync(Dictionary<string, string> prepared)
+    {
+        await StateManager.SetStateAsync(PreparedKey, prepared).ConfigureAwait(false);
+        await StateManager.SaveStateAsync().ConfigureAwait(false);
+    }
+
+    private async Task<bool> ConsumePreparedAsync(string workId, string claim)
+    {
+        var prepared = await ReadPreparedAsync().ConfigureAwait(false);
+        if (!prepared.TryGetValue(claim, out string? expected) || expected != workId) { return false; }
+        prepared.Remove(claim);
+        await SavePreparedAsync(prepared).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public Task<WorkReservation?> ReserveAsync(string workId, WorkKind kind, string? workflowId)
+        => ReserveCoreAsync(workId, kind, workflowId, null);
+
+    private async Task<WorkReservation?> ReserveCoreAsync(string workId, WorkKind kind, string? workflowId, string? producerClaim)
     {
         Dictionary<string, WorkReservation> entries = await ReadAsync().ConfigureAwait(false);
         await ReconcileReleasesAsync(entries).ConfigureAwait(false);
 
-        if (entries.TryGetValue(workId, out WorkReservation? work))
+        bool existing = entries.TryGetValue(workId, out WorkReservation? work);
+        if (work is not null)
         {
             bool ingress = kind is WorkKind.Ingestion or WorkKind.Batch && work.Kind is WorkKind.Ingestion or WorkKind.Batch;
             if (work.Releasing || work.WorkflowId != workflowId || (work.Kind != kind && !ingress))
@@ -109,16 +163,28 @@ internal sealed class TenantWorkQuotaActor(
                 return null;
             }
 
-            if (work.ExclusivePending)
+            if (!work.Running && work.AdditionalClaims?.Length >= MaxPendingClaims - 1)
             {
-                // Revoke unilateral cleanup before returning the same fence to another request.
-                work = work with { ExclusivePending = false };
-                entries[workId] = work;
-                await SaveAsync(entries).ConfigureAwait(false);
+                return null;
             }
         }
         else
         {
+            // A different producer can arrive after a lost deployment response. The
+            // serialized actor has never issued these intents, so settle their exact
+            // deployment fences before counting pending slots. Same-ID retries above
+            // retain the original fence, including across actor reactivation.
+            if (kind != WorkKind.Interactive)
+            {
+                foreach (WorkReservation intent in entries.Values.Where(IsUnissued).ToArray())
+                {
+                    if (!await ReleaseOwnedAsync(entries, intent).ConfigureAwait(false))
+                    {
+                        return null;
+                    }
+                }
+            }
+
             if (kind == WorkKind.Interactive
                 ? entries.Values.Count(static entry => entry.Kind == WorkKind.Interactive) >= options.Value.TenantRunning
                 : entries.Values.Count(static entry => entry.Kind != WorkKind.Interactive && !entry.Running && !entry.Releasing) >= options.Value.TenantPending)
@@ -128,7 +194,7 @@ internal sealed class TenantWorkQuotaActor(
 
             work = new(workId, Guid.NewGuid().ToString("N"), kind, workflowId, timeProvider.GetUtcNow())
             {
-                ExclusivePending = kind == WorkKind.Ingestion && workflowId == workId,
+                DeploymentPending = kind == WorkKind.Ingestion && workflowId == workId,
             };
             entries.Add(workId, work);
             await SaveAsync(entries).ConfigureAwait(false);
@@ -148,12 +214,34 @@ internal sealed class TenantWorkQuotaActor(
                 referenceTrace?.Started(work.Fence);
             }
 
-            return work;
+            // The deployment call can fault after accepting the fence. Persist only the
+            // original intent before the call, then issue a claim to the successful caller.
+            string? claim = null;
+            if (!work.Running && (work.DeploymentPending || work.PendingClaim is not null || work.ExclusivePending))
+            {
+                claim = producerClaim ?? Guid.NewGuid().ToString("N");
+                work = work.DeploymentPending
+                    ? work with { DeploymentPending = false, ExclusivePending = true, PendingClaim = claim }
+                    : work with
+                    {
+                        ExclusivePending = false,
+                        // Older snapshots used the fence for their sole pending producer.
+                        PendingClaim = work.PendingClaim ?? work.Fence,
+                        AdditionalClaims = [.. work.AdditionalClaims ?? [], claim],
+                    };
+                entries[workId] = work;
+                await SaveAsync(entries).ConfigureAwait(false);
+            }
+
+            return work with { PendingClaim = claim, AdditionalClaims = null };
         }
 
         referenceTrace?.Refused(work.Fence);
-        _ = entries.Remove(workId);
-        await SaveAsync(entries).ConfigureAwait(false);
+        if (!existing || work.DeploymentPending)
+        {
+            _ = entries.Remove(workId);
+            await SaveAsync(entries).ConfigureAwait(false);
+        }
         return null;
     }
 
@@ -587,12 +675,68 @@ internal sealed class TenantWorkQuotaActor(
     }
 
     /// <inheritdoc/>
-    public async Task<bool> ReleaseUndispatchedAsync(string workId, string fence)
+    public async Task<bool> ConfirmIngestionDispatchAsync(string workId, string fence)
     {
         Dictionary<string, WorkReservation> entries = await ReadAsync().ConfigureAwait(false);
-        return entries.TryGetValue(workId, out WorkReservation? work)
-            && work.Fence == fence && work.ExclusivePending && !work.Running
+        if (!entries.TryGetValue(workId, out WorkReservation? work) || work.Fence != fence || work.Releasing
+            || work.Kind != WorkKind.Ingestion || work.WorkflowId != workId)
+        {
+            return false;
+        }
+
+        if (work.PendingClaim is not null || work.ExclusivePending)
+        {
+            entries[workId] = work with { PendingClaim = null, AdditionalClaims = null, ExclusivePending = false };
+            await SaveAsync(entries).ConfigureAwait(false);
+        }
+
+        return true;
+    }
+
+    private static bool IsUnissued(WorkReservation item)
+        => item.DeploymentPending && item.Kind == WorkKind.Ingestion && item.WorkflowId == item.WorkId
+            && !item.Running && !item.Releasing && !item.ExclusivePending
+            && item.PendingClaim is null && item.AdditionalClaims is null;
+
+    /// <inheritdoc/>
+    public async Task<bool> ReleaseUnissuedAsync(string workId, string fence)
+    {
+        Dictionary<string, WorkReservation> entries = await ReadAsync().ConfigureAwait(false);
+        return entries.TryGetValue(workId, out WorkReservation? work) && work.Fence == fence && IsUnissued(work)
             && await ReleaseOwnedAsync(entries, work).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
+    public async Task<bool> ReleaseUndispatchedAsync(string workId, string fence)
+    {
+        // Cancellation can reach the owner before the original RPC does.
+        if (!string.IsNullOrEmpty(fence) && await ConsumePreparedAsync(workId, fence).ConfigureAwait(false)) { return false; }
+        Dictionary<string, WorkReservation> entries = await ReadAsync().ConfigureAwait(false);
+        if (!entries.TryGetValue(workId, out WorkReservation? work) || work.Running || work.Releasing
+            || string.IsNullOrEmpty(fence))
+        {
+            return false;
+        }
+
+        string? first = work.PendingClaim ?? (work.ExclusivePending ? work.Fence : null);
+        if (first != fence && work.AdditionalClaims?.Contains(fence, StringComparer.Ordinal) != true)
+        {
+            return false;
+        }
+
+        if (work.AdditionalClaims is { Length: > 0 } claims)
+        {
+            string[] remaining = first == fence ? claims[1..] : [.. claims.Where(item => item != fence)];
+            entries[workId] = work with
+            {
+                PendingClaim = first == fence ? claims[0] : first,
+                AdditionalClaims = remaining.Length == 0 ? null : remaining,
+            };
+            await SaveAsync(entries).ConfigureAwait(false);
+            return false;
+        }
+
+        return await ReleaseOwnedAsync(entries, work).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>

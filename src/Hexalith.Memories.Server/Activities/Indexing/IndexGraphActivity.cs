@@ -163,7 +163,7 @@ public sealed partial class IndexGraphActivity : WorkflowTraceLinkedActivity<Ind
             if (!string.IsNullOrWhiteSpace(input.CausationId)
                 && !string.Equals(input.CausationId, input.MemoryUnitId, StringComparison.Ordinal))
             {
-                (query, parameters) = _graphQueryBuilder.BuildMergeStubNode(input.CausationId, nowUtc);
+                (query, parameters) = _graphQueryBuilder.BuildMergeStubNode(input.CausationId, nowUtc, input.CaseId);
                 await falkor.SelectGraph(graphId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout).ConfigureAwait(false);
 
                 (query, parameters) = _graphQueryBuilder.BuildMergeEdge(
@@ -188,7 +188,7 @@ public sealed partial class IndexGraphActivity : WorkflowTraceLinkedActivity<Ind
             if (!string.IsNullOrWhiteSpace(input.CorrelationId)
                 && !string.Equals(input.CorrelationId, input.MemoryUnitId, StringComparison.Ordinal))
             {
-                (query, parameters) = _graphQueryBuilder.BuildMergeStubNode(input.CorrelationId, nowUtc);
+                (query, parameters) = _graphQueryBuilder.BuildMergeStubNode(input.CorrelationId, nowUtc, input.CaseId);
                 await falkor.SelectGraph(graphId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout).ConfigureAwait(false);
 
                 (query, parameters) = _graphQueryBuilder.BuildMergeEdge(

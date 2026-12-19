@@ -147,8 +147,8 @@ public class RestoreDataPlaneActivityTests
 
         // "mu-outside" is not among the exported memory units (case-scope dangling endpoint pattern) — restore
         // must stub it rather than fail.
-        fixture.Builder.Received().BuildMergeStubNode("mu-outside", Arg.Any<DateTimeOffset>());
-        fixture.Builder.Received().BuildMergeStubNode("mu-1", Arg.Any<DateTimeOffset>());
+        fixture.Builder.Received().BuildMergeStubNode("mu-outside", Arg.Any<DateTimeOffset>(), Arg.Is<string?>(x => x == null), Arg.Any<bool>(), Arg.Any<string>());
+        fixture.Builder.Received().BuildMergeStubNode("mu-1", Arg.Any<DateTimeOffset>(), Arg.Is<string?>(x => x == null), Arg.Any<bool>(), Arg.Any<string>());
     }
 
     [Fact]
@@ -198,7 +198,7 @@ public class RestoreDataPlaneActivityTests
         result.RestoredEdgeCount.ShouldBe(0);
         result.SkippedRecords.ShouldBe(1);
 
-        fixture.Builder.DidNotReceive().BuildMergeStubNode(Arg.Any<string>(), Arg.Any<DateTimeOffset>());
+        fixture.Builder.DidNotReceive().BuildMergeStubNode(Arg.Any<string>(), Arg.Any<DateTimeOffset>(), Arg.Is<string?>(x => x == null), Arg.Any<bool>(), Arg.Any<string>());
 
         // The data-plane units are still restored — one corrupt edge does not abort the whole restore.
         result.RestoredMemoryUnitCount.ShouldBe(2);
@@ -221,7 +221,7 @@ public class RestoreDataPlaneActivityTests
         result.RestoredEdgeCount.ShouldBe(0);
         result.SkippedRecords.ShouldBe(1);
         result.RestoredMemoryUnitCount.ShouldBe(2);
-        fixture.Builder.DidNotReceive().BuildMergeStubNode(Arg.Any<string>(), Arg.Any<DateTimeOffset>());
+        fixture.Builder.DidNotReceive().BuildMergeStubNode(Arg.Any<string>(), Arg.Any<DateTimeOffset>(), Arg.Is<string?>(x => x == null), Arg.Any<bool>(), Arg.Any<string>());
         fixture.Builder.DidNotReceive().BuildRestoreEdge(
             Arg.Any<string>(), Arg.Any<string>(), Arg.Any<EdgeType>(), Arg.Any<float>(),
             Arg.Any<EdgeOrigin>(), Arg.Any<DateTimeOffset>(), Arg.Any<string?>(), Arg.Any<float?>());
@@ -349,7 +349,7 @@ public class RestoreDataPlaneActivityTests
                 .Returns(dummy);
             builder.BuildMergeEdge(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<EdgeType>(), Arg.Any<float>(), Arg.Any<EdgeOrigin>())
                 .Returns(dummy);
-            builder.BuildMergeStubNode(Arg.Any<string>(), Arg.Any<DateTimeOffset>())
+            builder.BuildMergeStubNode(Arg.Any<string>(), Arg.Any<DateTimeOffset>(), Arg.Is<string?>(x => x == null), Arg.Any<bool>(), Arg.Any<string>())
                 .Returns(dummy);
             builder.BuildRestoreEdge(
                     Arg.Any<string>(), Arg.Any<string>(), Arg.Any<EdgeType>(), Arg.Any<float>(), Arg.Any<EdgeOrigin>(),

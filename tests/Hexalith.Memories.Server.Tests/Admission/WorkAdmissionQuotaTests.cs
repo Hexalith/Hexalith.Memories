@@ -187,6 +187,184 @@ public sealed class WorkAdmissionQuotaTests
         DeploymentWorkQuotaActor.SelectEligible(entries, turns, Limits()).ShouldBe("c-live");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DeploymentFaultsPreserveTheFenceWithoutGrantingUndeliveredClaims(bool competing)
+    {
+        IDeploymentWorkQuotaActor deployment = Substitute.For<IDeploymentWorkQuotaActor>();
+        IActorProxyFactory proxies = Substitute.For<IActorProxyFactory>();
+        proxies.CreateActorProxy<IDeploymentWorkQuotaActor>(Arg.Any<ActorId>(), Arg.Any<string>(), Arg.Any<ActorProxyOptions?>()).Returns(deployment);
+        TenantWorkQuotaActor Activate() => new(
+            ActorHost.CreateForTest<TenantWorkQuotaActor>(new ActorTestOptions { ActorId = new ActorId("partition") }),
+            proxies, Options.Create(Limits()), new FakeTimeProvider());
+        TenantWorkQuotaActor actor = Activate();
+        IActorStateManager state = SubstituteActorState<WorkReservation>(actor);
+        bool fail = false;
+        deployment.ReserveAsync("partition", Arg.Any<string>(), false, true)
+            .Returns(_ => fail ? Task.FromException<bool>(new TimeoutException()) : Task.FromResult(true));
+        deployment.ReleaseAsync("partition", Arg.Any<string>()).Returns(true);
+        Task<WorkReservation?> ReserveAsync() => actor.ReserveAsync("unit", WorkKind.Ingestion, "unit");
+        WorkReservation? other = competing ? (await ReserveAsync()).ShouldNotBeNull() : null;
+        fail = true;
+        string? fence = other?.Fence;
+        for (int attempt = 0; attempt < 64; attempt++)
+        {
+            await Should.ThrowAsync<TimeoutException>(ReserveAsync);
+            WorkReservation saved = (await actor.GetOutstandingAsync()).ShouldHaveSingleItem();
+            fence ??= saved.Fence;
+            saved.Fence.ShouldBe(fence);
+            saved.PendingClaim.ShouldBe(other?.PendingClaim);
+            saved.AdditionalClaims.ShouldBeNull();
+            saved.DeploymentPending.ShouldBe(!competing);
+        }
+
+        actor = Activate();
+        typeof(Actor).GetProperty(nameof(Actor.StateManager))!.SetValue(actor, state);
+        fail = false;
+        WorkReservation granted = (await ReserveAsync()).ShouldNotBeNull();
+        granted.Fence.ShouldBe(fence);
+        (await actor.ReleaseUndispatchedAsync("unit", granted.PendingClaim.ShouldNotBeNull())).ShouldBe(!competing);
+        if (other is not null)
+        {
+            (await actor.ReleaseUndispatchedAsync("unit", other.PendingClaim.ShouldNotBeNull())).ShouldBeTrue();
+        }
+
+        (await actor.GetOutstandingAsync()).ShouldBeEmpty();
+        await deployment.Received(1).ReleaseAsync("partition", granted.Fence);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, true, true)]
+    public async Task IdleDeploymentIntentReleasesCapacityOnlyWhileNeverIssued(bool grantDuringInspection, bool priorExecution, bool equalTime = false)
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 12, equalTime ? 10 : 11, 0, 0, TimeSpan.Zero));
+        var limits = Options.Create(new WorkAdmissionOptions { DeploymentPending = 1, TenantPending = 1 });
+        DeploymentWorkQuotaActor deployment = new(
+            ActorHost.CreateForTest<DeploymentWorkQuotaActor>(new ActorTestOptions { ActorId = new ActorId("deployment") }), limits, clock);
+        SubstituteActorState<DeploymentReservation>(deployment);
+        var proxy = Substitute.For<IDeploymentWorkQuotaActor>();
+        bool loseResponse = true;
+        proxy.ReserveAsync(Arg.Any<string>(), Arg.Any<string>(), false, true).Returns(async call =>
+        {
+            bool granted = await deployment.ReserveAsync(call.ArgAt<string>(0), call.ArgAt<string>(1), false, true);
+            if (loseResponse) { throw new TimeoutException(); }
+            return granted;
+        });
+        proxy.ReleaseAsync(Arg.Any<string>(), Arg.Any<string>())
+            .Returns(call => deployment.ReleaseAsync(call.ArgAt<string>(0), call.ArgAt<string>(1)));
+        var proxies = Substitute.For<IActorProxyFactory>();
+        proxies.CreateActorProxy<IDeploymentWorkQuotaActor>(Arg.Any<ActorId>(), Arg.Any<string>(), Arg.Any<ActorProxyOptions?>()).Returns(proxy);
+        TenantWorkQuotaActor Create(string partition)
+        {
+            var owner = new TenantWorkQuotaActor(
+                ActorHost.CreateForTest<TenantWorkQuotaActor>(new ActorTestOptions { ActorId = new ActorId(partition) }), proxies, limits, clock);
+            SubstituteActorState<WorkReservation>(owner);
+            return owner;
+        }
+
+        var first = Create("first");
+        var second = Create("second");
+        proxies.CreateActorProxy<ITenantWorkQuotaActor>(Arg.Any<ActorId>(), Arg.Any<string>(), Arg.Any<ActorProxyOptions?>()).Returns(first);
+        await Should.ThrowAsync<TimeoutException>(() => first.ReserveAsync("idle", WorkKind.Ingestion, "idle"));
+        loseResponse = false;
+        string fence = (await first.GetOutstandingAsync()).Single().Fence;
+        (await second.ReserveAsync("healthy", WorkKind.Ingestion, "healthy")).ShouldBeNull();
+        var workflows = Substitute.For<IDaprWorkflowClient>();
+        workflows.GetWorkflowStateAsync("idle", false, Arg.Any<CancellationToken>()).Returns(async _ =>
+        {
+            if (grantDuringInspection)
+            {
+                (await first.ReserveAsync("idle", WorkKind.Ingestion, "idle")).ShouldNotBeNull().Fence.ShouldBe(fence);
+            }
+            return priorExecution ? CreateIngestionWorkflowState("idle", "first", WorkflowRuntimeStatus.Completed, false) : null!;
+        });
+        workflows.GetWorkflowStateAsync("idle", true, Arg.Any<CancellationToken>())
+            .Returns(CreateIngestionWorkflowState("idle", "first", WorkflowRuntimeStatus.Completed, true));
+        clock.Advance(TimeSpan.FromMinutes(1));
+        using var reconciler = new WorkAdmissionReconciler(new WorkAdmission(proxies, clock), workflows, clock, NullLogger<WorkAdmissionReconciler>.Instance);
+        await reconciler.ReconcilePartitionAsync((await deployment.GetReconcilablePartitionsAsync()).Single(), TestContext.Current.CancellationToken);
+        var healthy = await second.ReserveAsync("healthy", WorkKind.Ingestion, "healthy");
+        if (grantDuringInspection)
+        {
+            healthy.ShouldBeNull();
+            (await first.GetOutstandingAsync()).Single().PendingClaim.ShouldNotBeNull();
+            (await first.ConfirmIngestionDispatchAsync("idle", fence)).ShouldBeTrue();
+            (await first.ReleaseUnissuedAsync("idle", fence)).ShouldBeFalse();
+        }
+        else
+        {
+            healthy.ShouldNotBeNull();
+            (await first.GetOutstandingAsync()).ShouldBeEmpty();
+            await proxy.Received(1).ReleaseAsync("first", fence);
+        }
+    }
+
+    [Theory]
+    [InlineData("running")]
+    [InlineData("replaced")]
+    [InlineData("issued")]
+    [InlineData("ambiguous")]
+    public async Task StaleUnissuedSnapshotCannotReleaseAChangedReservation(string change)
+    {
+        var deployment = Substitute.For<IDeploymentWorkQuotaActor>();
+        var proxies = Substitute.For<IActorProxyFactory>();
+        proxies.CreateActorProxy<IDeploymentWorkQuotaActor>(Arg.Any<ActorId>(), Arg.Any<string>(), Arg.Any<ActorProxyOptions?>()).Returns(deployment);
+        TenantWorkQuotaActor actor = new(
+            ActorHost.CreateForTest<TenantWorkQuotaActor>(new ActorTestOptions { ActorId = new ActorId("partition") }),
+            proxies, Options.Create(Limits()), new FakeTimeProvider());
+        var observed = new WorkReservation("unit", "original", WorkKind.Ingestion, "unit", DateTimeOffset.UnixEpoch) { DeploymentPending = true };
+        var current = change switch
+        {
+            "running" => observed with { Running = true },
+            "replaced" => observed with { Fence = "replacement" },
+            "issued" => observed with { DeploymentPending = false, ExclusivePending = true, PendingClaim = "producer" },
+            _ => observed with { DeploymentPending = false },
+        };
+        SubstituteActorState<WorkReservation>(actor, new(StringComparer.Ordinal) { [current.WorkId] = current });
+        (await actor.ReleaseUnissuedAsync(observed.WorkId, observed.Fence)).ShouldBeFalse();
+        (await actor.GetOutstandingAsync()).Single().ShouldBe(current);
+        await deployment.DidNotReceiveWithAnyArgs().ReleaseAsync(default!, default!);
+    }
+
+    [Fact]
+    public async Task DifferentTokenlessIdsReconcileOnlyNeverIssuedDeploymentIntents()
+    {
+        var deployment = Substitute.For<IDeploymentWorkQuotaActor>();
+        var proxies = Substitute.For<IActorProxyFactory>();
+        proxies.CreateActorProxy<IDeploymentWorkQuotaActor>(Arg.Any<ActorId>(), Arg.Any<string>(), Arg.Any<ActorProxyOptions?>()).Returns(deployment);
+        TenantWorkQuotaActor actor = new(
+            ActorHost.CreateForTest<TenantWorkQuotaActor>(new ActorTestOptions { ActorId = new ActorId("partition") }),
+            proxies, Options.Create(Limits()), new FakeTimeProvider());
+        SubstituteActorState<WorkReservation>(actor);
+        HashSet<string> deployed = new(StringComparer.Ordinal);
+        bool fail = true;
+        deployment.ReserveAsync("partition", Arg.Any<string>(), false, true).Returns(call =>
+        {
+            deployed.Add(call.ArgAt<string>(1));
+            return fail ? Task.FromException<bool>(new TimeoutException()) : Task.FromResult(true);
+        });
+        deployment.ReleaseAsync("partition", Arg.Any<string>()).Returns(call => deployed.Remove(call.ArgAt<string>(1)));
+
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            string id = $"tokenless-{attempt}";
+            await Should.ThrowAsync<TimeoutException>(() => actor.ReserveAsync(id, WorkKind.Ingestion, id));
+            (await actor.GetOutstandingAsync()).ShouldHaveSingleItem().Fence.ShouldBe(deployed.Single());
+        }
+
+        fail = false;
+        WorkReservation healthy = (await actor.ReserveAsync("healthy", WorkKind.Ingestion, "healthy")).ShouldNotBeNull();
+        (await actor.ReserveAsync("another", WorkKind.Ingestion, "another")).ShouldBeNull();
+        deployed.Single().ShouldBe(healthy.Fence);
+        (await actor.ReleaseUndispatchedAsync("healthy", healthy.PendingClaim.ShouldNotBeNull())).ShouldBeTrue();
+        deployed.ShouldBeEmpty();
+    }
+
     [Fact]
     public async Task AmbiguousDeploymentConfirmationRetainsTheSameIdentityAndFence()
     {
@@ -781,6 +959,74 @@ public sealed class WorkAdmissionQuotaTests
         ]));
     }
 
+    /// <summary>Terminal dispatch proof frees a deployment slot without releasing uncertain or replaced work.</summary>
+    [Theory]
+    [InlineData(WorkflowRuntimeStatus.Canceled, "confirmed", true)]
+    [InlineData(WorkflowRuntimeStatus.Terminated, "ambiguous", true)]
+    [InlineData(WorkflowRuntimeStatus.Completed, "confirmed", true)]
+    [InlineData(WorkflowRuntimeStatus.Failed, "ambiguous", true)]
+    [InlineData(WorkflowRuntimeStatus.Suspended, "confirmed", false)]
+    [InlineData(WorkflowRuntimeStatus.Running, "confirmed", false)]
+    [InlineData(WorkflowRuntimeStatus.Pending, "ambiguous", false)]
+    [InlineData(WorkflowRuntimeStatus.Canceled, "live", false)]
+    [InlineData(WorkflowRuntimeStatus.Terminated, "changed", false)]
+    [InlineData(WorkflowRuntimeStatus.Terminated, "foreign", false)]
+    [InlineData(WorkflowRuntimeStatus.Canceled, "workflow", false)]
+    [InlineData(WorkflowRuntimeStatus.Canceled, "replaced", false)]
+    [InlineData(WorkflowRuntimeStatus.Terminated, "stale", false)]
+    [InlineData(WorkflowRuntimeStatus.Terminated, "issued", false)]
+    public async Task TerminalDispatchRequiresStableOwnedExecutionAndCurrentFence(WorkflowRuntimeStatus status, string mode, bool released)
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 12, 10, 0, mode == "stale" ? 1 : 0, TimeSpan.Zero));
+        var limits = Options.Create(new WorkAdmissionOptions { DeploymentPending = 1, TenantPending = 1 });
+        var deployment = new DeploymentWorkQuotaActor(
+            ActorHost.CreateForTest<DeploymentWorkQuotaActor>(new ActorTestOptions { ActorId = new ActorId("deployment") }), limits, clock);
+        SubstituteActorState<DeploymentReservation>(deployment);
+        var proxies = Substitute.For<IActorProxyFactory>();
+        proxies.CreateActorProxy<IDeploymentWorkQuotaActor>(Arg.Any<ActorId>(), Arg.Any<string>(), Arg.Any<ActorProxyOptions?>()).Returns(deployment);
+        TenantWorkQuotaActor Create(string tenant)
+        {
+            var owner = new TenantWorkQuotaActor(
+                ActorHost.CreateForTest<TenantWorkQuotaActor>(new ActorTestOptions { ActorId = new ActorId(WorkAdmission.Partition(tenant)) }),
+                proxies, limits, clock);
+            SubstituteActorState<WorkReservation>(owner);
+            return owner;
+        }
+
+        var first = Create("first");
+        var second = Create("second");
+        proxies.CreateActorProxy<ITenantWorkQuotaActor>(Arg.Any<ActorId>(), Arg.Any<string>(), Arg.Any<ActorProxyOptions?>()).Returns(first);
+        var initial = (await first.ReserveAsync("unit", WorkKind.Ingestion, "unit")).ShouldNotBeNull();
+        if (mode != "issued")
+        {
+            // Confirmed dispatch and a lost Dapr acknowledgement retire the producer claim identically.
+            (await first.ConfirmIngestionDispatchAsync(initial.WorkId, initial.Fence)).ShouldBeTrue();
+        }
+
+        (await second.ReserveAsync("next", WorkKind.Ingestion, "next")).ShouldBeNull();
+        var workflows = Substitute.For<IDaprWorkflowClient>();
+        workflows.GetWorkflowStateAsync("unit", false, Arg.Any<CancellationToken>())
+            .Returns(CreateIngestionWorkflowState("unit", "first", status, false));
+        workflows.GetWorkflowStateAsync("unit", true, Arg.Any<CancellationToken>()).Returns(async _ =>
+        {
+            if (mode == "replaced")
+            {
+                (await first.ReleaseAsync("unit", initial.Fence)).ShouldBeTrue();
+                (await first.ReserveAsync("unit", WorkKind.Ingestion, "unit")).ShouldNotBeNull().Fence.ShouldNotBe(initial.Fence);
+            }
+
+            return CreateIngestionWorkflowState("unit", mode == "foreign" ? "second" : "first",
+                mode switch { "live" => WorkflowRuntimeStatus.Running, "changed" => WorkflowRuntimeStatus.Failed, _ => status },
+                true, mode == "workflow" ? "OtherWorkflow" : nameof(IngestionWorkflow));
+        });
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        using var reconciler = new WorkAdmissionReconciler(new WorkAdmission(proxies, clock), workflows, clock, NullLogger<WorkAdmissionReconciler>.Instance);
+        await reconciler.ReconcilePartitionAsync(WorkAdmission.Partition("first"), TestContext.Current.CancellationToken);
+        (await first.GetOutstandingAsync()).Length.ShouldBe(released ? 0 : 1);
+        ((await second.ReserveAsync("next", WorkKind.Ingestion, "next")) is not null).ShouldBe(released);
+    }
+
     [Fact]
     public async Task ReconcilerSkipsPayloadReadsWhileRunningAndVerifiesOwnershipBeforeReleasingTerminalWorkflows()
     {
@@ -1094,7 +1340,7 @@ public sealed class WorkAdmissionQuotaTests
             null,
             DateTimeOffset.UtcNow);
         failedRegistry.GetAsync(tenantId, "unit-1", Arg.Any<CancellationToken>()).Returns(failedUnit);
-        failedRegistry.RemoveAsync(tenantId, "case-1", "unit-1", failedUnit.SourceUri, Arg.Any<CancellationToken>()).Returns(true);
+        failedRegistry.RemoveAsync(failedUnit, Arg.Any<CancellationToken>()).Returns(true);
         scheduler.ScheduleFailedRetryAsync(failedUnit, Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<string>(new WorkAdmissionRefusedException()));
         using HttpResponseMessage busyReIngest = await client.PostAsync($"/api/v1/tenants/{tenantId}/cases/case-1/memory-units/unit-1/re-ingest", content: null, ct);
@@ -1102,6 +1348,159 @@ public sealed class WorkAdmissionQuotaTests
         busyReIngest.Headers.RetryAfter.ShouldNotBeNull();
         (await busyReIngest.Content.ReadAsStringAsync(ct)).ShouldContain(WorkAdmissionHttp.BusyCode);
         await failedRegistry.Received(1).RestoreAsync(failedUnit, Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LastFailedProofReleasesOnlyItsReservation(bool firstFailsFirst)
+    {
+        var (owner, _, _) = CreateOwners();
+        WorkReservation first = (await owner.ReserveAsync("unit", WorkKind.Ingestion, "unit")).ShouldNotBeNull();
+        WorkReservation second = (await owner.ReserveAsync("unit", WorkKind.Ingestion, "unit")).ShouldNotBeNull();
+        second.Fence.ShouldBe(first.Fence);
+        string firstClaim = first.PendingClaim.ShouldNotBeNull();
+        string secondClaim = second.PendingClaim.ShouldNotBeNull();
+        firstClaim.ShouldNotBe(secondClaim);
+        string earlier = firstFailsFirst ? firstClaim : secondClaim;
+        string later = firstFailsFirst ? secondClaim : firstClaim;
+        (await owner.ReleaseUndispatchedAsync("unit", earlier)).ShouldBeFalse();
+        (await owner.ReleaseUndispatchedAsync("unit", earlier)).ShouldBeFalse();
+        (await owner.FindAsync("unit")).ShouldNotBeNull().Fence.ShouldBe(first.Fence);
+        (await owner.ReleaseUndispatchedAsync("unit", later)).ShouldBeTrue();
+        (await owner.GetOutstandingAsync()).ShouldBeEmpty();
+        WorkReservation replacement = (await owner.ReserveAsync("unit", WorkKind.Ingestion, "unit")).ShouldNotBeNull();
+        replacement.Fence.ShouldNotBe(first.Fence);
+        (await owner.ReleaseUndispatchedAsync("unit", later)).ShouldBeFalse();
+        (await owner.FindAsync("unit")).ShouldBe(replacement);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LateIngestionReservationSurrendersOnlyItsOwnClaim(bool cancel)
+    {
+        var (owner, _, _) = CreateOwners();
+        var clock = new FakeTimeProvider();
+        using var cancellation = new CancellationTokenSource();
+        var proxies = Substitute.For<IActorProxyFactory>();
+        var proxy = Substitute.For<ITenantWorkQuotaActor>();
+        proxies.CreateActorProxy<ITenantWorkQuotaActor>(Arg.Any<ActorId>(), Arg.Any<string>(), Arg.Any<ActorProxyOptions?>()).Returns(proxy);
+        var admission = new WorkAdmission(proxies, clock);
+        var response = new TaskCompletionSource<WorkReservation?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var settled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        string claim = await owner.PrepareProducerClaimAsync("unit");
+        proxy.PrepareProducerClaimAsync("unit").Returns(claim);
+        proxy.ReserveProducerAsync("unit", claim).Returns(response.Task);
+        WorkReservation late = (await owner.ReserveProducerAsync("unit", claim)).ShouldNotBeNull();
+        WorkReservation? competitor = cancel ? await owner.ReserveAsync("unit", WorkKind.Ingestion, "unit") : null;
+        proxy.ReleaseUndispatchedAsync("unit", Arg.Any<string>()).Returns(async call =>
+        {
+            bool released = await owner.ReleaseUndispatchedAsync("unit", call.ArgAt<string>(1));
+            settled.SetResult(released);
+            return released;
+        });
+
+        Task<WorkReservation?> pending = admission.ReserveAsync("tenant", "unit", WorkKind.Ingestion, "unit", cancellation.Token);
+        if (cancel)
+        {
+            await cancellation.CancelAsync();
+            await Should.ThrowAsync<OperationCanceledException>(() => pending);
+        }
+        else
+        {
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await Should.ThrowAsync<TimeoutException>(() => pending);
+        }
+
+        response.SetResult(late);
+        (await settled.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken)).ShouldBe(!cancel);
+        await proxy.Received(1).ReleaseUndispatchedAsync("unit", late.PendingClaim!);
+        await proxy.DidNotReceiveWithAnyArgs().ReleaseAsync(default!, default!);
+        if (cancel)
+        {
+            (await owner.FindAsync("unit")).ShouldNotBeNull().PendingClaim.ShouldBe(competitor!.PendingClaim);
+            (await owner.ReleaseUndispatchedAsync("unit", competitor.PendingClaim!)).ShouldBeTrue();
+        }
+
+        (await owner.GetOutstandingAsync()).ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("lost")]
+    [InlineData("competing")]
+    [InlineData("dispatched")]
+    [InlineData("delayed")]
+    public async Task TokenlessLostTenantReplySettlesOnlyItsPreparedClaim(string mode)
+    {
+        var (owner, other, _) = CreateOwners(deploymentPending: 1);
+        var proxies = Substitute.For<IActorProxyFactory>();
+        var transport = Substitute.For<ITenantWorkQuotaActor>();
+        proxies.CreateActorProxy<ITenantWorkQuotaActor>(Arg.Any<ActorId>(), Arg.Any<string>(), Arg.Any<ActorProxyOptions?>()).Returns(transport);
+        string unit = Guid.NewGuid().ToString("N");
+        string claim = await owner.PrepareProducerClaimAsync(unit);
+        transport.PrepareProducerClaimAsync(unit).Returns(claim);
+        var admission = new WorkAdmission(proxies);
+        WorkReservation? competing = mode == "competing" ? await owner.ReserveAsync(unit, WorkKind.Ingestion, unit) : null;
+        WorkReservation? granted = null;
+        transport.ReserveProducerAsync(unit, claim).Returns(async Task<WorkReservation?> (_) =>
+        {
+            if (mode != "delayed")
+            {
+                granted = (await owner.ReserveProducerAsync(unit, claim)).ShouldNotBeNull();
+                granted.PendingClaim.ShouldBe(claim);
+                (await owner.ReserveProducerAsync(unit, claim)).ShouldBe(granted);
+                if (mode == "dispatched") { (await owner.ConfirmIngestionDispatchAsync(unit, granted.Fence)).ShouldBeTrue(); }
+                (await other.ReserveAsync("other", WorkKind.Ingestion, "other")).ShouldBeNull();
+            }
+            throw new HttpRequestException("tenant reply lost");
+        });
+        var settled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        transport.ReleaseUndispatchedAsync(unit, claim).Returns(async _ =>
+        {
+            bool released = await owner.ReleaseUndispatchedAsync(unit, claim);
+            settled.SetResult(released);
+            return released;
+        });
+        await Should.ThrowAsync<HttpRequestException>(() =>
+            admission.ReserveAsync("first", unit, WorkKind.Ingestion, unit, TestContext.Current.CancellationToken));
+        (await settled.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken)).ShouldBe(mode == "lost");
+        (await owner.ReserveProducerAsync(unit, claim)).ShouldBeNull();
+        (await owner.ReleaseUndispatchedAsync(unit, claim)).ShouldBeFalse();
+        if (mode is "competing" or "dispatched")
+        {
+            (await other.ReserveAsync("other", WorkKind.Ingestion, "other")).ShouldBeNull();
+            var retained = (await owner.FindAsync(unit)).ShouldNotBeNull();
+            retained.PendingClaim.ShouldBe(competing?.PendingClaim);
+            (await owner.ReleaseAsync(unit, retained.Fence)).ShouldBeTrue();
+        }
+
+        var next = (await other.ReserveAsync("other", WorkKind.Ingestion, "other")).ShouldNotBeNull();
+        (await other.ReleaseAsync("other", next.Fence)).ShouldBeTrue();
+        var replacement = (await owner.ReserveAsync(unit, WorkKind.Ingestion, unit)).ShouldNotBeNull();
+        (await owner.ReleaseUndispatchedAsync(unit, claim)).ShouldBeFalse();
+        (await owner.ReserveProducerAsync(unit, claim)).ShouldBeNull();
+        (await owner.FindAsync(unit)).ShouldBe(replacement);
+    }
+
+    [Fact]
+    public async Task ConfirmedDispatchKeepsCapacityWithoutAccumulatingRetryClaims()
+    {
+        var (owner, _, _) = CreateOwners();
+        WorkReservation first = (await owner.ReserveAsync("unit", WorkKind.Ingestion, "unit")).ShouldNotBeNull();
+        WorkReservation second = (await owner.ReserveAsync("unit", WorkKind.Ingestion, "unit")).ShouldNotBeNull();
+        (await owner.ConfirmIngestionDispatchAsync("unit", "foreign")).ShouldBeFalse();
+        (await owner.ConfirmIngestionDispatchAsync("unit", second.Fence)).ShouldBeTrue();
+        (await owner.ReleaseUndispatchedAsync("unit", first.PendingClaim!)).ShouldBeFalse();
+        for (int i = 0; i < 64; i++)
+        {
+            WorkReservation duplicate = (await owner.ReserveAsync("unit", WorkKind.Ingestion, "unit")).ShouldNotBeNull();
+            duplicate.Fence.ShouldBe(first.Fence);
+            duplicate.PendingClaim.ShouldBeNull();
+        }
+
+        (await owner.GetOutstandingAsync()).Single().Fence.ShouldBe(first.Fence);
+        (await owner.TryStartAsync("unit", first.Fence)).ShouldBeTrue();
     }
 
     [Fact]
@@ -1114,8 +1513,10 @@ public sealed class WorkAdmissionQuotaTests
         WorkReservation second = (await owner.ReserveAsync("unit", WorkKind.Ingestion, "unit")).ShouldNotBeNull();
         second.Fence.ShouldBe(first.Fence);
         (await owner.ReleaseUndispatchedAsync(first.WorkId, first.Fence)).ShouldBeFalse();
+        (await owner.ReleaseUndispatchedAsync(first.WorkId, first.PendingClaim!)).ShouldBeFalse();
         (await owner.TryStartAsync(second.WorkId, second.Fence)).ShouldBeTrue();
-        (await owner.ReleaseUndispatchedAsync(first.WorkId, first.Fence)).ShouldBeFalse();
+        (await owner.ReleaseUndispatchedAsync(first.WorkId, first.PendingClaim!)).ShouldBeFalse();
+        (await owner.ReleaseUndispatchedAsync(second.WorkId, second.PendingClaim!)).ShouldBeFalse();
         (await owner.FindAsync("unit")).ShouldNotBeNull().Running.ShouldBeTrue();
     }
 
@@ -1145,12 +1546,12 @@ public sealed class WorkAdmissionQuotaTests
         await state.Received(3).SaveStateAsync(Arg.Any<CancellationToken>());
     }
 
-    private static WorkflowState CreateIngestionWorkflowState(string instanceId, string tenantId, WorkflowRuntimeStatus status, bool includePayload)
+    private static WorkflowState CreateIngestionWorkflowState(string instanceId, string tenantId, WorkflowRuntimeStatus status, bool includePayload, string workflow = nameof(IngestionWorkflow))
     {
         JsonDaprSerializer serializer = new(MemoriesJsonContext.Options);
         Type metadataType = Type.GetType("Dapr.Workflow.Client.WorkflowMetadata, Dapr.Workflow", throwOnError: true)!;
         DateTime created = new(2026, 12, 12, 10, 0, 0, DateTimeKind.Utc);
-        object metadata = Activator.CreateInstance(metadataType, instanceId, nameof(IngestionWorkflow), status, created, created, serializer)!;
+        object metadata = Activator.CreateInstance(metadataType, instanceId, workflow, status, created, created, serializer)!;
         if (includePayload)
         {
             IngestionInput input = new()
@@ -1189,9 +1590,10 @@ public sealed class WorkAdmissionQuotaTests
         DeploymentIngestionHeadroom = 1,
     };
 
-    private static (TenantWorkQuotaActor First, TenantWorkQuotaActor Second, DeploymentWorkQuotaActor Global) CreateOwners()
+    internal static (TenantWorkQuotaActor First, TenantWorkQuotaActor Second, DeploymentWorkQuotaActor Global) CreateOwners(int deploymentPending = 2)
     {
-        IOptions<WorkAdmissionOptions> limits = Options.Create(Limits());
+        IOptions<WorkAdmissionOptions> limits = Options.Create(deploymentPending == 2 ? Limits()
+            : new WorkAdmissionOptions { DeploymentPending = deploymentPending, TenantPending = 1 });
         ActorHost globalHost = ActorHost.CreateForTest<DeploymentWorkQuotaActor>(new ActorTestOptions { ActorId = new ActorId("deployment") });
         DeploymentWorkQuotaActor global = new(globalHost, limits, new FakeTimeProvider());
         SubstituteActorState<DeploymentReservation>(global);
@@ -1211,6 +1613,11 @@ public sealed class WorkAdmissionQuotaTests
     private static IActorStateManager SubstituteActorState<T>(Actor actor, Dictionary<string, T>? seed = null)
     {
         IActorStateManager state = Substitute.For<IActorStateManager>();
+        Dictionary<string, string> prepared = new(StringComparer.Ordinal);
+        state.GetOrAddStateAsync(Arg.Any<string>(), Arg.Any<Dictionary<string, string>>(), Arg.Any<CancellationToken>())
+            .Returns(_ => prepared);
+        state.SetStateAsync(Arg.Any<string>(), Arg.Any<Dictionary<string, string>>(), Arg.Any<CancellationToken>())
+            .Returns(info => { prepared = info.Arg<Dictionary<string, string>>(); return Task.CompletedTask; });
         Dictionary<string, T> persisted = seed ?? new(StringComparer.Ordinal);
         Dictionary<string, long> turns = new(StringComparer.Ordinal);
         Dictionary<string, DateTimeOffset> released = new(StringComparer.Ordinal);

@@ -29,8 +29,69 @@ public sealed class WorkAdmission
     }
 
     /// <summary>Reserves one unit after authorization and before an irreversible handoff.</summary>
-    internal Task<WorkReservation?> ReserveAsync(string tenantId, string workId, WorkKind kind, string? workflowId, CancellationToken token)
-        => Tenant(Partition(tenantId)).ReserveAsync(workId, kind, workflowId).WaitAsync(_requestBudget, _clock, token);
+    internal async Task<WorkReservation?> ReserveAsync(string tenantId, string workId, WorkKind kind, string? workflowId, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        ITenantWorkQuotaActor owner = Tenant(Partition(tenantId));
+        if (kind != WorkKind.Ingestion || workflowId != workId)
+        {
+            return await owner.ReserveAsync(workId, kind, workflowId).WaitAsync(_requestBudget, _clock, token).ConfigureAwait(false);
+        }
+
+        long started = _clock.GetTimestamp();
+        string claim = await owner.PrepareProducerClaimAsync(workId).WaitAsync(_requestBudget, _clock, token).ConfigureAwait(false);
+        TimeSpan remaining = _requestBudget - _clock.GetElapsedTime(started);
+        if (remaining <= TimeSpan.Zero) { throw new TimeoutException("Work admission deadline expired."); }
+        Task<WorkReservation?>? reserve = null;
+        try
+        {
+            reserve = owner.ReserveProducerAsync(workId, claim);
+            return await reserve.WaitAsync(remaining, _clock, token).ConfigureAwait(false);
+        }
+        catch
+        {
+            // The producer has not reached dispatch. The actor can cancel an
+            // unused ticket or release the issued claim even with no RPC reply.
+            _ = SettleProducerAsync(owner, workId, claim, reserve);
+            throw;
+        }
+    }
+
+    private static async Task SettleProducerAsync(ITenantWorkQuotaActor owner, string workId, string claim,
+        Task<WorkReservation?>? reserve)
+    {
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                await owner.ReleaseUndispatchedAsync(workId, claim).WaitAsync(_requestBudget).ConfigureAwait(false);
+                break;
+            }
+            catch (Exception)
+            {
+                // A lost settlement reply is safe to retry with this one-use identity.
+            }
+        }
+
+        if (reserve is not null)
+        {
+            try { await reserve.ConfigureAwait(false); }
+            catch (Exception) { /* Observed after the caller timed out. */ }
+        }
+    }
+
+    /// <summary>Retires producer claims once the workflow may own its existing slot.</summary>
+    internal Task<bool> ConfirmIngestionDispatchAsync(string tenantId, WorkReservation work)
+        => Tenant(Partition(tenantId)).ConfirmIngestionDispatchAsync(work.WorkId, work.Fence).WaitAsync(_requestBudget, _clock);
+
+    /// <summary>Surrenders exactly this pending producer claim, including legacy exclusive reservations.</summary>
+    internal Task<bool> ReleaseUndispatchedAsync(string tenantId, WorkReservation work)
+    {
+        string? claim = PendingClaim(work);
+        return claim is null
+            ? Task.FromResult(false)
+            : Tenant(Partition(tenantId)).ReleaseUndispatchedAsync(work.WorkId, claim).WaitAsync(_requestBudget, _clock);
+    }
 
     /// <summary>Acquires running capacity for an exact, previously reserved identity and returns its current state.</summary>
     internal Task<WorkReservation?> StartOwnedAsync(string tenantId, WorkReservation work, CancellationToken token)
@@ -133,6 +194,9 @@ public sealed class WorkAdmission
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"memories-admission:{tenantId}")));
     }
+
+    private static string? PendingClaim(WorkReservation work)
+        => work.Running || work.Releasing ? null : work.PendingClaim ?? (work.ExclusivePending ? work.Fence : null);
 
     private static async Task SettleLateReservationAsync(ITenantWorkQuotaActor owner, Task<WorkReservation?> reserve)
     {

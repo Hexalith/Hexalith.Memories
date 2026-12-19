@@ -162,7 +162,21 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
         }
     }
 
+    /// <inheritdoc/>
+    public async Task ValidateFailedRetryAsync(FailedUnitRecord record, IngestionInput input, CancellationToken cancellationToken)
+        => _ = await ProveFailedRetryAsync(record, input, cancellationToken).ConfigureAwait(false);
+
+    /// <inheritdoc/>
     public async Task<string> ScheduleFailedRetryAsync(FailedUnitRecord record, IngestionInput input, CancellationToken cancellationToken = default)
+    {
+        // Recheck after the atomic claim. Admission compares this exact predecessor again.
+        var (previous, retryInput) = await ProveFailedRetryAsync(record, input, cancellationToken).ConfigureAwait(false);
+        string attemptId = "retry-" + Guid.NewGuid().ToString("N");
+        return await ScheduleCoreAsync(attemptId, retryInput, previous, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<(SourceInventoryEntry? Previous, IngestionInput Input)> ProveFailedRetryAsync(
+        FailedUnitRecord record, IngestionInput input, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(record);
         ArgumentNullException.ThrowIfNull(input);
@@ -190,9 +204,7 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
             || (previous is null && (stored.SourceInventoryTracked || stored.FailedRetry is not null
                 || (!legacyDedup && stored.SourceType == SourceType.Event && previousWorkflow.StartsWith("dedup:", StringComparison.Ordinal)))))
         { throw new FailedRetryEligibilityException("failed-retry-workflow-proof-mismatch"); }
-        string attemptId = "retry-" + Guid.NewGuid().ToString("N");
-        return await ScheduleCoreAsync(attemptId, input with
-        { FailedRetry = new(previousWorkflow, record.MemoryUnitId), Revision = stored.Revision }, previous, cancellationToken).ConfigureAwait(false);
+        return (previous, input with { FailedRetry = new(previousWorkflow, record.MemoryUnitId), Revision = stored.Revision });
     }
 
     /// <summary>Exception data key marking workflow dispatch failures where absence in Dapr could not be proven.</summary>
@@ -223,11 +235,11 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
             throw new InvalidOperationException("work-admission-handoff-mismatch");
         }
 
-        return ScheduleCoreAsync(instanceId, input, null, cancellationToken, alreadyAdmitted: true, ownershipGeneration);
+        return ScheduleCoreAsync(instanceId, input, null, cancellationToken, work, ownershipGeneration);
     }
 
     private async Task<string> ScheduleCoreAsync(string instanceId, IngestionInput input, SourceInventoryEntry? previous,
-        CancellationToken cancellationToken, bool alreadyAdmitted = false, string? ownershipGeneration = null, Action? onDispatched = null)
+        CancellationToken cancellationToken, WorkReservation? work = null, string? ownershipGeneration = null, Action? onDispatched = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(instanceId);
         ArgumentNullException.ThrowIfNull(input);
@@ -235,6 +247,17 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
         IngestionIdentityGuard.Input(input, instanceId);
         if (ownershipGeneration is not null && _sourceInventory is null)
         { throw new InvalidOperationException("unit-ownership-inventory-required"); }
+        input = await IngestionPayloadClaimCheck.NormalizeSourceAsync(_payloadStore, input, cancellationToken).ConfigureAwait(false);
+        if (input.RefreshExistingSource)
+        {
+            ArgumentNullException.ThrowIfNull(input.ContentBytes);
+            input = input with
+            {
+                RefreshIdentityDigest = SourceRefreshProtocol.CreateIdentityDigest(
+                    input.SourceUri, input.ContentType, input.SourceRevisionNumber, input.Metadata, input.ContentBytes),
+            };
+        }
+
         bool requireExistingAdmission = false;
         bool existingWorkflowTerminal = false;
         if (_sourceInventory is not null && input.FailedRetry is null)
@@ -255,30 +278,27 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
                 existingWorkflowTerminal = existing.RuntimeStatus is WorkflowRuntimeStatus.Completed or WorkflowRuntimeStatus.Failed;
             }
         }
-        input = await IngestionPayloadClaimCheck.NormalizeSourceAsync(_payloadStore, input, cancellationToken).ConfigureAwait(false);
-        bool needsReservation = !requireExistingAdmission && !alreadyAdmitted && _admission is not null;
-        if (needsReservation && input.Revision is null)
+        bool needsReservation = !requireExistingAdmission && work is null && _admission is not null;
+        // The coordinator owns pre-admitted work on failure. A reservation opened here belongs
+        // to this call only until dispatch, or after a definitive absence has been observed.
+        bool releaseOwned = needsReservation;
+        await using WorkAdmissionLease pending = new(() => releaseOwned
+            ? SettlePendingAsync(input.TenantId, work)
+            : Task.CompletedTask);
+        // Failed retries allocate a fresh attempt ID. A quota refusal must not
+        // append an unscheduled obligation for each of those disposable IDs.
+        if (needsReservation && (input.Revision is null || input.FailedRetry is not null))
         {
-            await ReserveWorkAsync().ConfigureAwait(false);
+            work = await ReserveWorkAsync().ConfigureAwait(false);
         }
 
         if (input.RefreshExistingSource)
         {
-            IngestionInputValidator.Validate(input, requireInlineRefreshContent: true);
             if (_refreshPublication is null) { throw new InvalidOperationException("source-refresh-unavailable"); }
-            if (_sourceInventory is not null && input.FailedRetry is null && input.ContentBytes is not null)
+            if (_sourceInventory is not null && input.FailedRetry is null
+                && await _sourceInventory.IsCompletedAdmissionAsync(instanceId, input, cancellationToken).ConfigureAwait(false))
             {
-                string refreshDigest = SourceRefreshProtocol.CreateIdentityDigest(
-                    input.SourceUri,
-                    input.ContentType,
-                    input.SourceRevisionNumber,
-                    input.Metadata,
-                    input.ContentBytes);
-                if (await _sourceInventory.IsCompletedAdmissionAsync(instanceId, input with { RefreshIdentityDigest = refreshDigest }, cancellationToken).ConfigureAwait(false))
-                {
-                    await ReleaseDuplicatePostCompletionWorkAsync(input.TenantId, instanceId, alreadyAdmitted).ConfigureAwait(false);
-                    return instanceId;
-                }
+                return await ConvergedAsync(dispatched: false).ConfigureAwait(false);
             }
 
             input = input with { RefreshIdentityDigest = await _refreshPublication.PrepareAsync(input, cancellationToken).ConfigureAwait(false) };
@@ -291,8 +311,7 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
                 SourceInventoryAdmissionResult admission = await _sourceInventory.AdmitWithOwnershipAsync(instanceId, input, cancellationToken, requireExistingAdmission, ownershipGeneration).ConfigureAwait(false);
                 if (admission.AlreadyCompleted)
                 {
-                    await ReleaseDuplicatePostCompletionWorkAsync(input.TenantId, instanceId, alreadyAdmitted).ConfigureAwait(false);
-                    return instanceId;
+                    return await ConvergedAsync(dispatched: false).ConfigureAwait(false);
                 }
 
                 ownsAdmission = admission.OwnsAdmission;
@@ -309,12 +328,7 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
                 // acknowledgement without scheduling a second execution or fresh candidate.
                 await _inFlightRegistry.TrackAsync(new(input.TenantId, instanceId, _timeProvider.GetUtcNow()), cancellationToken).ConfigureAwait(false);
                 await _sourceInventory.SetSchedulingAsync(input.TenantId, input.SourceUri, instanceId, "Scheduled", cancellationToken).ConfigureAwait(false);
-                if (existingWorkflowTerminal)
-                {
-                    await ReleaseDuplicatePostCompletionWorkAsync(input.TenantId, instanceId, alreadyAdmitted).ConfigureAwait(false);
-                }
-
-                return instanceId;
+                return await ConvergedAsync(dispatched: !existingWorkflowTerminal).ConfigureAwait(false);
             }
         }
         IngestionInput slimInput;
@@ -330,9 +344,9 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
                 .ConfigureAwait(false);
 
             // A refused reservation must remain provably undispatched (Preparing).
-            if (needsReservation && input.Revision is not null)
+            if (needsReservation && work is null)
             {
-                await ReserveWorkAsync().ConfigureAwait(false);
+                work = await ReserveWorkAsync().ConfigureAwait(false);
             }
 
             IngestionWorkflowInFlightEntry trackedEntry = new(input.TenantId, instanceId, _timeProvider.GetUtcNow());
@@ -344,11 +358,13 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
                 await _sourceInventory.SetSchedulingAsync(input.TenantId, input.SourceUri, instanceId, "Scheduling", cancellationToken,
                     requireLiveUnit: input.Revision is not null && input.FailedRetry is null).ConfigureAwait(false);
             }
+            cancellationToken.ThrowIfCancellationRequested();
         }
         catch (InvalidOperationException ex) when (ex.Message == "source-inventory-scheduling-conflict" && _sourceInventory is not null && input.FailedRetry is null)
         {
-            if (await TryConvergeExistingWorkflowAsync(instanceId, input, cancellationToken).ConfigureAwait(false))
+            if (await TryConvergeExistingWorkflowAsync(instanceId, input, cancellationToken, work).ConfigureAwait(false))
             {
+                releaseOwned = false;
                 return instanceId;
             }
 
@@ -371,9 +387,10 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
             throw;
         }
 
+        releaseOwned = false;
+        bool acknowledged = false;
         try
         {
-            cancellationToken.ThrowIfCancellationRequested();
             string accepted = await _workflowClient.ScheduleNewWorkflowAsync(nameof(IngestionWorkflow), instanceId, slimInput, null, cancellationToken).ConfigureAwait(false);
             if (accepted != instanceId)
             {
@@ -381,16 +398,18 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
                 mismatch.Data[AmbiguousHandoffKey] = true;
                 throw mismatch;
             }
+            acknowledged = true;
             onDispatched?.Invoke();
             if (_sourceInventory is not null)
             {
                 await _sourceInventory.SetSchedulingAsync(input.TenantId, input.SourceUri, instanceId, "Scheduled", cancellationToken).ConfigureAwait(false);
             }
-            return accepted;
+            return await ConvergedAsync(dispatched: true).ConfigureAwait(false);
         }
         catch (OperationCanceledException ex)
         {
             ex.Data[AmbiguousHandoffKey] = true;
+            await SettlePendingAsync(input.TenantId, work, dispatched: true).ConfigureAwait(false);
             throw;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -399,14 +418,16 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
             {
                 bool verifiedAbsent;
                 bool converged;
+                bool canceled;
                 try
                 {
-                    (verifiedAbsent, converged) = await TryInspectOrConvergeAfterScheduleFailureAsync(
-                        instanceId, input, cancellationToken).ConfigureAwait(false);
+                    (verifiedAbsent, converged, canceled) = await InspectScheduleFailureAsync(
+                        instanceId, input, cancellationToken, work).ConfigureAwait(false);
                 }
                 catch (Exception inspectionFailure)
                 {
                     inspectionFailure.Data[AmbiguousHandoffKey] = true;
+                    await SettlePendingAsync(input.TenantId, work, dispatched: true).ConfigureAwait(false);
                     throw;
                 }
 
@@ -415,10 +436,18 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
                     return instanceId;
                 }
 
-                if (!verifiedAbsent)
+                if (canceled)
+                {
+                    // A matching canceled instance cannot own a live handoff.
+                    releaseOwned = needsReservation;
+                    throw new InvalidOperationException("accepted-ingestion-workflow-not-convergeable", ex);
+                }
+
+                if (!verifiedAbsent || acknowledged || IsHandoffAmbiguous(ex))
                 {
                     // Cannot prove workflow is absent; never delete a potentially live concurrent winner's tracking entry.
                     ex.Data[AmbiguousHandoffKey] = true;
+                    await SettlePendingAsync(input.TenantId, work, dispatched: true).ConfigureAwait(false);
                     LogWorkflowSchedulingFailed(_logger, ex, input.TenantId, instanceId);
                     throw;
                 }
@@ -426,7 +455,10 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
             else
             {
                 ex.Data[AmbiguousHandoffKey] = true;
+                await SettlePendingAsync(input.TenantId, work, dispatched: true).ConfigureAwait(false);
             }
+
+            releaseOwned = needsReservation && !IsHandoffAmbiguous(ex);
 
             try
             {
@@ -441,29 +473,25 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
             throw;
         }
 
-        async Task ReserveWorkAsync()
+        async Task<WorkReservation> ReserveWorkAsync()
+            => await _admission!.ReserveAsync(input.TenantId, instanceId, WorkKind.Ingestion, instanceId, cancellationToken)
+                .ConfigureAwait(false) ?? throw new WorkAdmissionRefusedException();
+
+        async Task<string> ConvergedAsync(bool dispatched)
         {
-            if (await _admission!.ReserveAsync(input.TenantId, instanceId, WorkKind.Ingestion, instanceId, cancellationToken)
-                .ConfigureAwait(false) is null)
-            {
-                throw new WorkAdmissionRefusedException();
-            }
+            releaseOwned = false;
+            await SettlePendingAsync(input.TenantId, work, dispatched).ConfigureAwait(false);
+            return instanceId;
         }
     }
 
     /// <summary>Attempts to converge a scheduling conflict onto an already-live or completed eligible workflow.</summary>
-    internal async Task<bool> TryConvergeExistingWorkflowAsync(string instanceId, IngestionInput input, CancellationToken cancellationToken)
+    internal async Task<bool> TryConvergeExistingWorkflowAsync(string instanceId, IngestionInput input, CancellationToken cancellationToken, WorkReservation? work = null)
     {
         if (_sourceInventory is not null
             && !await _sourceInventory.CanConvergeWorkflowAsync(instanceId, input, cancellationToken).ConfigureAwait(false))
         {
             return false;
-        }
-
-        if (_sourceInventory is not null
-            && await _sourceInventory.IsCompletedAdmissionAsync(instanceId, input, cancellationToken).ConfigureAwait(false))
-        {
-            return true;
         }
 
         WorkflowState? observed;
@@ -476,26 +504,35 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
             return false;
         }
 
+        // Completed inventory can outlive a workflow, but cannot override a conflicting
+        // live identity or a terminal failure after the inventory update.
+        if (observed?.Exists == true)
+        {
+            if (!MatchesScheduledIdentity(observed, input))
+            {
+                throw new InvalidOperationException("source-inventory-existing-workflow-identity");
+            }
+
+            if (!await IsObservedWorkflowConvergeableAsync(instanceId, input, observed, cancellationToken).ConfigureAwait(false))
+            {
+                return false;
+            }
+        }
+
+        if (observed?.RuntimeStatus == WorkflowRuntimeStatus.Completed && observed.Exists
+            || _sourceInventory is not null
+                && await _sourceInventory.IsCompletedAdmissionAsync(instanceId, input, cancellationToken).ConfigureAwait(false))
+        {
+            await SettlePendingAsync(input.TenantId, work).ConfigureAwait(false);
+            return true;
+        }
+
         if (observed?.Exists != true)
         {
             return false;
         }
 
-        if (!MatchesScheduledIdentity(observed, input))
-        {
-            throw new InvalidOperationException("source-inventory-existing-workflow-identity");
-        }
-
-        if (!await IsObservedWorkflowConvergeableAsync(instanceId, input, observed, cancellationToken).ConfigureAwait(false))
-        {
-            return false;
-        }
-
-        if (observed.RuntimeStatus == WorkflowRuntimeStatus.Completed)
-        {
-            return true;
-        }
-
+        await SettlePendingAsync(input.TenantId, work, dispatched: true).ConfigureAwait(false);
         await _inFlightRegistry.TrackAsync(new(input.TenantId, instanceId, _timeProvider.GetUtcNow()), cancellationToken).ConfigureAwait(false);
         if (_sourceInventory is not null)
         {
@@ -509,7 +546,14 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
     internal async Task<(bool VerifiedAbsent, bool Converged)> TryInspectOrConvergeAfterScheduleFailureAsync(
         string instanceId,
         IngestionInput input,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, WorkReservation? work = null)
+    {
+        var result = await InspectScheduleFailureAsync(instanceId, input, cancellationToken, work).ConfigureAwait(false);
+        return (result.VerifiedAbsent, result.Converged);
+    }
+
+    private async Task<(bool VerifiedAbsent, bool Converged, bool Canceled)> InspectScheduleFailureAsync(
+        string instanceId, IngestionInput input, CancellationToken cancellationToken, WorkReservation? work)
     {
         WorkflowState? observed;
         try
@@ -518,12 +562,12 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
         }
         catch (Exception)
         {
-            return (VerifiedAbsent: false, Converged: false);
+            return (VerifiedAbsent: false, Converged: false, Canceled: false);
         }
 
         if (observed?.Exists != true)
         {
-            return (VerifiedAbsent: true, Converged: false);
+            return (VerifiedAbsent: true, Converged: false, Canceled: false);
         }
 
         if (!MatchesScheduledIdentity(observed, input))
@@ -531,29 +575,36 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
             throw new InvalidOperationException("source-inventory-existing-workflow-identity");
         }
 
+        if (observed.RuntimeStatus == WorkflowRuntimeStatus.Canceled)
+        {
+            return (VerifiedAbsent: false, Converged: false, Canceled: true);
+        }
+
         if (_sourceInventory is not null
             && !await _sourceInventory.CanConvergeWorkflowAsync(instanceId, input, cancellationToken).ConfigureAwait(false))
         {
-            return (VerifiedAbsent: false, Converged: false);
+            return (VerifiedAbsent: false, Converged: false, Canceled: false);
         }
 
         if (!await IsObservedWorkflowConvergeableAsync(instanceId, input, observed, cancellationToken).ConfigureAwait(false))
         {
-            return (VerifiedAbsent: false, Converged: false);
+            return (VerifiedAbsent: false, Converged: false, Canceled: false);
         }
 
         if (observed.RuntimeStatus == WorkflowRuntimeStatus.Completed)
         {
-            return (VerifiedAbsent: false, Converged: true);
+            await SettlePendingAsync(input.TenantId, work).ConfigureAwait(false);
+            return (VerifiedAbsent: false, Converged: true, Canceled: false);
         }
 
+        await SettlePendingAsync(input.TenantId, work, dispatched: true).ConfigureAwait(false);
         await _inFlightRegistry.TrackAsync(new(input.TenantId, instanceId, _timeProvider.GetUtcNow()), cancellationToken).ConfigureAwait(false);
         if (_sourceInventory is not null)
         {
             await _sourceInventory.SetSchedulingAsync(input.TenantId, input.SourceUri, instanceId, "Scheduled", cancellationToken).ConfigureAwait(false);
         }
 
-        return (VerifiedAbsent: false, Converged: true);
+        return (VerifiedAbsent: false, Converged: true, Canceled: false);
     }
 
     private async Task<bool> IsObservedWorkflowConvergeableAsync(
@@ -563,6 +614,7 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
         CancellationToken cancellationToken)
     {
         if (observed.RuntimeStatus is WorkflowRuntimeStatus.Failed
+            or WorkflowRuntimeStatus.Canceled
             or WorkflowRuntimeStatus.Terminated
             or WorkflowRuntimeStatus.Suspended)
         {
@@ -595,17 +647,33 @@ internal sealed partial class DaprIngestionWorkflowScheduler : IIngestionWorkflo
             && prior.Revision == input.Revision;
     }
 
-    private async Task ReleaseDuplicatePostCompletionWorkAsync(string tenantId, string instanceId, bool alreadyAdmitted)
+    private async Task SettlePendingAsync(string tenantId, WorkReservation? work, bool dispatched = false)
     {
-        if (alreadyAdmitted && _admission is not null)
+        if (work is null || _admission is null) { return; }
+        try
         {
-            ITenantWorkQuotaActor owner = _admission.Tenant(WorkAdmission.Partition(tenantId));
-            if (await owner.FindAsync(instanceId).ConfigureAwait(false) is { Running: false, Releasing: false } pending)
+            // After a confirmed or ambiguous handoff, protect the shared slot once. No
+            // producer can release it, and further attempts need no additional claims.
+            if (dispatched)
             {
-                _ = await owner.ReleaseAsync(pending.WorkId, pending.Fence).ConfigureAwait(false);
+                if (work.PendingClaim is not null)
+                {
+                    await _admission.ConfirmIngestionDispatchAsync(tenantId, work).ConfigureAwait(false);
+                }
+            }
+            else
+            {
+                await _admission.ReleaseUndispatchedAsync(tenantId, work).ConfigureAwait(false);
             }
         }
+        catch (Exception ex)
+        {
+            LogPendingReleaseFailure(_logger, ex, tenantId, work.WorkId);
+        }
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Could not settle pending ingestion quota for tenant {TenantId} and workflow {InstanceId}.")]
+    private static partial void LogPendingReleaseFailure(ILogger logger, Exception exception, string tenantId, string instanceId);
 
     internal static Task<IngestionInput> PrepareInputAsync(
         IWorkflowPayloadStore payloadStore,

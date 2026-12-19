@@ -6,15 +6,19 @@ using Query = NRedisStack.Search.Query;
 using Dapr.Workflow;
 using Hexalith.EventStore.Client.Queries;
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.EventStore.Keys;
 using Hexalith.Memories.IntegrationTests.Fixtures;
 using Hexalith.Memories.Server.Activities.Cases;
 using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.DerivedStores;
+using Hexalith.Memories.Server.Cases;
+using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Graph;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.Search;
+using Hexalith.Memories.Server.NaturalLanguage;
 using Hexalith.Memories.TestHelpers.Factories;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -29,13 +33,225 @@ using StackExchange.Redis;
 [Trait("Category", "Integration")]
 public sealed class RefreshPublicationIntegrationTests(RedisStackFixture redis, FalkorDbFixture graph) : IClassFixture<FalkorDbFixture>
 {
+    [Theory]
+    [InlineData("candidate-foreign")]
+    [InlineData("prior-foreign")]
+    [InlineData("prior-type")]
+    [InlineData("prior-omitted-vector")]
+    [InlineData("candidate-case")]
+    [InlineData("prior-epoch")]
+    [InlineData("prior-source")]
+    [InlineData("epoch-overflow")]
+    [InlineData("valid")]
+    public async Task RefreshValidatesBothSetsBeforeAnyVisibilityChange(string fault)
+    {
+        const string caseId = "01ARZ3NDEKTSV4RRFFQ69G5FAV", source = "urn:synthetic:refresh";
+        const string prior = "01ARZ3NDEKTSV4RRFFQ69G5FAW", candidate = "01ARZ3NDEKTSV4RRFFQ69G5FAX";
+        string tenant = "a" + Guid.NewGuid().ToString("N")[..19];
+        string foreign = "b" + tenant[1..];
+        var token = TestContext.Current.CancellationToken;
+        var db = redis.Connection.GetDatabase();
+        var inventory = new SourceInventoryStore(redis.Connection, new QueryCursorCodec(new EphemeralDataProtectionProvider(), "RefreshGuard"));
+        var publication = new RefreshPublicationStore(redis.Connection, inventory, graph.Connection);
+        var revision = new ProjectionRevision(9007199254740993, 1, 1);
+        var input = Input(tenant, caseId, source, "next", "refresh", 2, null);
+        input = input with { RefreshIdentityDigest = await publication.PrepareAsync(input, token), Revision = revision, ExpectedMemoryUnitId = prior };
+        string pointer = DedupKeyBuilder.BuildKey(tenant, caseId, source);
+        await db.StringSetAsync(pointer, prior);
+        async Task<string> StageAsync(string owner, string unit)
+        {
+            string key = IndexSchemaDefinitions.BuildSyntacticKey(owner, unit);
+            await SourcePublicationVisibility.WriteRevisionAsync(db, owner, caseId, unit, revision, Hexalith.Memories.EventStore.Keys.KeyFamily.Syntactic,
+                [(key, [new("tenantId", owner), new("caseId", caseId), new("sourceUri", source), new("id", unit)])], true, source);
+            return key;
+        }
+
+        string previous = await StageAsync(tenant, prior);
+        string next = await StageAsync(tenant, candidate);
+        string other = await StageAsync(foreign, candidate);
+        await db.HashSetAsync(previous, SourcePublicationVisibility.Field, "1");
+        await db.HashSetAsync(other, SourcePublicationVisibility.Field, "sentinel");
+        string previousSet = SourcePublicationVisibility.Keys(tenant, prior);
+        string candidateSet = SourcePublicationVisibility.Keys(tenant, candidate);
+        string badType = IndexSchemaDefinitions.BuildSemanticKey(tenant, prior);
+        switch (fault)
+        {
+            case "candidate-foreign": await db.SetAddAsync(candidateSet, other); break;
+            case "prior-foreign": await db.SetAddAsync(previousSet, other); break;
+            case "prior-omitted-vector":
+                await SourcePublicationVisibility.WriteRevisionAsync(db, tenant, caseId, prior, revision,
+                    Hexalith.Memories.EventStore.Keys.KeyFamily.RawVector,
+                    [(badType, [new("tenantId", tenant), new("caseId", caseId), new("memoryUnitId", prior)])], true, source);
+                await db.SetRemoveAsync(previousSet, badType);
+                break;
+            case "prior-type":
+                await db.StringSetAsync(badType, "unchanged");
+                await db.SetAddAsync(previousSet, badType);
+                break;
+            case "candidate-case": await db.HashSetAsync(next, "caseId", "foreign"); break;
+            case "prior-epoch": await db.HashSetAsync(previous, "embeddingConfigurationEpoch", "2"); break;
+            case "prior-source": await db.HashSetAsync(previous, "sourceUri", "other-source"); break;
+            case "epoch-overflow": await db.StringSetAsync(GraphPublicationReadGate.EpochKey(tenant), long.MaxValue); break;
+        }
+
+        bool valid = fault == "valid";
+        (await publication.PublishAsync(input, candidate, token)).ShouldBe(valid);
+        (await db.StringGetAsync(pointer)).ToString().ShouldBe(valid ? candidate : prior);
+        (await db.HashGetAsync(previous, SourcePublicationVisibility.Field)).ToString().ShouldBe(valid ? "0" : "1");
+        (await db.HashGetAsync(next, SourcePublicationVisibility.Field)).ToString().ShouldBe(valid ? "1" : "0");
+        (await db.HashGetAsync(other, SourcePublicationVisibility.Field)).ToString().ShouldBe("sentinel");
+        if (fault == "prior-type") { (await db.StringGetAsync(badType)).ToString().ShouldBe("unchanged"); }
+        (await db.HashLengthAsync(GraphPublicationReadGate.JournalKey(tenant))).ShouldBe(0);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OrdinaryPublicationValidatesEveryMemberBeforeChangingVisibility(bool revisioned)
+    {
+        const string caseId = "01ARZ3NDEKTSV4RRFFQ69G5FAV", source = "urn:synthetic:ordinary";
+        const string unit = "01ARZ3NDEKTSV4RRFFQ69G5FAX";
+        string tenant = "a" + Guid.NewGuid().ToString("N")[..19];
+        var token = TestContext.Current.CancellationToken;
+        var db = redis.Connection.GetDatabase();
+        var inventory = new SourceInventoryStore(redis.Connection, new QueryCursorCodec(new EphemeralDataProtectionProvider(), "OrdinaryGuard"));
+        var publication = new RefreshPublicationStore(redis.Connection, inventory, graph.Connection);
+        ProjectionRevision? revision = revisioned ? new(2, 1, 1) : null;
+        Task<bool> PublishAsync() => publication.CommitOrdinaryAsync(tenant, caseId, source, unit, token, revision);
+        Task<bool> DuplicateAsync() => publication.CommitOrdinaryAsync(tenant, caseId, source, unit, token, requirePublishedWinner: true);
+        string set = SourcePublicationVisibility.Keys(tenant, unit);
+        string syntax = IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit);
+        string vector = IndexSchemaDefinitions.BuildSemanticKey(tenant, unit);
+        string foreign = IndexSchemaDefinitions.BuildSemanticKey("b" + tenant[1..], unit);
+        await db.StringSetAsync(DedupKeyBuilder.BuildKey(tenant, caseId, source), unit);
+        if (revision is not null)
+        {
+            await SourcePublicationVisibility.WriteRevisionAsync(db, tenant, caseId, unit, revision, KeyFamily.Syntactic,
+                [(syntax, [new("tenantId", tenant), new("caseId", caseId), new("sourceUri", source), new("id", unit)])], true, source);
+            await SourcePublicationVisibility.WriteRevisionAsync(db, tenant, caseId, unit, revision, KeyFamily.RawVector,
+                [(vector, [new("tenantId", tenant), new("caseId", caseId), new("memoryUnitId", unit)])], true, source);
+        }
+
+        foreach (string key in new[] { syntax, vector, foreign })
+        {
+            await db.HashSetAsync(key, [new("tenantId", tenant), new("caseId", caseId), new(key == syntax ? "id" : "memoryUnitId", unit),
+                new(SourcePublicationVisibility.Field, key == foreign ? "sentinel" : "0")]);
+            if (revisioned)
+            {
+                await db.HashSetAsync(key, [new("schemaGeneration", "1"), new("embeddingConfigurationEpoch", "1"), new(RedisProjectionFence.SourceVersionField, "2")]);
+            }
+            await db.SetAddAsync(set, key);
+        }
+
+        (await PublishAsync()).ShouldBeFalse();
+        (await db.HashGetAsync(foreign, SourcePublicationVisibility.Field)).ToString().ShouldBe("sentinel");
+        await db.SetRemoveAsync(set, foreign);
+        foreach (string field in new[] { "tenantId", "caseId", "memoryUnitId" })
+        {
+            RedisValue original = await db.HashGetAsync(vector, field);
+            await db.HashSetAsync(vector, field, "other");
+            (await PublishAsync()).ShouldBeFalse();
+            await db.HashSetAsync(vector, field, original);
+        }
+
+        await db.HashSetAsync(vector, "id", "other");
+        (await PublishAsync()).ShouldBeFalse();
+        await db.HashDeleteAsync(vector, "id");
+        string wrongType = IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(tenant, unit);
+        await db.StringSetAsync(wrongType, "unchanged");
+        await db.SetAddAsync(set, wrongType);
+        (await PublishAsync()).ShouldBeFalse();
+        (await db.StringGetAsync(wrongType)).ToString().ShouldBe("unchanged");
+        await db.SetRemoveAsync(set, wrongType);
+        (await db.HashGetAsync(syntax, SourcePublicationVisibility.Field)).ToString().ShouldBe("0");
+        (await db.HashGetAsync(vector, SourcePublicationVisibility.Field)).ToString().ShouldBe("0");
+        await db.HashSetAsync(syntax, "sourceUri", source);
+        (await DuplicateAsync()).ShouldBeFalse();
+        (await db.HashGetAsync(syntax, SourcePublicationVisibility.Field)).ToString().ShouldBe("0");
+        (await PublishAsync()).ShouldBeTrue();
+        (await publication.CommitOrdinaryAsync(tenant, caseId, source, unit, token)).ShouldBeTrue();
+        (await db.HashGetAsync(syntax, SourcePublicationVisibility.Field)).ToString().ShouldBe("1");
+        (await db.HashGetAsync(vector, SourcePublicationVisibility.Field)).ToString().ShouldBe("1");
+        (await DuplicateAsync()).ShouldBeTrue();
+        string pointer = DedupKeyBuilder.BuildKey(tenant, caseId, source);
+        await db.StringSetAsync(pointer, "changed");
+        (await DuplicateAsync()).ShouldBeFalse();
+        await db.StringSetAsync(pointer, unit);
+        if (revision is not null)
+        {
+            (await RedisProjectionFence.CompensateAsync(db, tenant, caseId, unit, revision, KeyFamily.Syntactic, set)).ShouldBeTrue();
+            (await RedisProjectionFence.CompensateAsync(db, tenant, caseId, unit, revision, KeyFamily.RawVector, set)).ShouldBeTrue();
+            (await DuplicateAsync()).ShouldBeFalse();
+            (await db.KeyExistsAsync(syntax)).ShouldBeFalse();
+        }
+        await db.StringSetAsync(SourcePublicationVisibility.Tombstone(tenant, unit), "1");
+        (await DuplicateAsync()).ShouldBeFalse();
+        (await publication.CommitOrdinaryAsync(tenant, caseId, source, unit, token)).ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task OrdinaryPublicationRequiresAllGuardedVectorsEvenWhenTheLastMemberIsLost(int chunks)
+    {
+        const string caseId = "01ARZ3NDEKTSV4RRFFQ69G5FAV", source = "urn:synthetic:ordinary";
+        const string unit = "01ARZ3NDEKTSV4RRFFQ69G5FAX";
+        string tenant = "a" + Guid.NewGuid().ToString("N")[..19];
+        var token = TestContext.Current.CancellationToken;
+        var db = redis.Connection.GetDatabase();
+        var inventory = new SourceInventoryStore(redis.Connection, new QueryCursorCodec(new EphemeralDataProtectionProvider(), "OrdinaryGuard"));
+        var publication = new RefreshPublicationStore(redis.Connection, inventory, graph.Connection);
+        var revision = new ProjectionRevision(9007199254740993, 1, 1);
+        string syntax = IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit);
+        string set = SourcePublicationVisibility.Keys(tenant, unit);
+        await SourcePublicationVisibility.WriteRevisionAsync(db, tenant, caseId, unit, revision, KeyFamily.Syntactic,
+            [(syntax, [new("tenantId", tenant), new("caseId", caseId), new("sourceUri", source), new("id", unit)])], true, source);
+        List<(string Key, HashEntry[] Entries)> vectors = [];
+        if (chunks == 0)
+        {
+            vectors.Add((IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(tenant, unit),
+                [new("tenantId", tenant), new("caseId", caseId), new("memoryUnitId", unit)]));
+        }
+
+        for (int n = 0; n < chunks; n++)
+        {
+            vectors.Add((IndexSchemaDefinitions.BuildSemanticChunkKey(tenant, unit, n),
+                [new("tenantId", tenant), new("caseId", caseId), new("memoryUnitId", unit), new("chunkSequence", n)]));
+        }
+
+        await SourcePublicationVisibility.WriteRevisionAsync(db, tenant, caseId, unit, revision,
+            chunks == 0 ? KeyFamily.NaturalLanguageVector : KeyFamily.RawVector, vectors, true, source);
+        await db.StringSetAsync(DedupKeyBuilder.BuildKey(tenant, caseId, source), unit);
+        string omitted = vectors[^1].Key;
+        (await db.SetRemoveAsync(set, omitted)).ShouldBeTrue();
+        (await publication.CommitOrdinaryAsync(tenant, caseId, source, unit, token, revision)).ShouldBeFalse();
+        (await publication.CommitOrdinaryAsync(tenant, caseId, source, unit, token)).ShouldBeFalse();
+        string[] documents = [syntax, .. vectors.Select(item => item.Key)];
+        foreach (string key in documents)
+        {
+            (await db.HashGetAsync(key, SourcePublicationVisibility.Field)).ToString().ShouldBe("0");
+        }
+
+        await db.SetAddAsync(set, omitted);
+        (await publication.CommitOrdinaryAsync(tenant, caseId, source, unit, token, revision)).ShouldBeTrue();
+        (await publication.CommitOrdinaryAsync(tenant, caseId, source, unit, token)).ShouldBeTrue();
+        foreach (string key in documents)
+        {
+            (await db.HashGetAsync(key, SourcePublicationVisibility.Field)).ToString().ShouldBe("1");
+        }
+
+        await db.SetRemoveAsync(set, omitted);
+        (await publication.CommitOrdinaryAsync(tenant, caseId, source, unit, token)).ShouldBeFalse();
+    }
+
     [Fact]
     public async Task StaleProjectionCannotPublishOrCompleteInventory()
     {
         CancellationToken token = TestContext.Current.CancellationToken;
-        string tenant = "revision-publication-" + Guid.NewGuid().ToString("N");
-        const string caseId = "case";
-        const string unit = "unit";
+        string tenant = "a" + Guid.NewGuid().ToString("N")[..19];
+        const string caseId = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        const string unit = "01ARZ3NDEKTSV4RRFFQ69G5FAX";
         const string source = "urn:synthetic:revision-publication";
         IDatabase database = redis.Connection.GetDatabase();
         var inventory = new SourceInventoryStore(redis.Connection, new QueryCursorCodec(new EphemeralDataProtectionProvider(), "RevisionPublication"));
@@ -44,9 +260,8 @@ public sealed class RefreshPublicationIntegrationTests(RedisStackFixture redis, 
         await inventory.AdmitAsync(unit, IngestionInputFactory.Create(tenant, caseId, source), token);
         await database.StringSetAsync(DedupKeyBuilder.BuildKey(tenant, caseId, source), unit);
         string document = IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit);
-        await database.HashSetAsync(document, [new("caseId", caseId), new("tenantId", tenant), new("id", unit),
-            new("schemaGeneration", "1"), new("embeddingConfigurationEpoch", "1"), new(RedisProjectionFence.SourceVersionField, "2"), new(SourcePublicationVisibility.Field, "0")]);
-        await database.SetAddAsync(SourcePublicationVisibility.Keys(tenant, unit), document);
+        await SourcePublicationVisibility.WriteRevisionAsync(database, tenant, caseId, unit, new(2, 1, 1), KeyFamily.Syntactic,
+            [(document, [new("tenantId", tenant), new("caseId", caseId), new("sourceUri", source), new("id", unit)])], true, source);
         string inventoryKey = SourceInventoryStore.BuildKey(tenant, source);
         RedisValue prior = await database.StringGetAsync(inventoryKey);
 
@@ -55,6 +270,8 @@ public sealed class RefreshPublicationIntegrationTests(RedisStackFixture redis, 
         (await Should.ThrowAsync<InvalidOperationException>(() =>
             inventory.CompleteAsync(tenant, source, unit, caseId, unit, token, output.Revision)))
             .Message.ShouldBe("source-inventory-projection-ownership-lost");
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            inventory.CompleteAsync(tenant, source, unit, caseId, unit, token, requirePublishedWinner: true));
         (await database.StringGetAsync(inventoryKey)).ShouldBe(prior);
         (await database.HashGetAsync(document, SourcePublicationVisibility.Field)).ShouldBe((RedisValue)"0");
 
@@ -63,16 +280,17 @@ public sealed class RefreshPublicationIntegrationTests(RedisStackFixture redis, 
         string member = IndexSchemaDefinitions.BuildSemanticKey(tenant, unit);
         await database.SetAddAsync(SourcePublicationVisibility.Keys(tenant, unit), member);
         (await activity.RunAsync(null!, current)).ShouldBeFalse();
-        await database.HashSetAsync(member, [new("tenantId", tenant), new("memoryUnitId", unit), new("caseId", caseId),
-            new("schemaGeneration", "1"), new("embeddingConfigurationEpoch", "1"), new(RedisProjectionFence.SourceVersionField, "1"),
-            new(SourcePublicationVisibility.Field, "0")]);
+        await SourcePublicationVisibility.WriteRevisionAsync(database, tenant, caseId, unit, new(1, 1, 1), KeyFamily.RawVector,
+            [(member, [new("tenantId", tenant), new("caseId", caseId), new("memoryUnitId", unit)])], true, source);
         (await activity.RunAsync(null!, current)).ShouldBeFalse();
         (await database.HashGetAsync(document, SourcePublicationVisibility.Field)).ShouldBe((RedisValue)"0");
         (await database.HashGetAsync(member, SourcePublicationVisibility.Field)).ShouldBe((RedisValue)"0");
-        await database.HashSetAsync(member, RedisProjectionFence.SourceVersionField, "2");
+        await SourcePublicationVisibility.WriteRevisionAsync(database, tenant, caseId, unit, new(2, 1, 1), KeyFamily.RawVector,
+            [(member, [new("tenantId", tenant), new("caseId", caseId), new("memoryUnitId", unit)])], true, source);
         string pointer = DedupKeyBuilder.BuildKey(tenant, caseId, source);
         await database.KeyDeleteAsync(pointer);
         await Should.ThrowAsync<InvalidOperationException>(() => inventory.CompleteAsync(tenant, source, unit, caseId, unit, token, current.Revision));
+        await Should.ThrowAsync<InvalidOperationException>(() => inventory.CompleteAsync(tenant, source, unit, caseId, unit, token, requirePublishedWinner: true));
         await database.StringSetAsync(pointer, unit);
         string tombstone = SourcePublicationVisibility.Tombstone(tenant, unit);
         await database.StringSetAsync(tombstone, "1");
@@ -82,6 +300,176 @@ public sealed class RefreshPublicationIntegrationTests(RedisStackFixture redis, 
         (await activity.RunAsync(null!, output with { Revision = new(2, 1, 1) })).ShouldBeTrue();
         (await database.StringGetAsync(inventoryKey)).ToString().ShouldContain("\"state\":\"Completed\"");
         (await database.HashGetAsync(document, SourcePublicationVisibility.Field)).ShouldBe((RedisValue)"1");
+    }
+
+    [Theory]
+    [InlineData("complete")]
+    [InlineData("redis-conflict")]
+    [InlineData("graph-conflict")]
+    public async Task CaseDeletionUnionsGraphlessSyntaxAndStandaloneSiblingOnlyForSoleOwner(string mode)
+    {
+        string tenant = "a" + Guid.NewGuid().ToString("N")[..19];
+        const string caseId = "01ARZ3NDEKTSV4RRFFQ69G5FAV", otherCase = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        const string unit = "01ARZ3NDEKTSV4RRFFQ69G5FAX", stub = "01ARZ3NDEKTSV4RRFFQ69G5FAY";
+        var token = TestContext.Current.CancellationToken;
+        var db = redis.Connection.GetDatabase();
+        db.FT().Create(IndexSchemaDefinitions.GetSyntacticIndexName(tenant), IndexSchemaDefinitions.CreateSyntacticParams(tenant),
+            IndexSchemaDefinitions.CreateSyntacticSchema());
+        await db.HashSetAsync(tenant + ":case:" + caseId, "name", "test");
+        string syntax = IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit);
+        await db.HashSetAsync(syntax, [new("tenantId", tenant), new("caseId", caseId), new("id", unit)]);
+        var activeGraph = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase()).SelectGraph(tenant);
+        const string correlation = "01ARZ3NDEKTSV4RRFFQ69G5FAZ";
+        const string dependent = "01ARZ3NDEKTSV4RRFFQ69G5FB0";
+        var graphInput = new IndexInput
+        {
+            TenantId = tenant, CaseId = caseId, MemoryUnitId = dependent, Revision = new(7, 2, 1),
+            Content = "dependent", ContentHash = "hash", SourceUri = "urn:fixture:dependent", SourceType = SourceType.File,
+            IngestedBy = "system:test", IngestedAt = DateTimeOffset.UnixEpoch, EmbeddingVector = [1f, 0f, 0f],
+            EmbeddingProvider = "openai", EmbeddingModel = "model", EmbeddingDimensions = 3,
+            CausationId = stub, CorrelationId = correlation,
+        };
+        await new IndexGraphActivity(graph.Connection, new GraphQueryBuilder(), NullLogger<IndexGraphActivity>.Instance, null, redis.Connection)
+            .RunAsync(null!, graphInput);
+        if (mode == "graph-conflict")
+        {
+            await activeGraph.QueryAsync("CREATE (:MemoryUnitProjectionFence {id:$id,caseId:$caseId})",
+                new Dictionary<string, object> { ["id"] = unit, ["caseId"] = otherCase });
+        }
+        if (mode == "redis-conflict")
+        {
+            var revision = new ProjectionRevision(3, 1, 2);
+            string sibling = IndexSchemaDefinitions.BuildSyntacticKey(tenant, otherCase, unit, revision);
+            await SourcePublicationVisibility.WriteRevisionAsync(db, tenant, otherCase, unit, revision, KeyFamily.Syntactic,
+                [(sibling, [new("caseId", otherCase), new("tenantId", tenant), new("id", unit)])], tracked: true);
+        }
+
+        var commands = Substitute.For<IMemoriesCommandStore>();
+        var workflows = Substitute.For<ICaseProjectionWorkflowScheduler>();
+        var service = new CaseService(redis.Connection, graph.Connection, new GraphQueryBuilder(),
+            new CaseActivityService(redis.Connection, NullLogger<CaseActivityService>.Instance), null!,
+            Substitute.For<Dapr.Actors.Client.IActorProxyFactory>(), NullLogger<CaseService>.Instance, commands, workflows);
+        (await service.DeleteCaseAsync(tenant, caseId, token)).ShouldBe(mode == "complete");
+        if (mode == "complete")
+        {
+            var input = workflows.ReceivedCalls().Single().GetArguments()[2].ShouldBeOfType<CaseDeletionProjectionInput>();
+            input.MemoryUnitIds.ShouldBe([unit, stub, correlation, dependent], ignoreOrder: true);
+            await OwnedSemanticInventory.ReconcileAsync(db, tenant, unit, dependent);
+            var delete = new DeleteCaseProjectionActivity(redis.Connection, graph.Connection, new GraphQueryBuilder(), workflowClient: Substitute.For<IDaprWorkflowClient>());
+            await delete.RunAsync(null!, input);
+            await delete.RunAsync(null!, input);
+            foreach (string endpoint in new[] { stub, correlation })
+            {
+                (await db.KeyExistsAsync(SourcePublicationVisibility.KeyProvenance(tenant, endpoint))).ShouldBeFalse();
+                (await db.KeyExistsAsync(UnitOwnershipAuthority.Key(tenant, endpoint))).ShouldBeFalse();
+                (await db.KeyExistsAsync(SourcePublicationVisibility.Tombstone(tenant, endpoint))).ShouldBeTrue();
+            }
+            (await db.KeyExistsAsync(syntax)).ShouldBeFalse();
+            var (query, parameters) = new GraphQueryBuilder().BuildListCaseProjectionIdsForDeletion(caseId);
+            (await activeGraph.QueryAsync(query, parameters)).ShouldBeEmpty();
+        }
+        else
+        {
+            (await service.DeleteMemoryUnitAsync(tenant, caseId, unit, token)).ShouldBeFalse();
+            commands.ReceivedCalls().ShouldBeEmpty();
+            workflows.ReceivedCalls().ShouldBeEmpty();
+            (await db.HashGetAsync(syntax, "caseId")).ToString().ShouldBe(caseId);
+        }
+    }
+
+    [Theory]
+    [InlineData("case", "redis")]
+    [InlineData("case", "graph")]
+    [InlineData("unit", "redis")]
+    [InlineData("unit", "graph")]
+    [InlineData("annotation", "redis")]
+    [InlineData("annotation", "graph")]
+    public async Task LateSiblingOwnerRefusesTerminalErasureBeforeAnyTombstone(string path, string store)
+    {
+        string tenant = "a" + Guid.NewGuid().ToString("N")[..19];
+        const string caseId = "01ARZ3NDEKTSV4RRFFQ69G5FAV", otherCase = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        const string unit = "01ARZ3NDEKTSV4RRFFQ69G5FAX", annotation = "01ARZ3NDEKTSV4RRFFQ69G5FAY";
+        string target = path == "annotation" ? annotation : unit;
+        var db = redis.Connection.GetDatabase();
+        db.FT().Create(IndexSchemaDefinitions.GetSyntacticIndexName(tenant), IndexSchemaDefinitions.CreateSyntacticParams(tenant),
+            IndexSchemaDefinitions.CreateSyntacticSchema());
+        await db.HashSetAsync(tenant + ":case:" + caseId, "name", "test");
+        var activeGraph = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase()).SelectGraph(tenant);
+        var parameters = new Dictionary<string, object> { ["id"] = unit, ["caseId"] = caseId, ["annotation"] = annotation };
+        await activeGraph.QueryAsync("CREATE (:MemoryUnit {id:$annotation,caseId:$caseId})-[:ANNOTATES]->(:MemoryUnit {id:$id,caseId:$caseId})", parameters);
+        foreach (string id in new[] { unit, annotation })
+        {
+            await db.HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, id),
+                [new("tenantId", tenant), new("caseId", caseId), new("id", id), new("content", "original")]);
+        }
+        await OwnedSemanticInventory.ReconcileAsync(db, tenant, unit, annotation);
+        var workflows = Substitute.For<ICaseProjectionWorkflowScheduler>();
+        var queries = new GraphQueryBuilder();
+        var commands = Substitute.For<IMemoriesCommandStore>();
+        var service = new CaseService(redis.Connection, graph.Connection, queries,
+            new CaseActivityService(redis.Connection, NullLogger<CaseActivityService>.Instance), null!,
+            Substitute.For<Dapr.Actors.Client.IActorProxyFactory>(), NullLogger<CaseService>.Instance,
+            commands, workflows);
+        var token = TestContext.Current.CancellationToken;
+        if (path == "annotation")
+        {
+            string queue = FailedNaturalLanguageEmbeddingRegistry.DeadKey(tenant);
+            string alias = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(
+                new(tenant, annotation, "{}", "event", null, otherCase, "provider", "model", 1, 1, 0));
+            await db.SortedSetAddAsync(queue, alias, 1);
+            (await service.DeleteMemoryUnitAsync(tenant, caseId, unit, token)).ShouldBeFalse();
+            (await service.DeleteCaseAsync(tenant, caseId, token)).ShouldBeFalse();
+            commands.ReceivedCalls().ShouldBeEmpty();
+            workflows.ReceivedCalls().ShouldBeEmpty();
+            (await db.SortedSetScoreAsync(queue, alias)).ShouldBe(1d);
+            await db.SortedSetRemoveAsync(queue, alias);
+        }
+        (path == "case" ? await service.DeleteCaseAsync(tenant, caseId, token)
+            : await service.DeleteMemoryUnitAsync(tenant, caseId, unit, token)).ShouldBeTrue();
+        object input = workflows.ReceivedCalls().Single().GetArguments()[2]!;
+        ProjectionRevision revision = new(8, 2, 1);
+        string sibling = IndexSchemaDefinitions.BuildSyntacticKey(tenant, otherCase, target, revision);
+        if (store == "redis")
+        {
+            await SourcePublicationVisibility.WriteRevisionAsync(db, tenant, otherCase, target, revision, KeyFamily.Syntactic,
+                [(sibling, [new("caseId", otherCase), new("tenantId", tenant), new("id", target), new("content", "sibling")])], tracked: true);
+        }
+        else
+        {
+            await new IndexGraphActivity(graph.Connection, queries, NullLogger<IndexGraphActivity>.Instance, null, redis.Connection)
+                .RunAsync(null!, new IndexInput
+                {
+                    TenantId = tenant, CaseId = otherCase, MemoryUnitId = target, Revision = revision, Content = "sibling",
+                    ContentHash = "hash", SourceUri = "urn:fixture:sibling", SourceType = SourceType.File, IngestedBy = "test",
+                    IngestedAt = DateTimeOffset.UnixEpoch, EmbeddingVector = [1f, 0f, 0f], EmbeddingProvider = "openai",
+                    EmbeddingModel = "model", EmbeddingDimensions = 3,
+                });
+        }
+
+        Task<bool> DeleteAsync() => input is CaseDeletionProjectionInput whole
+            ? new DeleteCaseProjectionActivity(redis.Connection, graph.Connection, queries, workflowClient: Substitute.For<IDaprWorkflowClient>()).RunAsync(null!, whole)
+            : new DeleteMemoryUnitProjectionActivity(redis.Connection, graph.Connection, queries, workflowClient: Substitute.For<IDaprWorkflowClient>())
+                .RunAsync(null!, (MemoryUnitDeletionProjectionInput)input);
+        if (store == "redis")
+        {
+            await Should.ThrowAsync<RedisServerException>(DeleteAsync);
+            (await db.HashGetAsync(sibling, "content")).ToString().ShouldBe("sibling");
+        }
+        else
+        {
+            await Should.ThrowAsync<InvalidOperationException>(DeleteAsync);
+            (await activeGraph.QueryAsync("MATCH (m:MemoryUnitProjection {id:$id,caseId:$caseId}) RETURN m.content AS content",
+                new Dictionary<string, object> { ["id"] = target, ["caseId"] = otherCase })).Single().GetValue<string>("content").ShouldBe("sibling");
+        }
+
+        foreach (string id in new[] { unit, annotation })
+        {
+            (await db.KeyExistsAsync(SourcePublicationVisibility.Tombstone(tenant, id))).ShouldBeFalse();
+            (await db.HashGetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, id), "content")).ToString().ShouldBe("original");
+        }
+        (await activeGraph.QueryAsync("MATCH (t:MemoryUnitTombstone) RETURN t.id")).ShouldBeEmpty();
+        (await activeGraph.QueryAsync("MATCH (:MemoryUnit)-[:ANNOTATES]->(m:MemoryUnit) RETURN m.id")).Count.ShouldBe(1);
+        (await db.KeyExistsAsync(tenant + ":case:" + caseId)).ShouldBeTrue();
     }
 
     [Fact]

@@ -29,6 +29,8 @@ using Hexalith.Memories.EventStore.Domain;
 using Hexalith.Memories.EventStore.Domain.Aggregates;
 using Hexalith.Memories.EventStore.Domain.Commands;
 using Hexalith.Memories.Server.Activities.Ingestion;
+using Hexalith.Memories.Server.Admission;
+using Hexalith.Memories.Server.Tests.Admission;
 using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Hosting;
 using Hexalith.Memories.Server.Ingestion;
@@ -83,6 +85,40 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
             .Returns(call => call.ArgAt<string>(0));
     }
 
+    [Fact]
+    public async Task LostTokenlessProducerReplyReturnsUnavailableAndFreesTheOnlySlot()
+    {
+        var token = TestContext.Current.CancellationToken;
+        StubTenantActive(TenantA);
+        using HttpClient client = CreateAuthorizedClient(TenantA);
+        var (owner, second, _) = WorkAdmissionQuotaTests.CreateOwners(deploymentPending: 1);
+        var transport = _factory.Services.GetRequiredService<WorkAdmission>().Tenant(WorkAdmission.Partition(TenantA));
+        var released = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        transport.PrepareProducerClaimAsync(Arg.Any<string>()).Returns(call => owner.PrepareProducerClaimAsync(call.Arg<string>()));
+        transport.ReserveProducerAsync(Arg.Any<string>(), Arg.Any<string>()).Returns(async Task<WorkReservation?> (call) =>
+        {
+            var grant = await owner.ReserveProducerAsync(call.ArgAt<string>(0), call.ArgAt<string>(1));
+            grant.ShouldNotBeNull().PendingClaim.ShouldBe(call.ArgAt<string>(1));
+            (await second.ReserveAsync("other", WorkKind.Ingestion, "other")).ShouldBeNull();
+            throw new TimeoutException("Lost actor reply");
+        });
+        transport.ReleaseUndispatchedAsync(Arg.Any<string>(), Arg.Any<string>()).Returns(async call =>
+        {
+            bool result = await owner.ReleaseUndispatchedAsync(call.ArgAt<string>(0), call.ArgAt<string>(1));
+            released.SetResult(result);
+            return result;
+        });
+        var input = IngestionInputFactory.Create(tenantId: TenantA, caseId: Case1) with { IdempotencyToken = null };
+        using var response = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, input, MemoriesJsonContext.Options, token);
+        response.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        response.Headers.Contains(V1IngestionAcceptanceCoordinator.MemoryUnitIdHeader).ShouldBeFalse();
+        _commandStore.CallCount.ShouldBe(0);
+        _scheduler.ReceivedCalls().ShouldBeEmpty();
+        (await released.Task.WaitAsync(TimeSpan.FromSeconds(5), token)).ShouldBeTrue();
+        (await owner.GetOutstandingAsync()).ShouldBeEmpty();
+        (await second.ReserveAsync("other", WorkKind.Ingestion, "other")).ShouldNotBeNull();
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -122,6 +158,46 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         _commandStore.CallCount.ShouldBe(0);
         _factory.ProjectionRevisionReader.ReceivedCalls().ShouldBeEmpty();
         _scheduler.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("PAYLOAD_REFERENCE_MISMATCH", HttpStatusCode.Conflict)]
+    [InlineData("PAYLOAD_LENGTH_MISMATCH", HttpStatusCode.Conflict)]
+    [InlineData("PAYLOAD_HASH_MISMATCH", HttpStatusCode.Conflict)]
+    [InlineData("PAYLOAD_NOT_FOUND", HttpStatusCode.ServiceUnavailable)]
+    public async Task ResumeDistinguishesInvalidReferencesFromUnavailablePayloads(string error, HttpStatusCode status)
+    {
+        var payloads = Substitute.For<IWorkflowPayloadStore>();
+        using var host = new EventStoreWebAppFactory { MemoriesCommandStore = _commandStore, WorkflowPayloadStoreOverride = payloads };
+        StubTenantActive(host, TenantA);
+        host.RedisDatabase.HashGetAllAsync((RedisKey)$"{TenantA}:case:{Case1}", Arg.Any<CommandFlags>())
+            .Returns([new("id", Case1), new("tenantId", TenantA), new("status", "active")]);
+        host.ProjectionRevisionReader.ReadForResumeAsync(Arg.Any<AcceptMemoryUnitIngestionCommand>(), Arg.Any<string>(),
+            Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns((new ProjectionRevision(7, 1, 1), false));
+        var reference = new WorkflowPayloadReference("prior:sourcebytes:ref", new string('a', 64), 8, WorkflowPayloadKind.SourceBytes, TenantA, "prior");
+        payloads.ReadAsync(reference, TenantA, "prior", WorkflowPayloadKind.SourceBytes, Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<byte[]>(new WorkflowPayloadException(error, reference.Id)));
+        var workflows = Substitute.For<IDaprWorkflowClient>();
+        using var server = host.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IDaprWorkflowClient>();
+            services.AddSingleton(workflows);
+        }));
+        using HttpClient client = server.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer", ServerTestBearerToken.Create(subject: "operator-1", tenants: [TenantA]));
+        var request = IngestionInputFactory.Create(tenantId: TenantA, caseId: Case1) with
+        {
+            ContentBytes = null, PayloadReference = reference,
+        };
+        var token = TestContext.Current.CancellationToken;
+        using var response = await client.PostAsJsonAsync(MemoriesRoutes.ResumeIngestPath(Case2, "operation"), request, MemoriesJsonContext.Options, token);
+        response.StatusCode.ShouldBe(status, await response.Content.ReadAsStringAsync(token));
+        (await response.Content.ReadFromJsonAsync<ErrorResponse>(token)).ShouldNotBeNull().Code.ShouldBe(
+            status == HttpStatusCode.Conflict ? "INGESTION_RESUME_REFUSED" : "INGESTION_SCHEDULING_PENDING_RECOVERY");
+        await payloads.Received(1).ReadAsync(reference, TenantA, "prior", WorkflowPayloadKind.SourceBytes, Arg.Any<CancellationToken>());
+        workflows.ReceivedCalls().ShouldNotContain(call => call.GetMethodInfo().Name == "ScheduleNewWorkflowAsync");
+        _commandStore.CallCount.ShouldBe(0);
     }
 
     [Theory]
@@ -363,9 +439,35 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         workflowClient.ReceivedCalls().ShouldBeEmpty();
         host.RedisDatabase.HashGetAllAsync((RedisKey)$"{TenantA}:case:{Case1}", Arg.Any<CommandFlags>())
             .Returns([new("id", Case1), new("tenantId", TenantA), new("status", "active")]);
+        // Hold the first caller after SET NX succeeds but before it can claim the actor lease.
+        var reserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseReservation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!url)
+        {
+            RedisKey key = IngestDedupReservation.BuildReservationKey(TenantA, Case1, originalFile.SourceUri,
+                IngestionAcceptanceIdentity.OperationIngestFile, null);
+            host.RedisDatabase.StringSetAsync(key, Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), When.NotExists)
+                .Returns(async call =>
+                {
+                    if (!redisStore.TryAdd(key.ToString(), call.Arg<RedisValue>().ToString())) { return false; }
+                    reserved.SetResult();
+                    await releaseReservation.Task.WaitAsync(token);
+                    return true;
+                });
+        }
+
         Task<HttpResponseMessage> first = client.PostAsJsonAsync(route, original, token);
         try
         {
+            if (!url)
+            {
+                (await Task.WhenAny(first, reserved.Task).WaitAsync(token)).ShouldBe(reserved.Task);
+                using HttpResponseMessage competitor = await client.PostAsJsonAsync(route, original, token).WaitAsync(TimeSpan.FromSeconds(5), token);
+                await AssertPendingAsync(competitor);
+                workflowClient.ReceivedCalls().ShouldBeEmpty();
+                releaseReservation.SetResult();
+            }
+
             Task completed = await Task.WhenAny(first, dispatchEntered.Task).WaitAsync(token);
             completed.ShouldBe(dispatchEntered.Task);
             using HttpResponseMessage concurrent = await client.PostAsJsonAsync(route, original, token);
@@ -373,24 +475,25 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         }
         finally
         {
+            releaseReservation.TrySetResult();
             releaseDispatch.TrySetResult();
         }
 
         using HttpResponseMessage accepted = await first;
-        using HttpResponseMessage repeated = await client.PostAsJsonAsync(route, original, token);
-        foreach (HttpResponseMessage response in new[] { accepted, repeated })
-        {
-            response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
-            JsonElement body = await response.Content.ReadFromJsonAsync<JsonElement>(token);
-            body.GetProperty("memoryUnitId").GetString().ShouldBe(unitId);
-            body.GetProperty("operationId").GetString().ShouldBe(operationId);
-        }
-
         if (!url)
         {
             using HttpResponseMessage preflightWinner = await client.PostAsJsonAsync(MemoriesRoutes.Ingest, original, token);
             preflightWinner.StatusCode.ShouldBe(HttpStatusCode.Accepted);
             JsonElement body = await preflightWinner.Content.ReadFromJsonAsync<JsonElement>(token);
+            body.GetProperty("memoryUnitId").GetString().ShouldBe(unitId);
+            body.GetProperty("operationId").GetString().ShouldBe(operationId);
+        }
+
+        using HttpResponseMessage repeated = await client.PostAsJsonAsync(route, original, token);
+        foreach (HttpResponseMessage response in new[] { accepted, repeated })
+        {
+            response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+            JsonElement body = await response.Content.ReadFromJsonAsync<JsonElement>(token);
             body.GetProperty("memoryUnitId").GetString().ShouldBe(unitId);
             body.GetProperty("operationId").GetString().ShouldBe(operationId);
         }
@@ -1251,6 +1354,7 @@ public sealed class V1IngestionEventStoreAcceptanceTests : IDisposable
         [
             WorkflowRuntimeStatus.Failed,
             WorkflowRuntimeStatus.Terminated,
+            WorkflowRuntimeStatus.Canceled,
             WorkflowRuntimeStatus.Suspended,
             WorkflowRuntimeStatus.Completed,
         ];

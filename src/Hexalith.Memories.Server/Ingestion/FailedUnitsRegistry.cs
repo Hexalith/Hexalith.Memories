@@ -23,14 +23,19 @@ using StackExchange.Redis;
 public sealed class FailedUnitsRegistry : IFailedUnitsRegistry
 {
     /// <summary>Atomic claim-and-cleanup Lua. KEYS[1]=hash, KEYS[2]=sorted-set, KEYS[3]=dedup key,
-    /// ARGV[1]=memoryUnitId. Returns 1 when the hash existed (and was deleted), 0 otherwise.</summary>
+    /// ARGV[1]=memoryUnitId, followed by every observed field and its original bytes.</summary>
     internal const string RemoveScript = """
-        if redis.call('EXISTS', KEYS[1]) == 0 then
-            return 0
+        if redis.call('EXISTS', KEYS[1]) == 0 or redis.call('HLEN',KEYS[1])*2~=#ARGV-1 then return 0 end
+        for i=2,#ARGV,2 do
+            if redis.call('HGET',KEYS[1],ARGV[i])~=ARGV[i+1] then return 0 end
         end
+        local current = redis.call('GET', KEYS[3])
+        -- The original claim already removed its pointer. A same-ID pointer that
+        -- reappeared belongs to another attempt and cannot be released by a restore.
+        if current == ARGV[1] and redis.call('HEXISTS',KEYS[1],'restorationId')==1 then return 0 end
         redis.call('ZREM', KEYS[2], ARGV[1])
         redis.call('DEL', KEYS[1])
-        redis.call('DEL', KEYS[3])
+        if current == ARGV[1] then redis.call('DEL', KEYS[3]) end
         return 1
         """;
 
@@ -89,7 +94,7 @@ public sealed class FailedUnitsRegistry : IFailedUnitsRegistry
         IDatabase db = _redis.GetDatabase();
         string hashKey = PersistFailedUnitActivity.BuildHashKey(tenantId, memoryUnitId);
         HashEntry[] entries = await db.HashGetAllAsync(hashKey).ConfigureAwait(false);
-        return entries.Length == 0 ? null : ParseRecord(entries, tenantId, memoryUnitId);
+        return entries.Length == 0 ? null : ParseRecord(entries, tenantId, memoryUnitId) with { ObservedFields = entries };
     }
 
     /// <summary>Public projection for the GET /memory-units/{id} fallback path.</summary>
@@ -111,21 +116,26 @@ public sealed class FailedUnitsRegistry : IFailedUnitsRegistry
                 record.FailedAt);
     }
 
-    /// <summary>Atomically deletes the failed-unit hash, the sorted-set entry, and the dedup key.
-    /// Returns true when the hash existed (caller claimed exclusive ownership), false otherwise.</summary>
-    internal async Task<bool> RemoveAsync(
-        string tenantId, string caseId, string memoryUnitId, string sourceUri, CancellationToken cancellationToken)
+    /// <summary>Claims only the failure whose exact persisted fields were observed before source validation.</summary>
+    internal async Task<bool> RemoveAsync(FailedUnitRecord observed, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(observed);
         cancellationToken.ThrowIfCancellationRequested();
-        IDatabase db = _redis.GetDatabase();
-        string hashKey = PersistFailedUnitActivity.BuildHashKey(tenantId, memoryUnitId);
-        string zKey = PersistFailedUnitActivity.BuildSortedSetKey(tenantId, caseId);
-        string dedupKey = DedupKeyBuilder.BuildKey(tenantId, caseId, sourceUri);
+        if (observed.ObservedFields is not { Length: > 0 } fields
+            || !fields.Any(field => field.Name == PersistFailedUnitActivity.FieldTenantId && field.Value == observed.TenantId)
+            || !fields.Any(field => field.Name == PersistFailedUnitActivity.FieldCaseId && field.Value == observed.CaseId)
+            || !fields.Any(field => field.Name == PersistFailedUnitActivity.FieldSourceUri && field.Value == observed.SourceUri))
+        {
+            return false;
+        }
 
-        RedisResult result = await db.ScriptEvaluateAsync(
+        string hashKey = PersistFailedUnitActivity.BuildHashKey(observed.TenantId, observed.MemoryUnitId);
+        string zKey = PersistFailedUnitActivity.BuildSortedSetKey(observed.TenantId, observed.CaseId);
+        string dedupKey = DedupKeyBuilder.BuildKey(observed.TenantId, observed.CaseId, observed.SourceUri);
+        RedisResult result = await _redis.GetDatabase().ScriptEvaluateAsync(
             RemoveScript,
             [hashKey, zKey, dedupKey],
-            [memoryUnitId]).ConfigureAwait(false);
+            [observed.MemoryUnitId, .. fields.SelectMany(field => new[] { field.Name, field.Value })]).ConfigureAwait(false);
 
         return (long)result == 1;
     }
@@ -177,6 +187,9 @@ public sealed class FailedUnitsRegistry : IFailedUnitsRegistry
                 : string.Empty,
             PersistFailedUnitActivity.FieldCausationId, record.CausationId ?? string.Empty,
             PersistFailedUnitActivity.FieldCorrelationId, record.CorrelationId ?? string.Empty,
+            // A delayed claimant that proved eligibility before an ambiguous dispatch must
+            // never match a restored copy, even when every failure detail stayed identical.
+            "restorationId", Guid.NewGuid().ToString("N"),
             failedAtMs.ToString(CultureInfo.InvariantCulture),
             record.MemoryUnitId,
         ];
@@ -194,13 +207,8 @@ public sealed class FailedUnitsRegistry : IFailedUnitsRegistry
     Task<FailedUnitRecord?> IFailedUnitsRegistry.GetAsync(string tenantId, string memoryUnitId, CancellationToken cancellationToken)
         => GetAsync(tenantId, memoryUnitId, cancellationToken);
 
-    Task<bool> IFailedUnitsRegistry.RemoveAsync(
-        string tenantId,
-        string caseId,
-        string memoryUnitId,
-        string sourceUri,
-        CancellationToken cancellationToken)
-        => RemoveAsync(tenantId, caseId, memoryUnitId, sourceUri, cancellationToken);
+    Task<bool> IFailedUnitsRegistry.RemoveAsync(FailedUnitRecord observed, CancellationToken cancellationToken)
+        => RemoveAsync(observed, cancellationToken);
 
     Task IFailedUnitsRegistry.RestoreAsync(FailedUnitRecord record, CancellationToken cancellationToken)
         => RestoreAsync(record, cancellationToken);

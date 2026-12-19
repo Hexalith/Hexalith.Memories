@@ -396,6 +396,14 @@ public class CaseServiceTests
         IDatabase db = Substitute.For<IDatabase>();
         IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
         redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
+        db.ScriptEvaluateAsync(Arg.Is<string>(script => script.EndsWith("return observeRetries(ARGV[1])", StringComparison.Ordinal)),
+            Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>()).Returns(RedisResult.Create(Array.Empty<RedisResult>()));
+        db.HashGetAsync(Arg.Any<RedisKey>(), Arg.Is<RedisValue[]>(fields => fields.Length == 4 && fields[0] == "caseId"),
+            Arg.Any<CommandFlags>()).Returns(async call =>
+        {
+            RedisKey key = call.Arg<RedisKey>();
+            return await Task.WhenAll(call.Arg<RedisValue[]>().Select(field => db.HashGetAsync(key, field)));
+        });
         return (redis, db);
     }
 
@@ -1323,7 +1331,9 @@ public class CaseServiceTests
     [InlineData(-1, "case-001", true)]
     [InlineData(-1, "foreign", false)]
     [InlineData(-1, "case-001,foreign", false)]
-    public async Task DeleteMemoryUnitAsync_UsesGraphOnlyForResidualInventory(int ownership, string owners, bool allowed)
+    [InlineData(1, "foreign", false)]
+    [InlineData(1, "case-001,foreign", false)]
+    public async Task DeleteMemoryUnitAsync_RequiresConsistentGraphAndInventoryOwnership(int ownership, string owners, bool allowed)
     {
         var (redis, database) = CreateMockRedis();
         var (graph, graphDb) = CreateMockFalkorDb();
@@ -1333,7 +1343,7 @@ public class CaseServiceTests
         var service = new CaseService(redis, graph, builder, CreateMockActivityService(), CreateMockWorkflowClient(),
             CreateMockActorProxyFactory(), NullLogger<CaseService>.Instance, commands, workflows);
         database.SetLengthAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(1L);
-        database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+        database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Is<RedisKey[]>(keys => keys.Length == 1), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
             .Returns(RedisResult.Create((RedisValue)ownership));
         builder.BuildListProjectedUnitCasesForDeletion("unit").Returns(("MATCH owners", new Dictionary<string, object>()));
         RedisResult rows = CreateFalkorDbResultWithMuIds(owners.Split(',', StringSplitOptions.RemoveEmptyEntries), "caseId");
@@ -1342,7 +1352,7 @@ public class CaseServiceTests
         graphDb.ExecuteAsync(Arg.Any<string>(), Arg.Any<object[]>()).Returns(rows, CreateEmptyFalkorDbResult());
 
         (await service.DeleteMemoryUnitAsync("tenant-1", "case-001", "unit", TestContext.Current.CancellationToken)).ShouldBe(allowed);
-        builder.Received(ownership < 0 ? 1 : 0).BuildListProjectedUnitCasesForDeletion("unit");
+        builder.Received(ownership == 0 ? 0 : 1).BuildListProjectedUnitCasesForDeletion("unit");
         commands.AcceptedCommands.Count.ShouldBe(allowed ? 1 : 0);
         workflows.ScheduledWorkflows.Count.ShouldBe(allowed ? 1 : 0);
     }
@@ -1392,7 +1402,11 @@ public class CaseServiceTests
     {
         // Arrange
         (IConnectionMultiplexer redis, IDatabase redisDb) = CreateMockRedis();
-        (IConnectionMultiplexer falkorDb, _) = CreateMockFalkorDbWithMuIds("ann-001", "ann-002");
+        (IConnectionMultiplexer falkorDb, IDatabase graphDb) = CreateMockFalkorDb();
+        RedisResult annotations = CreateFalkorDbResultWithMuIds(["ann-001", "ann-002"]);
+        RedisResult owner = CreateFalkorDbResultWithMuIds(["case-001"], "caseId");
+        graphDb.ExecuteAsync(Arg.Any<string>(), Arg.Any<object[]>()).Returns(owner, annotations, owner);
+        graphDb.ExecuteAsync(Arg.Any<string>(), Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>()).Returns(owner, annotations, owner);
         IGraphQueryBuilder builder = CreateMockBuilder();
         CapturingCommandStore commandStore = new();
         CapturingProjectionWorkflowScheduler workflowScheduler = new();
@@ -1429,6 +1443,52 @@ public class CaseServiceTests
 
     // --- DeleteCaseAsync tests ---
 
+    private static void MockCaseSearch(IDatabase db, int total = 0, params string[] keys)
+    {
+        static RedisResult Text(string value) => RedisResult.Create((RedisValue)value);
+        RedisResult definition = RedisResult.Create([Text("key_type"), Text("HASH"), Text("prefixes"),
+            RedisResult.Create([Text(IndexSchemaDefinitions.GetSyntacticKeyPrefix("tenant-1"))])]);
+        RedisResult attribute = RedisResult.Create([Text("identifier"), Text("caseId"), Text("attribute"), Text("caseId"),
+            Text("type"), Text("TAG"), Text("SEPARATOR"), Text(",")]);
+        db.ExecuteAsync("FT.INFO", Arg.Any<object[]>()).Returns(RedisResult.Create([Text("index_definition"), definition,
+            Text("attributes"), RedisResult.Create([attribute]), Text("indexing"), Text("0"), Text("hash_indexing_failures"), Text("0")]));
+        db.ExecuteAsync("FT.CONFIG", Arg.Any<object[]>()).Returns(RedisResult.Create([Text("ON_TIMEOUT"), Text("FAIL")]));
+        db.ExecuteAsync("FT.SEARCH", Arg.Any<object[]>()).Returns(RedisResult.Create([RedisResult.Create((RedisValue)total), .. keys.Select(Text)]));
+    }
+
+    [Theory]
+    [InlineData("foreign")]
+    [InlineData("truncated")]
+    [InlineData("ambiguous")]
+    public async Task DeleteCaseAsync_RefusesIncompleteOrConflictingDiscovery(string mode)
+    {
+        var (redis, db) = CreateMockRedis();
+        var (graph, graphDb) = CreateMockFalkorDb();
+        var commands = new CapturingCommandStore();
+        var workflows = new CapturingProjectionWorkflowScheduler();
+        var service = new CaseService(redis, graph, new GraphQueryBuilder(), CreateMockActivityService(), CreateMockWorkflowClient(),
+            CreateMockActorProxyFactory(), NullLogger<CaseService>.Instance, commands, workflows);
+        db.KeyExistsAsync("tenant-1:case:case-001").Returns(true);
+        string syntax = IndexSchemaDefinitions.BuildSyntacticKey(mode == "foreign" ? "tenant-2" : "tenant-1", "unit");
+        MockCaseSearch(db, mode == "truncated" ? 2 : 1, syntax);
+        db.HashGetAsync(syntax, "caseId").Returns((RedisValue)"case-001");
+        RedisResult conflict = CreateFalkorDbResultWithMuIds(["case-001", "case-other"], "caseId");
+        graphDb.ExecuteAsync(Arg.Any<string>(), Arg.Any<object[]>()).Returns(CreateEmptyFalkorDbResult(), conflict);
+        graphDb.ExecuteAsync(Arg.Any<string>(), Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>()).Returns(CreateEmptyFalkorDbResult(), conflict);
+        Task<bool> DeleteAsync() => service.DeleteCaseAsync("tenant-1", "case-001", TestContext.Current.CancellationToken);
+        if (mode == "ambiguous")
+        {
+            (await DeleteAsync()).ShouldBeFalse();
+        }
+        else
+        {
+            await Should.ThrowAsync<InvalidOperationException>(DeleteAsync);
+        }
+
+        commands.AcceptedCommands.ShouldBeEmpty();
+        workflows.ScheduledWorkflows.ShouldBeEmpty();
+    }
+
     [Fact]
     public async Task DeleteCaseAsync_CaseNotFound_ShouldReturnFalse()
     {
@@ -1455,6 +1515,7 @@ public class CaseServiceTests
         // Arrange
         (IConnectionMultiplexer redis, IDatabase redisDb) = CreateMockRedis();
         (IConnectionMultiplexer falkorDb, _) = CreateMockFalkorDb();
+        MockCaseSearch(redisDb);
         IGraphQueryBuilder builder = CreateMockBuilder();
         builder.BuildListCaseProjectionIdsForDeletion(Arg.Any<string>())
             .Returns(("MATCH query", new Dictionary<string, object> { ["caseId"] = "case-001" }));
@@ -1509,6 +1570,7 @@ public class CaseServiceTests
         // Arrange
         (IConnectionMultiplexer redis, IDatabase redisDb) = CreateMockRedis();
         (IConnectionMultiplexer falkorDb, _) = CreateMockFalkorDbWithMuIds("mu-001", "mu-002", "mu-003");
+        MockCaseSearch(redisDb);
         IGraphQueryBuilder builder = CreateMockBuilder();
         builder.BuildListCaseProjectionIdsForDeletion(Arg.Any<string>())
             .Returns(("LIST query", new Dictionary<string, object> { ["caseId"] = "case-001" }));
@@ -1650,9 +1712,9 @@ public class CaseServiceTests
         IConnectionMultiplexer falkorDb = Substitute.For<IConnectionMultiplexer>();
         falkorDb.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
 
-        // First call returns MU IDs (for BuildListCaseProjectionIdsForDeletion), subsequent calls return empty
+        // The case lookup is followed by per-unit owner verification.
         RedisResult listResult = CreateFalkorDbResultWithMuIds(muIds);
-        RedisResult emptyResult = CreateEmptyFalkorDbResult();
+        RedisResult emptyResult = CreateFalkorDbResultWithMuIds(["case-001"], "caseId");
 
         int callCount = 0;
         db.ExecuteAsync(Arg.Any<string>(), Arg.Any<object[]>())

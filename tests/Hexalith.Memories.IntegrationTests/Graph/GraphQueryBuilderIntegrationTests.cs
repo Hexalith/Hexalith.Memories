@@ -113,7 +113,7 @@ public class GraphQueryBuilderIntegrationTests
         await falkor.SelectGraph(graphId).QueryAsync(sourceMuQuery, sourceMuParams);
 
         (string targetMuQuery, IDictionary<string, object> targetMuParams) = _builder.BuildMergeMemoryUnitNode(
-            targetId, "case-collision-001", "target content", "hash-target",
+            targetId, sharedId, "target content", "hash-target",
             "file:///target.txt", SourceType.File, "provider", 3, "integration@example.com", DateTimeOffset.UtcNow, "{}");
         await falkor.SelectGraph(graphId).QueryAsync(targetMuQuery, targetMuParams);
 

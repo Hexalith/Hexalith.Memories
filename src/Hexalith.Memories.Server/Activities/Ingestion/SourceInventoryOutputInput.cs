@@ -9,4 +9,8 @@ internal sealed record SourceInventoryOutputInput(string TenantId, string Source
     /// <summary>Gets the revision this producer is allowed to make visible.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ProjectionRevision? Revision { get; init; }
+
+    /// <summary>Gets whether this duplicate may only acknowledge an already visible winner.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RequirePublishedWinner { get; init; }
 }

@@ -12,7 +12,11 @@ using System.Text.Json;
 
 using Dapr.Workflow;
 
+using Hexalith.EventStore.Client.Queries;
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.IntegrationTests.Ingestion;
+using Hexalith.Memories.Server.NaturalLanguage;
+using Microsoft.AspNetCore.DataProtection;
 using Hexalith.Memories.EventStore.Keys;
 using Hexalith.Memories.IntegrationTests.Fixtures;
 using Hexalith.Memories.Server.Activities.Cases;
@@ -20,6 +24,7 @@ using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Activities.Restore;
 using Hexalith.Memories.Server.EventStoreIntegration;
+using Hexalith.Memories.Server.Cases;
 using Hexalith.Memories.Server.Consistency;
 using Hexalith.Memories.Server.DerivedStores;
 using Hexalith.Memories.Server.Graph;
@@ -95,8 +100,9 @@ public sealed class ProjectionRevisionFenceIntegrationTests(RedisStackFixture re
                 { Revision = null, CorrelationId = CaseAndMemoryUnitIdIssuer.Issue() }, wholeVectorUnit, chunkCount: 1);
             (string query, IDictionary<string, object> parameters) = _graphQueries.BuildMergeCaseNode(obsoleteCase);
             await tenantGraph.QueryAsync(query, parameters);
-            (query, parameters) = _graphQueries.BuildMergeEdge(obsoleteCase, unit, EdgeType.Contains, EdgeTypeDefaults.Contains, EdgeOrigin.Explicit);
-            await tenantGraph.QueryAsync(query, parameters);
+            // Reproduce a historical conflicting owner that current compatibility writes reject.
+            await tenantGraph.QueryAsync("MATCH (c:Case {id:$case}), (m:MemoryUnit {id:$id}) CREATE (c)-[:CONTAINS]->(m)",
+                new Dictionary<string, object> { ["case"] = obsoleteCase, ["id"] = unit });
             await AssertGraphEdgeCountsAsync(tenantGraph, unit, contains: 2, causedBy: 1, correlatedWith: 1);
         }
 
@@ -168,6 +174,11 @@ public sealed class ProjectionRevisionFenceIntegrationTests(RedisStackFixture re
             InvalidOperationException refused = await Should.ThrowAsync<InvalidOperationException>(
                 () => merger.ReMergeFromSyntacticAsync(tenant, unit, TestContext.Current.CancellationToken));
             refused.Message.ShouldBe("repair-graph-projection-write-refused");
+            await Should.ThrowAsync<RedisServerException>(() => RemoveAsync(null));
+            (await database.KeyExistsAsync(SourcePublicationVisibility.Tombstone(tenant, unit))).ShouldBeFalse();
+            (await database.HashGetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit), "caseId")).ToString().ShouldBe(repairCase);
+            // Remove the deliberately conflicting fixture before continuing the successful erasure path.
+            await database.KeyDeleteAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit));
             await AssertStoredAsync(adapter, raceWinner, wholeVectorUnit);
         }
         if (adapter == "syntactic")
@@ -459,11 +470,658 @@ public sealed class ProjectionRevisionFenceIntegrationTests(RedisStackFixture re
             db, tenant, caseId, unit, revision, family, SourcePublicationVisibility.Keys(tenant, unit)));
         await db.SetRemoveAsync(guard + ":documents", foreign);
         await db.SetAddAsync(inventory, foreign);
-        await db.StringSetAsync(SourcePublicationVisibility.Tombstone(tenant, unit), "1");
-        await Should.ThrowAsync<RedisServerException>(() => RedisProjectionFence.DeleteAllPairsAsync(db, tenant, unit));
+        await db.StringSetAsync(SourcePublicationVisibility.Tombstone(tenant, unit), "case:" + caseId);
+        await Should.ThrowAsync<RedisServerException>(() => RedisProjectionFence.DeleteAllPairsAsync(db, tenant, caseId, unit, []));
         (await db.HashGetAsync(foreign, "content")).ToString().ShouldBe("foreign");
         (await db.KeyExistsAsync(address)).ShouldBeTrue();
         (await db.KeyExistsAsync(guard)).ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData("syntactic", "spv1", null)]
+    [InlineData("vector", "nlvv1", "nl")]
+    [InlineData("derived", "sav1", null)]
+    public async Task SingleDocumentCompensationRequiresExactInventoryAndOwner(string adapter, string tag, string? axis)
+    {
+        string tenant = NewTenant();
+        string unit = CaseAndMemoryUnitIdIssuer.Issue();
+        string caseId = CaseAndMemoryUnitIdIssuer.Issue();
+        var db = redis.Connection.GetDatabase();
+        var family = KeyFamilyRegistry.Default.Find(tag).ShouldNotBeNull();
+        var revision = new ProjectionRevision(9, 1, 1);
+        string guard = RedisProjectionFence.GuardKey(tenant, caseId, unit, revision, family);
+        string address = RedisProjectionFence.DocumentRoot(tenant, caseId, unit, revision, family);
+        string publication = SourcePublicationVisibility.Keys(tenant, unit);
+        Task<bool> CompensateAsync() => RedisProjectionFence.CompensateAsync(db, tenant, caseId, unit, revision, family, publication);
+        Provision(adapter, tenant);
+        await OwnedSemanticInventory.ReconcileAsync(db, tenant, unit);
+        await WriteAsync(adapter, Input(tenant, caseId, unit, revision, "original"), unit, 1, axis);
+        List<string> sets = [guard + ":documents", RedisProjectionFence.UnitInventory(tenant, unit), TenantIngestionOwnership.Key(tenant)];
+        if (adapter != "derived") { sets.Add(publication); }
+        foreach (string set in sets)
+        {
+            (await db.SetRemoveAsync(set, address)).ShouldBeTrue();
+            await Should.ThrowAsync<RedisServerException>(() => CompensateAsync());
+            (await db.KeyExistsAsync(address)).ShouldBeTrue();
+            (await db.HashGetAsync(guard, "compensated")).ToString().ShouldBe("0");
+            await db.SetAddAsync(set, address);
+        }
+
+        await db.HashSetAsync(guard, "tenantId", NewTenant());
+        await Should.ThrowAsync<RedisServerException>(() => CompensateAsync());
+        await db.HashSetAsync(guard, "tenantId", tenant);
+        (await CompensateAsync()).ShouldBeTrue();
+        (await CompensateAsync()).ShouldBeFalse();
+        (await db.KeyExistsAsync(address)).ShouldBeFalse();
+        (await db.HashGetAsync(guard, "sourceVersion")).ToString().ShouldBe("9");
+        await WriteAsync(adapter, Input(tenant, caseId, unit, new(8, 1, 1), "stale"), unit, 1, axis);
+        (await db.KeyExistsAsync(address)).ShouldBeFalse();
+        await WriteAsync(adapter, Input(tenant, caseId, unit, new(10, 1, 1), "newer"), unit, 1, axis);
+        (await CompensateAsync()).ShouldBeFalse();
+        (await db.KeyExistsAsync(address)).ShouldBeTrue();
+        (await db.HashGetAsync(guard, "sourceVersion")).ToString().ShouldBe("10");
+    }
+
+    [Theory]
+    [InlineData("syntactic", "spv1", null)]
+    [InlineData("vector", "rvv1", "chunks")]
+    [InlineData("vector", "nlvv1", "nl")]
+    [InlineData("derived", "sav1", null)]
+    public async Task TerminalErasureRequiresIndependentCompleteSiblingInventory(string adapter, string tag, string? axis)
+    {
+        string tenant = NewTenant();
+        string unit = CaseAndMemoryUnitIdIssuer.Issue();
+        string caseId = CaseAndMemoryUnitIdIssuer.Issue();
+        var db = redis.Connection.GetDatabase();
+        var family = KeyFamilyRegistry.Default.Find(tag).ShouldNotBeNull();
+        var revision = new ProjectionRevision(9, 2, 1);
+        string guard = RedisProjectionFence.GuardKey(tenant, caseId, unit, revision, family);
+        string sibling = RedisProjectionFence.DocumentRoot(tenant, caseId, unit, revision, family) + (axis == "chunks" ? ":1" : "");
+        string initial = RedisProjectionFence.DocumentRoot(tenant, caseId, unit, new(9, 1, 1), family) + (axis == "chunks" ? ":1" : "");
+        string inventory = RedisProjectionFence.UnitInventory(tenant, unit);
+        string registry = TenantIngestionOwnership.Key(tenant);
+        var delete = new DeleteMemoryUnitProjectionActivity(redis.Connection, graph.Connection, _graphQueries, workflowClient: Substitute.For<IDaprWorkflowClient>());
+        Task<bool> DeleteAsync() => delete.RunAsync(null!, new(tenant, caseId, unit, []));
+        Provision(adapter, tenant);
+        await OwnedSemanticInventory.ReconcileAsync(db, tenant, unit);
+        await WriteAsync(adapter, Input(tenant, caseId, unit, new(9, 1, 1), "initial"), unit, 2, axis);
+        await WriteAsync(adapter, Input(tenant, caseId, unit, revision, "sibling"), unit, 2, axis);
+        RedisValue[] members = await db.SetMembersAsync(inventory);
+        (await db.KeyDeleteAsync(inventory)).ShouldBeTrue();
+        await Should.ThrowAsync<RedisServerException>(DeleteAsync);
+        (await db.KeyExistsAsync(initial)).ShouldBeTrue();
+        (await db.KeyExistsAsync(sibling)).ShouldBeTrue();
+        await db.SetAddAsync(inventory, members);
+        foreach (string set in new[] { guard + ":documents", inventory, registry })
+        {
+            (await db.SetRemoveAsync(set, sibling)).ShouldBeTrue();
+            await Should.ThrowAsync<RedisServerException>(DeleteAsync);
+            (await db.KeyExistsAsync(initial)).ShouldBeTrue();
+            (await db.KeyExistsAsync(sibling)).ShouldBeTrue();
+            (await db.HashGetAsync(guard, "sourceVersion")).ToString().ShouldBe("9");
+            await db.SetAddAsync(set, sibling);
+        }
+
+        (await DeleteAsync()).ShouldBeTrue();
+        (await DeleteAsync()).ShouldBeTrue();
+        (await db.KeyExistsAsync(initial)).ShouldBeFalse();
+        (await db.KeyExistsAsync(sibling)).ShouldBeFalse();
+        (await db.KeyExistsAsync(guard)).ShouldBeFalse();
+        (await db.KeyExistsAsync(inventory)).ShouldBeFalse();
+        (await db.SetContainsAsync(registry, sibling)).ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData("guard")]
+    [InlineData("unit")]
+    [InlineData("publication")]
+    [InlineData("all")]
+    public async Task MissingRawChunkMembershipRefusesReplacementWithoutMixingVersions(string missing)
+    {
+        string tenant = NewTenant();
+        string unit = CaseAndMemoryUnitIdIssuer.Issue();
+        string caseId = CaseAndMemoryUnitIdIssuer.Issue();
+        var db = redis.Connection.GetDatabase();
+        var revision = new ProjectionRevision(9, 1, 1);
+        string guard = RedisProjectionFence.GuardKey(tenant, caseId, unit, revision, KeyFamily.RawVector);
+        string first = IndexSchemaDefinitions.BuildSemanticChunkKey(tenant, unit, 0);
+        string last = IndexSchemaDefinitions.BuildSemanticChunkKey(tenant, unit, 1);
+        Provision("vector", tenant);
+        await OwnedSemanticInventory.ReconcileAsync(db, tenant, unit);
+        await WriteAsync("vector", Input(tenant, caseId, unit, revision, "original"), unit, 2, "chunks");
+        Task<bool> CompensateAsync() => RedisProjectionFence.CompensateAsync(
+            db, tenant, caseId, unit, revision, KeyFamily.RawVector, SourcePublicationVisibility.Keys(tenant, unit));
+        if (missing is "guard" or "all") { await db.SetRemoveAsync(guard + ":documents", last); }
+        if (missing is "unit" or "all") { await db.SetRemoveAsync(RedisProjectionFence.UnitInventory(tenant, unit), last); }
+        if (missing is "publication" or "all") { await db.SetRemoveAsync(SourcePublicationVisibility.Keys(tenant, unit), last); }
+        await Should.ThrowAsync<RedisServerException>(() => CompensateAsync());
+        (await db.HashGetAsync(guard, "compensated")).ToString().ShouldBe("0");
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            WriteAsync("vector", Input(tenant, caseId, unit, new(10, 1, 1), "replacement"), unit, 1, "chunks"));
+        (await db.HashGetAsync(guard, "sourceVersion")).ToString().ShouldBe("9");
+        foreach (string key in new[] { first, last })
+        {
+            (await db.HashGetAsync(key, "chunkText")).ToString().ShouldBe("original");
+            (await db.HashGetAsync(key, RedisProjectionFence.SourceVersionField)).ToString().ShouldBe("9");
+        }
+
+        // Simulate a partially compensated older snapshot with a live orphan still in the unit inventory.
+        await db.HashSetAsync(guard, "compensated", "1");
+        await db.KeyDeleteAsync(guard + ":documents");
+        await db.SetAddAsync(RedisProjectionFence.UnitInventory(tenant, unit), last);
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            WriteAsync("vector", Input(tenant, caseId, unit, new(10, 1, 1), "replacement"), unit, 1, "chunks"));
+        (await db.HashGetAsync(last, "chunkText")).ToString().ShouldBe("original");
+
+        await db.HashSetAsync(guard, "compensated", "0");
+        await db.SetAddAsync(guard + ":documents", [first, last]);
+        await db.SetAddAsync(SourcePublicationVisibility.Keys(tenant, unit), last);
+        (await CompensateAsync()).ShouldBeTrue();
+        (await CompensateAsync()).ShouldBeFalse();
+        (await db.KeyExistsAsync(last)).ShouldBeFalse();
+        await WriteAsync("vector", Input(tenant, caseId, unit, new(10, 1, 1), "replacement"), unit, 1, "chunks");
+        (await db.HashGetAsync(first, "chunkText")).ToString().ShouldBe("replacement");
+        (await db.KeyExistsAsync(last)).ShouldBeFalse();
+    }
+
+    /// <summary>Queued work supplies independent case ownership even when all other evidence is a graph stub.</summary>
+    [Theory]
+    [InlineData(false, false, false, "foreign")]
+    [InlineData(false, false, true, "foreign")]
+    [InlineData(false, true, false, "foreign")]
+    [InlineData(false, true, true, "foreign")]
+    [InlineData(true, false, false, "foreign")]
+    [InlineData(true, false, true, "foreign")]
+    [InlineData(true, true, false, "foreign")]
+    [InlineData(true, true, true, "foreign")]
+    [InlineData(false, false, true, "missing")]
+    [InlineData(false, true, false, "unsupported")]
+    [InlineData(true, true, false, "unproved")]
+    [InlineData(true, false, true, "unsupported")]
+    [InlineData(false, false, false, "valid")]
+    [InlineData(false, true, true, "valid")]
+    [InlineData(true, true, false, "valid")]
+    [InlineData(true, false, true, "valid")]
+    public async Task RetryEvidenceMustMatchGraphStubBeforeTerminalCleanup(bool unscheduled, bool legacy, bool dead, string mode)
+    {
+        string tenant = NewTenant();
+        string control = NewTenant();
+        string unit = CaseAndMemoryUnitIdIssuer.Issue();
+        string caseId = CaseAndMemoryUnitIdIssuer.Issue();
+        string dependent = CaseAndMemoryUnitIdIssuer.Issue();
+        var token = TestContext.Current.CancellationToken;
+        var db = redis.Connection.GetDatabase();
+        var target = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase()).SelectGraph(tenant);
+        var parameters = new Dictionary<string, object> { ["unit"] = unit };
+        await WriteAsync("graph", Input(tenant, caseId, dependent, new(3, 1, 1), "child") with { CausationId = unit }, dependent, 1);
+        var registration = unscheduled ? await UnscheduledAsync(tenant, caseId, unit) : default;
+        string queue = dead ? FailedNaturalLanguageEmbeddingRegistry.DeadKey(tenant) : FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant);
+        string payloads = dead ? FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(tenant) : FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant);
+        var retry = new FailedNaturalLanguageEmbeddingRecord(tenant, unit, "retained", "event", null,
+            mode == "foreign" ? CaseAndMemoryUnitIdIssuer.Issue() : caseId, "provider", "model", 1, 1, 0)
+        { Revision = mode == "unsupported" ? new(2, 1, 2) : null };
+        string json = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(retry);
+        if (mode == "unproved") { json = json.Insert(1, "\"unknown\":1,"); }
+        string member = legacy ? json : unit;
+        await db.SortedSetAddAsync(queue, member, 19);
+        if (!legacy && mode != "missing") { await db.HashSetAsync(payloads, unit, json); }
+
+        var foreign = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance);
+        var survivor = retry with { TenantId = control, Revision = null };
+        await foreign.EnqueueAsync(survivor, token);
+        var workflows = Substitute.For<IDaprWorkflowClient>();
+        if (!unscheduled)
+        {
+            db.FT().Create(IndexSchemaDefinitions.GetSyntacticIndexName(tenant), IndexSchemaDefinitions.CreateSyntacticParams(tenant),
+                IndexSchemaDefinitions.CreateSyntacticSchema());
+            await db.HashSetAsync(tenant + ":case:" + caseId, "name", "test");
+            var commands = Substitute.For<IMemoriesCommandStore>();
+            var schedules = Substitute.For<ICaseProjectionWorkflowScheduler>();
+            var service = new CaseService(redis.Connection, graph.Connection, _graphQueries,
+                new CaseActivityService(redis.Connection, NullLogger<CaseActivityService>.Instance), null!,
+                Substitute.For<Dapr.Actors.Client.IActorProxyFactory>(), NullLogger<CaseService>.Instance, commands, schedules);
+            bool valid = mode == "valid";
+            (await service.DeleteMemoryUnitAsync(tenant, caseId, unit, token)).ShouldBe(valid);
+            (await service.DeleteCaseAsync(tenant, caseId, token)).ShouldBe(valid);
+            commands.ReceivedCalls().Count().ShouldBe(valid ? 2 : 0);
+            schedules.ReceivedCalls().Count().ShouldBe(valid ? 2 : 0);
+        }
+        Task DeleteAsync() => unscheduled
+            ? new SourceInventoryFailureReconciler(redis.Connection, graph.Connection, _graphQueries, Substitute.For<IWorkflowPayloadStore>(),
+                registration.Store!, workflows).ReconcileAsync(tenant, registration.Source!, registration.Entry!, token)
+            : new DeleteMemoryUnitProjectionActivity(redis.Connection, graph.Connection, _graphQueries, workflowClient: workflows)
+                .RunAsync(null!, new(tenant, caseId, unit, []));
+        const string edge = "MATCH (m:MemoryUnit {id:$unit})-[:CAUSED_BY]->(n) RETURN n.content AS content";
+        if (mode == "valid")
+        {
+            await DeleteAsync();
+            (await target.QueryAsync(edge, parameters)).ShouldBeEmpty();
+            (await db.SortedSetScoreAsync(queue, member)).ShouldBeNull();
+            (await db.HashGetAsync(payloads, unit)).HasValue.ShouldBeFalse();
+            (await db.StringGetAsync(SourcePublicationVisibility.Tombstone(tenant, unit))).ToString().ShouldBe("case:" + caseId);
+        }
+        else
+        {
+            await Should.ThrowAsync<InvalidOperationException>(DeleteAsync);
+            (await target.QueryAsync(edge, parameters)).Single().GetValue<string>("content").ShouldBe("child");
+            (await target.QueryAsync("MATCH (t:MemoryUnitTombstone {id:$unit}) RETURN t.id", parameters)).ShouldBeEmpty();
+            (await db.KeyExistsAsync(SourcePublicationVisibility.Tombstone(tenant, unit))).ShouldBeFalse();
+            (await db.SortedSetScoreAsync(queue, member)).ShouldBe(19d);
+            ((string?)await db.HashGetAsync(payloads, unit)).ShouldBe(legacy || mode == "missing" ? null : json);
+            if (unscheduled)
+            {
+                (await registration.Store!.ReadAsync(tenant, registration.Source!, null, 100, token)).Entries.Single().ShouldBe(registration.Entry);
+            }
+        }
+        (await db.HashGetAsync(FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(control), unit)).ToString()
+            .ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(survivor));
+        (await db.SortedSetScoreAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(control), unit)).ShouldBe(1d);
+    }
+
+    /// <summary>Unscheduled reconciliation requires the exact source proof and the graph owner's case.</summary>
+    [Theory]
+    [InlineData("matching")]
+    [InlineData("lost-reply")]
+    [InlineData("sibling")]
+    [InlineData("redis-fence")]
+    [InlineData("graph-fence")]
+    [InlineData("output")]
+    [InlineData("changed-proof")]
+    [InlineData("materialized")]
+    [InlineData("historical")]
+    [InlineData("projection-fence")]
+    public async Task UnscheduledCleanupPreservesConflictingOwnersAndRetriesLostReplies(string mode)
+    {
+        string tenant = NewTenant();
+        string unit = CaseAndMemoryUnitIdIssuer.Issue();
+        string caseId = CaseAndMemoryUnitIdIssuer.Issue();
+        string other = CaseAndMemoryUnitIdIssuer.Issue();
+        var token = TestContext.Current.CancellationToken;
+        var db = redis.Connection.GetDatabase();
+        string dependent = CaseAndMemoryUnitIdIssuer.Issue();
+        var target = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase()).SelectGraph(tenant);
+        var parameters = new Dictionary<string, object> { ["unit"] = unit, ["other"] = other };
+        var (store, entry, source) = await UnscheduledAsync(tenant, caseId, unit);
+        await WriteAsync("graph", Input(tenant, mode == "sibling" ? other : caseId, dependent, new(3, 2, 1), "child")
+            with { CausationId = unit }, dependent, 1);
+        string tombstone = SourcePublicationVisibility.Tombstone(tenant, unit);
+        string syntax = IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit);
+        if (mode is "materialized" or "projection-fence")
+        {
+            var revision = new ProjectionRevision(4, 1, 1);
+            await WriteAsync("graph", Input(tenant, caseId, unit, revision, "retained"), unit, 1);
+            if (mode == "projection-fence")
+            {
+                var compensation = _graphQueries.BuildCompensateProjection(tenant, caseId, unit, revision);
+                await target.QueryAsync(compensation.Query, compensation.Parameters);
+            }
+        }
+        if (mode == "historical")
+        {
+            parameters["caseId"] = caseId;
+            await target.QueryAsync("CREATE (:MemoryUnit {id:$unit,caseId:$caseId,isStub:true})", parameters);
+        }
+        if (mode == "redis-fence") { await db.StringSetAsync(tombstone, "case:" + other); }
+        if (mode == "graph-fence") { await target.QueryAsync("CREATE (:MemoryUnitTombstone {id:$unit,caseId:$other})", parameters); }
+        if (mode == "output") { await db.HashSetAsync(syntax, [new("caseId", caseId), new("content", "retained")]); }
+
+        Task DeleteAsync() => new SourceInventoryFailureReconciler(redis.Connection, graph.Connection, _graphQueries,
+            Substitute.For<IWorkflowPayloadStore>(), store, Substitute.For<IDaprWorkflowClient>())
+            .ReconcileAsync(tenant, source, mode == "changed-proof" ? entry with { CaseId = other } : entry, token);
+        const string edge = "MATCH (m:MemoryUnitProjection {id:$unit})-[:CAUSED_BY]->(n) RETURN n.content AS content";
+        const string marker = "MATCH (t:MemoryUnitTombstone {id:$unit}) RETURN t.caseId AS owner";
+        if (mode is "matching" or "lost-reply")
+        {
+            if (mode == "lost-reply")
+            {
+                // A failed receipt after the native erase leaves the closed entry available for another replica.
+                var intercepted = RetryDatabaseInterception.Create(db, (script, _) => script.Contains(">= 1024", StringComparison.Ordinal),
+                    () => Task.FromException(new TimeoutException()));
+                var connection = Substitute.For<IConnectionMultiplexer>();
+                connection.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(intercepted);
+                var failing = new SourceInventoryStore(connection, new QueryCursorCodec(new EphemeralDataProtectionProvider(), "lost"));
+                await Should.ThrowAsync<TimeoutException>(() => new SourceInventoryFailureReconciler(redis.Connection, graph.Connection, _graphQueries,
+                    Substitute.For<IWorkflowPayloadStore>(), failing, Substitute.For<IDaprWorkflowClient>()).ReconcileAsync(tenant, source, entry, token));
+                (await target.QueryAsync(edge, parameters)).ShouldBeEmpty();
+                (await store.ReadAsync(tenant, source, null, 100, token)).Entries.Single().ShouldBe(entry);
+            }
+
+            await DeleteAsync();
+            await DeleteAsync(); // Lost inventory acknowledgement replays the original entry.
+            (await target.QueryAsync(edge, parameters)).ShouldBeEmpty();
+            (await target.QueryAsync(marker, parameters)).Single().GetValue<string>("owner").ShouldBe(caseId);
+            (await db.StringGetAsync(tombstone)).ToString().ShouldBe("case:" + caseId);
+            (await store.ReadAsync(tenant, source, null, 100, token)).Entries.Single().TerminalVerified.ShouldBeTrue();
+        }
+        else
+        {
+            if (mode is "redis-fence" or "output") { await Should.ThrowAsync<RedisServerException>(DeleteAsync); }
+            else { await Should.ThrowAsync<InvalidOperationException>(DeleteAsync); }
+            (await target.QueryAsync(edge, parameters)).Single().GetValue<string>("content").ShouldBe("child");
+            if (mode == "materialized")
+            {
+                (await target.QueryAsync("MATCH (m:MemoryUnit {id:$unit}) RETURN m.content AS content", parameters))
+                    .Single().GetValue<string>("content").ShouldBe("retained");
+            }
+            if (mode == "projection-fence")
+            {
+                (await target.QueryAsync("MATCH (m:MemoryUnitProjectionFence {id:$unit}) RETURN m.id", parameters)).Count.ShouldBe(1);
+            }
+            (await target.QueryAsync(marker, parameters)).SingleOrDefault()?.GetValue<string>("owner").ShouldBe(mode == "graph-fence" ? other : null);
+            ((string?)await db.StringGetAsync(tombstone)).ShouldBe(mode == "redis-fence" ? "case:" + other : null);
+            ((string?)await db.HashGetAsync(syntax, "content")).ShouldBe(mode == "output" ? "retained" : null);
+            (await store.ReadAsync(tenant, source, null, 100, token)).Entries.Single().ShouldBe(entry);
+        }
+    }
+
+    private async Task<(SourceInventoryStore Store, SourceInventoryEntry Entry, string Source)> UnscheduledAsync(string tenant, string caseId, string unit)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var settings = Options.Create(new IngestionSettings
+        {
+            OwnershipGeneration = Guid.NewGuid().ToString("N"),
+            OwnershipWriterExclusionEvidenceId = "owned-disposable-writers-excluded",
+        });
+        var input = new IngestionInput
+        {
+            TenantId = tenant, CaseId = caseId, SourceUri = "https://synthetic.invalid/never-scheduled",
+            ContentType = "text/plain", SourceType = SourceType.Url, IngestedBy = "fixture",
+        };
+        var store = new SourceInventoryStore(redis.Connection, new QueryCursorCodec(new EphemeralDataProtectionProvider(), "unscheduled"), settings);
+        await store.AdmitAsync(unit, input, token, ownershipGeneration: settings.Value.OwnershipGeneration);
+        await store.SetSchedulingAsync(tenant, input.SourceUri, unit, "Unscheduled", token);
+        await store.FenceAsync(tenant, input.SourceUri, true, token);
+        return (store, (await store.ReadAsync(tenant, input.SourceUri, null, 100, token)).Entries.Single(), input.SourceUri);
+    }
+
+    /// <summary>Compatibility cleanup may retain a revision-owned relationship, but cannot confer stub provenance.</summary>
+    [Theory]
+    [InlineData("stub")]
+    [InlineData("legacy")]
+    [InlineData("materialized")]
+    [InlineData("compensated")]
+    public async Task CompatibilityCleanupRetainsOnlyPositiveStubEvidence(string mode)
+    {
+        string tenant = NewTenant();
+        string unit = CaseAndMemoryUnitIdIssuer.Issue();
+        string caseId = CaseAndMemoryUnitIdIssuer.Issue();
+        string dependent = CaseAndMemoryUnitIdIssuer.Issue();
+        var target = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase()).SelectGraph(tenant);
+        var parameters = new Dictionary<string, object> { ["id"] = unit, ["case"] = caseId };
+        if (mode == "legacy")
+        {
+            await target.QueryAsync("CREATE (:MemoryUnit {id:$id,caseId:$case,isStub:true,stubCreatedAt:1})", parameters);
+        }
+
+        var revision = new ProjectionRevision(3, 1, 1);
+        await WriteAsync("graph", Input(tenant, caseId, dependent, revision, "child") with { CausationId = unit }, dependent, 1);
+        if (mode == "materialized")
+        {
+            var (merge, args) = _graphQueries.BuildMergeMemoryUnitNode(unit, caseId, "real", "hash", "urn:test", SourceType.File,
+                "model", 3, "test", DateTimeOffset.UnixEpoch, "{}");
+            await target.QueryAsync(merge, args);
+        }
+        else if (mode == "compensated")
+        {
+            await WriteAsync("graph", Input(tenant, caseId, unit, revision, "materialized"), unit, 1);
+            var (compensate, args) = _graphQueries.BuildCompensateProjection(tenant, caseId, unit, revision);
+            await target.QueryAsync(compensate, args);
+        }
+
+        var (cleanup, values) = _graphQueries.BuildDeleteMemoryUnitNode(unit);
+        await target.QueryAsync(cleanup, values);
+        const string edge = "MATCH (m:MemoryUnit {id:$id})-[r:CAUSED_BY]->(n) WHERE r.projectionKey IS NOT NULL RETURN n.content AS content";
+        (await target.QueryAsync(edge, parameters)).Single().GetValue<string>("content").ShouldBe("child");
+        var deletion = new DeleteMemoryUnitProjectionActivity(redis.Connection, graph.Connection, _graphQueries, workflowClient: Substitute.For<IDaprWorkflowClient>());
+        Task<bool> DeleteAsync() => deletion.RunAsync(null!, new(tenant, caseId, unit, []));
+        if (mode == "stub")
+        {
+            (await DeleteAsync()).ShouldBeTrue();
+            (await DeleteAsync()).ShouldBeTrue();
+            (await target.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN m.id", parameters)).ShouldBeEmpty();
+        }
+        else
+        {
+            (await Should.ThrowAsync<InvalidOperationException>(DeleteAsync)).Message.ShouldBe("source-publication-legacy-owner-reconciliation-required");
+            (await target.QueryAsync(edge, parameters)).Count.ShouldBe(1);
+        }
+
+        (await redis.Connection.GetDatabase().KeyExistsAsync(SourcePublicationVisibility.KeyProvenance(tenant, unit))).ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData("history")]
+    [InlineData("legacy")]
+    [InlineData("clean")]
+    public async Task StubOnlyDeletionRequiresPositiveProjectionProofAndNoRedisHistory(string mode)
+    {
+        string tenant = NewTenant();
+        string unit = CaseAndMemoryUnitIdIssuer.Issue();
+        string caseId = CaseAndMemoryUnitIdIssuer.Issue();
+        string dependent = CaseAndMemoryUnitIdIssuer.Issue();
+        var db = redis.Connection.GetDatabase();
+        var target = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase()).SelectGraph(tenant);
+        var parameters = new Dictionary<string, object> { ["id"] = unit, ["case"] = caseId };
+        if (mode == "legacy")
+        {
+            await target.QueryAsync("CREATE (:MemoryUnit {id:$id,caseId:$case,isStub:true})", parameters);
+        }
+        else
+        {
+            var input = Input(tenant, caseId, dependent, new(1, 1, 1), "dependent") with { CausationId = unit };
+            await WriteAsync("graph", input, dependent, 1);
+        }
+
+        string syntax = IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit);
+        if (mode == "history")
+        {
+            await db.HashSetAsync(syntax, [new("id", unit), new("caseId", caseId), new("content", "unreconciled")]);
+        }
+        var activity = new DeleteMemoryUnitProjectionActivity(redis.Connection, graph.Connection, _graphQueries, workflowClient: Substitute.For<IDaprWorkflowClient>());
+        Task<bool> DeleteAsync() => activity.RunAsync(null!, new(tenant, caseId, unit, []));
+        if (mode == "clean")
+        {
+            (await DeleteAsync()).ShouldBeTrue();
+            (await DeleteAsync()).ShouldBeTrue();
+            (await target.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN m.id", parameters)).ShouldBeEmpty();
+            (await target.QueryAsync("MATCH (m:MemoryUnit) RETURN m.content AS content")).Single().GetValue<string>("content").ShouldBe("dependent");
+        }
+        else
+        {
+            (await Should.ThrowAsync<InvalidOperationException>(DeleteAsync)).Message.ShouldBe("source-publication-legacy-owner-reconciliation-required");
+            (await target.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN m.id", parameters)).Count.ShouldBe(1);
+            if (mode == "history") { (await db.HashGetAsync(syntax, "content")).ToString().ShouldBe("unreconciled"); }
+        }
+
+        (await db.KeyExistsAsync(SourcePublicationVisibility.KeyProvenance(tenant, unit))).ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData("syntax")]
+    [InlineData("vector")]
+    [InlineData("graph")]
+    public async Task MissingLegacyCaseCannotAuthorizeTerminalDeletion(string backend)
+    {
+        string tenant = NewTenant();
+        string unit = CaseAndMemoryUnitIdIssuer.Issue();
+        string caseId = CaseAndMemoryUnitIdIssuer.Issue();
+        var db = redis.Connection.GetDatabase();
+        var target = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase()).SelectGraph(tenant);
+        await OwnedSemanticInventory.ReconcileAsync(db, tenant, unit);
+        var activity = new DeleteMemoryUnitProjectionActivity(redis.Connection, graph.Connection, _graphQueries, workflowClient: Substitute.For<IDaprWorkflowClient>());
+        Task<bool> DeleteAsync() => activity.RunAsync(null!, new(tenant, caseId, unit, []));
+        if (backend == "graph")
+        {
+            await target.QueryAsync("CREATE (:MemoryUnit {id:$id})", new Dictionary<string, object> { ["id"] = unit });
+            await Should.ThrowAsync<InvalidOperationException>(DeleteAsync);
+            (await target.QueryAsync("MATCH (m:MemoryUnit) RETURN m.id")).Count.ShouldBe(1);
+        }
+        else
+        {
+            string key = backend == "syntax" ? IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit) : IndexSchemaDefinitions.BuildSemanticKey(tenant, unit);
+            await db.HashSetAsync(key, [new("tenantId", tenant), new("memoryUnitId", unit), new("content", "legacy")]);
+            await Should.ThrowAsync<RedisServerException>(DeleteAsync);
+            (await db.HashGetAsync(key, "content")).ToString().ShouldBe("legacy");
+        }
+        (await db.KeyExistsAsync(SourcePublicationVisibility.Tombstone(tenant, unit))).ShouldBeFalse();
+    }
+
+    /// <summary>Recheck same-case graph state inside the native commands after a clean observation.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UnscheduledGraphMutationRefusesInterveningMaterialization(bool beforeFence)
+    {
+        string tenant = NewTenant();
+        string unit = CaseAndMemoryUnitIdIssuer.Issue();
+        string caseId = CaseAndMemoryUnitIdIssuer.Issue();
+        var target = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase()).SelectGraph(tenant);
+        var initial = _graphQueries.BuildCheckUnitErasure(caseId, unit, !beforeFence, unscheduled: true);
+        (await target.QueryAsync(initial.Query, initial.Parameters)).Count.ShouldBe(1);
+        await target.QueryAsync("CREATE (:MemoryUnit {id:$id,caseId:$caseId,content:'retained'})", initial.Parameters);
+        var command = beforeFence ? _graphQueries.BuildCheckUnitErasure(caseId, unit, true, unscheduled: true)
+            : _graphQueries.BuildEraseUnitProjections(caseId, unit, unscheduled: true);
+        (await target.QueryAsync(command.Query, command.Parameters)).ShouldBeEmpty();
+        (await target.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN m.content AS content", command.Parameters))
+            .Single().GetValue<string>("content").ShouldBe("retained");
+        (await target.QueryAsync("MATCH (t:MemoryUnitTombstone {id:$id}) RETURN t.id", command.Parameters)).Count.ShouldBe(beforeFence ? 0 : 1);
+    }
+
+    [Fact]
+    public async Task FinalErasureCommandsRejectAChangedCaseEvenWithBothFencesInstalled()
+    {
+        string tenant = NewTenant();
+        string unit = CaseAndMemoryUnitIdIssuer.Issue();
+        string caseId = CaseAndMemoryUnitIdIssuer.Issue();
+        string other = CaseAndMemoryUnitIdIssuer.Issue();
+        var db = redis.Connection.GetDatabase();
+        var target = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase()).SelectGraph(tenant);
+        var input = Input(tenant, caseId, unit, new(3, 1, 1), "original");
+        Provision("syntactic", tenant);
+        await WriteAsync("syntactic", input, unit, 1);
+        await WriteAsync("graph", input, unit, 1);
+        await RedisProjectionFence.VerifyInventoryAsync(db, tenant, caseId, unit, installFence: true);
+        var (fence, parameters) = _graphQueries.BuildCheckUnitErasure(caseId, unit, true);
+        (await target.QueryAsync(fence, parameters)).Count.ShouldBe(1);
+        string syntax = IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit);
+        await db.HashSetAsync(syntax, "caseId", other);
+        await target.QueryAsync("CREATE (:MemoryUnitProjection {id:$id,caseId:$case,content:'changed'})",
+            new Dictionary<string, object> { ["id"] = unit, ["case"] = other });
+
+        await Should.ThrowAsync<RedisServerException>(() => RedisProjectionFence.DeleteAllPairsAsync(db, tenant, caseId, unit, []));
+        var (erase, args) = _graphQueries.BuildEraseUnitProjections(caseId, unit);
+        (await target.QueryAsync(erase, args)).ShouldBeEmpty();
+        (await db.HashGetAsync(syntax, "caseId")).ToString().ShouldBe(other);
+        (await target.QueryAsync("MATCH (m {id:$id}) WHERE m.content IS NOT NULL RETURN m.content AS content", args))
+            .Select(row => row.GetValue<string>("content")).ShouldBe(["changed", "original"], ignoreOrder: true);
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(2, 1)]
+    [InlineData(1, 2)]
+    public async Task OnlyProvenReferencesYieldToTheCommittedGraphOwner(int schema, int epoch)
+    {
+        string tenant = NewTenant(), control = NewTenant();
+        string owner = CaseAndMemoryUnitIdIssuer.Issue(), foreign = CaseAndMemoryUnitIdIssuer.Issue();
+        string unit = CaseAndMemoryUnitIdIssuer.Issue(), dependent = CaseAndMemoryUnitIdIssuer.Issue();
+        var revision = new ProjectionRevision(7, schema, epoch);
+        var child = Input(tenant, foreign, dependent, revision, "child") with { CausationId = unit, CorrelationId = unit };
+        var producer = Input(tenant, owner, unit, revision, "producer") with { CausationId = null };
+        await WriteAsync("graph", child, dependent, 1);
+        await WriteAsync("graph", child with { TenantId = control }, dependent, 1);
+        var graphs = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase());
+        var ids = new Dictionary<string, object> { ["unit"] = unit, ["dependent"] = dependent };
+        const string edges = "MATCH (m {id:$unit})-[r]->(d {id:$dependent}) RETURN type(r) AS edge";
+        async Task<string[]> EdgesAsync(string graphId) => (await graphs.SelectGraph(graphId).QueryAsync(edges, ids))
+            .Select(row => row.GetValue<string>("edge")).Order(StringComparer.Ordinal).ToArray();
+        (await EdgesAsync(tenant)).ShouldBe(["CAUSED_BY", "CORRELATED_WITH"]);
+        await WriteAsync("graph", producer, unit, 1);
+        await WriteAsync("graph", child with { Revision = revision with { SourceVersion = 8 } }, dependent, 1);
+        (await EdgesAsync(tenant)).ShouldBeEmpty();
+        (await EdgesAsync(control)).ShouldBe(["CAUSED_BY", "CORRELATED_WITH"]);
+        await Should.ThrowAsync<InvalidOperationException>(() => WriteAsync("graph",
+            producer with { CaseId = foreign, Revision = revision with { SourceVersion = 9 } }, unit, 1));
+        (await graphs.SelectGraph(tenant).QueryAsync("MATCH (m {id:$unit}) WHERE m.content IS NOT NULL RETURN m.caseId AS owner", ids))
+            .Single().GetValue<string>("owner").ShouldBe(owner);
+        await graphs.SelectGraph(control).QueryAsync("MATCH (m {id:$unit}) SET m.projectionStub=false", ids);
+        await Should.ThrowAsync<InvalidOperationException>(() => WriteAsync("graph", producer with { TenantId = control }, unit, 1));
+        (await EdgesAsync(control)).ShouldBe(["CAUSED_BY", "CORRELATED_WITH"]);
+    }
+
+    [Theory]
+    [InlineData("committed")]
+    [InlineData("derived")]
+    [InlineData("whole")]
+    [InlineData("chunks")]
+    [InlineData("nl")]
+    public async Task ConflictingOwnerWithoutSyntaxRefusesEveryDeletionBeforeAcceptance(string mode)
+    {
+        var token = TestContext.Current.CancellationToken;
+        string tenant = NewTenant(), unit = CaseAndMemoryUnitIdIssuer.Issue(), target = CaseAndMemoryUnitIdIssuer.Issue();
+        string caseId = CaseAndMemoryUnitIdIssuer.Issue(), foreign = CaseAndMemoryUnitIdIssuer.Issue();
+        var db = redis.Connection.GetDatabase();
+        Provision("syntactic", tenant);
+        Provision("vector", tenant);
+        await db.HashSetAsync(tenant + ":case:" + caseId, "name", "test");
+        await WriteAsync("graph", Input(tenant, caseId, target, new(1, 1, 1), "child") with { CausationId = unit }, target, 1);
+        var g = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase()).SelectGraph(tenant);
+        await g.QueryAsync("MATCH (a:MemoryUnit {id:$unit}), (m:MemoryUnit {id:$target}) MERGE (a)-[:ANNOTATES]->(m)",
+            new Dictionary<string, object> { ["unit"] = unit, ["target"] = target });
+        var commands = Substitute.For<IMemoriesCommandStore>();
+        var schedules = Substitute.For<ICaseProjectionWorkflowScheduler>();
+        var reader = Substitute.For<IAcceptedProjectionRevisionReader>();
+        reader.AllowsErasureAsync(tenant, caseId, Arg.Any<string>(), token).Returns(call => mode != "committed" || call.ArgAt<string>(2) != unit);
+        var service = new CaseService(redis.Connection, graph.Connection, _graphQueries,
+            new CaseActivityService(redis.Connection, NullLogger<CaseActivityService>.Instance), null!,
+            Substitute.For<Dapr.Actors.Client.IActorProxyFactory>(), NullLogger<CaseService>.Instance, commands, schedules, revisionReader: reader);
+        var legacy = Input(tenant, foreign, unit, new(1, 1, 1), "legacy") with { Revision = null };
+        string key = mode switch
+        {
+            "derived" => RedisDerivedStoreService.BuildSourceArtifactKey(tenant, foreign, unit, null),
+            "whole" => IndexSchemaDefinitions.BuildSemanticKey(tenant, unit),
+            "chunks" => IndexSchemaDefinitions.BuildSemanticChunkKey(tenant, unit, 0),
+            _ => IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(tenant, unit),
+        };
+        if (mode != "committed")
+        {
+            await WriteAsync(mode == "derived" ? mode : "vector", legacy, unit, 1, mode);
+        }
+        async Task CheckAsync(bool accepted)
+        {
+            (await service.DeleteMemoryUnitAsync(tenant, caseId, unit, token)).ShouldBe(accepted);
+            (await service.DeleteMemoryUnitAsync(tenant, caseId, target, token)).ShouldBe(accepted);
+            (await service.DeleteCaseAsync(tenant, caseId, token)).ShouldBe(accepted);
+            commands.ReceivedCalls().Count().ShouldBe(accepted ? 3 : 0);
+            schedules.ReceivedCalls().Count().ShouldBe(accepted ? 3 : 0);
+        }
+        await CheckAsync(false);
+        (await db.KeyExistsAsync(SourcePublicationVisibility.Tombstone(tenant, unit))).ShouldBeFalse();
+        if (mode == "committed")
+        {
+            reader.AllowsErasureAsync(tenant, caseId, Arg.Any<string>(), Arg.Any<CancellationToken>())
+                .Returns(call => call.ArgAt<string>(2) != unit);
+            var deletion = new DeleteMemoryUnitProjectionActivity(redis.Connection, graph.Connection, _graphQueries, revisionReader: reader);
+            await Should.ThrowAsync<InvalidOperationException>(() => deletion.RunAsync(null!, new(tenant, caseId, target, [unit])));
+            var purge = new DeleteCaseProjectionActivity(redis.Connection, graph.Connection, _graphQueries, revisionReader: reader);
+            await Should.ThrowAsync<InvalidOperationException>(() => purge.RunAsync(null!, new(tenant, caseId, [target, unit])));
+            (await db.KeyExistsAsync(SourcePublicationVisibility.Tombstone(tenant, unit))).ShouldBeFalse();
+            (await db.KeyExistsAsync(SourcePublicationVisibility.Tombstone(tenant, target))).ShouldBeFalse();
+            (await db.KeyExistsAsync(tenant + ":case:" + caseId)).ShouldBeTrue();
+            reader.AllowsErasureAsync(tenant, caseId, unit, token).Returns(true);
+        }
+        else if (mode == "derived")
+        {
+            string bytes = (await db.StringGetAsync(key)).ToString();
+            bytes.ShouldContain(foreign);
+            await db.StringSetAsync(key, bytes.Replace(foreign, caseId, StringComparison.Ordinal));
+        }
+        else
+        {
+            (await db.HashGetAsync(key, "caseId")).ToString().ShouldBe(foreign);
+            await db.HashSetAsync(key, "caseId", caseId);
+        }
+        await CheckAsync(true);
     }
 
     private static string NewTenant() => "a" + Guid.NewGuid().ToString("N")[..19];

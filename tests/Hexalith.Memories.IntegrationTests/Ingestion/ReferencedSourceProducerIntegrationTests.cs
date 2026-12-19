@@ -3,7 +3,14 @@ namespace Hexalith.Memories.IntegrationTests.Ingestion;
 using System.Reflection;
 using System.Text.Json;
 using System.Security.Claims;
+using Dapr.Actors;
+using Dapr.Actors.Client;
 using Dapr.Common.Serialization;
+using Hexalith.Memories.Server.Admission;
+using Hexalith.Memories.Server.Activities.Cases;
+using Hexalith.Memories.Server.Cases;
+using Hexalith.Memories.Server.EventStoreIntegration;
+using Hexalith.Memories.Server.Identifiers;
 using Dapr.Workflow;
 using Hexalith.EventStore.Client.Queries;
 using Hexalith.Memories.Contracts.V1;
@@ -34,6 +41,156 @@ using Hexalith.Memories.Server.Infrastructure;
 public sealed class ReferencedSourceProducerIntegrationTests(RedisStackFixture redis, DaprStateSidecarFixture state, FalkorDbFixture graph)
     : IClassFixture<DaprStateSidecarFixture>, IClassFixture<FalkorDbFixture>
 {
+    /// <summary>A reference cannot authorize deletion of an unrelated producer's claim-checked input.</summary>
+    [Theory]
+    [InlineData("foreign")]
+    [InlineData("unconfigured")]
+    [InlineData("legacy")]
+    [InlineData("provenance")]
+    [InlineData("race")]
+    [InlineData("same")]
+    public async Task GraphReferenceCannotOverrideInFlightProducer(string mode)
+    {
+        var token = TestContext.Current.CancellationToken;
+        string tenant = "a" + Guid.NewGuid().ToString("N")[..19];
+        string unit = CaseAndMemoryUnitIdIssuer.Issue();
+        string owner = CaseAndMemoryUnitIdIssuer.Issue();
+        string graphCase = mode is "foreign" or "unconfigured" ? CaseAndMemoryUnitIdIssuer.Issue() : owner;
+        var db = redis.Connection.GetDatabase();
+        var payloads = new DaprWorkflowPayloadStore(state.DaprClient, Options.Create(new WorkflowPayloadStoreOptions()), TimeProvider.System, redis.Connection);
+        var settings = Options.Create(new IngestionSettings
+        {
+            OwnershipGeneration = Guid.NewGuid().ToString("N"),
+            OwnershipWriterExclusionEvidenceId = "owned-disposable-writers-excluded",
+        });
+        var store = new SourceInventoryStore(redis.Connection, new QueryCursorCodec(new EphemeralDataProtectionProvider(), "candidate"), settings);
+        var input = new IngestionInput
+        {
+            TenantId = tenant, CaseId = owner, SourceUri = "file:///candidate", SourceType = SourceType.File,
+            IngestedBy = "fixture", ContentType = "text/plain", ContentBytes = [1, 2, 3],
+        };
+        await store.AdmitAsync(unit, input, token, ownershipGeneration: mode == "unconfigured" ? null : settings.Value.OwnershipGeneration);
+        var prepared = await IngestionPayloadClaimCheck.PrepareAsync(payloads, unit, input, token);
+        await store.SetSchedulingAsync(tenant, input.SourceUri, unit, "Scheduling", token);
+        await store.SetSchedulingAsync(tenant, input.SourceUri, unit, "Scheduled", token);
+        await store.RecordCandidateAsync(tenant, input.SourceUri, unit, unit, token);
+        var before = (await store.ReadAsync(tenant, input.SourceUri, null, 100, token)).Entries.Single();
+        var queries = new GraphQueryBuilder();
+        var activeGraph = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase()).SelectGraph(tenant);
+        var dependent = new IndexInput
+        {
+            TenantId = tenant, CaseId = graphCase, MemoryUnitId = CaseAndMemoryUnitIdIssuer.Issue(), Revision = new(7, 2, 1),
+            Content = "dependent", ContentHash = "hash", SourceUri = "urn:fixture:dependent", SourceType = SourceType.File,
+            IngestedBy = "system:test", IngestedAt = DateTimeOffset.UnixEpoch, EmbeddingVector = [1f, 0f, 0f],
+            EmbeddingProvider = "openai", EmbeddingModel = "model", EmbeddingDimensions = 3, CausationId = unit,
+        };
+        var write = queries.BuildWriteProjection(dependent, "dependent", "{}", DateTimeOffset.UnixEpoch);
+        await activeGraph.QueryAsync(write.Query, write.Parameters);
+        var commands = Substitute.For<IMemoriesCommandStore>();
+        var schedules = Substitute.For<ICaseProjectionWorkflowScheduler>();
+        var service = new CaseService(redis.Connection, graph.Connection, queries,
+            new CaseActivityService(redis.Connection, NullLogger<CaseActivityService>.Instance), null!,
+            Substitute.For<IActorProxyFactory>(), NullLogger<CaseService>.Instance, commands, schedules);
+        string scope = UnitOwnershipAuthority.ProducerScopeKey(tenant, unit);
+        if (mode == "legacy") { await db.KeyDeleteAsync(scope); }
+        if (mode == "provenance") { await db.StringSetAsync(SourcePublicationVisibility.KeyProvenance(tenant, unit), "unknown"); }
+        bool admitted = mode is "same" or "race";
+        (await service.DeleteMemoryUnitAsync(tenant, graphCase, unit, token)).ShouldBe(admitted);
+        commands.ReceivedCalls().Count().ShouldBe(admitted ? 1 : 0);
+        schedules.ReceivedCalls().Count().ShouldBe(admitted ? 1 : 0);
+
+        IConnectionMultiplexer connection = redis.Connection;
+        if (mode == "race")
+        {
+            var intercepted = RetryDatabaseInterception.Create(db, (_, args) => args.Length >= 18 && args[16] == "fence",
+                () => db.StringSetAsync(scope, UnitOwnershipAuthority.ProducerScope(tenant, unit, "foreign", string.Empty)));
+            connection = Substitute.For<IConnectionMultiplexer>();
+            connection.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(intercepted);
+        }
+        var deletion = new DeleteMemoryUnitProjectionActivity(connection, graph.Connection, queries, store,
+            payloadStore: payloads, workflowClient: Substitute.For<IDaprWorkflowClient>());
+        Task DeleteAsync() => deletion.RunAsync(null!, new(tenant, graphCase, unit, []));
+        if (mode == "same")
+        {
+            await DeleteAsync();
+            await DeleteAsync();
+            (await db.StringGetAsync(SourcePublicationVisibility.Tombstone(tenant, unit))).ToString().ShouldBe("case:" + owner);
+            (await Should.ThrowAsync<WorkflowPayloadException>(() => payloads.ReadAsync(prepared.PayloadReference!, tenant, unit,
+                WorkflowPayloadKind.SourceBytes, token))).ErrorCode.ShouldBe("PAYLOAD_NOT_FOUND");
+            return;
+        }
+
+        if (mode == "race") { await Should.ThrowAsync<RedisServerException>(DeleteAsync); }
+        else { await Should.ThrowAsync<InvalidOperationException>(DeleteAsync); }
+        (await db.KeyExistsAsync(SourcePublicationVisibility.Tombstone(tenant, unit))).ShouldBeFalse();
+        (await activeGraph.QueryAsync("MATCH (m:MemoryUnitProjection {id:$id})-[:CAUSED_BY]->(n) RETURN n.id",
+            new Dictionary<string, object> { ["id"] = unit })).Count.ShouldBe(1);
+        (await store.ReadAsync(tenant, input.SourceUri, null, 100, token)).Entries.Single().ShouldBe(before);
+        (await payloads.ReadAsync(prepared.PayloadReference!, tenant, unit, WorkflowPayloadKind.SourceBytes, token)).ShouldBe([1, 2, 3]);
+        string syntax = IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit);
+        await SourcePublicationVisibility.WriteRevisionAsync(db, tenant, owner, unit, new(1, 1, 1),
+            Hexalith.Memories.EventStore.Keys.KeyFamily.Syntactic,
+            [(syntax, [new HashEntry("id", unit), new HashEntry("tenantId", tenant), new HashEntry("caseId", owner)])], true);
+        (await db.HashGetAsync(syntax, "caseId")).ToString().ShouldBe(owner);
+    }
+
+    [Fact]
+    public async Task QuotaRefusedRevisionedRetriesPreserveThePredecessorUntilOneHealthyDispatch()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        string tenant = "retry-capacity-" + Guid.NewGuid().ToString("N");
+        const string unit = "failed";
+        var input = new IngestionInput
+        {
+            TenantId = tenant, CaseId = "case", SourceUri = "https://synthetic.invalid/quota", SourceType = SourceType.Url,
+            ContentType = "text/plain", IngestedBy = "fixture", Revision = new(7, 1, 1),
+        };
+        var store = new SourceInventoryStore(redis.Connection, new QueryCursorCodec(new EphemeralDataProtectionProvider(), "QuotaRetry"));
+        await store.AdmitAsync(unit, input, token);
+        await store.SetSchedulingAsync(tenant, input.SourceUri, unit, "Scheduling", token);
+        await store.SetSchedulingAsync(tenant, input.SourceUri, unit, "Scheduled", token);
+        await store.RecordCandidateAsync(tenant, input.SourceUri, unit, unit, token);
+        var original = await store.ReadAsync(tenant, input.SourceUri, null, 100, token);
+        var client = Substitute.For<IDaprWorkflowClient>();
+        client.GetWorkflowStateAsync(unit, true, Arg.Any<CancellationToken>()).Returns(WorkflowStateFor(unit, input with { SourceInventoryTracked = true }));
+        client.ScheduleNewWorkflowAsync(nameof(IngestionWorkflow), Arg.Any<string>(), Arg.Any<IngestionInput>(), null, Arg.Any<CancellationToken>())
+            .Returns(call => call.ArgAt<string>(1));
+        var owner = Substitute.For<ITenantWorkQuotaActor>();
+        var proxies = Substitute.For<IActorProxyFactory>();
+        proxies.CreateActorProxy<ITenantWorkQuotaActor>(Arg.Any<ActorId>(), Arg.Any<string>(), Arg.Any<ActorProxyOptions?>()).Returns(owner);
+        var payloads = Substitute.For<IWorkflowPayloadStore>();
+        var scheduler = new DaprIngestionWorkflowScheduler(client, payloads,
+            new IngestionWorkflowConfigurationCapture(Options.Create(new IngestionSettings()), Options.Create(new NaturalLanguageDescriptionOptions())),
+            new WorkflowTraceContextCapture(), Substitute.For<IIngestionWorkflowInFlightRegistry>(), TimeProvider.System,
+            NullLogger<DaprIngestionWorkflowScheduler>.Instance, store, admission: new WorkAdmission(proxies));
+        var failed = new FailedUnitsRegistry(redis.Connection, NullLogger<FailedUnitsRegistry>.Instance);
+        await failed.RestoreAsync(new(tenant, input.CaseId, unit, input.SourceUri, input.SourceType, input.IngestedBy,
+            input.ContentType, "extracting", "synthetic", "synthetic", 1, null, DateTimeOffset.UtcNow), token);
+        var coordinator = new ReIngestionCoordinator(failed, payloads, scheduler, NullLogger<ReIngestionCoordinator>.Instance);
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            await Should.ThrowAsync<WorkAdmissionRefusedException>(() => coordinator.TryScheduleAsync(tenant, input.CaseId, unit, token));
+        }
+
+        var unchanged = await store.ReadAsync(tenant, input.SourceUri, null, 100, token);
+        unchanged.Version.ShouldBe(original.Version);
+        unchanged.Entries.Single().ShouldBe(original.Entries.Single());
+        (await failed.GetAsync(tenant, unit, token)).ShouldNotBeNull();
+        await client.DidNotReceiveWithAnyArgs().ScheduleNewWorkflowAsync(default!, default!, default!, default, default);
+        owner.PrepareProducerClaimAsync(Arg.Any<string>()).Returns("claim");
+        owner.ReserveProducerAsync(Arg.Any<string>(), "claim").Returns(call =>
+            new WorkReservation(call.ArgAt<string>(0), "fence", WorkKind.Ingestion, call.ArgAt<string>(0), DateTimeOffset.UtcNow) { PendingClaim = "claim" });
+        var result = await coordinator.TryScheduleAsync(tenant, input.CaseId, unit, token);
+        result.Outcome.ShouldBe(ReIngestionAttemptOutcome.Scheduled);
+        await owner.Received(1).ConfirmIngestionDispatchAsync(result.WorkflowInstanceId!, "fence");
+        await client.Received(1).ScheduleNewWorkflowAsync(nameof(IngestionWorkflow), result.WorkflowInstanceId!,
+            Arg.Is<IngestionInput>(retry => retry.Revision == input.Revision), null, Arg.Any<CancellationToken>());
+        var entries = (await store.ReadAsync(tenant, input.SourceUri, null, 100, token)).Entries;
+        entries.Count.ShouldBe(2);
+        entries[0].ShouldBe(original.Entries.Single());
+        (await failed.GetAsync(tenant, unit, token)).ShouldBeNull();
+    }
+
     /// <summary>A never-scheduled retry can settle after its original producer's exact output has been erased.</summary>
     /// <param name="duplicateWinner">Whether the producer also retained a different canonical unit.</param>
     [Theory]
@@ -76,7 +233,7 @@ public sealed class ReferencedSourceProducerIntegrationTests(RedisStackFixture r
         string controlOutput = IndexSchemaDefinitions.BuildSemanticChunkKey(controlTenant, unit, 7);
         string winnerOutput = IndexSchemaDefinitions.BuildSemanticChunkKey(tenant, winner, 7);
         await SourcePublicationVisibility.WriteAsync(db, tenant, unit, output,
-            [new("tenantId", tenant), new("memoryUnitId", unit), new("content", "original")], true, input.CaseId, input.SourceUri);
+            [new("tenantId", tenant), new("memoryUnitId", unit), new("caseId", input.CaseId), new("content", "original")], true, input.CaseId, input.SourceUri);
         await db.HashSetAsync(controlOutput, [new("tenantId", controlTenant), new("memoryUnitId", unit), new("content", "control")]);
         HashEntry[] originalBytes = await db.HashGetAllAsync(output);
         HashEntry[] controlBytes = await db.HashGetAllAsync(controlOutput);
@@ -84,7 +241,7 @@ public sealed class ReferencedSourceProducerIntegrationTests(RedisStackFixture r
         var targetGraph = graphs.SelectGraph(tenant);
         var controlGraph = graphs.SelectGraph(controlTenant);
         var parameters = new Dictionary<string, object> { ["id"] = unit };
-        const string create = "CREATE (:MemoryUnit {id:$id})";
+        const string create = "CREATE (:MemoryUnit {id:$id,caseId:'case'})";
         const string lookup = "MATCH (m:MemoryUnit {id:$id}) RETURN m.id";
         await targetGraph.QueryAsync(create, parameters);
         await controlGraph.QueryAsync(create, parameters);
@@ -130,8 +287,11 @@ public sealed class ReferencedSourceProducerIntegrationTests(RedisStackFixture r
         await reconciler.ReconcileAsync(tenant, input.SourceUri, original, token);
         await Should.ThrowAsync<InvalidOperationException>(() => reconciler.ReconcileAsync(tenant, input.SourceUri, retry with { CaseId = "other-case" }, token));
         string tombstone = SourcePublicationVisibility.Tombstone(tenant, unit);
+        (await db.StringGetAsync(tombstone)).ToString().ShouldBe("case:" + input.CaseId);
         await AssertStaleErasureProofRejectedAsync(db, codec, settings, tenant, input.SourceUri, retry, tombstone, token);
-        await db.StringSetAsync(tombstone, "1");
+        await db.StringSetAsync(tombstone, "case:unrelated");
+        await Should.ThrowAsync<InvalidOperationException>(() => reopened.RecordUnscheduledRetryDeletionAsync(tenant, input.SourceUri, retry, token));
+        await db.StringSetAsync(tombstone, duplicateWinner ? "1" : "case:" + input.CaseId);
         await reconciler.ReconcileAsync(tenant, input.SourceUri, retry, token);
         await reconciler.ReconcileAsync(tenant, input.SourceUri, retry, token);
 
@@ -415,7 +575,11 @@ public sealed class ReferencedSourceProducerIntegrationTests(RedisStackFixture r
             : fault == "valid" ? ReIngestionAttemptOutcome.Scheduled : ReIngestionAttemptOutcome.Conflict);
         if (fault == "no-retained-source")
             await client.DidNotReceiveWithAnyArgs().GetWorkflowStateAsync(default!, default, default);
-        else await client.Received(1).GetWorkflowStateAsync(producerWorkflow!, true, Arg.Any<CancellationToken>());
+        else
+        {
+            // Validate before pointer removal and re-prove the same predecessor after a successful claim.
+            await client.Received(fault == "valid" ? 2 : 1).GetWorkflowStateAsync(producerWorkflow!, true, Arg.Any<CancellationToken>());
+        }
         var observed = await inventory.ReadAsync(tenant, producerInput.SourceUri, null, 100, token);
         observed.CoverageComplete.ShouldBeFalse();
         if (fault == "valid")

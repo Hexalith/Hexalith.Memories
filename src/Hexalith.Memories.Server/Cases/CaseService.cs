@@ -41,6 +41,7 @@ internal sealed partial class CaseService
     private readonly IGraphQueryBuilder _graphQueryBuilder;
     private readonly CaseActivityService _activityService;
     private readonly IActorProxyFactory _actorProxyFactory;
+    private readonly IAcceptedProjectionRevisionReader? _revisionReader;
     private readonly IMemoriesCommandStore _commandStore;
     private readonly ICaseProjectionWorkflowScheduler _projectionWorkflowScheduler;
     private readonly IngestionWorkflowConfigurationCapture? _workflowConfigurationCapture;
@@ -58,7 +59,8 @@ internal sealed partial class CaseService
         IMemoriesCommandStore? commandStore = null,
         ICaseProjectionWorkflowScheduler? projectionWorkflowScheduler = null,
         IngestionWorkflowConfigurationCapture? workflowConfigurationCapture = null,
-        WorkflowTraceContextCapture? workflowTraceContextCapture = null)
+        WorkflowTraceContextCapture? workflowTraceContextCapture = null,
+        IAcceptedProjectionRevisionReader? revisionReader = null)
     {
         _redis = redis;
         _falkorDb = falkorDb;
@@ -66,6 +68,7 @@ internal sealed partial class CaseService
         _activityService = activityService;
         _actorProxyFactory = actorProxyFactory;
         _commandStore = commandStore ?? new InMemoryMemoriesCommandStore();
+        _revisionReader = revisionReader ?? _commandStore as IAcceptedProjectionRevisionReader;
         _projectionWorkflowScheduler = projectionWorkflowScheduler
             ?? (workflowClient is null
                 ? new InMemoryCaseProjectionWorkflowScheduler()
@@ -680,35 +683,10 @@ internal sealed partial class CaseService
         string tenantId, string caseId, string memoryUnitId, CancellationToken cancellationToken)
     {
         IDatabase db = _redis.GetDatabase();
-        string muKey = IndexSchemaDefinitions.BuildSyntacticKey(tenantId, memoryUnitId);
-
-        RedisValue storedCaseId = await db.HashGetAsync(muKey, "caseId").WaitAsync(cancellationToken).ConfigureAwait(false);
         NFalkorDB.FalkorDB falkor = new(_falkorDb.GetDatabase());
-        if (storedCaseId.HasValue)
+        if (!await HasSoleOwnerAsync(db, falkor, tenantId, caseId, memoryUnitId, cancellationToken).ConfigureAwait(false))
         {
-            if (!string.Equals(storedCaseId.ToString(), caseId, StringComparison.Ordinal))
-            {
-                return false;
-            }
-        }
-        else
-        {
-            bool? owned = await RedisProjectionFence.HasOwnedCaseAsync(db, tenantId, caseId, memoryUnitId, cancellationToken).ConfigureAwait(false);
-            if (owned is false)
-            {
-                return false;
-            }
-
-            if (owned is null)
-            {
-                (string ownershipQuery, IDictionary<string, object> ownershipParameters) =
-                    _graphQueryBuilder.BuildListProjectedUnitCasesForDeletion(memoryUnitId);
-                NFalkorDB.ResultSet owners = await falkor.SelectGraph(tenantId).QueryAsync(ownershipQuery, ownershipParameters).WaitAsync(TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
-                if (owners.Count != 1 || !string.Equals(owners.Single().GetValue<string>("caseId"), caseId, StringComparison.Ordinal))
-                {
-                    return false;
-                }
-            }
+            return false;
         }
 
         // Cascade: delete annotations before deleting the target MU
@@ -719,6 +697,14 @@ internal sealed partial class CaseService
             .Where(value => !string.IsNullOrWhiteSpace(value))
             .Select(value => value!)
             .ToList();
+
+        foreach (string annotation in annotationIds)
+        {
+            if (!await HasSoleOwnerAsync(db, falkor, tenantId, caseId, annotation, cancellationToken).ConfigureAwait(false))
+            {
+                return false;
+            }
+        }
 
         await _commandStore.AcceptAsync(
             tenantId,
@@ -757,16 +743,31 @@ internal sealed partial class CaseService
             return false;
         }
 
-        // Find all memory unit IDs from graph
+        // A graphless initial projection can still be found by the tenant syntax
+        // index. Sibling-only Redis discovery awaits pair activation in Story 34.31.
         NFalkorDB.FalkorDB falkor = new(_falkorDb.GetDatabase());
         (string listQuery, IDictionary<string, object> listParams) = _graphQueryBuilder.BuildListCaseProjectionIdsForDeletion(caseId);
         NFalkorDB.ResultSet result = await falkor.SelectGraph(tenantId).QueryAsync(listQuery, listParams).WaitAsync(TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
-        List<string> memoryUnitIds = result
-            .Select(record => record.Values[0].ToString())
-            .Where(value => !string.IsNullOrWhiteSpace(value))
-            .Distinct(StringComparer.Ordinal)
-            .Select(value => value!)
-            .ToList();
+        HashSet<string> discovered = new(StringComparer.Ordinal);
+        foreach (var row in result)
+        {
+            string unit = row.GetValue<string>("memoryUnitId");
+            if (string.IsNullOrWhiteSpace(unit)) { return false; }
+            discovered.Add(unit);
+        }
+
+        string[] indexed = await SemanticKeyDiscovery.FindCaseUnitsAsync(db, tenantId, caseId, cancellationToken).ConfigureAwait(false);
+        HashSet<string> initial = new(indexed, StringComparer.Ordinal);
+        discovered.UnionWith(initial);
+        if (discovered.Count > SourcePublicationVisibility.KeyCapacity) { return false; }
+        List<string> memoryUnitIds = [.. discovered.Order(StringComparer.Ordinal)];
+        foreach (string unit in memoryUnitIds)
+        {
+            if (!await HasSoleOwnerAsync(db, falkor, tenantId, caseId, unit, cancellationToken, initial.Contains(unit)).ConfigureAwait(false))
+            {
+                return false;
+            }
+        }
 
         await _commandStore.AcceptAsync(
             tenantId,
@@ -785,6 +786,47 @@ internal sealed partial class CaseService
             caseId, memoryUnitIds.Count, tenantId);
 
         return true;
+    }
+
+    private async Task<bool> HasSoleOwnerAsync(IDatabase db, NFalkorDB.FalkorDB graph, string tenant, string caseId,
+        string unit, CancellationToken token, bool requireSyntax = false)
+    {
+        string syntax = IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit);
+        RedisValue[] fields = await db.HashGetAsync(syntax, ["caseId", "tenantId", "id", "memoryUnitId"]).WaitAsync(token).ConfigureAwait(false);
+        RedisValue storedCase = fields[0];
+        if ((storedCase.HasValue && storedCase != caseId) || (requireSyntax && !storedCase.HasValue)
+            || (fields[1].HasValue && fields[1] != tenant) || (fields[2].HasValue && fields[2] != unit)
+            || (fields[3].HasValue && fields[3] != unit)
+            || (!storedCase.HasValue && await db.KeyExistsAsync(syntax).WaitAsync(token).ConfigureAwait(false)))
+        {
+            return false;
+        }
+
+        bool? owned = await RedisProjectionFence.HasOwnedCaseAsync(db, tenant, caseId, unit, token).ConfigureAwait(false);
+        if (owned is false) { return false; }
+
+        // Acceptance itself tombstones the event stream. Reject conflicting retry
+        // and producer evidence here, then check it again inside the activity.
+        try
+        {
+            if (_revisionReader is not null && !await _revisionReader.AllowsErasureAsync(tenant, caseId, unit, token).ConfigureAwait(false))
+            {
+                return false;
+            }
+            await RedisProjectionFence.VerifyInventoryAsync(db, tenant, caseId, unit).WaitAsync(token).ConfigureAwait(false);
+            await NaturalLanguage.FailedNaturalLanguageEmbeddingRegistry.ObserveErasureAsync(db, tenant, caseId, unit, token)
+                .ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is InvalidOperationException or RedisServerException)
+        {
+            return false;
+        }
+
+        (string query, IDictionary<string, object> parameters) = _graphQueryBuilder.BuildListProjectedUnitCasesForDeletion(unit);
+        var owners = await graph.SelectGraph(tenant).QueryAsync(query, parameters).WaitAsync(TimeSpan.FromSeconds(10), token).ConfigureAwait(false);
+        return owners.Count == 0
+            ? storedCase.HasValue || owned == true
+            : owners.Count == 1 && string.Equals(owners.Single().GetValue<string>("caseId"), caseId, StringComparison.Ordinal);
     }
 
     private CaseMember DeserializeStoredMemberOrThrow(

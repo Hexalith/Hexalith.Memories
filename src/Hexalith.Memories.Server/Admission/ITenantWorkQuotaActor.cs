@@ -16,6 +16,12 @@ public interface ITenantWorkQuotaActor : IActor
     /// <summary>Releases only this caller's accepted scheduling lease.</summary>
     Task<bool> ReleaseIngestionScheduleAsync(string workflowId, string owner);
 
+    /// <summary>Issues a one-use producer identity without reserving any capacity.</summary>
+    Task<string> PrepareProducerClaimAsync(string workId);
+
+    /// <summary>Reserves ingestion capacity for a previously issued producer identity.</summary>
+    Task<WorkReservation?> ReserveProducerAsync(string workId, string claim);
+
     /// <summary>Repairs or reserves pending capacity for the same identity.</summary>
     Task<WorkReservation?> ReserveAsync(string workId, WorkKind kind, string? workflowId);
 
@@ -37,8 +43,14 @@ public interface ITenantWorkQuotaActor : IActor
     /// <summary>Reserves and offers a bounded workflow batch for this tenant partition in one turn.</summary>
     Task<WorkReservation?[]> StartWorkflowBatchAsync(string workflowId, string[] workIds, WorkKind[] kinds, WorkReservation?[] existing);
 
-    /// <summary>Releases an undispatched ingestion only while its admission is still exclusive.</summary>
+    /// <summary>Protects capacity after a confirmed or ambiguous dispatch with the same deployment fence.</summary>
+    Task<bool> ConfirmIngestionDispatchAsync(string workId, string fence);
+
+    /// <summary>Surrenders one producer claim. Returns true only when this releases the last pending claim.</summary>
     Task<bool> ReleaseUndispatchedAsync(string workId, string fence);
+
+    /// <summary>Settles a lost deployment reply only while the exact intent remains unissued.</summary>
+    Task<bool> ReleaseUnissuedAsync(string workId, string fence);
 
     /// <summary>Releases a terminal work item only if the caller presents its current fence.</summary>
     Task<bool> ReleaseAsync(string workId, string fence);

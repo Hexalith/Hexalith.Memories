@@ -66,13 +66,27 @@ internal sealed partial class WorkAdmissionReconciler(
             async (units, cancellationToken) =>
             {
                 WorkflowState? summary = await workflows.GetWorkflowStateAsync(units.Key, false, cancellationToken).ConfigureAwait(false);
-                if (summary?.Exists == true && summary.RuntimeStatus is WorkflowRuntimeStatus.Completed or WorkflowRuntimeStatus.Failed)
+                if (summary?.Exists == true && summary.RuntimeStatus is WorkflowRuntimeStatus.Completed or WorkflowRuntimeStatus.Failed
+                    or WorkflowRuntimeStatus.Canceled or WorkflowRuntimeStatus.Terminated)
                 {
                     WorkflowState? state = await workflows.GetWorkflowStateAsync(units.Key, true, cancellationToken).ConfigureAwait(false);
+                    // The ID alone can be reused. Both reads must describe the same terminal execution.
+                    if (state?.Exists != true || state.RuntimeStatus != summary.RuntimeStatus
+                        || state.WorkflowName != summary.WorkflowName || state.CreatedAt != summary.CreatedAt
+                        || state.LastUpdatedAt != summary.LastUpdatedAt)
+                    {
+                        return;
+                    }
+
                     foreach (WorkReservation work in units)
                     {
-                        if (state?.Exists == true && state.RuntimeStatus is WorkflowRuntimeStatus.Completed or WorkflowRuntimeStatus.Failed
-                            && IsOwned(partition, work, state))
+                        // A prior execution can outlive preflight expiry. Its identity does
+                        // not prove anything about a new, never-issued deployment intent.
+                        if (work.DeploymentPending)
+                        {
+                            _ = await owner.ReleaseUnissuedAsync(work.WorkId, work.Fence).WaitAsync(cancellationToken).ConfigureAwait(false);
+                        }
+                        else if (state.LastUpdatedAt >= work.QueuedAt && IsOwned(partition, work, state))
                         {
                             durableReleases.Add(new(work.WorkId, work.Fence));
                         }
@@ -82,6 +96,12 @@ internal sealed partial class WorkAdmissionReconciler(
                 {
                     foreach (WorkReservation work in units)
                     {
+                        if (work.DeploymentPending && await owner.ReleaseUnissuedAsync(work.WorkId, work.Fence)
+                            .WaitAsync(cancellationToken).ConfigureAwait(false))
+                        {
+                            continue;
+                        }
+
                         if (now - work.QueuedAt >= TimeSpan.FromMinutes(1))
                         {
                             LogWorkUnconfirmed(logger, work.Kind, (long)(now - work.QueuedAt).TotalSeconds);
@@ -104,6 +124,8 @@ internal sealed partial class WorkAdmissionReconciler(
         string? tenantId = work.Kind switch
         {
             WorkKind.Ingestion or WorkKind.Batch when state.WorkflowName == nameof(IngestionWorkflow)
+                && work.WorkflowId == work.WorkId && (work.Running || (!work.DeploymentPending && !work.ExclusivePending
+                    && work.PendingClaim is null && work.AdditionalClaims is null))
                 => state.ReadInputAs<IngestionInput>()?.TenantId,
             WorkKind.Repair when state.WorkflowName == nameof(ConsistencyRepairWorkflow)
                 => state.ReadInputAs<ConsistencyRepairInput>()?.TenantId,

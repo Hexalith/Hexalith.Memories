@@ -149,7 +149,7 @@ public class BuildMergeStubNodeIntegrationTests
         await falkor.SelectGraph(graphId).QueryAsync(fullQuery, fullParams);
 
         // Create stub node
-        (string stubQuery, IDictionary<string, object> stubParams) = _builder.BuildMergeStubNode(stubNodeId, StubCreatedAt);
+        (string stubQuery, IDictionary<string, object> stubParams) = _builder.BuildMergeStubNode(stubNodeId, StubCreatedAt, "case-001");
         await falkor.SelectGraph(graphId).QueryAsync(stubQuery, stubParams);
 
         // Act — create CausedBy edge from full node to stub

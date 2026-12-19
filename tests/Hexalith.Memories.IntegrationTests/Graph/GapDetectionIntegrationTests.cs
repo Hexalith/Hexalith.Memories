@@ -37,7 +37,7 @@ public sealed class GapDetectionIntegrationTests
 
         await CreateCaseAsync(falkor, tenantId, caseId);
         await CreateMemoryUnitAsync(falkor, tenantId, "MU-A", caseId);
-        await CreateStubNodeAsync(falkor, tenantId, "MU-B");
+        await CreateStubNodeAsync(falkor, tenantId, caseId, "MU-B");
         await CreateMemoryUnitAsync(falkor, tenantId, "MU-C", caseId);
         await CreateEdgeAsync(falkor, tenantId, "MU-B", "MU-A", EdgeType.CausedBy);
         await CreateEdgeAsync(falkor, tenantId, "MU-B", "MU-C", EdgeType.CausedBy);
@@ -70,8 +70,8 @@ public sealed class GapDetectionIntegrationTests
 
         await CreateCaseAsync(falkor, tenantId, caseId);
         await CreateMemoryUnitAsync(falkor, tenantId, "MU-A", caseId);
-        await CreateStubNodeAsync(falkor, tenantId, "MU-B");
-        await CreateStubNodeAsync(falkor, tenantId, "MU-C");
+        await CreateStubNodeAsync(falkor, tenantId, caseId, "MU-B");
+        await CreateStubNodeAsync(falkor, tenantId, caseId, "MU-C");
         await CreateMemoryUnitAsync(falkor, tenantId, "MU-D", caseId);
         await CreateEdgeAsync(falkor, tenantId, "MU-B", "MU-A", EdgeType.CausedBy);
         await CreateEdgeAsync(falkor, tenantId, "MU-B", "MU-C", EdgeType.CausedBy);
@@ -102,8 +102,8 @@ public sealed class GapDetectionIntegrationTests
 
         await CreateCaseAsync(falkor, tenantId, caseId);
         await CreateMemoryUnitAsync(falkor, tenantId, "MU-A", caseId);
-        await CreateStubNodeAsync(falkor, tenantId, "MU-B");
-        await CreateStubNodeAsync(falkor, tenantId, "MU-C");
+        await CreateStubNodeAsync(falkor, tenantId, caseId, "MU-B");
+        await CreateStubNodeAsync(falkor, tenantId, caseId, "MU-C");
         await CreateMemoryUnitAsync(falkor, tenantId, "MU-D", caseId);
         await CreateEdgeAsync(falkor, tenantId, "MU-B", "MU-A", EdgeType.CausedBy);
         await CreateEdgeAsync(falkor, tenantId, "MU-B", "MU-C", EdgeType.CausedBy);
@@ -138,7 +138,7 @@ public sealed class GapDetectionIntegrationTests
 
         await CreateCaseAsync(falkor, tenantId, caseId);
         await CreateMemoryUnitAsync(falkor, tenantId, "MU-A", caseId);
-        await CreateStubNodeAsync(falkor, tenantId, "MU-B");
+        await CreateStubNodeAsync(falkor, tenantId, caseId, "MU-B");
         await CreateEdgeAsync(falkor, tenantId, "MU-B", "MU-A", EdgeType.CausedBy);
 
         // Act 1: Traverse before ingestion — B is a gap
@@ -229,7 +229,7 @@ public sealed class GapDetectionIntegrationTests
 
         await CreateCaseAsync(falkor, tenantId, caseId);
         await CreateMemoryUnitAsync(falkor, tenantId, "MU-A", caseId);
-        await CreateStubNodeAsync(falkor, tenantId, "MU-B");
+        await CreateStubNodeAsync(falkor, tenantId, caseId, "MU-B");
         await CreateMemoryUnitAsync(falkor, tenantId, "MU-C", caseId);
         await CreateEdgeAsync(falkor, tenantId, "MU-B", "MU-A", EdgeType.CausedBy);
         await CreateEdgeAsync(falkor, tenantId, "MU-B", "MU-C", EdgeType.CorrelatedWith, 0.5f, EdgeOrigin.Inferred);
@@ -273,9 +273,9 @@ public sealed class GapDetectionIntegrationTests
         await falkor.SelectGraph(tenantId).QueryAsync(query, parameters);
     }
 
-    private async Task CreateStubNodeAsync(FalkorDB falkor, string tenantId, string memoryUnitId)
+    private async Task CreateStubNodeAsync(FalkorDB falkor, string tenantId, string caseId, string memoryUnitId)
     {
-        (string query, IDictionary<string, object> parameters) = _builder.BuildMergeStubNode(memoryUnitId, DateTimeOffset.UtcNow);
+        (string query, IDictionary<string, object> parameters) = _builder.BuildMergeStubNode(memoryUnitId, DateTimeOffset.UtcNow, caseId);
         await falkor.SelectGraph(tenantId).QueryAsync(query, parameters);
     }
 

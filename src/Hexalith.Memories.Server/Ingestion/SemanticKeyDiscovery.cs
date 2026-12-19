@@ -71,51 +71,8 @@ internal static class SemanticKeyDiscovery
             // Native TAG results identify obligations, but cannot prove that historical hashes
             // populated the optional TAG. Only an explicitly reconciled owner inventory may
             // grant legacy completeness; unknown historical coverage stays incomplete.
-            RedisResult info = await db.ExecuteAsync("FT.INFO", IndexSchemaDefinitions.GetSemanticIndexName(tenant)).WaitAsync(cancellationToken).ConfigureAwait(false);
-            for (int attempt = 0; attempt < 20 && ResultMap((RedisResult[]?)info ?? []).TryGetValue("indexing", out var pending) && pending.ToString() == "1"; attempt++)
-            {
-                await Task.Delay(50, cancellationToken).ConfigureAwait(false);
-                info = await db.ExecuteAsync("FT.INFO", IndexSchemaDefinitions.GetSemanticIndexName(tenant)).WaitAsync(cancellationToken).ConfigureAwait(false);
-            }
-            ValidateLegacyCoverage(info ?? throw new InvalidOperationException("source-publication-legacy-owner-reconciliation-required"), tenant, unit);
-            RedisResult[] policies = (RedisResult[])(await db.ExecuteAsync("FT.CONFIG", "GET", "ON_TIMEOUT").WaitAsync(cancellationToken).ConfigureAwait(false))!;
-            // RESP2 returns one nested pair; RESP3 represents the configuration map as a flat pair.
-            RedisResult[] policy = policies is { Length: 1 } ? (RedisResult[]?)policies[0] ?? [] : policies ?? [];
-            if (policy is not { Length: 2 }
-                || !string.Equals(policy[0].ToString(), "ON_TIMEOUT", StringComparison.OrdinalIgnoreCase)
-                || !string.Equals(policy[1].ToString(), "FAIL", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException("source-publication-legacy-owner-reconciliation-required");
-            }
-            RedisResult raw = await db.ExecuteAsync("FT.SEARCH", IndexSchemaDefinitions.GetSemanticIndexName(tenant),
-                            "@memoryUnitId:{" + RediSearchQueryEscaper.EscapeTag(unit) + "}", "NOCONTENT", "LIMIT", "0",
-                            SourcePublicationVisibility.KeyCapacity + 1, "TIMEOUT", "1000", "DIALECT", "2").WaitAsync(cancellationToken).ConfigureAwait(false);
-            RedisResult[] rows = (RedisResult[])raw!;
-            long total;
-            string[] discovered;
-            if (rows.Length > 0 && long.TryParse(rows[0].ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out total))
-            {
-                discovered = rows.Skip(1).Select(row => row.ToString()).ToArray();
-            }
-            else
-            {
-                Dictionary<string, RedisResult> map = ResultMap(rows);
-                if (!map.TryGetValue("total_results", out RedisResult? totalResult)
-                    || !long.TryParse(totalResult.ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out total)
-                    || !map.TryGetValue("results", out RedisResult? resultRows))
-                {
-                    throw new InvalidOperationException("source-publication-legacy-discovery-invalid");
-                }
-                discovered = ((RedisResult[]?)resultRows ?? []).Select(row =>
-                {
-                    Dictionary<string, RedisResult> fields = ResultMap((RedisResult[]?)row ?? []);
-                    return fields.TryGetValue("id", out RedisResult? id) ? id.ToString() : string.Empty;
-                }).ToArray();
-            }
-            if (total > SourcePublicationVisibility.KeyCapacity || discovered.Length != total)
-            {
-                throw new InvalidOperationException("source-publication-key-capacity");
-            }
+            string[] discovered = await FindKeysAsync(db, IndexSchemaDefinitions.GetSemanticIndexName(tenant),
+                IndexSchemaDefinitions.GetSemanticKeyPrefix(tenant), "memoryUnitId", unit, cancellationToken).ConfigureAwait(false);
             foreach (string key in discovered)
             {
                 if (key != IndexSchemaDefinitions.BuildSemanticKey(tenant, unit)
@@ -176,7 +133,77 @@ internal static class SemanticKeyDiscovery
         }
     }
 
-    private static void ValidateLegacyCoverage(RedisResult raw, string tenant, string unit)
+    /// <summary>Discovers initial-pair units without including content or trusting a partial RediSearch page.</summary>
+    internal static async Task<string[]> FindCaseUnitsAsync(IDatabase db, string tenant, string caseId, CancellationToken token)
+    {
+        string[] keys = await FindKeysAsync(db, IndexSchemaDefinitions.GetSyntacticIndexName(tenant),
+            IndexSchemaDefinitions.GetSyntacticKeyPrefix(tenant), "caseId", caseId, token).ConfigureAwait(false);
+        HashSet<string> units = new(StringComparer.Ordinal);
+        foreach (string key in keys)
+        {
+            if (!IndexSchemaDefinitions.TryParseSyntacticMemoryUnitId(tenant, key, out string unit)
+                || string.IsNullOrWhiteSpace(unit) || !units.Add(unit))
+            {
+                throw new InvalidOperationException("case-projection-discovery-invalid");
+            }
+        }
+
+        return [.. units];
+    }
+
+    private static async Task<string[]> FindKeysAsync(IDatabase db, string index, string prefix, string field, string value,
+        CancellationToken cancellationToken)
+    {
+        RedisResult info = await db.ExecuteAsync("FT.INFO", index).WaitAsync(cancellationToken).ConfigureAwait(false);
+        for (int attempt = 0; attempt < 20 && ResultMap((RedisResult[]?)info ?? []).TryGetValue("indexing", out var pending) && pending.ToString() == "1"; attempt++)
+        {
+            await Task.Delay(50, cancellationToken).ConfigureAwait(false);
+            info = await db.ExecuteAsync("FT.INFO", index).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        ValidateCoverage(info ?? throw new InvalidOperationException("source-publication-legacy-owner-reconciliation-required"), prefix, field, value);
+        RedisResult[] policies = (RedisResult[])(await db.ExecuteAsync("FT.CONFIG", "GET", "ON_TIMEOUT").WaitAsync(cancellationToken).ConfigureAwait(false))!;
+        // RESP2 returns one nested pair; RESP3 represents the configuration map as a flat pair.
+        RedisResult[] policy = policies is { Length: 1 } ? (RedisResult[]?)policies[0] ?? [] : policies ?? [];
+        if (policy is not { Length: 2 }
+            || !string.Equals(policy[0].ToString(), "ON_TIMEOUT", StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(policy[1].ToString(), "FAIL", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("source-publication-legacy-owner-reconciliation-required");
+        }
+        RedisResult raw = await db.ExecuteAsync("FT.SEARCH", index,
+                        "@" + field + ":{" + RediSearchQueryEscaper.EscapeTag(value) + "}", "NOCONTENT", "LIMIT", "0",
+                        SourcePublicationVisibility.KeyCapacity + 1, "TIMEOUT", "1000", "DIALECT", "2").WaitAsync(cancellationToken).ConfigureAwait(false);
+        RedisResult[] rows = (RedisResult[])raw!;
+        long total;
+        string[] discovered;
+        if (rows.Length > 0 && long.TryParse(rows[0].ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out total))
+        {
+            discovered = rows.Skip(1).Select(row => row.ToString()).ToArray();
+        }
+        else
+        {
+            Dictionary<string, RedisResult> map = ResultMap(rows);
+            if ((map.TryGetValue("warning", out var warnings) && ((RedisResult[]?)warnings)?.Length != 0)
+                || !map.TryGetValue("total_results", out RedisResult? totalResult)
+                || !long.TryParse(totalResult.ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out total)
+                || !map.TryGetValue("results", out RedisResult? resultRows))
+            {
+                throw new InvalidOperationException("source-publication-legacy-discovery-invalid");
+            }
+            discovered = ((RedisResult[]?)resultRows ?? []).Select(row =>
+            {
+                Dictionary<string, RedisResult> fields = ResultMap((RedisResult[]?)row ?? []);
+                return fields.TryGetValue("id", out RedisResult? id) ? id.ToString() : string.Empty;
+            }).ToArray();
+        }
+        if (total > SourcePublicationVisibility.KeyCapacity || discovered.Length != total)
+        {
+            throw new InvalidOperationException("source-publication-key-capacity");
+        }
+        return discovered;
+    }
+
+    private static void ValidateCoverage(RedisResult raw, string prefix, string field, string value)
     {
         Dictionary<string, RedisResult> info = ResultMap((RedisResult[]?)raw ?? []);
         if (!info.TryGetValue("index_definition", out var definitionRaw)
@@ -190,7 +217,7 @@ internal static class SemanticKeyDiscovery
         if (!definition.TryGetValue("key_type", out var keyType) || keyType.ToString() != "HASH"
             || !definition.TryGetValue("prefixes", out var prefixesRaw)
             || ((RedisResult[]?)prefixesRaw ?? []) is not { Length: 1 } prefixes
-            || prefixes[0].ToString() != IndexSchemaDefinitions.GetSemanticKeyPrefix(tenant)
+            || prefixes[0].ToString() != prefix
             || definition.TryGetValue("filter", out var filter) && filter.ToString().Length != 0)
         {
             throw new InvalidOperationException("source-publication-legacy-owner-reconciliation-required");
@@ -198,11 +225,11 @@ internal static class SemanticKeyDiscovery
         bool exactUnitTag = ((RedisResult[]?)attributesRaw ?? []).Any(attribute =>
                 {
                     var fields = ResultMap((RedisResult[]?)attribute ?? []);
-                    return fields.TryGetValue("identifier", out var identifier) && identifier.ToString() == "memoryUnitId"
-                        && fields.TryGetValue("attribute", out var alias) && alias.ToString() == "memoryUnitId"
+                    return fields.TryGetValue("identifier", out var identifier) && identifier.ToString() == field
+                        && fields.TryGetValue("attribute", out var alias) && alias.ToString() == field
                         && fields.TryGetValue("type", out var type) && type.ToString() == "TAG"
                         && fields.TryGetValue("SEPARATOR", out var separator) && separator.ToString() is { Length: 1 } delimiter
-                        && !unit.Contains(delimiter, StringComparison.Ordinal) && unit == unit.Trim();
+                        && !value.Contains(delimiter, StringComparison.Ordinal) && value == value.Trim();
                 });
         if (!exactUnitTag)
         {

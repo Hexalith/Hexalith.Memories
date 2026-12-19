@@ -92,16 +92,38 @@ tenant-scoped lease across workflow state inspection and dispatch, then
 reconciles retries with the existing instance and source inventory. The lease
 owner releases it after a settled handoff. An ambiguous handoff retains it
 until the 30-second lease expires. The 15-second dispatch budget leaves time
-for a subsequent holder to inspect Dapr state. A failed, terminated, suspended
-or unproved completed workflow cannot acknowledge the schedule.
+for a subsequent holder to inspect Dapr state. A failed, canceled, terminated,
+suspended or unproved completed workflow cannot acknowledge the schedule.
 
 `TenantConfigurationActor.GetProjectionPairAsync` serializes an uncached
 committed tenant read within the actor turn. A slow EventStore read holds up
 other operations for that tenant until the read completes or is cancelled.
 Story 34.31 must account for this delay when defining pair activation.
+The `memories-duplicate-published-winner-v1` patch makes both revisioned duplicate
+paths request a read-only check of the current pointer and visible syntax. A
+different winner retains its own revision. Unpatched histories omit the optional
+flag. The `memories-confirm-publication-before-success-v1` patch is evaluated at
+workflow entry for tracked revisioned inputs. New histories confirm ordinary
+publication and inventory completion before emitting the indexed case activity.
+A refusal or lost acknowledgement releases the indexing counter once. An
+ambiguous publication is outside projection rollback because it could already
+be visible. Both duplicate branches confirm the winner before releasing source
+bytes. On failure the workflow retains the source reference for retry and
+persists the failed input. The post-index loser compensates once before this
+confirmation. Histories without the patch keep the original activity order,
+including cleanup before duplicate confirmation and the earlier case activity.
+
 The initial pair requires a successful publication and inventory update before
 `Indexed`. Other pairs fail closed at inventory completion. Story 34.4 owns
 the three independent current-revision acknowledgements.
+
+When post-index deduplication selects a different winner, the workflow first
+compensates the loser. The inventory output activity receives the winner ID
+without the loser’s revision. If the activity refuses that winner on a revisioned
+request, the `memories-post-index-duplicate-confirmation-v1` patch fails the
+workflow without repeating cleanup. Unpatched histories replay their original
+duplicate result. Unversioned inputs retain compatibility behavior.
+
 Annotation children use the ID on the parent input. Their optional generation
 evidence reaches the admission activity in its internal input and stays outside
 the public ingestion contract.
@@ -129,6 +151,15 @@ event, annotation, command/projection, and adapter path that can reach it. A pat
 preserves `PayloadReference` but drops `WorkflowConfiguration` is incomplete.
 
 ## Work admission and provider timers
+
+Before requesting an ingestion slot, a producer obtains a one-use claim ID
+from the tenant quota actor. Preparation reserves no capacity. The actor
+retains at most 1,024 unused IDs. Redemption and cancellation consume the ID
+in the serialized actor turn. If the reservation reply is lost, the caller
+can surrender exactly its own claim, including when cancellation arrives
+before redemption. Both calls share the original admission deadline.
+Confirmed or ambiguous dispatch still protects the deployment fence.
+These calls run outside the orchestrator and do not change durable history.
 
 New ingestion histories use the `memories-ingestion-work-admission-v1` patch
 before projection side effects. Older histories keep the original activity

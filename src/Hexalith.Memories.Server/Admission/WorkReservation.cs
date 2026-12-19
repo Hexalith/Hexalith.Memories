@@ -33,4 +33,16 @@ public sealed record WorkReservation(
     /// <summary>Gets whether only the producer that opened this pending admission can have observed its fence.</summary>
     [DataMember(Name = "exclusive"), JsonPropertyName("exclusive"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ExclusivePending { get; init; }
+
+    /// <summary>Gets whether the ingestion has only a durable deployment intent, with no producer grant yet.</summary>
+    [DataMember(Name = "intent"), JsonPropertyName("intent"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DeploymentPending { get; init; }
+
+    /// <summary>Gets the producer's one-use claim on a pending handoff, independent of the shared deployment fence.</summary>
+    [DataMember(Name = "claim"), JsonPropertyName("claim"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PendingClaim { get; init; }
+
+    /// <summary>Gets concurrent claims retained only in the tenant actor's durable snapshot.</summary>
+    [DataMember(Name = "claims"), JsonPropertyName("claims"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? AdditionalClaims { get; init; }
 }

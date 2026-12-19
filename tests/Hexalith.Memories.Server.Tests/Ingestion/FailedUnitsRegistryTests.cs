@@ -167,7 +167,10 @@ public class FailedUnitsRegistryTests
             .Returns(RedisResult.Create((RedisValue)1L));
         FailedUnitsRegistry registry = new(redis, NullLogger<FailedUnitsRegistry>.Instance);
 
-        bool removed = await registry.RemoveAsync("t", "c", "m", "https://x", default);
+        db.HashGetAllAsync(PersistFailedUnitActivity.BuildHashKey("t", "m"))
+            .Returns([new HashEntry("tenantId", "t"), new HashEntry("caseId", "c"), new HashEntry("sourceUri", "https://x")]);
+        var observed = (await registry.GetAsync("t", "m", default)).ShouldNotBeNull();
+        bool removed = await registry.RemoveAsync(observed, default);
 
         removed.ShouldBeTrue();
         var call = db.ReceivedCalls().Single(x => x.GetMethodInfo().Name == nameof(IDatabase.ScriptEvaluateAsync));
@@ -187,7 +190,10 @@ public class FailedUnitsRegistryTests
             .Returns(RedisResult.Create((RedisValue)0L));
         FailedUnitsRegistry registry = new(redis, NullLogger<FailedUnitsRegistry>.Instance);
 
-        bool removed = await registry.RemoveAsync("t", "c", "m", "https://x", default);
+        db.HashGetAllAsync(PersistFailedUnitActivity.BuildHashKey("t", "m"))
+            .Returns([new HashEntry("tenantId", "t"), new HashEntry("caseId", "c"), new HashEntry("sourceUri", "https://x")]);
+        var observed = (await registry.GetAsync("t", "m", default)).ShouldNotBeNull();
+        bool removed = await registry.RemoveAsync(observed, default);
 
         removed.ShouldBeFalse();
     }

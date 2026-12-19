@@ -10,6 +10,10 @@ using Hexalith.Memories.Contracts.V1;
 /// <summary>Internal seam for scheduling ingestion workflows with a caller-specified workflow instance id.</summary>
 internal interface IIngestionWorkflowScheduler
 {
+    /// <summary>Proves the prior failed attempt before claiming its record or releasing its source pointer.</summary>
+    Task ValidateFailedRetryAsync(FailedUnitRecord record, IngestionInput input, CancellationToken cancellationToken)
+        => throw new FailedRetryEligibilityException("failed-retry-scheduler-proof-unavailable");
+
     /// <summary>Schedules only a claimed failed record after independently proving its previous workflow/source/candidate.</summary>
     Task<string> ScheduleFailedRetryAsync(FailedUnitRecord record, IngestionInput input, CancellationToken cancellationToken = default)
         => throw new InvalidOperationException("failed-retry-scheduler-proof-unavailable");

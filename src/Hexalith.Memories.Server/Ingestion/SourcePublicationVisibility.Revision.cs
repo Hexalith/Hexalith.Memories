@@ -14,13 +14,14 @@ using StackExchange.Redis;
 
 internal static partial class SourcePublicationVisibility
 {
-    private const string CheckRevisionWrite = """
+    private const string CheckRevisionWrite = NaturalLanguage.FailedNaturalLanguageEmbeddingRegistry.RetrySyntax + "\n"
+        + RedisProjectionFence.ValidateRawInventory + "\n" + """
         if not typeMatches(KEYS[2],'set') or not typeMatches(KEYS[4],'set') or not typeMatches(KEYS[5],'set')
             or not typeMatches(KEYS[8],'string') then return -2 end
         if ARGV[7]~='' then
-            local live=redis.call('HMGET',KEYS[11],'tenantId','caseId','id','projectionSourceVersion','schemaGeneration','embeddingConfigurationEpoch')
-            if redis.call('HGET',KEYS[10],ARGV[3])~=ARGV[7] or live[1]~=ARGV[11] or live[2]~=caseId
-                or live[3]~=ARGV[3] or live[4]~=incoming or live[5]~=ARGV[8] or live[6]~=ARGV[9] then return 0 end
+            if ARGV[8]~='1' or ARGV[9]~='1' or redis.call('HGET',KEYS[10],ARGV[3])~=ARGV[7]
+                or tonumber(redis.call('ZSCORE',ARGV[16],ARGV[3]))~=tonumber(ARGV[17])
+                or not readable(KEYS[11],ARGV[11],caseId,ARGV[3],incoming) then return 0 end
         end
         local function matches(doc)
             return owned(doc,ARGV[14],ARGV[12],ARGV[11],ARGV[3],caseId,current,ARGV[15]=='1',false)
@@ -39,9 +40,13 @@ internal static partial class SourcePublicationVisibility
             nextDocs[doc]=true
             if managed and redis.call('SISMEMBER',KEYS[5],doc)==0 then count=count+1 end
         end
+        if redis.call('SCARD',KEYS[2])>4096 then return -2 end
         local previous=redis.call('SMEMBERS',KEYS[2])
+        if ARGV[15]=='1' and not completeRaw(guard,KEYS[2],KEYS[4],KEYS[5],ARGV[14]) then return -2 end
         for _,doc in ipairs(previous) do
             if not matches(doc) then return -2 end
+            if current and (redis.call('EXISTS',doc)==0 or redis.call('SISMEMBER',KEYS[4],doc)==0
+                or (managed and redis.call('SISMEMBER',KEYS[5],doc)==0)) then return -2 end
             if not nextDocs[doc] and redis.call('SISMEMBER',KEYS[5],doc)==1 then count=count-1 end
         end
         if duplicate then return 2 end
@@ -59,7 +64,7 @@ internal static partial class SourcePublicationVisibility
                 redis.call('SREM',registry,doc)
             end
         end
-        local cursor=16
+        local cursor=18
         for i=12,11+nextCount do
             local doc=KEYS[i]
             local visible=redis.call('HGET',doc,'publicationVisible')
@@ -86,7 +91,8 @@ internal static partial class SourcePublicationVisibility
         end
         redis.call('SADD',KEYS[4],KEYS[1],KEYS[2],KEYS[5])
         redis.call('HSET',KEYS[1],'sourceVersion',incoming,'caseId',caseId,'compensated','0',
-            'tenantId',ARGV[11],'memoryUnitId',ARGV[3],'projectionKey',ARGV[12],'base',ARGV[14],'publication',KEYS[5])
+            'tenantId',ARGV[11],'memoryUnitId',ARGV[3],'projectionKey',ARGV[12],'base',ARGV[14],'publication',KEYS[5],
+            'publicationTracked',managed and '1' or '0','documentCount',nextCount)
         local activityAt=ARGV[13]
         if activityAt~='' then
             local metadata=KEYS[12+nextCount]
@@ -157,6 +163,10 @@ internal static partial class SourcePublicationVisibility
             revision.EmbeddingConfigurationEpoch.ToString(CultureInfo.InvariantCulture), documents.Count, tenant, projectionKey,
             activityTicks ?? string.Empty, RedisProjectionFence.DocumentRoot(tenant, caseId, unit, revision, family),
             family == KeyFamily.RawVector ? "1" : "0",
+            NaturalLanguage.FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant),
+            expectedRetryPayload is null ? RedisValue.EmptyString
+                : NaturalLanguage.FailedNaturalLanguageEmbeddingRegistry.TryDeserialize(expectedRetryPayload)?.QueuedAtTicks
+                    ?? throw new NaturalLanguage.RetryPublicationRejectedException(),
         ];
         foreach (var (_, entries) in documents)
         {

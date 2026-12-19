@@ -424,8 +424,8 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
 
         // Ensure both endpoints exist. For a case-scope export, an edge's far endpoint may live outside the
         // exported case (dangling target) — MERGE a stub so the edge MATCH resolves.
-        await MergeStubIfMissingAsync(falkor, tenantId, edge.SourceId, edge.CreatedAt).ConfigureAwait(false);
-        await MergeStubIfMissingAsync(falkor, tenantId, edge.TargetId, edge.CreatedAt).ConfigureAwait(false);
+        await MergeStubIfMissingAsync(falkor, tenantId, edge.SourceId, edge.TargetId, edgeType == EdgeType.Annotates, edge.CreatedAt).ConfigureAwait(false);
+        await MergeStubIfMissingAsync(falkor, tenantId, edge.TargetId, edge.SourceId, false, edge.CreatedAt).ConfigureAwait(false);
         await WriteRestoredGraphAsync(
             _redis.GetDatabase(),
             tenantId,
@@ -479,9 +479,9 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
         }
     }
 
-    private async Task MergeStubIfMissingAsync(NFalkorDB.FalkorDB falkor, string tenantId, string nodeId, DateTimeOffset stubCreatedAt)
+    private async Task MergeStubIfMissingAsync(NFalkorDB.FalkorDB falkor, string tenantId, string nodeId, string peerId, bool annotation, DateTimeOffset stubCreatedAt)
     {
-        (string query, IDictionary<string, object> parameters) = _graphQueryBuilder.BuildMergeStubNode(nodeId, stubCreatedAt);
+        (string query, IDictionary<string, object> parameters) = _graphQueryBuilder.BuildMergeStubNode(nodeId, stubCreatedAt, null, annotation, peerId);
         await TenantIngestionOwnership.GraphWriteAsync(_redis.GetDatabase(), tenantId,
             () => falkor.SelectGraph(tenantId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout), CancellationToken.None).ConfigureAwait(false);
     }

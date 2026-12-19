@@ -67,7 +67,7 @@ public class IndexGraphActivityTests
         await activity.RunAsync(context, input);
 
         // Assert
-        builder.Received(1).BuildMergeStubNode("mu-cause-001", Arg.Any<DateTimeOffset>());
+        builder.Received(1).BuildMergeStubNode("mu-cause-001", Arg.Any<DateTimeOffset>(), Arg.Any<string>());
         builder.Received(1).BuildMergeEdge(
             "mu-cause-001", input.MemoryUnitId, EdgeType.CausedBy,
             EdgeTypeDefaults.CausedBy, EdgeOrigin.Explicit);
@@ -89,7 +89,7 @@ public class IndexGraphActivityTests
         await activity.RunAsync(context, input);
 
         // Assert
-        builder.Received(1).BuildMergeStubNode("mu-corr-001", Arg.Any<DateTimeOffset>());
+        builder.Received(1).BuildMergeStubNode("mu-corr-001", Arg.Any<DateTimeOffset>(), Arg.Any<string>());
         builder.Received(1).BuildMergeEdge(
             "mu-corr-001", input.MemoryUnitId, EdgeType.CorrelatedWith,
             EdgeTypeDefaults.CorrelatedWith, EdgeOrigin.Explicit);
@@ -123,7 +123,7 @@ public class IndexGraphActivityTests
             Arg.Any<string>(), Arg.Any<string>(), EdgeType.CorrelatedWith,
             Arg.Any<float>(), Arg.Any<EdgeOrigin>());
 
-        builder.DidNotReceive().BuildMergeStubNode(Arg.Any<string>(), Arg.Any<DateTimeOffset>());
+        builder.DidNotReceive().BuildMergeStubNode(Arg.Any<string>(), Arg.Any<DateTimeOffset>(), Arg.Any<string>());
     }
 
     [Fact]
@@ -147,7 +147,7 @@ public class IndexGraphActivityTests
             Arg.Any<float>(), Arg.Any<EdgeOrigin>());
 
         // Story 9.2 Task 7.1: stubs are created via the 2-arg overload that carries stubCreatedAt.
-        builder.Received(2).BuildMergeStubNode(Arg.Any<string>(), Arg.Any<DateTimeOffset>());
+        builder.Received(2).BuildMergeStubNode(Arg.Any<string>(), Arg.Any<DateTimeOffset>(), Arg.Any<string>());
     }
 
     [Fact]
@@ -215,7 +215,7 @@ public class IndexGraphActivityTests
         IndexGraphActivity activity = new(falkorDb, builder, Substitute.For<ILogger<IndexGraphActivity>>(), payloadStore: null, redis: CreateMockOwnershipStore());
         await activity.RunAsync(Substitute.For<WorkflowActivityContext>(), input);
 
-        builder.Received(1).BuildMergeStubNode("event-root", Arg.Any<DateTimeOffset>());
+        builder.Received(1).BuildMergeStubNode("event-root", Arg.Any<DateTimeOffset>(), Arg.Any<string>());
         builder.Received(1).BuildMergeEdge(
             "event-root", "event-child", EdgeType.CorrelatedWith,
             EdgeTypeDefaults.CorrelatedWith, EdgeOrigin.Explicit);
@@ -243,7 +243,7 @@ public class IndexGraphActivityTests
             "correlation-root-1", "correlation-root-1", EdgeType.CorrelatedWith,
             Arg.Any<float>(), Arg.Any<EdgeOrigin>());
 
-        builder.DidNotReceive().BuildMergeStubNode("correlation-root-1", Arg.Any<DateTimeOffset>());
+        builder.DidNotReceive().BuildMergeStubNode("correlation-root-1", Arg.Any<DateTimeOffset>(), Arg.Any<string>());
     }
 
     [Fact]
@@ -373,7 +373,7 @@ public class IndexGraphActivityTests
                 Arg.Any<float>(), Arg.Any<EdgeOrigin>())
             .Returns(("MATCH (s), (t) MERGE (s)-[:EDGE]->(t)", new Dictionary<string, object> { ["sourceId"] = "mock" }));
 
-        builder.BuildMergeStubNode(Arg.Any<string>(), Arg.Any<DateTimeOffset>())
+        builder.BuildMergeStubNode(Arg.Any<string>(), Arg.Any<DateTimeOffset>(), Arg.Any<string>())
             .Returns(("MERGE (m:MemoryUnit {id: $id}) ON CREATE SET m.isStub = true, m.stubCreatedAt = $stubCreatedAt",
                 new Dictionary<string, object> { ["id"] = "mock", ["stubCreatedAt"] = "2026-04-23T10:00:00Z" }));
 

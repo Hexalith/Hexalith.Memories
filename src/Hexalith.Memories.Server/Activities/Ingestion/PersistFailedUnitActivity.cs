@@ -49,6 +49,8 @@ internal sealed class PersistFailedUnitActivity : WorkflowTraceLinkedActivity<Fa
     /// KEYS[1]=hash, KEYS[2]=sorted-set, KEYS[3]=permanent unit tombstone; ARGV[1..N-2]=field/value pairs; ARGV[N-1]=score; ARGV[N]=member.</summary>
     internal const string PersistScript = """
         if redis.call('EXISTS',KEYS[3]) == 1 then return 0 end
+        -- A newly failed attempt supersedes any restored claim on the same unit.
+        redis.call('HDEL', KEYS[1], 'restorationId')
         redis.call('HSET', KEYS[1], unpack(ARGV, 1, #ARGV - 2))
         redis.call('ZADD', KEYS[2], ARGV[#ARGV - 1], ARGV[#ARGV])
         return 1

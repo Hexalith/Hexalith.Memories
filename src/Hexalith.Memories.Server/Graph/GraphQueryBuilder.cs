@@ -108,7 +108,23 @@ public sealed partial class GraphQueryBuilder : IGraphQueryBuilder
         // previousIsStub so IndexGraphActivity can emit 9154 when a stub transitions to real, and
         // isStub is cleared. stubCreatedAt is NOT reset (post-mortem-friendly; operators compute
         // retroactive resolution latency = resolvedAt - stubCreatedAt).
-        const string query = "OPTIONAL MATCH (t:MemoryUnitTombstone {id:$id}) OPTIONAL MATCH (prior:MemoryUnit {id:$id}) OPTIONAL MATCH (f:MemoryUnitProjectionFence {id:$id, initialPair:true}) WITH t, f, prior.caseId AS priorCaseId, prior.sourceVersion AS sourceVersion, coalesce(prior.isStub, false) AS previousIsStub, prior.stubCreatedAt AS stubCreatedAt FOREACH (_ IN CASE WHEN t IS NULL AND f IS NULL AND sourceVersion IS NULL AND (priorCaseId IS NULL OR priorCaseId=$caseId) THEN [1] ELSE [] END | MERGE (m:MemoryUnit {id: $id}) SET m.caseId = $caseId, m.content = $content, m.contentHash = $contentHash, m.sourceUri = $sourceUri, m.sourceType = $sourceType, m.embeddingProvider = $provider, m.embeddingModel = $model, m.embeddingDimensions = $dims, m.indexedAt = $indexedAt, m.ingestedBy = $ingestedBy, m.ingestedAt = $ingestedAt, m.lastUpdated = $lastUpdated, m.metadataJson = $metadataJson, m.isStub = false) RETURN previousIsStub, stubCreatedAt";
+        const string query = """
+            OPTIONAL MATCH (t:MemoryUnitTombstone {id:$id})
+            OPTIONAL MATCH (prior:MemoryUnit {id:$id})
+            OPTIONAL MATCH (f:MemoryUnitProjectionFence {id:$id, initialPair:true})
+            OPTIONAL MATCH (prior)-[r]-(peer:MemoryUnit)
+            WHERE type(r) IN ['CAUSED_BY','CORRELATED_WITH','ANNOTATES'] AND coalesce(peer.caseId,'')<>$caseId
+            WITH t, f, prior, count(r) AS conflicts, coalesce(prior.isStub, false) AS previousIsStub, prior.stubCreatedAt AS stubCreatedAt
+            FOREACH (_ IN CASE WHEN t IS NULL AND f IS NULL AND conflicts=0 AND prior.sourceVersion IS NULL
+                    AND prior.projectionKey IS NULL AND (prior.caseId IS NULL OR prior.caseId=$caseId) THEN [1] ELSE [] END |
+                MERGE (m:MemoryUnit {id: $id})
+                SET m.caseId = $caseId, m.content = $content, m.contentHash = $contentHash, m.sourceUri = $sourceUri,
+                    m.sourceType = $sourceType, m.embeddingProvider = $provider, m.embeddingModel = $model,
+                    m.embeddingDimensions = $dims, m.indexedAt = $indexedAt, m.ingestedBy = $ingestedBy,
+                    m.ingestedAt = $ingestedAt, m.lastUpdated = $lastUpdated, m.metadataJson = $metadataJson,
+                    m.isStub = false, m.projectionStub = false, m.annotationStub = false)
+            RETURN previousIsStub, stubCreatedAt
+            """;
 
         Dictionary<string, object> parameters = new()
         {
@@ -213,10 +229,16 @@ public sealed partial class GraphQueryBuilder : IGraphQueryBuilder
         const string query = """
             MATCH (c {id:$caseId})-[:CONTAINS]->(m)
             WHERE (c:Case AND m:MemoryUnit) OR (c:CaseProjection AND m:MemoryUnitProjection)
-            RETURN DISTINCT m.id AS memoryUnitId
+            RETURN DISTINCT m.id AS memoryUnitId LIMIT 4097
             UNION
             MATCH (f:MemoryUnitProjectionFence {caseId:$caseId})
-            RETURN DISTINCT f.id AS memoryUnitId
+            RETURN DISTINCT f.id AS memoryUnitId LIMIT 4097
+            UNION
+            MATCH (p:MemoryUnitProjection {caseId:$caseId})
+            RETURN DISTINCT p.id AS memoryUnitId LIMIT 4097
+            UNION
+            MATCH (u:MemoryUnit {caseId:$caseId})
+            RETURN DISTINCT u.id AS memoryUnitId LIMIT 4097
             """;
         return (query, new Dictionary<string, object> { ["caseId"] = caseId });
     }
@@ -228,8 +250,12 @@ public sealed partial class GraphQueryBuilder : IGraphQueryBuilder
         const string query = """
             MATCH (m {id:$id})
             WHERE (m:MemoryUnit OR m:MemoryUnitProjection OR m:MemoryUnitProjectionFence)
-                AND m.sourceVersion IS NOT NULL AND m.caseId IS NOT NULL
-            RETURN DISTINCT m.caseId AS caseId
+                AND m.caseId IS NOT NULL
+            RETURN DISTINCT m.caseId AS caseId LIMIT 2
+            UNION
+            MATCH (c)-[:CONTAINS]->(m {id:$id})
+            WHERE (c:Case AND m:MemoryUnit) OR (c:CaseProjection AND m:MemoryUnitProjection)
+            RETURN DISTINCT c.id AS caseId LIMIT 2
             """;
         return (query, new Dictionary<string, object> { ["id"] = memoryUnitId });
     }
@@ -290,19 +316,49 @@ public sealed partial class GraphQueryBuilder : IGraphQueryBuilder
     public (string Query, IDictionary<string, object> Parameters) BuildMergeStubNode(
         string memoryUnitId,
         DateTimeOffset stubCreatedAt)
+        => BuildMergeStubNode(memoryUnitId, stubCreatedAt, null, false, null);
+
+    /// <inheritdoc/>
+    public (string Query, IDictionary<string, object> Parameters) BuildMergeStubNode(
+        string memoryUnitId, DateTimeOffset stubCreatedAt, string? caseId, bool annotation = false, string? peerId = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(memoryUnitId);
 
         // Story 9.2 Task 7.1 — ON CREATE SET is atomic and only fires on node creation. Existing
         // stub nodes preserve their original stubCreatedAt (post-mortem-friendly), and already-
         // resolved real nodes are not regressed to isStub=true (Risk #12).
-        const string query = "OPTIONAL MATCH (t:MemoryUnitTombstone {id:$id}) OPTIONAL MATCH (f:MemoryUnitProjectionFence {id:$id, initialPair:true}) FOREACH (_ IN CASE WHEN t IS NULL AND f IS NULL THEN [1] ELSE [] END | MERGE (m:MemoryUnit {id: $id}) ON CREATE SET m.isStub = true, m.stubCreatedAt = $stubCreatedAt)";
-
         Dictionary<string, object> parameters = new()
         {
             ["id"] = memoryUnitId,
             ["stubCreatedAt"] = stubCreatedAt.ToString("o"),
         };
+        string scope = string.Empty;
+        string properties = string.Empty;
+        if (caseId is not null || peerId is not null)
+        {
+            if (peerId is not null)
+            {
+                ArgumentException.ThrowIfNullOrWhiteSpace(peerId);
+                parameters["peerId"] = peerId;
+                scope = "MATCH (peer:MemoryUnit {id:$peerId}) WHERE peer.caseId<>'' WITH peer.caseId AS owner ";
+            }
+            else
+            {
+                ArgumentException.ThrowIfNullOrWhiteSpace(caseId);
+                parameters["caseId"] = caseId;
+                scope = "WITH $caseId AS owner ";
+            }
+            properties = annotation
+                ? ", m.caseId=owner, m.annotationStub=true"
+                : ", m.caseId=owner, m.projectionStub=true";
+        }
+        string query = scope + """
+            OPTIONAL MATCH (t:MemoryUnitTombstone {id:$id})
+            OPTIONAL MATCH (f:MemoryUnitProjectionFence {id:$id, initialPair:true})
+            FOREACH (_ IN CASE WHEN t IS NULL AND f IS NULL THEN [1] ELSE [] END |
+                MERGE (m:MemoryUnit {id: $id})
+                ON CREATE SET m.isStub = true, m.stubCreatedAt = $stubCreatedAt
+            """ + properties + ")";
 
         return (query, parameters);
     }
@@ -329,7 +385,7 @@ public sealed partial class GraphQueryBuilder : IGraphQueryBuilder
 
         const string query = """
             OPTIONAL MATCH (t:MemoryUnitTombstone {id:$id})
-            WITH t
+            WITH t WHERE t.caseId IS NULL
             MATCH (m {id:$id})
             WHERE (m:MemoryUnit AND m.sourceVersion IS NULL)
                OR (t IS NOT NULL AND (m:MemoryUnit OR m:MemoryUnitProjection OR m:MemoryUnitProjectionFence))
@@ -341,7 +397,9 @@ public sealed partial class GraphQueryBuilder : IGraphQueryBuilder
             WITH m, count(retained) AS degree
             FOREACH (_ IN CASE WHEN degree=0 THEN [1] ELSE [] END | DELETE m)
             FOREACH (_ IN CASE WHEN degree>0 THEN [1] ELSE [] END |
-                SET m={id:m.id, caseId:m.caseId, stubCreatedAt:m.stubCreatedAt, isStub:true})
+                SET m={id:m.id, caseId:m.caseId, stubCreatedAt:m.stubCreatedAt, isStub:true,
+                    projectionStub:CASE WHEN m.projectionStub=true AND m.isStub=true AND m.content IS NULL
+                        AND m.projectionKey IS NULL THEN true ELSE false END})
             """;
 
         Dictionary<string, object> parameters = new()
@@ -606,9 +664,27 @@ public sealed partial class GraphQueryBuilder : IGraphQueryBuilder
     }
 
     private static string CompatibilityProjectionEdgeGuard(EdgeType edgeType)
-        => edgeType is EdgeType.Contains or EdgeType.CausedBy or EdgeType.CorrelatedWith
-            ? " OPTIONAL MATCH (f:MemoryUnitProjectionFence {id:$targetId, initialPair:true}) WITH s, t, f WHERE t.sourceVersion IS NULL AND f IS NULL"
-            : string.Empty;
+    {
+        if (edgeType == EdgeType.References) { return string.Empty; }
+        if (edgeType == EdgeType.Contains)
+        {
+            return " OPTIONAL MATCH (f:MemoryUnitProjectionFence {id:$targetId, initialPair:true}) OPTIONAL MATCH (d:MemoryUnitTombstone {id:$targetId}) WITH s, t, f, d WHERE t.sourceVersion IS NULL AND f IS NULL AND d IS NULL AND t.caseId=s.id";
+        }
+
+        // Stub creation and edge creation are separate commands. Resolve both endpoints
+        // again under the write lock, including the case and both terminal markers.
+        const string endpoints = """
+             OPTIONAL MATCH (sd:MemoryUnitTombstone {id:$sourceId})
+             OPTIONAL MATCH (td:MemoryUnitTombstone {id:$targetId})
+             OPTIONAL MATCH (sf:MemoryUnitProjectionFence {id:$sourceId, initialPair:true})
+             OPTIONAL MATCH (tf:MemoryUnitProjectionFence {id:$targetId, initialPair:true})
+             WITH s, t, sd, td, sf, tf
+             WHERE sd IS NULL AND td IS NULL AND s.caseId=t.caseId AND s.caseId<>''
+            """;
+        return endpoints + (edgeType == EdgeType.Annotates
+            ? " AND sf IS NULL AND s.sourceVersion IS NULL AND (tf IS NULL OR tf.caseId=t.caseId)"
+            : " AND tf IS NULL AND t.sourceVersion IS NULL AND t.projectionKey IS NULL AND (sf IS NULL OR sf.caseId=s.caseId)");
+    }
 
     /// <inheritdoc/>
     public (string Query, IDictionary<string, object> Parameters) BuildCountAnnotations(string memoryUnitId)

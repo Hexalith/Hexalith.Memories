@@ -189,7 +189,8 @@ internal sealed class RetryBackpressureStore(IDatabase database)
             local remaining=tonumber(redis.call('HGET',KEYS[1],'remaining') or '0')
             if not payload or remaining<1 or redis.call('EXISTS',KEYS[5])~=0 or redis.call('EXISTS',KEYS[6])~=1
                 or redis.call('GET',KEYS[7])~=ARGV[5] or redis.call('HGET',KEYS[8],ARGV[5])~=ARGV[2] or not redis.call('ZSCORE',KEYS[3],ARGV[2])
-                or redis.call('HGET',KEYS[4],ARGV[2])~=ARGV[3] then return 0 end
+                or redis.call('HGET',KEYS[4],ARGV[2])~=ARGV[3]
+                or (ARGV[6]~='' and tonumber(redis.call('ZSCORE',KEYS[3],ARGV[2]))~=tonumber(ARGV[6])) then return 0 end
             local approved=cjson.decode(payload)
             if approved[ARGV[2]]~=ARGV[4] then return 0 end
             approved[ARGV[2]]=nil
@@ -202,7 +203,8 @@ internal sealed class RetryBackpressureStore(IDatabase database)
             [Key(tenant), TenantIngestionOwnership.Fence(tenant), FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant),
                 FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant), SourcePublicationVisibility.Tombstone(tenant, unit),
                 IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit), RetryWorkflowHistory.Lease(tenant, unit), RetryWorkflowHistory.Scheduling(tenant)],
-            [grant.Token, unit, currentPayload, FailedNaturalLanguageEmbeddingRegistry.PayloadVersion(record), authority])
+            [grant.Token, unit, currentPayload, FailedNaturalLanguageEmbeddingRegistry.PayloadVersion(record), authority,
+                record.Revision is null ? RedisValue.EmptyString : record.QueuedAtTicks])
             .WaitAsync(token).ConfigureAwait(false) == 1;
     }
 

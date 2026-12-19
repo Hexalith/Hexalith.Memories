@@ -60,7 +60,9 @@ public sealed class UnitOwnershipAuthorityIntegrationTests(RedisStackFixture red
         await Should.ThrowAsync<RedisServerException>(() => Store(recreated).AdmitAsync(unit, input with { SourceUri = input.SourceUri + "/unconfigured" }, token));
         (await recreated.GetDatabase().StringGetAsync(UnitOwnershipAuthority.Key(tenant, unit))).ShouldBe(authority);
         AssertBytes(await db.HashGetAllAsync(survivor), survivorBytes);
+        (await db.KeyExistsAsync(UnitOwnershipAuthority.ProducerScopeKey(tenant, unit))).ShouldBeTrue();
         await TenantIngestionOwnership.PurgeAsync(recreated, tenant, null, token);
+        (await db.KeyExistsAsync(UnitOwnershipAuthority.ProducerScopeKey(tenant, unit))).ShouldBeFalse();
         (await db.StringGetAsync(UnitOwnershipAuthority.Key(tenant, unit))).ShouldBe(authority);
         (await db.KeyExistsAsync(UnitOwnershipAuthority.GenerationKey(settings.Value.OwnershipGeneration!))).ShouldBeTrue();
         AssertBytes(await db.HashGetAllAsync(survivor), survivorBytes);
@@ -462,7 +464,9 @@ public sealed class UnitOwnershipAuthorityIntegrationTests(RedisStackFixture red
             new WorkflowTraceContextCapture(), Substitute.For<IIngestionWorkflowInFlightRegistry>(), TimeProvider.System,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<DaprIngestionWorkflowScheduler>.Instance, Store(redis.Connection, settings));
         IngestionInput input = Input(tenant);
-        await Should.ThrowAsync<IOException>(() => scheduler.ScheduleAsync(unit, input, token, capture.OwnershipGeneration));
+        await Should.ThrowAsync<ArgumentException>(() => scheduler.ScheduleAsync(unit, input, token, capture.OwnershipGeneration));
+        await client.DidNotReceiveWithAnyArgs().GetWorkflowStateAsync(default!, default, default);
+        await Should.ThrowAsync<IOException>(() => scheduler.ScheduleAsync(unit, input with { ContentBytes = [1] }, token, capture.OwnershipGeneration));
         using IConnectionMultiplexer recreated = await ConnectionMultiplexer.ConnectAsync(redis.ConnectionString);
         IDatabase db = recreated.GetDatabase();
         (await db.KeyExistsAsync(SourceInventoryStore.BuildKey(tenant, input.SourceUri))).ShouldBeFalse();
@@ -510,7 +514,13 @@ public sealed class UnitOwnershipAuthorityIntegrationTests(RedisStackFixture red
         var scheduler = new DaprIngestionWorkflowScheduler(client, Substitute.For<IWorkflowPayloadStore>(), capture,
             new WorkflowTraceContextCapture(), Substitute.For<IIngestionWorkflowInFlightRegistry>(), TimeProvider.System,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<DaprIngestionWorkflowScheduler>.Instance, inventory);
-        if (lookupFailure) { await Should.ThrowAsync<IOException>(() => scheduler.ScheduleAsync(unit, competing, token, capture.OwnershipGeneration)); }
+        if (mismatch == "body-with-reference")
+        {
+            await Should.ThrowAsync<ArgumentException>(() => scheduler.ScheduleAsync(unit, competing, token, capture.OwnershipGeneration));
+            await client.DidNotReceiveWithAnyArgs().GetWorkflowStateAsync(default!, default, default);
+            await Should.ThrowAsync<IOException>(() => scheduler.ScheduleAsync(unit, competing with { PayloadReference = null }, token, capture.OwnershipGeneration));
+        }
+        else if (lookupFailure) { await Should.ThrowAsync<IOException>(() => scheduler.ScheduleAsync(unit, competing, token, capture.OwnershipGeneration)); }
         else { (await Should.ThrowAsync<InvalidOperationException>(() => scheduler.ScheduleAsync(unit, competing, token, capture.OwnershipGeneration))).Message.ShouldBe("source-inventory-admission-mismatch"); }
         using IConnectionMultiplexer recreated = await ConnectionMultiplexer.ConnectAsync(redis.ConnectionString);
         (await recreated.GetDatabase().StringGetAsync(SourceInventoryStore.BuildKey(tenant, first.SourceUri))).ShouldBe(original);

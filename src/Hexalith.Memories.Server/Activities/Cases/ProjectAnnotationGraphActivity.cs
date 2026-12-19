@@ -24,7 +24,7 @@ internal sealed class ProjectAnnotationGraphActivity(
         NFalkorDB.FalkorDB falkor = new(falkorDb.GetDatabase());
         (string stubQuery, IDictionary<string, object> stubParams) = graphQueryBuilder.BuildMergeStubNode(
             input.AnnotationMemoryUnitId,
-            DateTimeOffset.UtcNow);
+            DateTimeOffset.UtcNow, input.CaseId, annotation: true);
         await falkor.SelectGraph(input.TenantId).QueryAsync(stubQuery, stubParams).ConfigureAwait(false);
 
         (string edgeQuery, IDictionary<string, object> edgeParams) = graphQueryBuilder.BuildMergeEdge(
@@ -33,7 +33,11 @@ internal sealed class ProjectAnnotationGraphActivity(
             EdgeType.Annotates,
             EdgeTypeDefaults.Annotates,
             EdgeOrigin.Explicit);
-        await falkor.SelectGraph(input.TenantId).QueryAsync(edgeQuery, edgeParams).ConfigureAwait(false);
+        var edge = await falkor.SelectGraph(input.TenantId).QueryAsync(edgeQuery, edgeParams).ConfigureAwait(false);
+        if (edge.Statistics.PropertiesSet <= 0)
+        {
+            throw new InvalidOperationException("annotation-graph-projection-refused");
+        }
         return true;
     }
 }

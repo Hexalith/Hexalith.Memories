@@ -89,6 +89,12 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
         _logger = logger;
     }
 
+    private Task<IReadOnlyList<FailedNaturalLanguageEmbeddingRecord>> SelectBatchAsync(
+        string tenant, int batchSize, bool guarded, CancellationToken token)
+        => _registry is FailedNaturalLanguageEmbeddingRegistry store
+            ? store.SelectHostedBatchAsync(tenant, batchSize, guarded, token)
+            : guarded ? _registry.SelectGuardedBatchAsync(tenant, batchSize, token) : _registry.DequeueBatchAsync(tenant, batchSize, token);
+
     /// <inheritdoc/>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -161,8 +167,7 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
 
                 LogBacklog(tenantId, backlog);
 
-                IReadOnlyList<FailedNaturalLanguageEmbeddingRecord> batch = await _registry
-                    .DequeueBatchAsync(tenantId, opts.BatchSize, cancellationToken)
+                IReadOnlyList<FailedNaturalLanguageEmbeddingRecord> batch = await SelectBatchAsync(tenantId, opts.BatchSize, false, cancellationToken)
                     .ConfigureAwait(false);
 
                 foreach (FailedNaturalLanguageEmbeddingRecord record in batch)
@@ -268,7 +273,7 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
                 return;
             }
 
-            var batch = await _registry.SelectGuardedBatchAsync(tenantId, grant.BatchSize, token)
+            var batch = await SelectBatchAsync(tenantId, grant.BatchSize, true, token)
                 .WaitAsync(token).ConfigureAwait(false);
             if (!CanRunTick(opts) || !await _backpressure.AcknowledgeAsync(tenantId, grant, batch, token).ConfigureAwait(false))
             {
@@ -332,7 +337,8 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
                         return false;
                     }
 
-                    samePayload = prior.ReadInputAs<NaturalLanguageEmbeddingRetryInput>()?.PayloadVersion == input.PayloadVersion;
+                    samePayload = prior.ReadInputAs<NaturalLanguageEmbeddingRetryInput>()?.PayloadVersion == input.PayloadVersion
+                        && !Rejected(record, prior);
                 }
                 catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException)
                 {
@@ -433,7 +439,7 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
                 var scope = RetryWorkflowErasure.ReadScope(prior);
                 if (scope.Tenant != record.TenantId || scope.Unit != record.MemoryUnitId) throw new InvalidOperationException("nl-retry-workflow-scope-mismatch");
                 var priorInput = prior.ReadInputAs<NaturalLanguageEmbeddingRetryInput>();
-                if (priorInput?.PayloadVersion != input.PayloadVersion)
+                if (priorInput?.PayloadVersion != input.PayloadVersion || (IsTerminalStatus(prior.RuntimeStatus) && Rejected(record, prior)))
                 {
                     if (!IsTerminalStatus(prior.RuntimeStatus))
                     {
@@ -565,6 +571,7 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
             throw new InvalidOperationException("nl-retry-workflow-scope-mismatch");
         NaturalLanguageEmbeddingRetryInput? scheduled = state.ReadInputAs<NaturalLanguageEmbeddingRetryInput>();
         if (scheduled?.PayloadVersion != FailedNaturalLanguageEmbeddingRegistry.PayloadVersion(record)) return false;
+        if (Rejected(record, state)) { return false; }
         NaturalLanguageEmbeddingRetryResult? result = TryReadRetryResult(state);
         if (result is { Indexed: true })
         {
@@ -588,6 +595,12 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
 
         return true;
     }
+
+    // A refused publication is still owed. Once readable again it needs a fresh
+    // execution, even though its retained payload version has not changed.
+    private static bool Rejected(FailedNaturalLanguageEmbeddingRecord record, WorkflowState state)
+        => record.Revision is not null && TryReadRetryResult(state) is
+            { Indexed: false, Reason: "retry-payload-retired" or "memory-unit-deleted-during-retry" };
 
     private static NaturalLanguageEmbeddingRetryResult? TryReadRetryResult(WorkflowState state)
     {

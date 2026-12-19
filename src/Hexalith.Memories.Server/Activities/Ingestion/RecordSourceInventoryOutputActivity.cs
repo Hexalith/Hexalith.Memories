@@ -16,13 +16,13 @@ internal sealed class RecordSourceInventoryOutputActivity(SourceInventoryStore i
         }
 
         if (!await publication.CommitOrdinaryAsync(input.TenantId, input.CaseId, input.SourceUri, input.MemoryUnitId, CancellationToken.None,
-            input.Revision).ConfigureAwait(false))
+            input.Revision, input.RequirePublishedWinner).ConfigureAwait(false))
         {
             return false;
         }
 
         await inventory.CompleteAsync(input.TenantId, input.SourceUri, input.WorkflowInstanceId, input.CaseId, input.MemoryUnitId,
-            CancellationToken.None, input.Revision).ConfigureAwait(false);
+            CancellationToken.None, input.Revision, requirePublishedWinner: input.RequirePublishedWinner).ConfigureAwait(false);
         if (environment?.IsProduction() == false && configuration?.GetValue("Memories:Testing:EnableSourceInventoryQualification", false) == true
             && configuration.GetValue("Memories:Testing:UseFakeEmbedding", false))
         {

@@ -155,6 +155,14 @@ internal sealed class InMemoryMemoriesCommandStore : IMemoriesCommandStore, IAcc
     }
 
     /// <inheritdoc/>
+    public Task<bool> AllowsErasureAsync(string tenant, string caseId, string unit, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return Task.FromResult(!_ingestions.TryGetValue((tenant, unit), out var accepted)
+            || JsonSerializer.Deserialize<AcceptMemoryUnitIngestionCommand>(accepted.Payload, SerializerOptions)?.CaseId == caseId);
+    }
+
+    /// <inheritdoc/>
     public async Task<ProjectionRevision?> ReadAsync(
         AcceptMemoryUnitIngestionCommand command, string operationId, CancellationToken cancellationToken)
         => (await ReadForResumeAsync(command, operationId, actorId: null, cancellationToken).ConfigureAwait(false)).Revision;

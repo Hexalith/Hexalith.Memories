@@ -98,6 +98,10 @@ public interface IGraphQueryBuilder
         string memoryUnitId,
         DateTimeOffset stubCreatedAt);
 
+    /// <summary>Creates a scoped reference or pending annotation. Restore may derive the case from a known peer.</summary>
+    (string Query, IDictionary<string, object> Parameters) BuildMergeStubNode(
+        string memoryUnitId, DateTimeOffset stubCreatedAt, string? caseId, bool annotation = false, string? peerId = null);
+
     /// <summary>Checks whether a memory unit node exists in the graph.</summary>
     (string Query, IDictionary<string, object> Parameters) BuildCheckMemoryUnitExists(string memoryUnitId);
 
@@ -118,6 +122,12 @@ public interface IGraphQueryBuilder
 
     /// <summary>Deletes a memory unit node and all its relationships (compensation).</summary>
     (string Query, IDictionary<string, object> Parameters) BuildDeleteMemoryUnitNode(string memoryUnitId);
+
+    /// <summary>Checks every owner and optionally installs a case-scoped terminal fence in the same graph operation.</summary>
+    (string Query, IDictionary<string, object> Parameters) BuildCheckUnitErasure(string caseId, string memoryUnitId, bool installFence, bool unscheduled = false);
+
+    /// <summary>Erases a fenced unit only while every projection still belongs to the authorized case.</summary>
+    (string Query, IDictionary<string, object> Parameters) BuildEraseUnitProjections(string caseId, string memoryUnitId, bool unscheduled = false);
 
     /// <summary>Counts memory unit nodes in the tenant graph.</summary>
     (string Query, IDictionary<string, object> Parameters) BuildCountMemoryUnits();

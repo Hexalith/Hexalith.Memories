@@ -9,6 +9,7 @@ using Hexalith.Memories.Server.Ingestion;
 
 using Dapr.Workflow;
 
+using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Graph;
 using Hexalith.Memories.Server.Infrastructure;
 
@@ -21,7 +22,8 @@ internal sealed class DeleteCaseProjectionActivity(
     [FromKeyedServices("redis")] IConnectionMultiplexer redis,
     [FromKeyedServices("falkordb")] IConnectionMultiplexer falkorDb,
     IGraphQueryBuilder graphQueryBuilder, SourceInventoryStore? inventory = null, IWorkflowPayloadStore? payloadStore = null, IDaprWorkflowClient? workflowClient = null,
-    IOptions<NaturalLanguageDescriptionOptions>? retryOptions = null) : WorkflowActivity<CaseDeletionProjectionInput, bool>
+    IOptions<NaturalLanguageDescriptionOptions>? retryOptions = null,
+    IAcceptedProjectionRevisionReader? revisionReader = null) : WorkflowActivity<CaseDeletionProjectionInput, bool>
 {
     /// <inheritdoc/>
     public override async Task<bool> RunAsync(WorkflowActivityContext context, CaseDeletionProjectionInput input)
@@ -30,12 +32,9 @@ internal sealed class DeleteCaseProjectionActivity(
         IDatabase db = redis.GetDatabase();
         NFalkorDB.FalkorDB falkor = new(falkorDb.GetDatabase());
 
-        foreach (string memoryUnitId in input.MemoryUnitIds)
-        {
-            await new DeleteMemoryUnitProjectionActivity(redis, falkorDb, graphQueryBuilder, inventory,
-                payloadStore: payloadStore, workflowClient: workflowClient, retryOptions: retryOptions)
-                .DeleteOneAsync(db, falkor, input.TenantId, memoryUnitId).ConfigureAwait(false);
-        }
+        await new DeleteMemoryUnitProjectionActivity(redis, falkorDb, graphQueryBuilder, inventory,
+            payloadStore: payloadStore, workflowClient: workflowClient, retryOptions: retryOptions, revisionReader: revisionReader)
+            .DeleteUnitsAsync(db, falkor, input.TenantId, input.CaseId, input.MemoryUnitIds).ConfigureAwait(false);
 
         (string caseDelQuery, IDictionary<string, object> caseDelParams) = graphQueryBuilder.BuildDeleteCaseNode(input.CaseId);
         await falkor.SelectGraph(input.TenantId).QueryAsync(caseDelQuery, caseDelParams).ConfigureAwait(false);

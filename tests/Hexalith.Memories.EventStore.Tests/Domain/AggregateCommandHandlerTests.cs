@@ -124,6 +124,26 @@ public sealed class AggregateCommandHandlerTests
     }
 
     [Fact]
+    public void ForeignDeletionCannotRewriteCommittedOwnershipOrBlockAnExactRetry()
+    {
+        AcceptMemoryUnitIngestionCommand command = CreateAcceptCommand();
+        MemoryUnitAggregateState state = new();
+        state.Apply(MemoryUnitAggregate.Handle(command, null).Events.Single().ShouldBeOfType<MemoryUnitIngestionAcceptedEvent>());
+        var delete = new DeleteMemoryUnitCommand(command.TenantId, command.CaseId, command.MemoryUnitId, [], FixedNow);
+        foreach (var conflict in new[] { delete with { CaseId = "foreign" }, delete with { TenantId = "other" }, delete with { MemoryUnitId = "other" } })
+        {
+            var result = MemoryUnitAggregate.Handle(conflict, state);
+            result.IsRejection.ShouldBeTrue();
+            state.Apply(result.Events.Single().ShouldBeOfType<MemoryUnitIngestionConflictRejectionEvent>());
+            state.DeletionRequested.ShouldBeFalse();
+            MemoryUnitAggregate.Handle(command, state).IsNoOp.ShouldBeTrue();
+        }
+
+        state.Apply(MemoryUnitAggregate.Handle(delete, state).Events.Single().ShouldBeOfType<MemoryUnitDeletionRequestedEvent>());
+        MemoryUnitAggregate.Handle(delete, state).IsNoOp.ShouldBeTrue();
+    }
+
+    [Fact]
     public void DeleteCase_WhenAlreadyDeletionRequested_IsNoOp()
     {
         CaseAggregateState state = new();

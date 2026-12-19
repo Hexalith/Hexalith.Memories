@@ -62,8 +62,18 @@ internal sealed class ReIngestionCoordinator
             return unsupported;
         }
 
+        IngestionInput input = BuildIngestionInput(record);
+        try
+        {
+            await _scheduler.ValidateFailedRetryAsync(record, input, cancellationToken).ConfigureAwait(false);
+        }
+        catch (FailedRetryEligibilityException)
+        {
+            return ReIngestionAttemptResult.Conflict(memoryUnitId);
+        }
+
         bool claimed = await _registry
-            .RemoveAsync(tenantId, caseId, memoryUnitId, record.SourceUri, cancellationToken)
+            .RemoveAsync(record, cancellationToken)
             .ConfigureAwait(false);
         if (!claimed)
         {
@@ -73,7 +83,7 @@ internal sealed class ReIngestionCoordinator
         try
         {
             string workflowInstanceId = await _scheduler
-                .ScheduleFailedRetryAsync(record, BuildIngestionInput(record), cancellationToken)
+                .ScheduleFailedRetryAsync(record, input, cancellationToken)
                 .ConfigureAwait(false);
             RetryFailureLog.LogReIngestionScheduled(_logger, tenantId, caseId, memoryUnitId, workflowInstanceId);
             return ReIngestionAttemptResult.Scheduled(memoryUnitId, workflowInstanceId);

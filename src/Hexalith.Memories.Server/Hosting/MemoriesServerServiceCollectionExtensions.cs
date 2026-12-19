@@ -140,7 +140,7 @@ internal static class MemoriesServerServiceCollectionExtensions
                     client, Options.Create(new EventStoreGatewayClientOptions { UseWorkloadTransport = true }),
                     services.GetRequiredService<IEventStoreGatewayWorkloadAssertionSource>(), proofs);
                 var reader = new AuthoritativeEventStreamReader(gateway, clock, requireNativeProof: true);
-                return new CommittedMemoryUnitProjectionReader(reader, services.GetRequiredService<IActorProxyFactory>());
+                return new CommittedMemoryUnitProjectionReader(reader, services.GetRequiredService<IActorProxyFactory>(), gateway);
             });
         }
         builder.Services.AddScoped<ICaseProjectionWorkflowScheduler, DaprCaseProjectionWorkflowScheduler>();

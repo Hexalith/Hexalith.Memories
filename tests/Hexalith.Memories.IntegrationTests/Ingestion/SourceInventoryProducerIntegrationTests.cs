@@ -329,8 +329,8 @@ public sealed class SourceInventoryProducerIntegrationTests(RedisStackFixture re
         await new RecordSourceInventoryCandidateActivity(inventory).RunAsync(null!, new(tenant, input.SourceUri, issuedUnit, "case", issuedUnit));
         if (materialized)
         {
-            await redis.Connection.GetDatabase().HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, issuedUnit), [new HashEntry("content", "synthetic failed content")]);
-            await new NFalkorDB.FalkorDB(graph.Connection.GetDatabase()).SelectGraph(tenant).QueryAsync("CREATE (:MemoryUnit {id:$id,content:'synthetic failed content'})", new Dictionary<string, object> { ["id"] = issuedUnit });
+            await redis.Connection.GetDatabase().HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, issuedUnit), [new HashEntry("content", "synthetic failed content"), new HashEntry("caseId", input.CaseId)]);
+            await new NFalkorDB.FalkorDB(graph.Connection.GetDatabase()).SelectGraph(tenant).QueryAsync("CREATE (:MemoryUnit {id:$id,caseId:'case',content:'synthetic failed content'})", new Dictionary<string, object> { ["id"] = issuedUnit });
         }
         await new PersistFailedUnitActivity(redis.Connection, NullLogger<PersistFailedUnitActivity>.Instance).RunAsync(null!,
             new(tenant, "case", issuedUnit, input.SourceUri, SourceType.File, "test", "text/plain", "extracting", "synthetic", "synthetic failure", 1,
@@ -429,10 +429,13 @@ public sealed class SourceInventoryProducerIntegrationTests(RedisStackFixture re
         if (scenario == "tombstone") { await redis.Connection.GetDatabase().StringSetAsync(SourcePublicationVisibility.Tombstone(tenant, "producer"), "1"); }
         if (scenario == "tenant-fence") { await redis.Connection.GetDatabase().StringSetAsync(TenantIngestionOwnership.Fence(tenant), "1"); }
         var coordinator = new ReIngestionCoordinator(restoredRegistry, payloads, scheduler, NullLogger<ReIngestionCoordinator>.Instance);
+        string pointer = DedupKeyBuilder.BuildKey(tenant, input.CaseId, input.SourceUri);
+        await recreated.GetDatabase().StringSetAsync(pointer, "newer-publication");
         if (scenario is "valid" or "event" or "url")
         {
             var result = await coordinator.TryScheduleAsync(tenant, input.CaseId, "producer", token);
             result.Outcome.ShouldBe(ReIngestionAttemptOutcome.Scheduled);
+            (await recreated.GetDatabase().StringGetAsync(pointer)).ToString().ShouldBe("newer-publication");
             result.MemoryUnitId.ShouldBe("producer");
             result.WorkflowInstanceId.ShouldNotBe("producer");
             captured!.FailedRetry.ShouldBe(new FailedIngestionRetry(previousWorkflow, "producer"));
@@ -485,6 +488,7 @@ public sealed class SourceInventoryProducerIntegrationTests(RedisStackFixture re
                 await Should.ThrowAsync<InvalidOperationException>(() => coordinator.TryScheduleAsync(tenant, input.CaseId, "producer", token));
             else (await coordinator.TryScheduleAsync(tenant, input.CaseId, "producer", token)).Outcome.ShouldBe(ReIngestionAttemptOutcome.Conflict);
             (await inventory.ReadAsync(tenant, input.SourceUri, null, 100, token)).Entries.ShouldBe([original]);
+            (await recreated.GetDatabase().StringGetAsync(pointer)).ToString().ShouldBe("newer-publication");
             if (scenario is not ("tombstone" or "tenant-fence"))
                 (await restoredRegistry.GetAsync(tenant, "producer", token)).ShouldNotBeNull();
             else
@@ -508,7 +512,8 @@ public sealed class SourceInventoryProducerIntegrationTests(RedisStackFixture re
         proxies.CreateActorProxy<ITenantWorkQuotaActor>(Arg.Any<ActorId>(), nameof(TenantWorkQuotaActor), Arg.Any<ActorProxyOptions?>()).Returns(owner);
         owner.TryClaimIngestionScheduleAsync("producer", Arg.Any<string>()).Returns(true, fault == "quota");
         var reservation = new WorkReservation("producer", "fence", WorkKind.Ingestion, "producer", DateTimeOffset.UtcNow);
-        owner.ReserveAsync("producer", WorkKind.Ingestion, "producer").Returns(fault == "quota" ? null : reservation, reservation);
+        owner.PrepareProducerClaimAsync("producer").Returns("claim");
+        owner.ReserveProducerAsync("producer", "claim").Returns(fault == "quota" ? null : reservation, reservation);
         var scheduler = new DaprIngestionWorkflowScheduler(client, Payloads(new(StringComparer.Ordinal)),
             new IngestionWorkflowConfigurationCapture(Options.Create(new IngestionSettings()), Options.Create(new NaturalLanguageDescriptionOptions())),
             new WorkflowTraceContextCapture(), registry, TimeProvider.System, NullLogger<DaprIngestionWorkflowScheduler>.Instance, inventory,
@@ -625,7 +630,7 @@ public sealed class SourceInventoryProducerIntegrationTests(RedisStackFixture re
             await inventory.RecordCandidateAsync(tenant, input.SourceUri, unit, unit, token);
             await failed.RestoreAsync(record, token);
             (await original.GetDatabase().SortedSetScoreAsync(failedCaseIndex, unit)).ShouldNotBeNull();
-            (await failed.RemoveAsync(tenant, input.CaseId, unit, input.SourceUri, token)).ShouldBeTrue();
+            (await failed.RemoveAsync((await failed.GetAsync(tenant, unit, token)).ShouldNotBeNull(), token)).ShouldBeTrue();
             predecessor = (await inventory.FindFailedRetryAsync(record, token)).ShouldNotBeNull();
             await inventory.AdmitFailedRetryAsync(interruptedWorkflow, input with { FailedRetry = new(unit, unit) }, predecessor, token);
             // Stop after the same durable writes as the coordinator and scheduler. The interrupted
@@ -669,7 +674,7 @@ public sealed class SourceInventoryProducerIntegrationTests(RedisStackFixture re
         var inventoryFailure = await Should.ThrowAsync<FailedRetryEligibilityException>(() => resumedInventory.FindFailedRetryAsync(record, token));
         inventoryFailure.Message.ShouldBe("failed-retry-inventory-proof-mismatch");
         (await coordinator.TryScheduleAsync(tenant, input.CaseId, unit, token)).Outcome.ShouldBe(ReIngestionAttemptOutcome.Conflict);
-        (await resumedFailed.GetAsync(tenant, unit, token)).ShouldBe(record);
+        ((await resumedFailed.GetAsync(tenant, unit, token)).ShouldNotBeNull() with { ObservedFields = null }).ShouldBe(record);
         SourceInventoryPage after = await resumedInventory.ReadAsync(tenant, input.SourceUri, null, 100, token);
         after.Version.ShouldBe(before.Version);
         after.Entries.ShouldBe(before.Entries);
@@ -954,13 +959,13 @@ public sealed class SourceInventoryProducerIntegrationTests(RedisStackFixture re
         await inventory.SetSchedulingAsync(tenant, input.SourceUri, "producer", "Scheduling", token);
         await new RecordSourceInventoryCandidateActivity(inventory).RunAsync(null!, new(tenant, input.SourceUri, "producer", "case", "producer"));
         IDatabase db = redis.Connection.GetDatabase();
-        await db.HashSetAsync(tenant + ":mu:producer", [new("content", "synthetic discarded content")]);
-        await db.HashSetAsync(tenant + ":vec:producer", [new("memoryUnitId", "producer")]);
-        await db.HashSetAsync(tenant + ":vec:producer:0", [new("memoryUnitId", "producer")]);
-        await db.HashSetAsync(tenant + ":mu:winner", [new("content", "synthetic canonical survivor")]);
+        await db.HashSetAsync(tenant + ":mu:producer", [new("content", "synthetic discarded content"), new("caseId", input.CaseId)]);
+        await db.HashSetAsync(tenant + ":vec:producer", [new("memoryUnitId", "producer"), new("caseId", input.CaseId)]);
+        await db.HashSetAsync(tenant + ":vec:producer:0", [new("memoryUnitId", "producer"), new("caseId", input.CaseId)]);
+        await db.HashSetAsync(tenant + ":mu:winner", [new("content", "synthetic canonical survivor"), new("caseId", input.CaseId)]);
         await db.HashSetAsync(tenant + ":mu:unrelated", [new("content", "unrelated survivor")]);
         await new NFalkorDB.FalkorDB(graph.Connection.GetDatabase()).SelectGraph(tenant)
-            .QueryAsync("CREATE (:MemoryUnit {id:'producer',content:'discarded'}),(:MemoryUnit {id:'winner'}),(:MemoryUnit {id:'unrelated'})");
+            .QueryAsync("CREATE (:MemoryUnit {id:'producer',caseId:'case',content:'discarded'}),(:MemoryUnit {id:'winner',caseId:'case'}),(:MemoryUnit {id:'unrelated'})");
         await new PersistFailedUnitActivity(redis.Connection, NullLogger<PersistFailedUnitActivity>.Instance).RunAsync(null!,
             new(tenant, "case", "producer", input.SourceUri, SourceType.File, "test", "text/plain", "indexing", "synthetic", "synthetic failure", 1,
                 DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, input.PayloadReference));
@@ -981,7 +986,7 @@ public sealed class SourceInventoryProducerIntegrationTests(RedisStackFixture re
         MethodInfo boundary = typeof(IngestionWorkflow).GetMethod("CompletePostIndexDuplicateAsync", BindingFlags.Static | BindingFlags.NonPublic)!;
         Task<IngestionResult> boundaryTask = (Task<IngestionResult>)boundary.Invoke(null, [context, "producer", "winner", null,
             new CleanupInput("producer", tenant), Array.Empty<WorkflowPayloadReference>(), new WorkflowTaskOptions(),
-            NullLogger.Instance, (Func<string, string, Task<bool>>)((_, _) => Task.FromResult(true)), input])!;
+            NullLogger.Instance, (Func<string, string, Task<bool>>)((_, _) => Task.FromResult(true)), false, input])!;
         IngestionResult? result = null;
         if (loseOutputAcknowledgement) { await Should.ThrowAsync<InvalidOperationException>(() => boundaryTask); }
         else { result = await boundaryTask; result.WasDuplicate.ShouldBeTrue(); result.MemoryUnitId.ShouldBe("winner"); }
@@ -1026,9 +1031,9 @@ public sealed class SourceInventoryProducerIntegrationTests(RedisStackFixture re
         var inventory = new SourceInventoryStore(redis.Connection, codec);
         await inventory.AdmitAsync("loser", input, token);
         await inventory.RecordCandidateAsync(tenant, input.SourceUri, "loser", "loser", token);
-        await redis.Connection.GetDatabase().HashSetAsync(tenant + ":mu:loser", [new("content", "synthetic loser")]);
+        await redis.Connection.GetDatabase().HashSetAsync(tenant + ":mu:loser", [new("content", "synthetic loser"), new("caseId", input.CaseId)]);
         await redis.Connection.GetDatabase().HashSetAsync(tenant + ":mu:unrelated", [new("content", "survivor")]);
-        await new NFalkorDB.FalkorDB(graph.Connection.GetDatabase()).SelectGraph(tenant).QueryAsync("CREATE (:MemoryUnit {id:'loser'}),(:MemoryUnit {id:'unrelated'})");
+        await new NFalkorDB.FalkorDB(graph.Connection.GetDatabase()).SelectGraph(tenant).QueryAsync("CREATE (:MemoryUnit {id:'loser',caseId:'case'}),(:MemoryUnit {id:'unrelated'})");
         await new Hexalith.Memories.Server.Activities.Cases.DeleteMemoryUnitProjectionActivity(redis.Connection, graph.Connection, new GraphQueryBuilder(), inventory, workflowClient: Substitute.For<IDaprWorkflowClient>())
             .RunAsync(null!, new(tenant, input.CaseId, "loser", []));
         await new RecordSourceInventoryOutputActivity(inventory, new RefreshPublicationStore(redis.Connection, inventory, graph.Connection))
@@ -1051,8 +1056,10 @@ public sealed class SourceInventoryProducerIntegrationTests(RedisStackFixture re
     }
 
     /// <summary>Executes the actual event workflow identity branch with native persisted indexes, a verified failed retry and duplicate delivery.</summary>
-    [Fact]
-    public async Task ConfiguredEventWorkflowKeepsIssuedIdentityThroughFailedRetryAndDuplicateDelivery()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConfiguredEventWorkflowKeepsIssuedIdentityThroughFailedRetryAndDuplicateDelivery(bool loseAcknowledgement)
     {
         CancellationToken token = TestContext.Current.CancellationToken;
         string tenant = "event-workflow-" + Guid.NewGuid().ToString("N");
@@ -1117,7 +1124,27 @@ public sealed class SourceInventoryProducerIntegrationTests(RedisStackFixture re
         FailedUnitRecord failed = (await new FailedUnitsRegistry(redis.Connection, NullLogger<FailedUnitsRegistry>.Instance).GetAsync(tenant, unit, token)).ShouldNotBeNull();
         failed.MemoryUnitId.ShouldBe(unit);
         client.GetWorkflowStateAsync(unit, true, Arg.Any<CancellationToken>()).Returns(State(firstInput, WorkflowRuntimeStatus.Failed, instanceId: unit));
-        string retry = await scheduler.ScheduleFailedRetryAsync(failed, original with { ContentBytes = null, PayloadReference = failed.SourcePayloadReference }, token);
+        var failures = new FailedUnitsRegistry(redis.Connection, NullLogger<FailedUnitsRegistry>.Instance);
+        var coordinator = new ReIngestionCoordinator(failures, payloads, scheduler, NullLogger<ReIngestionCoordinator>.Instance);
+        string retry;
+        if (loseAcknowledgement)
+        {
+            string? dispatched = null;
+            client.ScheduleNewWorkflowAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<IngestionInput>(), null, Arg.Any<CancellationToken>())
+                .Returns(call =>
+                {
+                    captured = call.Arg<IngestionInput>();
+                    dispatched = call.ArgAt<string>(1);
+                    return Task.FromException<string>(new IOException("acknowledgement lost"));
+                });
+            await Should.ThrowAsync<IOException>(() => coordinator.TryScheduleAsync(tenant, original.CaseId, unit, token));
+            retry = dispatched.ShouldNotBeNull();
+            (await failures.GetAsync(tenant, unit, token)).ShouldNotBeNull();
+        }
+        else
+        {
+            retry = await scheduler.ScheduleFailedRetryAsync(failed, original with { ContentBytes = null, PayloadReference = failed.SourcePayloadReference }, token);
+        }
         retry.ShouldNotBe(unit);
         captured!.FailedRetry!.MemoryUnitId.ShouldBe(unit);
         IngestionResult retried = await new IngestionWorkflow().RunAsync(Context(retry, false), captured);
@@ -1125,6 +1152,16 @@ public sealed class SourceInventoryProducerIntegrationTests(RedisStackFixture re
         using IConnectionMultiplexer recreated = await ConnectionMultiplexer.ConnectAsync(redis.ConnectionString);
         (await recreated.GetDatabase().HashGetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit), "id")).ToString().ShouldBe(unit);
         (await recreated.GetDatabase().HashGetAsync(IndexSchemaDefinitions.BuildSemanticChunkKey(tenant, unit, 0), "memoryUnitId")).ToString().ShouldBe(unit);
+        if (loseAcknowledgement)
+        {
+            client.GetWorkflowStateAsync(retry, true, Arg.Any<CancellationToken>()).Returns(State(captured, WorkflowRuntimeStatus.Completed, instanceId: retry));
+            (await failures.RemoveAsync(failed, token)).ShouldBeFalse();
+            var restored = (await failures.GetAsync(tenant, unit, token)).ShouldNotBeNull();
+            (await failures.RemoveAsync(restored, token)).ShouldBeFalse();
+            (await coordinator.TryScheduleAsync(tenant, original.CaseId, unit, token)).Outcome.ShouldBe(ReIngestionAttemptOutcome.Conflict);
+            (await recreated.GetDatabase().StringGetAsync(DedupKeyBuilder.BuildKey(tenant, original.CaseId, original.SourceUri))).ToString().ShouldBe(unit);
+            (await failures.GetAsync(tenant, unit, token)).ShouldNotBeNull();
+        }
         IngestionResult duplicate = await new IngestionWorkflow().RunAsync(Context(unit, false), firstInput);
         duplicate.WasDuplicate.ShouldBeTrue(); duplicate.MemoryUnitId.ShouldBe(unit); nativeWrites.ShouldBe(1);
         (await recreated.GetDatabase().StringGetAsync(DedupKeyBuilder.BuildKey(tenant, original.CaseId, original.SourceUri))).ToString().ShouldBe(unit);

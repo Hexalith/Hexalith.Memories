@@ -62,6 +62,43 @@ internal static class UnitOwnershipAuthority
     /// <summary>Retains content-free authority independently of source and workflow lifetimes.</summary>
     internal static string Key(string tenant, string unit) => "ingestion-unit-authority:" + Digest(JsonSerializer.Serialize(new[] { tenant, unit }));
 
+    /// <summary>Tenant-owned case evidence independent of graph references and optional generation authority.</summary>
+    internal static string ProducerScopeKey(string tenant, string unit)
+        => "ingestion-producer-scope:" + Digest(JsonSerializer.Serialize(new[] { tenant, unit }));
+
+    /// <summary>Captures the exact independent producer records for comparison at the terminal fence.</summary>
+    internal static async Task<RedisValue[]> ObserveErasureAsync(IDatabase db, string tenant, string caseId, string unit,
+        RedisValue unscheduledAuthority = default)
+    {
+        RedisValue[] values = await Task.WhenAll(
+            db.StringGetAsync(Key(tenant, unit)),
+            db.StringGetAsync(SourcePublicationVisibility.KeyProvenance(tenant, unit)),
+            db.StringGetAsync(ProducerScopeKey(tenant, unit))).ConfigureAwait(false);
+        RedisValue authority = values[0], provenance = values[1], scope = values[2];
+        if (values.Any(value => value.HasValue && value.IsNullOrEmpty)
+            || (authority.HasValue && !IsComplete(authority, authority, tenant, unit))
+            || (provenance.HasValue && provenance != authority))
+        {
+            throw new InvalidOperationException("source-publication-legacy-owner-reconciliation-required");
+        }
+
+        UnitOwnershipRecord? owner = authority.HasValue ? JsonSerializer.Deserialize<UnitOwnershipRecord>(authority.ToString()) : null;
+        bool issued = owner is { Kind: "issued-v2" or CanonicalRecordKind };
+        // Old issuance digests cannot identify a case. Only exact never-scheduled
+        // proof can establish their producer without a separately retained scope.
+        if ((issued && !scope.HasValue && authority != unscheduledAuthority)
+            || (scope.HasValue && scope != ProducerScope(tenant, unit, caseId, issued ? owner!.ProducerBinding : string.Empty)))
+        {
+            throw new InvalidOperationException("unit-ownership-producer-conflict");
+        }
+
+        return [.. values.Select(value => value.HasValue ? value : RedisValue.EmptyString)];
+    }
+
+    /// <summary>Binds a readable case to the exact unit and its issued producer when available.</summary>
+    internal static string ProducerScope(string tenant, string unit, string caseId, string binding)
+        => JsonSerializer.Serialize(new[] { tenant, unit, caseId, binding });
+
     /// <summary>Retains an immutable generation reservation independently of tenant deletion.</summary>
     internal static string GenerationKey(string generation) => "ingestion-ownership-generation:" + generation;
 

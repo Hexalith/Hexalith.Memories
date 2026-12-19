@@ -29,7 +29,7 @@ public class ReIngestionCoordinatorTests
         InvalidOperationException scheduling = eligibility ? new FailedRetryEligibilityException("proof-refused") : new InvalidOperationException("primary-scheduling-failure");
         var fenced = new InvalidOperationException("tenant-ingestion-erased");
         registry.GetAsync("tenant-1", "mu-url", Arg.Any<CancellationToken>()).Returns(record);
-        registry.RemoveAsync("tenant-1", "case-1", "mu-url", record.SourceUri, Arg.Any<CancellationToken>()).Returns(true);
+        registry.RemoveAsync(record, Arg.Any<CancellationToken>()).Returns(true);
         scheduler.ScheduleFailedRetryAsync(record, Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<string>(scheduling));
         registry.RestoreAsync(record, CancellationToken.None).Returns(Task.FromException(fenced));
@@ -46,7 +46,7 @@ public class ReIngestionCoordinatorTests
         var scheduler = Substitute.For<IIngestionWorkflowScheduler>();
         var record = CreateRecord("mu-url", SourceType.Url);
         registry.GetAsync("tenant-1", "mu-url", Arg.Any<CancellationToken>()).Returns(record);
-        registry.RemoveAsync("tenant-1", "case-1", "mu-url", record.SourceUri, Arg.Any<CancellationToken>()).Returns(true);
+        registry.RemoveAsync(record, Arg.Any<CancellationToken>()).Returns(true);
         scheduler.ScheduleFailedRetryAsync(record, Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<string>(new FailedRetryEligibilityException("failed-retry-workflow-proof-mismatch")));
         bool restored = false;
@@ -83,7 +83,7 @@ public class ReIngestionCoordinatorTests
         FailedUnitRecord record = CreateRecord("mu-1");
 
         registry.GetAsync("tenant-1", "mu-1", Arg.Any<CancellationToken>()).Returns(record);
-        registry.RemoveAsync("tenant-1", "case-1", "mu-1", record.SourceUri, Arg.Any<CancellationToken>()).Returns(false);
+        registry.RemoveAsync(record, Arg.Any<CancellationToken>()).Returns(false);
 
         ReIngestionCoordinator coordinator = new(registry, payloadStore, scheduler, NullLogger<ReIngestionCoordinator>.Instance);
 
@@ -107,7 +107,7 @@ public class ReIngestionCoordinatorTests
         ReIngestionAttemptResult result = await coordinator.TryScheduleAsync("tenant-1", "other-case", "mu-1", CancellationToken.None);
 
         result.Outcome.ShouldBe(ReIngestionAttemptOutcome.CaseMismatch);
-        await registry.DidNotReceive().RemoveAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await registry.DidNotReceive().RemoveAsync(Arg.Any<FailedUnitRecord>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -119,7 +119,7 @@ public class ReIngestionCoordinatorTests
         FailedUnitRecord record = CreateRecord("mu-url", SourceType.Url);
 
         registry.GetAsync("tenant-1", "mu-url", Arg.Any<CancellationToken>()).Returns(record);
-        registry.RemoveAsync("tenant-1", "case-1", "mu-url", record.SourceUri, Arg.Any<CancellationToken>()).Returns(true);
+        registry.RemoveAsync(record, Arg.Any<CancellationToken>()).Returns(true);
         scheduler.ScheduleFailedRetryAsync(Arg.Is<FailedUnitRecord>(failure => failure.MemoryUnitId == "mu-url"), Arg.Any<IngestionInput>()).Returns("wf-mu-url");
         ReIngestionCoordinator coordinator = new(registry, payloadStore, scheduler, NullLogger<ReIngestionCoordinator>.Instance);
 
@@ -146,7 +146,7 @@ public class ReIngestionCoordinatorTests
         registry.GetAsync("tenant-1", "mu-1", Arg.Any<CancellationToken>()).Returns(record);
         payloadStore.ReadAsync(sourceReference, "tenant-1", "mu-1", WorkflowPayloadKind.SourceBytes, Arg.Any<CancellationToken>())
             .Returns([1, 2, 3]);
-        registry.RemoveAsync("tenant-1", "case-1", "mu-1", record.SourceUri, Arg.Any<CancellationToken>()).Returns(true);
+        registry.RemoveAsync(record, Arg.Any<CancellationToken>()).Returns(true);
         scheduler.ScheduleFailedRetryAsync(Arg.Is<FailedUnitRecord>(failure => failure.MemoryUnitId == "mu-1"), Arg.Any<IngestionInput>()).Returns("wf-mu-1");
 
         ReIngestionCoordinator coordinator = new(registry, payloadStore, scheduler, NullLogger<ReIngestionCoordinator>.Instance);
@@ -189,7 +189,7 @@ public class ReIngestionCoordinatorTests
         registry.GetAsync("tenant-1", "mu-event", Arg.Any<CancellationToken>()).Returns(record);
         payloadStore.ReadAsync(sourceReference, "tenant-1", "mu-event", WorkflowPayloadKind.SourceBytes, Arg.Any<CancellationToken>())
             .Returns([123]);
-        registry.RemoveAsync("tenant-1", "case-1", "mu-event", record.SourceUri, Arg.Any<CancellationToken>()).Returns(true);
+        registry.RemoveAsync(record, Arg.Any<CancellationToken>()).Returns(true);
         scheduler.ScheduleFailedRetryAsync(Arg.Is<FailedUnitRecord>(failure => failure.MemoryUnitId == "mu-event"), Arg.Any<IngestionInput>()).Returns("wf-mu-event");
 
         ReIngestionCoordinator coordinator = new(registry, payloadStore, scheduler, NullLogger<ReIngestionCoordinator>.Instance);
@@ -232,7 +232,7 @@ public class ReIngestionCoordinatorTests
         registry.GetAsync("tenant-1", "mu-event", Arg.Any<CancellationToken>()).Returns(record);
         payloadStore.ReadAsync(sourceReference, "tenant-1", dedupScopeId, WorkflowPayloadKind.SourceBytes, Arg.Any<CancellationToken>())
             .Returns([123]);
-        registry.RemoveAsync("tenant-1", "case-1", "mu-event", record.SourceUri, Arg.Any<CancellationToken>()).Returns(true);
+        registry.RemoveAsync(record, Arg.Any<CancellationToken>()).Returns(true);
         scheduler.ScheduleFailedRetryAsync(Arg.Is<FailedUnitRecord>(failure => failure.MemoryUnitId == "mu-event"), Arg.Any<IngestionInput>()).Returns("wf-mu-event");
 
         ReIngestionCoordinator coordinator = new(registry, payloadStore, scheduler, NullLogger<ReIngestionCoordinator>.Instance);
@@ -269,7 +269,7 @@ public class ReIngestionCoordinatorTests
 
         result.Outcome.ShouldBe(ReIngestionAttemptOutcome.UnsupportedSourcePayload);
         result.ErrorCode.ShouldBe("NON_URL_REINGESTION_UNAVAILABLE");
-        await registry.DidNotReceive().RemoveAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await registry.DidNotReceive().RemoveAsync(Arg.Any<FailedUnitRecord>(), Arg.Any<CancellationToken>());
         await scheduler.DidNotReceive().ScheduleFailedRetryAsync(Arg.Any<FailedUnitRecord>(), Arg.Any<IngestionInput>());
     }
 
@@ -290,7 +290,7 @@ public class ReIngestionCoordinatorTests
         ReIngestionAttemptResult result = await coordinator.TryScheduleAsync("tenant-1", "case-1", "mu-bad", CancellationToken.None);
 
         result.Outcome.ShouldBe(ReIngestionAttemptOutcome.UnsupportedSourcePayload);
-        await registry.DidNotReceive().RemoveAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await registry.DidNotReceive().RemoveAsync(Arg.Any<FailedUnitRecord>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -310,7 +310,7 @@ public class ReIngestionCoordinatorTests
         ReIngestionAttemptResult result = await coordinator.TryScheduleAsync("tenant-1", "case-1", "mu-expired", CancellationToken.None);
 
         result.Outcome.ShouldBe(ReIngestionAttemptOutcome.UnsupportedSourcePayload);
-        await registry.DidNotReceive().RemoveAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await registry.DidNotReceive().RemoveAsync(Arg.Any<FailedUnitRecord>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -330,7 +330,7 @@ public class ReIngestionCoordinatorTests
         ReIngestionAttemptResult result = await coordinator.TryScheduleAsync("tenant-1", "case-1", "mu-scope", CancellationToken.None);
 
         result.Outcome.ShouldBe(ReIngestionAttemptOutcome.UnsupportedSourcePayload);
-        await registry.DidNotReceive().RemoveAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await registry.DidNotReceive().RemoveAsync(Arg.Any<FailedUnitRecord>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -345,7 +345,7 @@ public class ReIngestionCoordinatorTests
         registry.GetAsync("tenant-1", "mu-1", Arg.Any<CancellationToken>()).Returns(record);
         payloadStore.ReadAsync(sourceReference, "tenant-1", "mu-1", WorkflowPayloadKind.SourceBytes, Arg.Any<CancellationToken>())
             .Returns([1, 2, 3]);
-        registry.RemoveAsync("tenant-1", "case-1", "mu-1", record.SourceUri, Arg.Any<CancellationToken>()).Returns(true);
+        registry.RemoveAsync(record, Arg.Any<CancellationToken>()).Returns(true);
         scheduler.ScheduleFailedRetryAsync(Arg.Is<FailedUnitRecord>(failure => failure.MemoryUnitId == "mu-1"), Arg.Any<IngestionInput>())
             .Returns(Task.FromException<string>(new InvalidOperationException("scheduler down")));
 
@@ -369,10 +369,10 @@ public class ReIngestionCoordinatorTests
 
         registry.GetAsync("tenant-1", Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(callInfo => CreateRecord(callInfo.ArgAt<string>(1)));
-        registry.RemoveAsync("tenant-1", "case-1", Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+        registry.RemoveAsync(Arg.Any<FailedUnitRecord>(), Arg.Any<CancellationToken>())
             .Returns(callInfo =>
             {
-                string memoryUnitId = callInfo.ArgAt<string>(2);
+                string memoryUnitId = callInfo.Arg<FailedUnitRecord>().MemoryUnitId;
                 return memoryUnitId == "mu-3"
                     ? throw new InvalidOperationException("redis hiccup")
                     : true;
@@ -411,7 +411,7 @@ public class ReIngestionCoordinatorTests
             .Returns(callInfo => callInfo.ArgAt<string>(1) == "mu-unsupported"
                 ? CreateRecord("mu-unsupported", SourceType.File, "text/plain")
                 : CreateRecord(callInfo.ArgAt<string>(1)));
-        registry.RemoveAsync("tenant-1", "case-1", Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+        registry.RemoveAsync(Arg.Any<FailedUnitRecord>(), Arg.Any<CancellationToken>())
             .Returns(true);
         scheduler.ScheduleFailedRetryAsync(Arg.Any<FailedUnitRecord>(), Arg.Any<IngestionInput>())
             .Returns(callInfo => Task.FromResult($"wf-{callInfo.ArgAt<FailedUnitRecord>(0).MemoryUnitId}"));

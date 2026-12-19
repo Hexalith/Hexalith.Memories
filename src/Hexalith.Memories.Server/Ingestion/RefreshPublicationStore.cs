@@ -2,6 +2,7 @@ namespace Hexalith.Memories.Server.Ingestion;
 
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.EventStore.Keys;
 using Hexalith.Memories.Server.Infrastructure;
 using System.Security.Cryptography;
 using System.Text;
@@ -14,7 +15,38 @@ using StackExchange.Redis;
 internal sealed class RefreshPublicationStore([FromKeyedServices("redis")] IConnectionMultiplexer redis, SourceInventoryStore inventory,
     [FromKeyedServices("falkordb")] IConnectionMultiplexer falkorDb)
 {
-    private const string Publish = """
+    private const string ResolvePublicationAddress = RedisProjectionFence.ValidateDocument + "\n" + """
+        -- Each first-pair address is supplied by the server as (root, projection key, guard).
+        local function address(key,offset)
+            local raw=ARGV[offset+3]
+            if key==ARGV[offset] then return offset end
+            if key==raw or (string.sub(key,1,#raw)==raw and string.match(string.sub(key,#raw+1),'^:[0-9]+$')) then return offset+3 end
+            if key==ARGV[offset+6] then return offset+6 end
+            if key==ARGV[offset+9] then return offset+9 end
+            return nil
+        end
+        -- The publication set alone cannot prove completeness. Each tracked guard
+        -- supplies the independent count and the exact set for its own family.
+        local function complete(set,offset,tenant,caseId,unit,version,counts)
+            for i=offset,offset+6,3 do
+                local guard=ARGV[i+2]
+                if redis.call('EXISTS',guard)==1 then
+                    if redis.call('TYPE',guard).ok~='hash' or not typeMatches(guard..':documents','set') then return false end
+                    local g=redis.call('HMGET',guard,'sourceVersion','compensated','tenantId','caseId','memoryUnitId',
+                        'projectionKey','documentCount','base','publication','publicationTracked')
+                    if g[3]~=tenant or g[4]~=caseId or g[5]~=unit or g[6]~=ARGV[i+1] or g[8]~=ARGV[i] or g[9]~=set then return false end
+                    local count=redis.call('SCARD',guard..':documents')
+                    if g[2]=='1' then
+                        if counts[guard] or count~=0 then return false end
+                    elseif g[2]~='0' or g[1]~=version or g[10]~='1' or not counts[guard]
+                        or g[7]~=tostring(counts[guard]) or count~=counts[guard] then return false end
+                elseif counts[guard] then return false end
+            end
+            return true
+        end
+        """;
+
+    private const string CheckPublish = ResolvePublicationAddress + "\n" + """
         if redis.call('HEXISTS',KEYS[9],KEYS[1]) == 0 and redis.call('HLEN',KEYS[9]) >= 1024 then return 0 end
         if redis.call('EXISTS',KEYS[7]) == 1 or redis.call('GET',KEYS[4]) ~= ARGV[4] then return 0 end
         local current = redis.call('GET', KEYS[1])
@@ -26,14 +58,59 @@ internal sealed class RefreshPublicationStore([FromKeyedServices("redis")] IConn
         local revision = redis.call('GET',KEYS[3])
         if revision and (not string.match(revision,'^[0-9]+$') or #ARGV[3] < #revision or (#ARGV[3] == #revision and (ARGV[3] < revision or (ARGV[3] == revision and (ARGV[1] == '' or redis.call('EXISTS',KEYS[8]) == 0))))) then return 0 end
         if (ARGV[1] == '' and current) or (ARGV[1] ~= '' and current ~= ARGV[1]) then return 0 end
-        local candidateKeys = redis.call('SMEMBERS', KEYS[5])
-        local priorKeys = {}
-        if ARGV[1] ~= '' then priorKeys = redis.call('SMEMBERS', KEYS[6]) end
-        if #candidateKeys == 0 or #candidateKeys > 4096 or #priorKeys > 4096 then return 0 end
-        for _, key in ipairs(candidateKeys) do
-            if redis.call('EXISTS',key) == 0 or (redis.call('HGET',key,'projectionSourceVersion') or '')~=ARGV[6] then return 0 end
+        -- Lua errors do not roll back earlier writes. Validate the entire window, including
+        -- the journal epoch, before retaining ownership or touching a visibility field.
+        if not typeMatches(KEYS[10],'string') then return 0 end
+        local epoch=redis.call('GET',KEYS[10]) or '0'
+        if (epoch~='0' and not string.match(epoch,'^[1-9][0-9]*$')) or #epoch>19
+            or (#epoch==19 and epoch>='9223372036854775807') then return 0 end
+        local function verified(set,unit,offset,candidate)
+            if not typeMatches(set,'set') or redis.call('SCARD',set)>4096 then return nil end
+            local syntax=ARGV[offset]
+            local erased=not candidate and redis.call('EXISTS',KEYS[8])==1
+            if not erased and (redis.call('SISMEMBER',set,syntax)==0 or redis.call('TYPE',syntax).ok~='hash'
+                or redis.call('HGET',syntax,'sourceUri')~=ARGV[9]) then return nil end
+            local version=redis.call('HGET',syntax,'projectionSourceVersion')
+            if candidate and (version or '')~=ARGV[6] then return nil end
+            if version and (not string.match(version,'^[1-9][0-9]*$') or #version>19
+                or (#version==19 and version>'9223372036854775807')) then return nil end
+            local raw=ARGV[offset+3]
+            local result={}
+            local counts={}
+            for _,key in ipairs(redis.call('SMEMBERS',set)) do
+                local family=address(key,offset)
+                if not family then return nil end
+                local root=ARGV[family]
+                local kind=redis.call('TYPE',key).ok
+                if erased and kind~='none' then return nil end
+                if kind=='hash' then
+                    local token=ARGV[family+1]
+                    if not owned(key,root,token,ARGV[7],unit,ARGV[8],version,root==raw,false) then return nil end
+                    local guard=ARGV[family+2]
+                    if version then
+                        if token=='' or redis.call('HGET',key,'schemaGeneration')~='1'
+                            or redis.call('HGET',key,'embeddingConfigurationEpoch')~='1'
+                            or redis.call('TYPE',guard..':documents').ok~='set'
+                            or redis.call('SISMEMBER',guard..':documents',key)==0 then return nil end
+                        counts[guard]=(counts[guard] or 0)+1
+                    elseif guard~='' and redis.call('EXISTS',guard)==1 then return nil end
+                    result[#result+1]=key
+                elseif candidate or kind~='none' then return nil end
+                -- Reconciled predecessor inventories can retain absent legacy addresses.
+            end
+            if version and not complete(set,offset,ARGV[7],ARGV[8],unit,version,counts) then return nil end
+            return result
         end
-        for _, key in ipairs(priorKeys) do if redis.call('EXISTS',key) == 1 then redis.call('HSET',key,'publicationVisible','0') end end
+        local candidateKeys=verified(KEYS[5],ARGV[2],10,true)
+        local priorKeys={}
+        if ARGV[1]~='' then
+            priorKeys=verified(KEYS[6],ARGV[1],22,false)
+        end
+        if not candidateKeys or not priorKeys then return 0 end
+        """;
+
+    private const string Publish = """
+        for _, key in ipairs(priorKeys) do redis.call('HSET',key,'publicationVisible','0') end
         for _, key in ipairs(candidateKeys) do redis.call('HSET',key,'publicationVisible','1') end
         redis.call('SET', KEYS[1], ARGV[2])
         redis.call('SET', KEYS[2], ARGV[2])
@@ -203,7 +280,10 @@ internal sealed class RefreshPublicationStore([FromKeyedServices("redis")] IConn
             [(RedisValue)(input.ExpectedMemoryUnitId ?? string.Empty), (RedisValue)candidateId,
                 (RedisValue)input.SourceRevisionNumber.ToString(CultureInfo.InvariantCulture), (RedisValue)input.RefreshIdentityDigest!,
                 (RedisValue)JsonSerializer.Serialize(new GraphPublicationRepair(input.TenantId, input.CaseId, input.SourceUri, candidateId, input.SourceRevisionNumber)),
-                (RedisValue)(input.Revision is { } revision ? RedisProjectionFence.Version(revision) : string.Empty)])
+                (RedisValue)(input.Revision is { } revision ? RedisProjectionFence.Version(revision) : string.Empty),
+                input.TenantId, input.CaseId, input.SourceUri, .. PublicationAddresses(input.TenantId, input.CaseId, candidateId),
+                .. input.ExpectedMemoryUnitId is { } previous ? PublicationAddresses(input.TenantId, input.CaseId, previous) : []],
+            precondition: CheckPublish)
             .WaitAsync(cancellationToken).ConfigureAwait(false);
         bool published = (long)result == 1;
         if (published)
@@ -211,6 +291,20 @@ internal sealed class RefreshPublicationStore([FromKeyedServices("redis")] IConn
             await GraphPublicationReadGate.ReconcileAsync(redis, falkorDb, input.TenantId, cancellationToken).ConfigureAwait(false);
         }
         return published;
+    }
+
+    private static IEnumerable<RedisValue> PublicationAddresses(string tenantId, string caseId, string unit)
+    {
+        foreach (KeyFamily family in new[] { KeyFamily.Syntactic, KeyFamily.RawVector, KeyFamily.NaturalLanguageVector })
+        {
+            yield return RedisProjectionFence.DocumentRoot(tenantId, caseId, unit, new(1, 1, 1), family);
+            yield return ProjectionDocumentKey.Build(family.Tag, tenantId, caseId, unit, 1, 1) ?? string.Empty;
+            yield return RedisProjectionFence.GuardKey(tenantId, caseId, unit, null, family);
+        }
+
+        yield return IndexSchemaDefinitions.BuildLegacyNaturalLanguageSemanticKey(tenantId, unit);
+        yield return string.Empty;
+        yield return string.Empty;
     }
 
     /// <summary>Filters every search axis against the same current pointer, hiding staged and superseded candidates.</summary>
@@ -261,35 +355,60 @@ internal sealed class RefreshPublicationStore([FromKeyedServices("redis")] IConn
     private static string TenantManagedKey(string tenantId) => "refresh-managed-tenant:" + tenantId;
 
     internal async Task<bool> CommitOrdinaryAsync(string tenantId, string caseId, string sourceUri, string candidate, CancellationToken cancellationToken,
-        ProjectionRevision? revision = null)
+        ProjectionRevision? revision = null, bool requirePublishedWinner = false)
     {
         if (revision is { IsInitialPair: false })
         {
             return false;
         }
 
-        const string commit = """
-            if redis.call('GET',KEYS[1])~=ARGV[1] or redis.call('EXISTS',KEYS[3])==1 then return 0 end
-            if ARGV[2]~='' and redis.call('HGET',KEYS[6],'projectionSourceVersion')~=ARGV[2] then return 0 end
-            local keys=redis.call('SMEMBERS',KEYS[2])
-            if #keys>4096 or (ARGV[2]~='' and redis.call('SISMEMBER',KEYS[2],KEYS[6])==0) then return 0 end
-            for _,key in ipairs(keys) do
-                if redis.call('TYPE',key).ok~='hash' then return 0 end
-                local owner=redis.call('HMGET',key,'projectionSourceVersion','tenantId','caseId','memoryUnitId','id','schemaGeneration','embeddingConfigurationEpoch')
-                if (owner[1] or '')~=ARGV[2] then return 0 end
-                if ARGV[2]~='' and (owner[2]~=ARGV[3] or owner[3]~=ARGV[4] or (owner[4] or owner[5])~=ARGV[1]
-                    or owner[6]~='1' or owner[7]~='1') then return 0 end
+        const string check = ResolvePublicationAddress + "\n" + """
+            if redis.call('EXISTS',KEYS[3])==1 or redis.call('GET',KEYS[1])~=ARGV[1] then
+                -- Compatibility duplicates and compensated losers still record their inventory outcome.
+                if ARGV[2]=='' and ARGV[18]=='0' then return 1 end
+                return 0
             end
+            if not typeMatches(KEYS[2],'set') or redis.call('SCARD',KEYS[2])>4096 then return 0 end
+            local keys=redis.call('SMEMBERS',KEYS[2])
+            local syntax=ARGV[5]
+            if not typeMatches(syntax,'hash') then return 0 end
+            local version=redis.call('HGET',syntax,'projectionSourceVersion')
+            if ARGV[2]~='' and version~=ARGV[2] then return 0 end
+            if version and (redis.call('SISMEMBER',KEYS[2],syntax)==0 or redis.call('HGET',syntax,'sourceUri')~=ARGV[17]) then return 0 end
+            local winner=ARGV[18]=='1' or (ARGV[2]=='' and version)
+            if winner and (redis.call('SISMEMBER',KEYS[2],syntax)==0 or redis.call('HGET',syntax,'sourceUri')~=ARGV[17]
+                or redis.call('HGET',syntax,'publicationVisible')~='1') then return 0 end
+            local counts={}
+            for _,key in ipairs(keys) do
+                local family=address(key,5)
+                if not family or redis.call('TYPE',key).ok~='hash'
+                    or not owned(key,ARGV[family],ARGV[family+1],ARGV[3],ARGV[1],ARGV[4],version,family==8,false) then return 0 end
+                if version then
+                    local guard=ARGV[family+2]
+                    if guard=='' or redis.call('HGET',key,'schemaGeneration')~='1'
+                        or redis.call('HGET',key,'embeddingConfigurationEpoch')~='1'
+                        or redis.call('TYPE',guard..':documents').ok~='set'
+                        or redis.call('SISMEMBER',guard..':documents',key)==0 then return 0 end
+                    counts[guard]=(counts[guard] or 0)+1
+                end
+                -- A duplicate may only confirm its winner, never publish hidden output.
+                if winner and redis.call('HGET',key,'publicationVisible')~='1' then return 0 end
+            end
+            if not complete(KEYS[2],5,ARGV[3],ARGV[4],ARGV[1],version,counts) then return 0 end
+            if winner then return 1 end
+            """;
+        const string commit = """
             for _,key in ipairs(keys) do redis.call('HSET',key,'publicationVisible','1') end
             return 1
             """;
         RedisResult result = await TenantIngestionOwnership.WriteAsync(redis.GetDatabase(), tenantId, commit,
             [(RedisKey)DedupKeyBuilder.BuildKey(tenantId, caseId, sourceUri),
                 (RedisKey)SourcePublicationVisibility.Keys(tenantId, candidate), (RedisKey)SourcePublicationVisibility.Tombstone(tenantId, candidate)],
-            [(RedisValue)candidate, (RedisValue)(revision is null ? string.Empty : RedisProjectionFence.Version(revision)), tenantId, caseId],
-            cancellationToken, readOnlyKey: (RedisKey)IndexSchemaDefinitions.BuildSyntacticKey(tenantId, candidate))
+            [(RedisValue)candidate, (RedisValue)(revision is null ? string.Empty : RedisProjectionFence.Version(revision)), tenantId, caseId,
+                .. PublicationAddresses(tenantId, caseId, candidate), sourceUri, requirePublishedWinner ? "1" : "0"],
+            cancellationToken, precondition: check)
             .ConfigureAwait(false);
-        return revision is null || (long)result == 1;
+        return (long)result == 1;
     }
 
     private static string RevisionKey(string sourceKey) => "refresh-version:" + sourceKey;

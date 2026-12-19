@@ -78,7 +78,8 @@ internal static partial class SourcePublicationVisibility
                     (RedisValue)(migrationAuthority.Exists ? 1 : 0)]];
         const string retryGuard = """
             local expected=table.remove(ARGV)
-            if redis.call('HGET',KEYS[8],ARGV[2])~=expected or redis.call('EXISTS',KEYS[9])~=1 then return 0 end
+            if redis.call('HGET',KEYS[8],ARGV[2])~=expected or redis.call('EXISTS',KEYS[9])~=1
+                or redis.call('HEXISTS',KEYS[9],'projectionSourceVersion')==1 or redis.call('EXISTS',KEYS[12])==1 then return 0 end
             """;
         const string compatibilityGuard = """
             if redis.call('EXISTS',KEYS[3])==1 then return 0 end
@@ -88,15 +89,17 @@ internal static partial class SourcePublicationVisibility
         RedisResult result;
         try
         {
-            result = await TenantIngestionOwnership.WriteAsync(db, tenant, expectedRetryPayload is null ? Stage : retryGuard + "\n" + Stage,
+            result = await TenantIngestionOwnership.WriteAsync(db, tenant, Stage,
             [(RedisKey)key, (RedisKey)Keys(tenant, unit), (RedisKey)Tombstone(tenant, unit),
                 (RedisKey)(scoped ? SourceInventoryStore.BuildKey(tenant, sourceUri!) : "__unused-source-inventory"),
                 (RedisKey)(scoped ? RefreshPublicationStore.ManagedSourceKey(tenant, sourceUri!) : "__unused-managed-source"),
                 (RedisKey)(scoped ? Hexalith.Memories.Server.Activities.Ingestion.DedupKeyBuilder.BuildKey(tenant, caseId!, sourceUri!) : "__unused-source-pointer"), (RedisKey)KeyProvenance(tenant, unit),
                 (RedisKey)(expectedRetryPayload is null ? "__unused-retry-payload" : Hexalith.Memories.Server.NaturalLanguage.FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant)),
                 (RedisKey)(expectedRetryPayload is null ? "__unused-retry-unit" : IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit)),
-                (RedisKey)guard, (RedisKey)(family == KeyFamily.RawVector ? guard + ":documents" : "__unused-raw-projection-documents")],
-                arguments, precondition: (semantic ? RecoveryGuard + "\n" : string.Empty) + compatibilityGuard,
+                (RedisKey)guard, (RedisKey)(family == KeyFamily.RawVector ? guard + ":documents" : "__unused-raw-projection-documents"),
+                expectedRetryPayload is null ? noRevision : RedisProjectionFence.GuardKey(tenant, string.Empty, unit, null, KeyFamily.Syntactic)],
+                arguments, precondition: (semantic ? RecoveryGuard + "\n" : string.Empty)
+                    + (expectedRetryPayload is null ? string.Empty : retryGuard + "\n") + compatibilityGuard,
                 readOnlyKey: semantic ? (RedisKey?)EmbeddingMigrationMarkerReader.GetActiveMarkerKey(tenant) : null,
                 ownedKeyCount: curated ? 1 : null).ConfigureAwait(false);
         }
@@ -105,7 +108,7 @@ internal static partial class SourcePublicationVisibility
             throw new EmbeddingMigrationWriteBlockedException(tenant);
         }
 
-        if ((long)result is not (1 or 2))
+        if ((long)result is not (1 or 2) || (expectedRetryPayload is not null && (long)result != 1))
         {
             if (expectedRetryPayload is not null) throw new Hexalith.Memories.Server.NaturalLanguage.RetryPublicationRejectedException();
             throw new InvalidOperationException("source-publication-write-fenced-or-full");
