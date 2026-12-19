@@ -824,9 +824,18 @@ internal sealed partial class CaseService
 
         (string query, IDictionary<string, object> parameters) = _graphQueryBuilder.BuildListProjectedUnitCasesForDeletion(unit);
         var owners = await graph.SelectGraph(tenant).QueryAsync(query, parameters).WaitAsync(TimeSpan.FromSeconds(10), token).ConfigureAwait(false);
-        return owners.Count == 0
-            ? storedCase.HasValue || owned == true
-            : owners.Count == 1 && string.Equals(owners.Single().GetValue<string>("caseId"), caseId, StringComparison.Ordinal);
+        if (owners.Count == 0)
+        {
+            return storedCase.HasValue || owned == true;
+        }
+
+        if (owners.Count != 1)
+        {
+            return false;
+        }
+
+        string? graphOwner = owners.Single().Values.Count > 0 ? owners.Single().Values[0]?.ToString() : null;
+        return !string.IsNullOrWhiteSpace(graphOwner) && string.Equals(graphOwner, caseId, StringComparison.Ordinal);
     }
 
     private CaseMember DeserializeStoredMemberOrThrow(

@@ -79,7 +79,8 @@ public sealed class NaturalLanguageErasureIntegrationTests(RedisStackFixture red
         reachedMutation.ShouldBeTrue();
         bool queued = enqueueConcurrently || operation == "requeue";
         bool deadLetteredSuccessfully = !enqueueConcurrently && operation == "dead";
-        (await db.SortedSetScoreAsync(live, original)).HasValue.ShouldBe(enqueueConcurrently);
+        // EnqueueAsync atomically replaces a same-unit legacy JSON member instead of leaving a split duplicate.
+        (await db.SortedSetScoreAsync(live, original)).HasValue.ShouldBeFalse();
         (await db.SortedSetScoreAsync(live, Unit)).ShouldBe(queued ? record.QueuedAtTicks : null);
         (await db.SortedSetScoreAsync(dead, Unit)).ShouldBe(deadLetteredSuccessfully ? record.QueuedAtTicks : null);
         (await db.SetContainsAsync(FailedNaturalLanguageEmbeddingRegistry.TenantBacklogKey, tenant)).ShouldBe(queued);
@@ -522,7 +523,18 @@ public sealed class NaturalLanguageErasureIntegrationTests(RedisStackFixture red
         {
             Attempts = 10
         }), 1);
-        await Task.WhenAll(registry.EnqueueAsync(survivor, token), registry.IncrementAttemptsAsync(victim, 1, token),
+        static async Task EnqueueRacingAsync(FailedNaturalLanguageEmbeddingRegistry target, FailedNaturalLanguageEmbeddingRecord item, CancellationToken ct)
+        {
+            try
+            {
+                await target.EnqueueAsync(item, ct);
+            }
+            catch (InvalidOperationException error) when (error.Message == "nl-retry-live-capacity-protected")
+            {
+                // Single-slot admission refuses growth while the only occupant is tombstoned or protected mid-erasure.
+            }
+        }
+        await Task.WhenAll(EnqueueRacingAsync(registry, survivor, token), registry.IncrementAttemptsAsync(victim, 1, token),
             FailedNaturalLanguageEmbeddingRegistry.PurgeUnitAsync(db, tenant, "victim", token));
         using var restarted = await ConnectionMultiplexer.ConnectAsync(redis.ConnectionString);
         var worker = new FailedNaturalLanguageEmbeddingRegistry(restarted, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance);
@@ -1754,6 +1766,954 @@ public sealed class NaturalLanguageErasureIntegrationTests(RedisStackFixture red
         await registry.EnqueueAsync(next, token);
         (await db.SortedSetRangeByRankAsync(dead)).Single().ToString().ShouldBe(head.MemoryUnitId);
         (await db.SortedSetRangeByRankAsync(queue)).Single().ToString().ShouldBe(next.MemoryUnitId);
+    }
+
+    [Fact]
+    public async Task QueueBoundsEnforcedAcrossLegacyUnversionedMixedAndProtectedQueues()
+    {
+        var token = TestContext.Current.CancellationToken;
+        string tenant = "retry-bounds-" + Guid.NewGuid().ToString("N");
+        string control = "retry-bounds-ctl-" + Guid.NewGuid().ToString("N");
+        var db = redis.Connection.GetDatabase();
+        string live = FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant);
+        string livePayloads = FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant);
+        string dead = FailedNaturalLanguageEmbeddingRegistry.DeadKey(tenant);
+        string deadPayloads = FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(tenant);
+
+        // 1. Unversioned live head + protected revisioned dead head at cap (1, 1): repeated & concurrent enqueues must NEVER grow live or dead.
+        var capOne = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 1, DeadRetryQueueMaxEntries = 1 }));
+        var controlReg = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 1, DeadRetryQueueMaxEntries = 1 }));
+        var protectedDead = Record(tenant, "dead-prot") with { Revision = new(7, 1, 1), QueuedAtTicks = 639331245677891000L };
+        var liveHead = Record(tenant, "live-unv") with { QueuedAtTicks = 639331245677892000L };
+        await capOne.EnqueueAsync(protectedDead, token);
+        await db.HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, protectedDead.MemoryUnitId),
+            [new("tenantId", tenant), new("id", protectedDead.MemoryUnitId), new("caseId", protectedDead.CaseId),
+                new("projectionSourceVersion", "7"), new("schemaGeneration", "1"), new("embeddingConfigurationEpoch", "1")]);
+        (await capOne.IncrementAttemptsAsync(protectedDead, 1, token)).ShouldBeTrue();
+        await db.HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, protectedDead.MemoryUnitId), "caseId", "foreign");
+        await capOne.EnqueueAsync(liveHead, token);
+
+        // Repeated unversioned and revisioned admissions must fail with dead-capacity-protected and leave both queues at size 1.
+        for (int i = 0; i < 3; i++)
+        {
+            var incoming = Record(tenant, $"in-{i}") with { QueuedAtTicks = 639331245677893000L + i * 1000, Revision = i == 2 ? new(2, 1, 1) : null };
+            (await Should.ThrowAsync<InvalidOperationException>(() => capOne.EnqueueAsync(incoming, token)))
+                .Message.ShouldBe("nl-retry-dead-capacity-protected");
+            (await db.SortedSetLengthAsync(live)).ShouldBe(1);
+            (await db.SortedSetLengthAsync(dead)).ShouldBe(1);
+        }
+
+        // Concurrent enqueues also remain strictly bounded at 1 and preserve liveHead and protectedDead.
+        Task[] concurrent = Enumerable.Range(0, 6).Select(async i =>
+        {
+            var item = Record(tenant, $"conc-{i}") with { QueuedAtTicks = 639331245677900000L + i * 1000 };
+            (await Should.ThrowAsync<InvalidOperationException>(() => capOne.EnqueueAsync(item, token)))
+                .Message.ShouldBe("nl-retry-dead-capacity-protected");
+        }).ToArray();
+        await Task.WhenAll(concurrent);
+        (await db.SortedSetRangeByRankAsync(live)).Single().ToString().ShouldBe(liveHead.MemoryUnitId);
+        (await db.SortedSetRangeByRankAsync(dead)).Single().ToString().ShouldBe(protectedDead.MemoryUnitId);
+
+        // Wrong-tenant control with identical unit IDs admits cleanly without interference.
+        await controlReg.EnqueueAsync(Record(control, "live-unv") with { QueuedAtTicks = 639331245677892000L }, token);
+        await controlReg.EnqueueAsync(Record(control, "in-0") with { QueuedAtTicks = 639331245677893000L }, token);
+        (await db.SortedSetRangeByRankAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(control))).Single().ToString().ShouldBe("in-0");
+        (await db.SortedSetRangeByRankAsync(FailedNaturalLanguageEmbeddingRegistry.DeadKey(control))).Single().ToString().ShouldBe("live-unv");
+
+        // 2. Eligible alternative in dead queue (cap 1 live, cap 2 dead) evicts the eligible dead entry while keeping protectedDead.
+        var capOneTwo = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 1, DeadRetryQueueMaxEntries = 2 }));
+        var eligibleDead = Record(tenant, "dead-elig") with { QueuedAtTicks = 639331245677891500L };
+        await db.SortedSetAddAsync(dead, eligibleDead.MemoryUnitId, eligibleDead.QueuedAtTicks);
+        await db.HashSetAsync(deadPayloads, eligibleDead.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(eligibleDead));
+        var admitted = Record(tenant, "admitted") with { QueuedAtTicks = 639331245677910000L };
+        await capOneTwo.EnqueueAsync(admitted, token);
+        (await db.SortedSetRangeByRankAsync(live)).Single().ToString().ShouldBe(admitted.MemoryUnitId);
+        (await db.SortedSetRangeByRankAsync(dead)).Select(v => v.ToString()).ShouldBe([protectedDead.MemoryUnitId, liveHead.MemoryUnitId], ignoreOrder: true);
+        (await db.HashGetAsync(deadPayloads, eligibleDead.MemoryUnitId)).HasValue.ShouldBeFalse();
+
+        // 3. Legacy live head + protected dead head at cap (1, 1) also refuses without exceeding cap.
+        string legacyTenant = "retry-bounds-leg-" + Guid.NewGuid().ToString("N");
+        var legacyReg = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 1, DeadRetryQueueMaxEntries = 1 }));
+        var legDead = Record(legacyTenant, "d1") with { Revision = new(5, 1, 1), QueuedAtTicks = 100 };
+        await db.SortedSetAddAsync(FailedNaturalLanguageEmbeddingRegistry.DeadKey(legacyTenant), legDead.MemoryUnitId, legDead.QueuedAtTicks);
+        await db.HashSetAsync(FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(legacyTenant), legDead.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(legDead));
+        var legLive = Record(legacyTenant, "l1") with { QueuedAtTicks = 200 };
+        await db.SortedSetAddAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(legacyTenant), FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(legLive), 200);
+        (await Should.ThrowAsync<InvalidOperationException>(() => legacyReg.EnqueueAsync(Record(legacyTenant, "l2") with { QueuedAtTicks = 300 }, token)))
+            .Message.ShouldBe("nl-retry-dead-capacity-protected");
+        (await db.SortedSetLengthAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(legacyTenant))).ShouldBe(1);
+        (await db.SortedSetLengthAsync(FailedNaturalLanguageEmbeddingRegistry.DeadKey(legacyTenant))).ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData("missing-membership")]
+    [InlineData("changed-score")]
+    [InlineData("wrong-case")]
+    [InlineData("wrong-tenant")]
+    [InlineData("sibling-pair")]
+    [InlineData("race-during-enqueue")]
+    [InlineData("valid-newer-dead")]
+    public async Task DeadPayloadAloneNeverSupersedesOrPrunesLiveWork(string mode)
+    {
+        const long largeTicks = 639331245677891234L;
+        var token = TestContext.Current.CancellationToken;
+        string tenant = "retry-dead-proof-" + Guid.NewGuid().ToString("N");
+        string control = "retry-dead-ctl-" + Guid.NewGuid().ToString("N");
+        var db = redis.Connection.GetDatabase();
+        var registry = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance);
+        string live = FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant);
+        string livePayloads = FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant);
+        string dead = FailedNaturalLanguageEmbeddingRegistry.DeadKey(tenant);
+        string deadPayloads = FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(tenant);
+
+        var older = Record(tenant, "u1") with { Revision = new(4, 1, 1), QueuedAtTicks = largeTicks };
+        var newerDead = older with { Revision = new(5, 1, 1), QueuedAtTicks = largeTicks + 20000, Attempts = 3 };
+        var following = Record(tenant, "u2") with { Revision = new(4, 1, 1), QueuedAtTicks = largeTicks + 40000 };
+
+        // Control tenant has valid newer dead for u1; must stay completely isolated from tenant.
+        var controlDead = newerDead with { TenantId = control };
+        await db.HashSetAsync(FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(control), "u1", FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(controlDead));
+        await db.SortedSetAddAsync(FailedNaturalLanguageEmbeddingRegistry.DeadKey(control), "u1", controlDead.QueuedAtTicks);
+
+        // Seed dead evidence according to mode.
+        var seededDead = mode switch
+        {
+            "wrong-case" => newerDead with { CaseId = "other-case" },
+            "wrong-tenant" => newerDead with { TenantId = control },
+            "sibling-pair" => newerDead with { Revision = new(5, 2, 1) },
+            _ => newerDead,
+        };
+        string deadBytes = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(seededDead);
+        await db.HashSetAsync(deadPayloads, "u1", deadBytes);
+        if (mode != "missing-membership")
+        {
+            double score = mode == "changed-score" ? seededDead.QueuedAtTicks - 10000 : seededDead.QueuedAtTicks;
+            await db.SortedSetAddAsync(dead, "u1", score);
+        }
+
+        // 1. Test enqueue suppression/replacement.
+        if (mode == "valid-newer-dead")
+        {
+            await registry.EnqueueAsync(older, token);
+            (await db.SortedSetLengthAsync(live)).ShouldBe(0);
+            (await db.HashGetAsync(livePayloads, "u1")).HasValue.ShouldBeFalse();
+            // Even newer version 6 still admits cleanly.
+            var newest = older with { Revision = new(6, 1, 1), QueuedAtTicks = largeTicks + 60000 };
+            await registry.EnqueueAsync(newest, token);
+            (await db.HashGetAsync(livePayloads, "u1")).ToString().ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(newest));
+            await db.KeyDeleteAsync([live, livePayloads]);
+        }
+        else if (mode == "race-during-enqueue")
+        {
+            bool raced = false;
+            IDatabase intercepted = RetryDatabaseInterception.Create(db,
+                (script, _) => !raced && script.Contains("nl-retry-atomic-move-v3", StringComparison.Ordinal),
+                async () =>
+                {
+                    raced = true;
+                    await db.SortedSetRemoveAsync(dead, "u1");
+                });
+            var conn = Substitute.For<IConnectionMultiplexer>();
+            conn.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(intercepted);
+            var racing = new FailedNaturalLanguageEmbeddingRegistry(conn, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance);
+            (await Should.ThrowAsync<InvalidOperationException>(() => racing.EnqueueAsync(older, token)))
+                .Message.ShouldBe("nl-retry-dead-score-conflict");
+            raced.ShouldBeTrue();
+            (await db.SortedSetLengthAsync(live)).ShouldBe(0);
+        }
+        else
+        {
+            string expectedError = mode switch
+            {
+                "missing-membership" or "changed-score" => "nl-retry-dead-score-conflict",
+                "sibling-pair" => "nl-retry-non-initial-pair-unsupported",
+                _ => "nl-retry-payload-scope",
+            };
+            (await Should.ThrowAsync<InvalidOperationException>(() => registry.EnqueueAsync(older, token)))
+                .Message.ShouldBe(expectedError);
+            (await db.SortedSetLengthAsync(live)).ShouldBe(0);
+        }
+
+        // 2. Test hosted selection pruning & non-starvation of valid following work at batch size 1.
+        await db.SortedSetAddAsync(live, older.MemoryUnitId, older.QueuedAtTicks);
+        await db.HashSetAsync(livePayloads, older.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(older));
+        await registry.EnqueueAsync(following, token);
+        foreach (var item in new[] { older, following })
+        {
+            await db.HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, item.MemoryUnitId),
+                [new("tenantId", tenant), new("id", item.MemoryUnitId), new("caseId", item.CaseId),
+                    new("projectionSourceVersion", "4"), new("schemaGeneration", "1"), new("embeddingConfigurationEpoch", "1")]);
+        }
+
+        if (mode == "race-during-enqueue")
+        {
+            // dead membership was removed by the race above -> u1 must NOT be pruned.
+            (await registry.SelectHostedBatchAsync(tenant, 1, true, token)).Single().ShouldBe(following);
+            (await db.HashGetAsync(livePayloads, "u1")).HasValue.ShouldBeTrue();
+        }
+        else if (mode == "valid-newer-dead")
+        {
+            // Valid newer dead prunes older u1 and returns following u2.
+            (await registry.SelectHostedBatchAsync(tenant, 1, true, token)).Single().ShouldBe(following);
+            (await db.HashGetAsync(livePayloads, "u1")).HasValue.ShouldBeFalse();
+            (await db.SortedSetScoreAsync(live, "u1")).ShouldBeNull();
+        }
+        else
+        {
+            // Unproved dead evidence retains u1 untouched AND advances to valid following u2 in both modes.
+            (await registry.SelectHostedBatchAsync(tenant, 1, true, token)).Single().ShouldBe(following);
+            (await registry.SelectHostedBatchAsync(tenant, 1, false, token)).Single().ShouldBe(following);
+            (await db.HashGetAsync(livePayloads, "u1")).ToString().ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(older));
+            (await db.SortedSetScoreAsync(live, "u1")).ShouldBe((double)older.QueuedAtTicks);
+        }
+
+        // Control tenant remains unaffected.
+        (await db.HashGetAsync(FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(control), "u1")).ToString()
+            .ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(controlDead));
+    }
+
+    [Theory]
+    [InlineData("live")]
+    [InlineData("dead")]
+    public async Task RevisionCompensationRequiresExactRevisionOwnersBytesMembershipAndScore(string queueMode)
+    {
+        const long largeTicks = 639331245677891234L;
+        string tenant = "a" + Guid.NewGuid().ToString("N")[..19];
+        string otherTenant = "b" + Guid.NewGuid().ToString("N")[..19];
+        string caseId = Hexalith.Memories.Server.Identifiers.CaseAndMemoryUnitIdIssuer.Issue();
+        string otherCase = Hexalith.Memories.Server.Identifiers.CaseAndMemoryUnitIdIssuer.Issue();
+        static string NewUnit() => Hexalith.Memories.Server.Identifiers.CaseAndMemoryUnitIdIssuer.Issue();
+        var db = redis.Connection.GetDatabase();
+        bool isLive = queueMode == "live";
+        string queue = isLive ? FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant) : FailedNaturalLanguageEmbeddingRegistry.DeadKey(tenant);
+        string payloads = isLive ? FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant) : FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(tenant);
+        var rev7 = new ProjectionRevision(7, 1, 1);
+        var rev8 = new ProjectionRevision(8, 1, 1);
+        var activity = new DeleteMemoryUnitProjectionActivity(redis.Connection, graph.Connection, new GraphQueryBuilder());
+
+        async Task SeedAsync(FailedNaturalLanguageEmbeddingRecord rec, double? score = null, bool addMember = true)
+        {
+            string q = isLive ? FailedNaturalLanguageEmbeddingRegistry.LiveKey(rec.TenantId) : FailedNaturalLanguageEmbeddingRegistry.DeadKey(rec.TenantId);
+            string p = isLive ? FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(rec.TenantId) : FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(rec.TenantId);
+            await db.HashSetAsync(p, rec.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(rec));
+            if (addMember)
+            {
+                await db.SortedSetAddAsync(q, rec.MemoryUnitId, score ?? rec.QueuedAtTicks);
+                if (isLive) { await db.SetAddAsync(FailedNaturalLanguageEmbeddingRegistry.TenantBacklogKey, rec.TenantId); }
+            }
+            else
+            {
+                await db.SortedSetRemoveAsync(q, rec.MemoryUnitId);
+            }
+        }
+
+        // 1. Positive compensation when syntax was NEVER written.
+        var noSyntax = Record(tenant, NewUnit()) with { CaseId = caseId, Revision = rev7, QueuedAtTicks = largeTicks };
+        await SeedAsync(noSyntax);
+        await activity.RunAsync(null!, new(tenant, caseId, noSyntax.MemoryUnitId, []) { Revision = rev7 });
+        (await db.HashGetAsync(payloads, noSyntax.MemoryUnitId)).HasValue.ShouldBeFalse();
+        (await db.SortedSetScoreAsync(queue, noSyntax.MemoryUnitId)).ShouldBeNull();
+        if (isLive) { (await db.SetContainsAsync(FailedNaturalLanguageEmbeddingRegistry.TenantBacklogKey, tenant)).ShouldBeFalse(); }
+
+        // 2. Positive compensation when syntax was ALREADY compensated (guard retained with compensated=1, hash deleted).
+        var alreadyComp = Record(tenant, NewUnit()) with { CaseId = caseId, Revision = rev7, QueuedAtTicks = largeTicks + 1000 };
+        string syntaxKey = IndexSchemaDefinitions.BuildSyntacticKey(tenant, alreadyComp.MemoryUnitId);
+        await SourcePublicationVisibility.WriteRevisionAsync(db, tenant, caseId, alreadyComp.MemoryUnitId, rev7,
+            Hexalith.Memories.EventStore.Keys.KeyFamily.Syntactic, [(syntaxKey, [new("id", alreadyComp.MemoryUnitId), new("caseId", caseId), new("tenantId", tenant)])], false);
+        await RedisProjectionFence.CompensateAsync(db, tenant, caseId, alreadyComp.MemoryUnitId, rev7,
+            Hexalith.Memories.EventStore.Keys.KeyFamily.Syntactic, SourcePublicationVisibility.Keys(tenant, caseId, alreadyComp.MemoryUnitId, rev7));
+        (await db.KeyExistsAsync(syntaxKey)).ShouldBeFalse();
+        await SeedAsync(alreadyComp);
+        await activity.RunAsync(null!, new(tenant, caseId, alreadyComp.MemoryUnitId, []) { Revision = rev7 });
+        (await db.HashGetAsync(payloads, alreadyComp.MemoryUnitId)).HasValue.ShouldBeFalse();
+        (await db.SortedSetScoreAsync(queue, alreadyComp.MemoryUnitId)).ShouldBeNull();
+
+        // 3. Missing membership, independently changed score, newer revision, unversioned, wrong case, and wrong tenant MUST all be retained.
+        var missingMember = Record(tenant, NewUnit()) with { CaseId = caseId, Revision = rev7, QueuedAtTicks = largeTicks + 2000 };
+        var changedScore = Record(tenant, NewUnit()) with { CaseId = caseId, Revision = rev7, QueuedAtTicks = largeTicks + 3000 };
+        var newerRev = Record(tenant, NewUnit()) with { CaseId = caseId, Revision = rev8, QueuedAtTicks = largeTicks + 4000 };
+        var unversioned = Record(tenant, NewUnit()) with { CaseId = caseId, Revision = null, QueuedAtTicks = largeTicks + 5000 };
+        var wrongCase = Record(tenant, NewUnit()) with { CaseId = otherCase, Revision = rev7, QueuedAtTicks = largeTicks + 6000 };
+        var wrongTenantRec = Record(otherTenant, NewUnit()) with { CaseId = caseId, Revision = rev7, QueuedAtTicks = largeTicks + 7000 };
+
+        await SeedAsync(missingMember, addMember: false);
+        await SeedAsync(changedScore, score: changedScore.QueuedAtTicks - 10000);
+        await SeedAsync(newerRev);
+        await SeedAsync(unversioned);
+        await SeedAsync(wrongCase);
+        await SeedAsync(wrongTenantRec);
+
+        await activity.RunAsync(null!, new(tenant, caseId, missingMember.MemoryUnitId, []) { Revision = rev7 });
+        await activity.RunAsync(null!, new(tenant, caseId, changedScore.MemoryUnitId, []) { Revision = rev7 });
+        await activity.RunAsync(null!, new(tenant, caseId, newerRev.MemoryUnitId, []) { Revision = rev7 });
+        await activity.RunAsync(null!, new(tenant, caseId, unversioned.MemoryUnitId, []) { Revision = rev7 });
+        await activity.RunAsync(null!, new(tenant, caseId, wrongCase.MemoryUnitId, []) { Revision = rev7 });
+        await activity.RunAsync(null!, new(tenant, caseId, wrongTenantRec.MemoryUnitId, []) { Revision = rev7 });
+
+        (await db.HashGetAsync(payloads, missingMember.MemoryUnitId)).ToString().ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(missingMember));
+        (await db.HashGetAsync(payloads, changedScore.MemoryUnitId)).ToString().ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(changedScore));
+        (await db.SortedSetScoreAsync(queue, changedScore.MemoryUnitId)).ShouldBe((double)(changedScore.QueuedAtTicks - 10000));
+        (await db.HashGetAsync(payloads, newerRev.MemoryUnitId)).ToString().ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(newerRev));
+        (await db.HashGetAsync(payloads, unversioned.MemoryUnitId)).ToString().ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(unversioned));
+        (await db.HashGetAsync(payloads, wrongCase.MemoryUnitId)).ToString().ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(wrongCase));
+        (await db.HashGetAsync(isLive ? FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(otherTenant) : FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(otherTenant),
+            wrongTenantRec.MemoryUnitId)).ToString().ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(wrongTenantRec));
+
+        // 4. Direct concurrent replacement AND direct concurrent score change between read and final mutation retain the changed record.
+        foreach (string race in new[] { "replace-bytes", "change-score" })
+        {
+            var racingRec = Record(tenant, NewUnit()) with { CaseId = caseId, Revision = rev7, QueuedAtTicks = largeTicks + 9000 };
+            await SeedAsync(racingRec);
+            string replacementBytes = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(racingRec with { Attempts = 2 });
+            bool injected = false;
+            IDatabase intercepted = RetryDatabaseInterception.Create(db,
+                (script, args) => !injected && script.Contains("nl-retry-observed-prune-v1", StringComparison.Ordinal) && args[0] == racingRec.MemoryUnitId,
+                async () =>
+                {
+                    injected = true;
+                    if (race == "replace-bytes") { await db.HashSetAsync(payloads, racingRec.MemoryUnitId, replacementBytes); }
+                    else { await db.SortedSetAddAsync(queue, racingRec.MemoryUnitId, racingRec.QueuedAtTicks + 5000); }
+                });
+            var conn = Substitute.For<IConnectionMultiplexer>();
+            conn.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(intercepted);
+            var racingActivity = new DeleteMemoryUnitProjectionActivity(conn, graph.Connection, new GraphQueryBuilder());
+            await racingActivity.RunAsync(null!, new(tenant, caseId, racingRec.MemoryUnitId, []) { Revision = rev7 });
+            injected.ShouldBeTrue();
+            (await db.HashGetAsync(payloads, racingRec.MemoryUnitId)).ToString().ShouldBe(
+                race == "replace-bytes" ? replacementBytes : FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(racingRec));
+            (await db.SortedSetScoreAsync(queue, racingRec.MemoryUnitId)).ShouldBe(
+                race == "replace-bytes" ? (double)racingRec.QueuedAtTicks : (double)(racingRec.QueuedAtTicks + 5000));
+        }
+    }
+
+    [Fact]
+    public async Task PreExistingQueueExcessBehindProtectedHeadTrimsEligibleHigherRankVictims()
+    {
+        var token = TestContext.Current.CancellationToken;
+        string tenant = "excess-trim-" + Guid.NewGuid().ToString("N");
+        string control = "excess-ctl-" + Guid.NewGuid().ToString("N");
+        var db = redis.Connection.GetDatabase();
+        string live = FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant);
+        string livePayloads = FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant);
+        string dead = FailedNaturalLanguageEmbeddingRegistry.DeadKey(tenant);
+        string deadPayloads = FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(tenant);
+
+        // Seed control tenant with identical unit IDs to prove tenant isolation.
+        var ctlReg = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 2, DeadRetryQueueMaxEntries = 2 }));
+        await ctlReg.EnqueueAsync(Record(control, "live-elig") with { QueuedAtTicks = 100 }, token);
+
+        // 1. Live queue pre-existing excess (cap 1 with 2 entries: rank 0 protected, rank 1 eligible):
+        // AdmitWithRoomAsync trims rank 1 to dead without being permanently blocked by rank 0.
+        var capOne = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 1, DeadRetryQueueMaxEntries = 5 }));
+        var liveProt = Record(tenant, "live-prot") with { Revision = new(5, 1, 1), QueuedAtTicks = 100 };
+        var liveElig = Record(tenant, "live-elig") with { QueuedAtTicks = 200 };
+        await db.SortedSetAddAsync(live, [new(liveProt.MemoryUnitId, liveProt.QueuedAtTicks), new(liveElig.MemoryUnitId, liveElig.QueuedAtTicks)]);
+        await db.HashSetAsync(livePayloads, [
+            new(liveProt.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(liveProt)),
+            new(liveElig.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(liveElig)),
+        ]);
+
+        // Enqueuing a new entry trims liveElig down to cap 1, then refuses because only liveProt remains at cap 1.
+        (await Should.ThrowAsync<InvalidOperationException>(() => capOne.EnqueueAsync(Record(tenant, "live-new") with { QueuedAtTicks = 300 }, token)))
+            .Message.ShouldBe("nl-retry-live-capacity-protected");
+        (await db.SortedSetRangeByRankAsync(live)).Select(v => v.ToString()).ShouldBe([liveProt.MemoryUnitId]);
+        (await db.SortedSetScoreAsync(dead, liveElig.MemoryUnitId)).ShouldBe(200d);
+
+        // With cap 2 and 3 pre-existing live entries (rank 0 protected, rank 1 & 2 eligible), excess trims AND admission succeeds!
+        var capTwo = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 2, DeadRetryQueueMaxEntries = 5 }));
+        var liveElig2 = Record(tenant, "live-elig-2") with { QueuedAtTicks = 210 };
+        var liveElig3 = Record(tenant, "live-elig-3") with { QueuedAtTicks = 220 };
+        await db.SortedSetAddAsync(live, [new(liveElig2.MemoryUnitId, liveElig2.QueuedAtTicks), new(liveElig3.MemoryUnitId, liveElig3.QueuedAtTicks)]);
+        await db.HashSetAsync(livePayloads, [
+            new(liveElig2.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(liveElig2)),
+            new(liveElig3.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(liveElig3)),
+        ]);
+        await capTwo.EnqueueAsync(Record(tenant, "live-admitted") with { QueuedAtTicks = 350 }, token);
+        (await db.SortedSetRangeByRankAsync(live)).Select(v => v.ToString()).ShouldBe([liveProt.MemoryUnitId, "live-admitted"]);
+
+        // 2. Dead queue pre-existing excess (cap 1 with 2 entries: rank 0 protected, rank 1 eligible):
+        await db.KeyDeleteAsync([live, livePayloads, dead, deadPayloads]);
+        var deadCapOne = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 2, DeadRetryQueueMaxEntries = 1 }));
+        var deadProt = Record(tenant, "dead-prot") with { Revision = new(6, 1, 1), QueuedAtTicks = 100 };
+        var deadElig = Record(tenant, "dead-elig") with { QueuedAtTicks = 200 };
+        await db.SortedSetAddAsync(dead, [new(deadProt.MemoryUnitId, deadProt.QueuedAtTicks), new(deadElig.MemoryUnitId, deadElig.QueuedAtTicks)]);
+        await db.HashSetAsync(deadPayloads, [
+            new(deadProt.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(deadProt)),
+            new(deadElig.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(deadElig)),
+        ]);
+        var dying = Record(tenant, "dying") with { QueuedAtTicks = 300 };
+        await deadCapOne.EnqueueAsync(dying, token);
+        // Dead-lettering triggers TrimQueueAsync which scans past deadProt and evicts deadElig down to cap 1, then refuses because deadProt is protected.
+        (await Should.ThrowAsync<InvalidOperationException>(() => deadCapOne.IncrementAttemptsAsync(dying, 1, token)))
+            .Message.ShouldBe("nl-retry-dead-capacity-protected");
+        (await db.SortedSetRangeByRankAsync(dead)).Select(v => v.ToString()).ShouldBe([deadProt.MemoryUnitId]);
+        (await db.HashGetAsync(deadPayloads, deadElig.MemoryUnitId)).HasValue.ShouldBeFalse();
+
+        // With dead cap 2 and 3 pre-existing dead entries (rank 0 protected, rank 1 & 2 eligible), excess trims AND dead-lettering succeeds!
+        var deadCapTwo = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 2, DeadRetryQueueMaxEntries = 2 }));
+        var deadElig2 = Record(tenant, "dead-elig-2") with { QueuedAtTicks = 210 };
+        var deadElig3 = Record(tenant, "dead-elig-3") with { QueuedAtTicks = 220 };
+        await db.SortedSetAddAsync(dead, [new(deadElig2.MemoryUnitId, deadElig2.QueuedAtTicks), new(deadElig3.MemoryUnitId, deadElig3.QueuedAtTicks)]);
+        await db.HashSetAsync(deadPayloads, [
+            new(deadElig2.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(deadElig2)),
+            new(deadElig3.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(deadElig3)),
+        ]);
+        (await deadCapTwo.IncrementAttemptsAsync(dying, 1, token)).ShouldBeTrue();
+        (await db.SortedSetRangeByRankAsync(dead)).Select(v => v.ToString()).ShouldBe([deadProt.MemoryUnitId, dying.MemoryUnitId]);
+
+        // 3. Full-protected excess refusal controls (both rank 0 and rank 1 protected in live and dead):
+        await db.KeyDeleteAsync([live, livePayloads, dead, deadPayloads]);
+        var fullProt = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 1, DeadRetryQueueMaxEntries = 1 }));
+        var prot1 = Record(tenant, "prot-1") with { Revision = new(7, 1, 1), QueuedAtTicks = 100 };
+        var prot2 = Record(tenant, "prot-2") with { Revision = new(7, 1, 1), QueuedAtTicks = 200 };
+        await db.SortedSetAddAsync(live, [new(prot1.MemoryUnitId, prot1.QueuedAtTicks), new(prot2.MemoryUnitId, prot2.QueuedAtTicks)]);
+        await db.HashSetAsync(livePayloads, [
+            new(prot1.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(prot1)),
+            new(prot2.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(prot2)),
+        ]);
+        (await Should.ThrowAsync<InvalidOperationException>(() => fullProt.EnqueueAsync(Record(tenant, "blocked") with { QueuedAtTicks = 300 }, token)))
+            .Message.ShouldBe("nl-retry-live-capacity-protected");
+        (await db.SortedSetLengthAsync(live)).ShouldBe(2);
+
+        await db.KeyDeleteAsync([live, livePayloads]);
+        await db.SortedSetAddAsync(dead, [new(prot1.MemoryUnitId, prot1.QueuedAtTicks), new(prot2.MemoryUnitId, prot2.QueuedAtTicks)]);
+        await db.HashSetAsync(deadPayloads, [
+            new(prot1.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(prot1)),
+            new(prot2.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(prot2)),
+        ]);
+        var blockedDead = Record(tenant, "blocked-dead") with { QueuedAtTicks = 300 };
+        await fullProt.EnqueueAsync(blockedDead, token);
+        (await Should.ThrowAsync<InvalidOperationException>(() => fullProt.IncrementAttemptsAsync(blockedDead, 1, token)))
+            .Message.ShouldBe("nl-retry-dead-capacity-protected");
+        (await db.SortedSetLengthAsync(dead)).ShouldBe(2);
+
+        // Wrong-tenant control remained intact throughout.
+        (await db.SortedSetRangeByRankAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(control))).Single().ToString().ShouldBe("live-elig");
+    }
+
+    [Theory]
+    [InlineData("unqualified-shape")]
+    [InlineData("wrong-tenant-scope")]
+    [InlineData("wrong-unit-scope")]
+    public async Task VictimSelectionSkipsUnqualifiedShapeAndScopeMismatchedHeadsWhileRefusingAllUnprovableQueues(string kind)
+    {
+        var token = TestContext.Current.CancellationToken;
+        string tenant = "skip-unprovable-" + Guid.NewGuid().ToString("N");
+        string control = "skip-ctl-" + Guid.NewGuid().ToString("N");
+        var db = redis.Connection.GetDatabase();
+        string live = FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant);
+        string livePayloads = FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant);
+        string dead = FailedNaturalLanguageEmbeddingRegistry.DeadKey(tenant);
+        string deadPayloads = FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(tenant);
+        string expectedRefusal = kind == "unqualified-shape"
+            ? "nl-retry-legacy-lineage-reconciliation-required"
+            : "nl-retry-payload-scope";
+
+        string BadPayload(string memberId) => kind switch
+        {
+            "unqualified-shape" => FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(Record(tenant, memberId))[..^1] + ",\"extra\":\"unknown\"}",
+            "wrong-tenant-scope" => FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(Record(control, memberId)),
+            _ => FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(Record(tenant, "other-" + memberId)),
+        };
+
+        // Control tenant admits cleanly with identical IDs.
+        var ctlReg = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 1, DeadRetryQueueMaxEntries = 1 }));
+        await ctlReg.EnqueueAsync(Record(control, "bad-head") with { QueuedAtTicks = 10 }, token);
+
+        // 1. Enqueue at cap 2: rank 0 is unprovable, rank 1 is eligible -> skips rank 0 (keeps intact), overflows rank 1, admits incoming!
+        var capTwo = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 2, DeadRetryQueueMaxEntries = 2 }));
+        string badLiveBytes = BadPayload("bad-head");
+        var eligLive = Record(tenant, "elig-1") with { QueuedAtTicks = 20 };
+        await db.SortedSetAddAsync(live, [new("bad-head", 10), new(eligLive.MemoryUnitId, eligLive.QueuedAtTicks)]);
+        await db.HashSetAsync(livePayloads, [new("bad-head", badLiveBytes), new(eligLive.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(eligLive))]);
+
+        var incoming = Record(tenant, "incoming") with { QueuedAtTicks = 30 };
+        await capTwo.EnqueueAsync(incoming, token);
+        (await db.SortedSetRangeByRankAsync(live)).Select(v => v.ToString()).ShouldBe(["bad-head", "incoming"]);
+        (await db.HashGetAsync(livePayloads, "bad-head")).ToString().ShouldBe(badLiveBytes);
+        (await db.SortedSetScoreAsync(dead, eligLive.MemoryUnitId)).ShouldBe(20d);
+
+        // 2. Attempt increment (dead-lettering) at dead cap 2: rank 0 dead is unprovable, rank 1 dead is eligLive -> skips rank 0, evicts eligLive, dead-letters incoming!
+        string badDeadBytes = BadPayload("bad-dead");
+        await db.SortedSetAddAsync(dead, "bad-dead", 5);
+        await db.HashSetAsync(deadPayloads, "bad-dead", badDeadBytes);
+        (await capTwo.IncrementAttemptsAsync(incoming, 1, token)).ShouldBeTrue();
+        (await db.SortedSetRangeByRankAsync(dead)).Select(v => v.ToString()).ShouldBe(["bad-dead", "incoming"]);
+        (await db.HashGetAsync(deadPayloads, "bad-dead")).ToString().ShouldBe(badDeadBytes);
+        (await db.HashGetAsync(deadPayloads, eligLive.MemoryUnitId)).HasValue.ShouldBeFalse();
+
+        // 3. Overflow trimming on pre-existing excess (cap 1 with 2 entries: rank 0 unprovable, rank 1 eligible) in BOTH live and dead:
+        await db.KeyDeleteAsync([live, livePayloads, dead, deadPayloads]);
+        var capOne = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 1, DeadRetryQueueMaxEntries = 1 }));
+        await db.SortedSetAddAsync(live, [new("bad-head", 10), new(eligLive.MemoryUnitId, 20)]);
+        await db.HashSetAsync(livePayloads, [new("bad-head", badLiveBytes), new(eligLive.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(eligLive))]);
+        (await Should.ThrowAsync<InvalidOperationException>(() => capOne.EnqueueAsync(Record(tenant, "refused-live") with { QueuedAtTicks = 30 }, token)))
+            .Message.ShouldBe(expectedRefusal);
+        (await db.SortedSetRangeByRankAsync(live)).Select(v => v.ToString()).ShouldBe(["bad-head"]);
+        (await db.HashGetAsync(livePayloads, "bad-head")).ToString().ShouldBe(badLiveBytes);
+        (await db.SortedSetRangeByRankAsync(dead)).Select(v => v.ToString()).ShouldBe([eligLive.MemoryUnitId]);
+
+        // Dead excess trim: add bad-dead at rank 0 behind cap 1, dead-lettering a new live unit trims eligLive then refuses with expectedRefusal.
+        await db.KeyDeleteAsync([live, livePayloads]);
+        await db.SortedSetAddAsync(dead, "bad-dead", 5);
+        await db.HashSetAsync(deadPayloads, "bad-dead", badDeadBytes);
+        var toDead = Record(tenant, "to-dead") with { QueuedAtTicks = 40 };
+        await capOne.EnqueueAsync(toDead, token);
+        (await Should.ThrowAsync<InvalidOperationException>(() => capOne.IncrementAttemptsAsync(toDead, 1, token)))
+            .Message.ShouldBe(expectedRefusal);
+        (await db.SortedSetRangeByRankAsync(dead)).Select(v => v.ToString()).ShouldBe(["bad-dead"]);
+        (await db.HashGetAsync(deadPayloads, "bad-dead")).ToString().ShouldBe(badDeadBytes);
+        (await db.HashGetAsync(deadPayloads, eligLive.MemoryUnitId)).HasValue.ShouldBeFalse();
+
+        // Wrong-tenant control stayed completely isolated.
+        (await db.SortedSetRangeByRankAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(control))).Single().ToString().ShouldBe("bad-head");
+    }
+
+    [Fact]
+    public async Task SingleSlotLiveReEnqueueReplacesOrHonorsOwnLegacyMemberWithoutEvictingProtectedPeers()
+    {
+        var token = TestContext.Current.CancellationToken;
+        string tenant = "single-legacy-" + Guid.NewGuid().ToString("N");
+        string control = "single-ctl-" + Guid.NewGuid().ToString("N");
+        var db = redis.Connection.GetDatabase();
+        string live = FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant);
+        string livePayloads = FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant);
+        string dead = FailedNaturalLanguageEmbeddingRegistry.DeadKey(tenant);
+        string deadPayloads = FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(tenant);
+        var capOne = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 1, DeadRetryQueueMaxEntries = 1 }));
+
+        // Seed full protected dead queue at cap 1 to prove same-unit legacy replacement NEVER touches dead capacity.
+        var protDead = Record(tenant, "dead-prot") with { Revision = new(9, 1, 1), QueuedAtTicks = 50 };
+        await db.SortedSetAddAsync(dead, protDead.MemoryUnitId, protDead.QueuedAtTicks);
+        await db.HashSetAsync(deadPayloads, protDead.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(protDead));
+
+        // Seed wrong-tenant control with identical legacy unit ID to prove tenant isolation.
+        var ctlLegacy = Record(control, "unit-1") with { QueuedAtTicks = 100 };
+        string ctlLegacyJson = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(ctlLegacy);
+        await db.SortedSetAddAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(control), ctlLegacyJson, ctlLegacy.QueuedAtTicks);
+
+        // 1. Same unversioned work re-enqueued over own legacy member at cap 1 -> replaces in place without exceeding cap 1 or touching dead.
+        var unv = Record(tenant, "unit-1") with { QueuedAtTicks = 100 };
+        string unvLegacyJson = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(unv);
+        await db.SortedSetAddAsync(live, unvLegacyJson, unv.QueuedAtTicks);
+        await capOne.EnqueueAsync(unv, token);
+        (await db.SortedSetRangeByRankAsync(live)).Select(v => v.ToString()).ShouldBe(["unit-1"]);
+        (await db.HashGetAsync(livePayloads, "unit-1")).ToString().ShouldBe(unvLegacyJson);
+        (await db.SortedSetRangeByRankAsync(dead)).Select(v => v.ToString()).ShouldBe([protDead.MemoryUnitId]);
+
+        // 2. Newer revisioned work re-enqueued over own unversioned AND older revisioned legacy members at cap 1.
+        await db.KeyDeleteAsync([live, livePayloads]);
+        await db.SortedSetAddAsync(live, unvLegacyJson, unv.QueuedAtTicks);
+        var rev2 = unv with { Revision = new(2, 1, 1), QueuedAtTicks = 200, TruncatedRawJsonPayload = "rev2" };
+        await capOne.EnqueueAsync(rev2, token);
+        (await db.SortedSetRangeByRankAsync(live)).Select(v => v.ToString()).ShouldBe(["unit-1"]);
+        (await db.HashGetAsync(livePayloads, "unit-1")).ToString().ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(rev2));
+
+        await db.KeyDeleteAsync([live, livePayloads]);
+        string rev2LegacyJson = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(rev2);
+        await db.SortedSetAddAsync(live, rev2LegacyJson, rev2.QueuedAtTicks);
+        var rev3 = rev2 with { Revision = new(3, 1, 1), QueuedAtTicks = 300, TruncatedRawJsonPayload = "rev3" };
+        await capOne.EnqueueAsync(rev3, token);
+        (await db.SortedSetRangeByRankAsync(live)).Select(v => v.ToString()).ShouldBe(["unit-1"]);
+        (await db.HashGetAsync(livePayloads, "unit-1")).ToString().ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(rev3));
+
+        // 3. Equal or older revision (or unversioned) over own revisioned legacy member at cap 1 -> superseded no-op (does not throw or overwrite).
+        await db.KeyDeleteAsync([live, livePayloads]);
+        string rev3LegacyJson = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(rev3);
+        await db.SortedSetAddAsync(live, rev3LegacyJson, rev3.QueuedAtTicks);
+        await capOne.EnqueueAsync(rev3, token);
+        await capOne.EnqueueAsync(rev2, token);
+        await capOne.EnqueueAsync(unv, token);
+        (await db.SortedSetRangeByRankAsync(live)).Select(v => v.ToString()).ShouldBe([rev3LegacyJson]);
+        (await db.HashGetAsync(livePayloads, "unit-1")).HasValue.ShouldBeFalse();
+
+        // 4. Score-corrupted revisioned legacy member and foreign-case legacy member refuse without mutating.
+        await db.SortedSetAddAsync(live, rev3LegacyJson, rev3.QueuedAtTicks + 50);
+        (await Should.ThrowAsync<InvalidOperationException>(() => capOne.EnqueueAsync(rev3 with { Revision = new(4, 1, 1), QueuedAtTicks = 400 }, token)))
+            .Message.ShouldBe("nl-retry-live-score-conflict");
+        (await db.SortedSetRangeByRankAsync(live)).Select(v => v.ToString()).ShouldBe([rev3LegacyJson]);
+
+        await db.KeyDeleteAsync([live, livePayloads]);
+        string foreignCaseLegacy = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(unv with { CaseId = "other-case" });
+        await db.SortedSetAddAsync(live, foreignCaseLegacy, unv.QueuedAtTicks);
+        (await Should.ThrowAsync<InvalidOperationException>(() => capOne.EnqueueAsync(rev2, token)))
+            .Message.ShouldBe("nl-retry-payload-scope");
+        (await db.SortedSetRangeByRankAsync(live)).Select(v => v.ToString()).ShouldBe([foreignCaseLegacy]);
+
+        // 5. Protected-other-unit negative: unrelated protected unit at cap 1 still refuses admission.
+        await db.KeyDeleteAsync([live, livePayloads]);
+        var otherProt = Record(tenant, "other-prot") with { Revision = new(5, 1, 1), QueuedAtTicks = 150 };
+        await db.SortedSetAddAsync(live, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(otherProt), otherProt.QueuedAtTicks);
+        (await Should.ThrowAsync<InvalidOperationException>(() => capOne.EnqueueAsync(rev2, token)))
+            .Message.ShouldBe("nl-retry-live-capacity-protected");
+        (await db.SortedSetLengthAsync(live)).ShouldBe(1);
+        (await db.HashGetAsync(livePayloads, "unit-1")).HasValue.ShouldBeFalse();
+
+        // 6. Wrong-tenant control legacy member remained untouched.
+        (await db.SortedSetRangeByRankAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(control))).Single().ToString().ShouldBe(ctlLegacyJson);
+    }
+
+    [Theory]
+    [InlineData("nl-retry-payload-scope")]
+    [InlineData("nl-retry-non-initial-pair-unsupported")]
+    [InlineData("nl-retry-revision-invalid")]
+    public async Task PreExistingLiveExcessTrimAdvancesPastUnprovableDeadCounterpart(string counterpartFault)
+    {
+        var token = TestContext.Current.CancellationToken;
+        string tenant = "excess-dead-cp-" + Guid.NewGuid().ToString("N");
+        string control = "excess-dead-ctl-" + Guid.NewGuid().ToString("N");
+        var db = redis.Connection.GetDatabase();
+        string live = FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant);
+        string livePayloads = FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant);
+        string dead = FailedNaturalLanguageEmbeddingRegistry.DeadKey(tenant);
+        string deadPayloads = FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(tenant);
+
+        string BadDeadCounterpart(string unitId) => counterpartFault switch
+        {
+            "nl-retry-payload-scope" => FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(Record(tenant, unitId) with { CaseId = "foreign-case" }),
+            "nl-retry-non-initial-pair-unsupported" => FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(Record(tenant, unitId) with { Revision = new(5, 2, 1), QueuedAtTicks = 50 }),
+            _ => FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(Record(tenant, unitId) with { Revision = new(1, 1, 1), QueuedAtTicks = 50 })
+                .Replace("\"sourceVersion\":1", "\"sourceVersion\":0", StringComparison.Ordinal),
+        };
+        string expectedCounterpartError = counterpartFault == "nl-retry-revision-invalid"
+            ? "nl-retry-payload-scope"
+            : counterpartFault;
+
+        // Control tenant with identical unit IDs admits cleanly.
+        var ctlReg = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 2, DeadRetryQueueMaxEntries = 5 }));
+        await ctlReg.EnqueueAsync(Record(control, "u0") with { QueuedAtTicks = 10 }, token);
+
+        // 1. Cap 2 with 3 pre-existing live entries: u0 (rank 0) has unprovable dead counterpart; u1 (rank 1) & u2 (rank 2) are eligible.
+        // Excess trim must skip u0, trim u1, then admit incoming by evicting u2.
+        var capTwo = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 2, DeadRetryQueueMaxEntries = 5 }));
+        var u0 = Record(tenant, "u0") with { QueuedAtTicks = 100 };
+        var u1 = Record(tenant, "u1") with { QueuedAtTicks = 200 };
+        var u2 = Record(tenant, "u2") with { QueuedAtTicks = 300 };
+        string badDeadBytes = BadDeadCounterpart("u0");
+        await db.SortedSetAddAsync(dead, "u0", 50);
+        await db.HashSetAsync(deadPayloads, "u0", badDeadBytes);
+        await db.SortedSetAddAsync(live, [new("u0", 100), new("u1", 200), new("u2", 300)]);
+        await db.HashSetAsync(livePayloads, [
+            new("u0", FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(u0)),
+            new("u1", FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(u1)),
+            new("u2", FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(u2)),
+        ]);
+
+        var incoming = Record(tenant, "incoming") with { QueuedAtTicks = 400 };
+        await capTwo.EnqueueAsync(incoming, token);
+        (await db.SortedSetRangeByRankAsync(live)).Select(v => v.ToString()).ShouldBe(["u0", "incoming"]);
+        (await db.HashGetAsync(deadPayloads, "u0")).ToString().ShouldBe(badDeadBytes);
+        (await db.SortedSetScoreAsync(dead, "u1")).ShouldBe(200d);
+        (await db.SortedSetScoreAsync(dead, "u2")).ShouldBe(300d);
+
+        // 2. Cap 1 with 2 pre-existing live entries [u0, u1]: trims u1 down to cap 1, then refuses with exact error leaving u0 intact.
+        await db.KeyDeleteAsync([live, livePayloads, dead, deadPayloads]);
+        var capOne = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 1, DeadRetryQueueMaxEntries = 5 }));
+        await db.SortedSetAddAsync(dead, "u0", 50);
+        await db.HashSetAsync(deadPayloads, "u0", badDeadBytes);
+        await db.SortedSetAddAsync(live, [new("u0", 100), new("u1", 200)]);
+        await db.HashSetAsync(livePayloads, [
+            new("u0", FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(u0)),
+            new("u1", FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(u1)),
+        ]);
+        (await Should.ThrowAsync<InvalidOperationException>(() => capOne.EnqueueAsync(Record(tenant, "blocked") with { QueuedAtTicks = 500 }, token)))
+            .Message.ShouldBe(expectedCounterpartError);
+        (await db.SortedSetRangeByRankAsync(live)).Select(v => v.ToString()).ShouldBe(["u0"]);
+        (await db.SortedSetScoreAsync(dead, "u1")).ShouldBe(200d);
+        (await db.HashGetAsync(deadPayloads, "u0")).ToString().ShouldBe(badDeadBytes);
+
+        // 3. All-unprovable dead counterparts refusal control: both u0 and u1 have bad dead counterparts at cap 1 -> refuses cleanly, preserves both.
+        await db.KeyDeleteAsync([live, livePayloads, dead, deadPayloads]);
+        string badDeadU1 = BadDeadCounterpart("u1");
+        await db.SortedSetAddAsync(dead, [new("u0", 50), new("u1", 60)]);
+        await db.HashSetAsync(deadPayloads, [new("u0", badDeadBytes), new("u1", badDeadU1)]);
+        await db.SortedSetAddAsync(live, [new("u0", 100), new("u1", 200)]);
+        await db.HashSetAsync(livePayloads, [
+            new("u0", FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(u0)),
+            new("u1", FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(u1)),
+        ]);
+        (await Should.ThrowAsync<InvalidOperationException>(() => capOne.EnqueueAsync(Record(tenant, "blocked-2") with { QueuedAtTicks = 500 }, token)))
+            .Message.ShouldBe(expectedCounterpartError);
+        (await db.SortedSetRangeByRankAsync(live)).Select(v => v.ToString()).ShouldBe(["u0", "u1"]);
+        (await db.HashGetAsync(deadPayloads, "u0")).ToString().ShouldBe(badDeadBytes);
+        (await db.HashGetAsync(deadPayloads, "u1")).ToString().ShouldBe(badDeadU1);
+
+        // Control tenant untouched.
+        (await db.SortedSetRangeByRankAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(control))).Single().ToString().ShouldBe("u0");
+    }
+
+    [Theory]
+    [InlineData("unqualified-dead")]
+    [InlineData("wrong-scope-dead")]
+    public async Task PreExistingLiveExcessTrimHandlesAllUnprovableDeadQueueWithoutPrematureAbort(string deadFault)
+    {
+        var token = TestContext.Current.CancellationToken;
+        string tenant = "excess-bad-dead-" + Guid.NewGuid().ToString("N");
+        string control = "excess-bad-ctl-" + Guid.NewGuid().ToString("N");
+        var db = redis.Connection.GetDatabase();
+        string live = FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant);
+        string livePayloads = FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant);
+        string dead = FailedNaturalLanguageEmbeddingRegistry.DeadKey(tenant);
+        string deadPayloads = FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(tenant);
+        string expectedError = deadFault == "unqualified-dead"
+            ? "nl-retry-legacy-lineage-reconciliation-required"
+            : "nl-retry-payload-scope";
+        string badDeadBytes = deadFault == "unqualified-dead"
+            ? FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(Record(tenant, "bad-dead"))[..^1] + ",\"extra\":\"x\"}"
+            : FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(Record(control, "bad-dead"));
+
+        var ctlReg = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 1, DeadRetryQueueMaxEntries = 1 }));
+        await ctlReg.EnqueueAsync(Record(control, "u0") with { QueuedAtTicks = 10 }, token);
+
+        // 1. Dead cap 1 is full with unprovable bad-dead. Live cap 1 has 2 pre-existing entries:
+        // rank 0 u0 (needs dead slot -> fails on dead queue), rank 1 corrupt-null (removable directly without dead slot!).
+        // TrimLiveQueueAsync must advance past u0 to remove rank 1, clearing excess!
+        var capOne = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 1, DeadRetryQueueMaxEntries = 1 }));
+        var u0 = Record(tenant, "u0") with { QueuedAtTicks = 100 };
+        await db.SortedSetAddAsync(dead, "bad-dead", 50);
+        await db.HashSetAsync(deadPayloads, "bad-dead", badDeadBytes);
+        await db.SortedSetAddAsync(live, [new("u0", 100), new("corrupt-rank-1", 200)]);
+        await db.HashSetAsync(livePayloads, [
+            new("u0", FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(u0)),
+            new("corrupt-rank-1", "not-json"),
+        ]);
+
+        // Enqueuing a new unit trims corrupt-rank-1 (unwedging live excess) and then refuses on dead queue when trying to move u0.
+        (await Should.ThrowAsync<InvalidOperationException>(() => capOne.EnqueueAsync(Record(tenant, "new-unit") with { QueuedAtTicks = 300 }, token)))
+            .Message.ShouldBe(expectedError);
+        (await db.SortedSetRangeByRankAsync(live)).Select(v => v.ToString()).ShouldBe(["u0"]);
+        (await db.HashGetAsync(livePayloads, "corrupt-rank-1")).HasValue.ShouldBeFalse();
+        (await db.HashGetAsync(deadPayloads, "bad-dead")).ToString().ShouldBe(badDeadBytes);
+
+        // 2. All-unprovable dead queue refusal control: cap 1 live with 2 valid entries [u0, u1], neither in dead, dead cap 1 = [bad-dead].
+        // Must refuse with exact dead-queue error and leave both live entries and bad-dead intact.
+        await db.KeyDeleteAsync([live, livePayloads]);
+        var u1 = Record(tenant, "u1") with { QueuedAtTicks = 200 };
+        await db.SortedSetAddAsync(live, [new("u0", 100), new("u1", 200)]);
+        await db.HashSetAsync(livePayloads, [
+            new("u0", FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(u0)),
+            new("u1", FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(u1)),
+        ]);
+        (await Should.ThrowAsync<InvalidOperationException>(() => capOne.EnqueueAsync(Record(tenant, "blocked") with { QueuedAtTicks = 300 }, token)))
+            .Message.ShouldBe(expectedError);
+        (await db.SortedSetRangeByRankAsync(live)).Select(v => v.ToString()).ShouldBe(["u0", "u1"]);
+        (await db.HashGetAsync(deadPayloads, "bad-dead")).ToString().ShouldBe(badDeadBytes);
+
+        // Control tenant untouched.
+        (await db.SortedSetRangeByRankAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(control))).Single().ToString().ShouldBe("u0");
+    }
+
+    [Fact]
+    public async Task SameUnitLegacyLiveMembersEnforcedAcrossMultiSlotMultiPageDuplicateAndNonFullQueues()
+    {
+        var token = TestContext.Current.CancellationToken;
+        string tenant = "legacy-bypass-" + Guid.NewGuid().ToString("N");
+        string control = "legacy-bypass-ctl-" + Guid.NewGuid().ToString("N");
+        var db = redis.Connection.GetDatabase();
+        string live = FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant);
+        string livePayloads = FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant);
+        string dead = FailedNaturalLanguageEmbeddingRegistry.DeadKey(tenant);
+
+        // Seed wrong-tenant control with identical unit ID "u1" to prove isolation.
+        var ctlLegacy = Record(control, "u1") with { Revision = new(5, 1, 1), QueuedAtTicks = 100 };
+        string ctlLegacyJson = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(ctlLegacy);
+        await db.SortedSetAddAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(control), ctlLegacyJson, ctlLegacy.QueuedAtTicks);
+
+        // 1. Multi-slot cap-2 full queue: unprovable/wrong-scope/non-initial-pair same-unit legacy member + eligible peer.
+        // Must refuse the same-unit conflict WITHOUT evicting eligiblePeer or admitting incoming alongside the conflicting legacy member.
+        var capTwo = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 2, DeadRetryQueueMaxEntries = 5 }));
+        var peer = Record(tenant, "peer-elig") with { QueuedAtTicks = 200 };
+        var incomingU1 = Record(tenant, "u1") with { Revision = new(6, 1, 1), QueuedAtTicks = 300 };
+        (string BadJson, string ExpectedError)[] conflictCases =
+        [
+            (FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(Record(tenant, "u1"))[..^1] + ",\"extra\":\"x\"}", "nl-retry-legacy-lineage-reconciliation-required"),
+            (FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(Record(tenant, "u1") with { CaseId = "other-case" }), "nl-retry-payload-scope"),
+            (FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(Record(control, "u1")), "nl-retry-payload-scope"),
+            (FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(Record(tenant, "u1") with { Revision = new(5, 2, 1), QueuedAtTicks = 100 }), "nl-retry-non-initial-pair-unsupported"),
+        ];
+        foreach (var (badJson, expectedError) in conflictCases)
+        {
+            await db.KeyDeleteAsync([live, livePayloads, dead]);
+            await db.SortedSetAddAsync(live, [new(badJson, 100), new(peer.MemoryUnitId, peer.QueuedAtTicks)]);
+            await db.HashSetAsync(livePayloads, peer.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(peer));
+
+            (await Should.ThrowAsync<InvalidOperationException>(() => capTwo.EnqueueAsync(incomingU1, token)))
+                .Message.ShouldBe(expectedError);
+            (await db.SortedSetRangeByRankAsync(live)).Select(v => v.ToString()).ShouldBe([badJson, peer.MemoryUnitId]);
+            (await db.HashGetAsync(livePayloads, "u1")).HasValue.ShouldBeFalse();
+            (await db.SortedSetLengthAsync(dead)).ShouldBe(0);
+        }
+
+        // 2. Multi-page (> 100 entries) AND duplicate same-unit legacy members (v5 at rank 0 before v10 at rank >= 100):
+        await db.KeyDeleteAsync([live, livePayloads, dead]);
+        var capLarge = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 120, DeadRetryQueueMaxEntries = 20 }));
+        var u1V5 = Record(tenant, "u1") with { Revision = new(5, 1, 1), QueuedAtTicks = 10 };
+        var u1V10 = Record(tenant, "u1") with { Revision = new(10, 1, 1), QueuedAtTicks = 2000 };
+        string u1V5Json = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(u1V5);
+        string u1V10Json = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(u1V10);
+        List<SortedSetEntry> seededLive = [new(u1V5Json, u1V5.QueuedAtTicks), new(u1V10Json, u1V10.QueuedAtTicks)];
+        List<HashEntry> seededPayloads = [];
+        for (int i = 0; i < 118; i++)
+        {
+            var p = Record(tenant, $"peer-{i:D3}") with { QueuedAtTicks = 100 + i };
+            seededLive.Add(new(p.MemoryUnitId, p.QueuedAtTicks));
+            seededPayloads.Add(new(p.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(p)));
+        }
+        await db.SortedSetAddAsync(live, seededLive.ToArray());
+        await db.HashSetAsync(livePayloads, seededPayloads.ToArray());
+        (await db.SortedSetLengthAsync(live)).ShouldBe(120);
+
+        // Enqueuing v7 (newer than rank-0 v5, older than rank-119 v10): must NOT evict any page-0 peer and must NOT admit v7 or delete v5/v10.
+        await capLarge.EnqueueAsync(Record(tenant, "u1") with { Revision = new(7, 1, 1), QueuedAtTicks = 3000 }, token);
+        (await db.SortedSetLengthAsync(dead)).ShouldBe(0);
+        (await db.SortedSetLengthAsync(live)).ShouldBe(120);
+        (await db.SortedSetScoreAsync(live, u1V5Json)).ShouldBe(10d);
+        (await db.SortedSetScoreAsync(live, u1V10Json)).ShouldBe(2000d);
+        (await db.HashGetAsync(livePayloads, "u1")).HasValue.ShouldBeFalse();
+
+        // Enqueuing v12 (newer than BOTH v5 and v10): atomically removes BOTH legacy members and admits modern v12 without evicting any peer!
+        var u1V12 = Record(tenant, "u1") with { Revision = new(12, 1, 1), QueuedAtTicks = 4000, TruncatedRawJsonPayload = "v12" };
+        await capLarge.EnqueueAsync(u1V12, token);
+        (await db.SortedSetLengthAsync(dead)).ShouldBe(0);
+        (await db.SortedSetLengthAsync(live)).ShouldBe(119);
+        (await db.SortedSetScoreAsync(live, u1V5Json)).ShouldBeNull();
+        (await db.SortedSetScoreAsync(live, u1V10Json)).ShouldBeNull();
+        (await db.HashGetAsync(livePayloads, "u1")).ToString().ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(u1V12));
+
+        // Multi-page conflict at rank >= 100 ahead of 119 page-0 peers: refuses with nl-retry-payload-scope and evicts zero peers.
+        await db.KeyDeleteAsync([live, livePayloads, dead]);
+        string foreignRank119 = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(Record(tenant, "u1") with { CaseId = "foreign-case", QueuedAtTicks = 5000 });
+        await db.SortedSetAddAsync(live, [.. seededLive.Skip(2), new(foreignRank119, 5000), new("peer-extra", 50)]);
+        await db.HashSetAsync(livePayloads, [.. seededPayloads, new("peer-extra", FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(Record(tenant, "peer-extra") with { QueuedAtTicks = 50 }))]);
+        (await Should.ThrowAsync<InvalidOperationException>(() => capLarge.EnqueueAsync(u1V12, token)))
+            .Message.ShouldBe("nl-retry-payload-scope");
+        (await db.SortedSetLengthAsync(dead)).ShouldBe(0);
+        (await db.HashGetAsync(livePayloads, "u1")).HasValue.ShouldBeFalse();
+
+        // 3. Non-full live queue (liveCard < _liveMaxEntries) re-enqueue over existing legacy member:
+        var capTen = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 10, DeadRetryQueueMaxEntries = 10 }));
+
+        // 3a. Stale revision and unversioned over existing revisioned legacy member v5 -> suppressed no-op, no split modern + legacy duplicate.
+        await db.KeyDeleteAsync([live, livePayloads, dead]);
+        await db.SortedSetAddAsync(live, u1V5Json, u1V5.QueuedAtTicks);
+        await capTen.EnqueueAsync(Record(tenant, "u1") with { Revision = new(3, 1, 1), QueuedAtTicks = 20 }, token);
+        await capTen.EnqueueAsync(Record(tenant, "u1") with { QueuedAtTicks = 25 }, token);
+        (await db.SortedSetRangeByRankAsync(live)).Select(v => v.ToString()).ShouldBe([u1V5Json]);
+        (await db.HashGetAsync(livePayloads, "u1")).HasValue.ShouldBeFalse();
+
+        // 3b. Foreign-case incoming over existing legacy member on non-full queue -> refuses without creating split entry.
+        (await Should.ThrowAsync<InvalidOperationException>(() => capTen.EnqueueAsync(Record(tenant, "u1") with { CaseId = "other-case", Revision = new(6, 1, 1), QueuedAtTicks = 30 }, token)))
+            .Message.ShouldBe("nl-retry-payload-scope");
+        (await db.SortedSetRangeByRankAsync(live)).Select(v => v.ToString()).ShouldBe([u1V5Json]);
+        (await db.HashGetAsync(livePayloads, "u1")).HasValue.ShouldBeFalse();
+
+        // 3c. Valid newer revision over existing legacy member on non-full queue -> atomically replaces legacy with modern (no duplicate).
+        var u1V6 = Record(tenant, "u1") with { Revision = new(6, 1, 1), QueuedAtTicks = 40, TruncatedRawJsonPayload = "v6" };
+        await capTen.EnqueueAsync(u1V6, token);
+        (await db.SortedSetRangeByRankAsync(live)).Select(v => v.ToString()).ShouldBe(["u1"]);
+        (await db.HashGetAsync(livePayloads, "u1")).ToString().ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(u1V6));
+
+        // 3d. Valid same-case unversioned over existing unversioned legacy member on non-full queue -> atomically replaces legacy with modern.
+        await db.KeyDeleteAsync([live, livePayloads]);
+        var u1Unv = Record(tenant, "u1") with { QueuedAtTicks = 50 };
+        string u1UnvJson = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(u1Unv);
+        await db.SortedSetAddAsync(live, u1UnvJson, u1Unv.QueuedAtTicks);
+        var u1UnvNext = u1Unv with { QueuedAtTicks = 60, TruncatedRawJsonPayload = "unv-next" };
+        await capTen.EnqueueAsync(u1UnvNext, token);
+        (await db.SortedSetRangeByRankAsync(live)).Select(v => v.ToString()).ShouldBe(["u1"]);
+        (await db.HashGetAsync(livePayloads, "u1")).ToString().ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(u1UnvNext));
+
+        // 4. Wrong-tenant control legacy member remained untouched.
+        (await db.SortedSetRangeByRankAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(control))).Single().ToString().ShouldBe(ctlLegacyJson);
+    }
+
+    [Theory]
+    [InlineData("duplicate-legacy")]
+    [InlineData("modern-plus-legacy")]
+    public async Task PeerEvictionAndOverflowNeverSplitPeerWithAdditionalLegacyMembers(string shape)
+    {
+        var token = TestContext.Current.CancellationToken;
+        string tenant = "peer-split-guard-" + Guid.NewGuid().ToString("N");
+        var db = redis.Connection.GetDatabase();
+        string live = FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant);
+        string livePayloads = FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant);
+        string dead = FailedNaturalLanguageEmbeddingRegistry.DeadKey(tenant);
+        string deadPayloads = FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(tenant);
+
+        var peer1 = Record(tenant, "peer-dup") with { QueuedAtTicks = 100, TruncatedRawJsonPayload = "p1" };
+        var peer2 = Record(tenant, "peer-dup") with { QueuedAtTicks = 200, TruncatedRawJsonPayload = "p2" };
+        string peer1Json = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(peer1);
+        string peer2Json = FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(peer2);
+
+        async Task SeedPeerAsync()
+        {
+            await db.KeyDeleteAsync([live, livePayloads, dead, deadPayloads]);
+            if (shape == "duplicate-legacy")
+            {
+                await db.SortedSetAddAsync(live, [new(peer1Json, 100), new(peer2Json, 200)]);
+            }
+            else
+            {
+                await db.SortedSetAddAsync(live, [new(peer1.MemoryUnitId, 100), new(peer2Json, 200)]);
+                await db.HashSetAsync(livePayloads, peer1.MemoryUnitId, peer1Json);
+            }
+        }
+
+        // 1. moveLive at cap 2 with ONLY peer-dup's two members: refuses eviction instead of splitting peer-dup across LiveKey and DeadKey.
+        var capTwo = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 2, DeadRetryQueueMaxEntries = 5 }));
+        await SeedPeerAsync();
+        (await Should.ThrowAsync<InvalidOperationException>(() => capTwo.EnqueueAsync(Record(tenant, "incoming") with { QueuedAtTicks = 300 }, token)))
+            .Message.ShouldBe("nl-retry-live-capacity-protected");
+        (await db.SortedSetLengthAsync(live)).ShouldBe(2);
+        (await db.SortedSetLengthAsync(dead)).ShouldBe(0);
+
+        // 2. moveLive at cap 3 with eligible peer at rank 2: skips peer-dup, evicts eligible peer, leaves peer-dup unsplit in LiveKey.
+        var capThree = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            Options.Create(new NaturalLanguageDescriptionOptions { LiveRetryQueueMaxEntries = 3, DeadRetryQueueMaxEntries = 5 }));
+        await SeedPeerAsync();
+        var elig = Record(tenant, "peer-elig") with { QueuedAtTicks = 250 };
+        await db.SortedSetAddAsync(live, elig.MemoryUnitId, elig.QueuedAtTicks);
+        await db.HashSetAsync(livePayloads, elig.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(elig));
+        var admitted = Record(tenant, "admitted") with { QueuedAtTicks = 400 };
+        await capThree.EnqueueAsync(admitted, token);
+        (await db.SortedSetRangeByRankAsync(dead)).Select(v => v.ToString()).ShouldBe([elig.MemoryUnitId]);
+        (await db.SortedSetLengthAsync(live)).ShouldBe(3);
+        (await db.SortedSetScoreAsync(live, peer2Json)).ShouldBe(200d);
+        (await db.SortedSetScoreAsync(live, admitted.MemoryUnitId)).ShouldBe(400d);
+
+        // 3. mode=='overflow' (pre-existing excess at cap 2 with 3 entries [peer-dup x2, peer-elig]):
+        // refuses to overflow peer-dup, trims peer-elig instead, leaving peer-dup unsplit in LiveKey.
+        await SeedPeerAsync();
+        await db.SortedSetAddAsync(live, elig.MemoryUnitId, elig.QueuedAtTicks);
+        await db.HashSetAsync(livePayloads, elig.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(elig));
+        (await Should.ThrowAsync<InvalidOperationException>(() => capTwo.EnqueueAsync(Record(tenant, "blocked-excess") with { QueuedAtTicks = 500 }, token)))
+            .Message.ShouldBe("nl-retry-live-capacity-protected");
+        (await db.SortedSetRangeByRankAsync(dead)).Select(v => v.ToString()).ShouldBe([elig.MemoryUnitId]);
+        (await db.SortedSetLengthAsync(live)).ShouldBe(2);
+        (await db.SortedSetScoreAsync(live, peer2Json)).ShouldBe(200d);
     }
 
     private static HashEntry[] Fields(string unit, string content) => [new("memoryUnitId", unit), new("caseId", "case"), new("embedding", new byte[] { 1, 0, 0, 0 }), new("naturalLanguageDescription", content)];

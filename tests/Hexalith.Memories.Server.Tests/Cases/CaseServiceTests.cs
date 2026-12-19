@@ -1333,6 +1333,10 @@ public class CaseServiceTests
     [InlineData(-1, "case-001,foreign", false)]
     [InlineData(1, "foreign", false)]
     [InlineData(1, "case-001,foreign", false)]
+    [InlineData(-1, "<unscoped>", false)]
+    [InlineData(1, "<unscoped>", false)]
+    [InlineData(-1, "case-001,<unscoped>", false)]
+    [InlineData(1, "case-001,<unscoped>", false)]
     public async Task DeleteMemoryUnitAsync_RequiresConsistentGraphAndInventoryOwnership(int ownership, string owners, bool allowed)
     {
         var (redis, database) = CreateMockRedis();
@@ -1346,7 +1350,10 @@ public class CaseServiceTests
         database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Is<RedisKey[]>(keys => keys.Length == 1), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
             .Returns(RedisResult.Create((RedisValue)ownership));
         builder.BuildListProjectedUnitCasesForDeletion("unit").Returns(("MATCH owners", new Dictionary<string, object>()));
-        RedisResult rows = CreateFalkorDbResultWithMuIds(owners.Split(',', StringSplitOptions.RemoveEmptyEntries), "caseId");
+        string[] parsedOwners = owners.Split(',', StringSplitOptions.RemoveEmptyEntries)
+            .Select(value => value == "<unscoped>" ? string.Empty : value)
+            .ToArray();
+        RedisResult rows = CreateFalkorDbResultWithMuIds(parsedOwners, "caseId");
         graphDb.ExecuteAsync(Arg.Any<string>(), Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>())
             .Returns(rows, CreateEmptyFalkorDbResult());
         graphDb.ExecuteAsync(Arg.Any<string>(), Arg.Any<object[]>()).Returns(rows, CreateEmptyFalkorDbResult());
@@ -1487,6 +1494,34 @@ public class CaseServiceTests
 
         commands.AcceptedCommands.ShouldBeEmpty();
         workflows.ScheduledWorkflows.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task DeleteMemoryUnitAsync_AllowsSameCaseTombstoneRetryAndRefusesForeignTombstone()
+    {
+        var (redis, db) = CreateMockRedis();
+        var (graph, graphDb) = CreateMockFalkorDb();
+        var commands = new CapturingCommandStore();
+        var workflows = new CapturingProjectionWorkflowScheduler();
+        var service = new CaseService(redis, graph, new GraphQueryBuilder(), CreateMockActivityService(), CreateMockWorkflowClient(),
+            CreateMockActorProxyFactory(), NullLogger<CaseService>.Instance, commands, workflows);
+
+        // Foreign tombstone owner returned by BuildListProjectedUnitCasesForDeletion refuses before EventStore acceptance.
+        RedisResult foreignTomb = CreateFalkorDbResultWithMuIds(["case-foreign"], "caseId");
+        graphDb.ExecuteAsync(Arg.Any<string>(), Arg.Any<object[]>()).Returns(foreignTomb);
+        graphDb.ExecuteAsync(Arg.Any<string>(), Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>()).Returns(foreignTomb);
+        (await service.DeleteMemoryUnitAsync("tenant-1", "case-001", "mu-tomb", TestContext.Current.CancellationToken)).ShouldBeFalse();
+        commands.AcceptedCommands.ShouldBeEmpty();
+        workflows.ScheduledWorkflows.ShouldBeEmpty();
+
+        // Same-case tombstone retry with absent syntax succeeds.
+        RedisResult sameTomb = CreateFalkorDbResultWithMuIds(["case-001"], "caseId");
+        RedisResult noAnnotations = CreateEmptyFalkorDbResult();
+        graphDb.ExecuteAsync(Arg.Any<string>(), Arg.Any<object[]>()).Returns(sameTomb, noAnnotations);
+        graphDb.ExecuteAsync(Arg.Any<string>(), Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>()).Returns(sameTomb, noAnnotations);
+        (await service.DeleteMemoryUnitAsync("tenant-1", "case-001", "mu-tomb", TestContext.Current.CancellationToken)).ShouldBeTrue();
+        commands.AcceptedCommands.Count.ShouldBe(1);
+        workflows.ScheduledWorkflows.Count.ShouldBe(1);
     }
 
     [Fact]

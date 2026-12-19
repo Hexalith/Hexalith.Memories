@@ -111,11 +111,18 @@ public sealed partial class GraphQueryBuilder : IGraphQueryBuilder
         const string query = """
             OPTIONAL MATCH (t:MemoryUnitTombstone {id:$id})
             OPTIONAL MATCH (prior:MemoryUnit {id:$id})
-            OPTIONAL MATCH (f:MemoryUnitProjectionFence {id:$id, initialPair:true})
+            OPTIONAL MATCH (f:MemoryUnitProjectionFence {id:$id})
+            WHERE f.initialPair=true OR f.caseId IS NULL OR f.caseId<>$caseId
+            OPTIONAL MATCH (sib:MemoryUnitProjection {id:$id})
+            WHERE coalesce(sib.caseId,'')<>$caseId
+            OPTIONAL MATCH (sibOwner:CaseProjection)-[:CONTAINS]->(:MemoryUnitProjection {id:$id})
+            WHERE coalesce(sibOwner.id,'')<>$caseId
+            OPTIONAL MATCH (owner:Case)-[:CONTAINS]->(prior)
+            WHERE coalesce(owner.id,'')<>$caseId
             OPTIONAL MATCH (prior)-[r]-(peer:MemoryUnit)
-            WHERE type(r) IN ['CAUSED_BY','CORRELATED_WITH','ANNOTATES'] AND coalesce(peer.caseId,'')<>$caseId
-            WITH t, f, prior, count(r) AS conflicts, coalesce(prior.isStub, false) AS previousIsStub, prior.stubCreatedAt AS stubCreatedAt
-            FOREACH (_ IN CASE WHEN t IS NULL AND f IS NULL AND conflicts=0 AND prior.sourceVersion IS NULL
+            WHERE type(r) IN ['CAUSED_BY','CORRELATED_WITH','ANNOTATES','REFERENCES'] AND coalesce(peer.caseId,'')<>$caseId
+            WITH t, prior, count(f) AS fences, count(owner)+count(r)+count(sib)+count(sibOwner) AS conflicts, coalesce(prior.isStub, false) AS previousIsStub, prior.stubCreatedAt AS stubCreatedAt
+            FOREACH (_ IN CASE WHEN t IS NULL AND fences=0 AND conflicts=0 AND prior.sourceVersion IS NULL
                     AND prior.projectionKey IS NULL AND (prior.caseId IS NULL OR prior.caseId=$caseId) THEN [1] ELSE [] END |
                 MERGE (m:MemoryUnit {id: $id})
                 SET m.caseId = $caseId, m.content = $content, m.contentHash = $contentHash, m.sourceUri = $sourceUri,
@@ -249,13 +256,20 @@ public sealed partial class GraphQueryBuilder : IGraphQueryBuilder
         ArgumentException.ThrowIfNullOrWhiteSpace(memoryUnitId);
         const string query = """
             MATCH (m {id:$id})
-            WHERE (m:MemoryUnit OR m:MemoryUnitProjection OR m:MemoryUnitProjectionFence)
-                AND m.caseId IS NOT NULL
-            RETURN DISTINCT m.caseId AS caseId LIMIT 2
+            WHERE m:MemoryUnit OR m:MemoryUnitProjection OR m:MemoryUnitProjectionFence
+            OPTIONAL MATCH (c)-[:CONTAINS]->(m)
+            WHERE (c:Case AND m:MemoryUnit) OR (c:CaseProjection AND m:MemoryUnitProjection)
+            WITH m, count(c) AS containers
+            WHERE m.caseId IS NOT NULL OR containers=0
+            RETURN DISTINCT coalesce(m.caseId, '') AS caseId LIMIT 2
             UNION
             MATCH (c)-[:CONTAINS]->(m {id:$id})
             WHERE (c:Case AND m:MemoryUnit) OR (c:CaseProjection AND m:MemoryUnitProjection)
-            RETURN DISTINCT c.id AS caseId LIMIT 2
+            RETURN DISTINCT coalesce(c.id, '') AS caseId LIMIT 2
+            UNION
+            MATCH (t:MemoryUnitTombstone {id:$id})
+            WHERE t.caseId IS NOT NULL
+            RETURN DISTINCT t.caseId AS caseId LIMIT 2
             """;
         return (query, new Dictionary<string, object> { ["id"] = memoryUnitId });
     }
@@ -352,10 +366,20 @@ public sealed partial class GraphQueryBuilder : IGraphQueryBuilder
                 ? ", m.caseId=owner, m.annotationStub=true"
                 : ", m.caseId=owner, m.projectionStub=true";
         }
+        string fenceFilter = caseId is not null || peerId is not null
+            ? " WHERE f.initialPair=true OR f.caseId IS NULL OR f.caseId<>owner "
+            : " ";
+        string siblingGuard = caseId is not null || peerId is not null
+            ? "OPTIONAL MATCH (sib:MemoryUnitProjection {id:$id}) WHERE coalesce(sib.caseId,'')<>owner OPTIONAL MATCH (sibOwner:CaseProjection)-[:CONTAINS]->(:MemoryUnitProjection {id:$id}) WHERE coalesce(sibOwner.id,'')<>owner "
+            : "OPTIONAL MATCH (sib:MemoryUnitProjection {id:$id}) ";
+        string withOwner = caseId is not null || peerId is not null
+            ? "WITH owner, t, count(f)+count(sib)+count(sibOwner) AS fences "
+            : "WITH t, count(f)+count(sib) AS fences ";
         string query = scope + """
             OPTIONAL MATCH (t:MemoryUnitTombstone {id:$id})
-            OPTIONAL MATCH (f:MemoryUnitProjectionFence {id:$id, initialPair:true})
-            FOREACH (_ IN CASE WHEN t IS NULL AND f IS NULL THEN [1] ELSE [] END |
+            OPTIONAL MATCH (f:MemoryUnitProjectionFence {id:$id})
+            """ + fenceFilter + siblingGuard + withOwner + """
+            FOREACH (_ IN CASE WHEN t IS NULL AND fences=0 THEN [1] ELSE [] END |
                 MERGE (m:MemoryUnit {id: $id})
                 ON CREATE SET m.isStub = true, m.stubCreatedAt = $stubCreatedAt
             """ + properties + ")";
@@ -386,8 +410,10 @@ public sealed partial class GraphQueryBuilder : IGraphQueryBuilder
         const string query = """
             OPTIONAL MATCH (t:MemoryUnitTombstone {id:$id})
             WITH t WHERE t.caseId IS NULL
+            OPTIONAL MATCH (f:MemoryUnitProjectionFence {id:$id})
+            WITH t, count(f) AS fences
             MATCH (m {id:$id})
-            WHERE (m:MemoryUnit AND m.sourceVersion IS NULL)
+            WHERE (t IS NULL AND fences=0 AND m:MemoryUnit AND m.sourceVersion IS NULL AND m.projectionKey IS NULL)
                OR (t IS NOT NULL AND (m:MemoryUnit OR m:MemoryUnitProjection OR m:MemoryUnitProjectionFence))
             OPTIONAL MATCH (m)-[obsolete]-()
             WHERE t IS NOT NULL OR obsolete.projectionKey IS NULL
@@ -399,6 +425,8 @@ public sealed partial class GraphQueryBuilder : IGraphQueryBuilder
             FOREACH (_ IN CASE WHEN degree>0 THEN [1] ELSE [] END |
                 SET m={id:m.id, caseId:m.caseId, stubCreatedAt:m.stubCreatedAt, isStub:true,
                     projectionStub:CASE WHEN m.projectionStub=true AND m.isStub=true AND m.content IS NULL
+                        AND m.projectionKey IS NULL THEN true ELSE false END,
+                    annotationStub:CASE WHEN m.annotationStub=true AND m.isStub=true AND m.content IS NULL
                         AND m.projectionKey IS NULL THEN true ELSE false END})
             """;
 
@@ -665,25 +693,39 @@ public sealed partial class GraphQueryBuilder : IGraphQueryBuilder
 
     private static string CompatibilityProjectionEdgeGuard(EdgeType edgeType)
     {
-        if (edgeType == EdgeType.References) { return string.Empty; }
         if (edgeType == EdgeType.Contains)
         {
-            return " OPTIONAL MATCH (f:MemoryUnitProjectionFence {id:$targetId, initialPair:true}) OPTIONAL MATCH (d:MemoryUnitTombstone {id:$targetId}) WITH s, t, f, d WHERE t.sourceVersion IS NULL AND f IS NULL AND d IS NULL AND t.caseId=s.id";
+            return " OPTIONAL MATCH (f:MemoryUnitProjectionFence {id:$targetId}) WHERE f.initialPair=true OR f.caseId IS NULL OR f.caseId<>s.id OPTIONAL MATCH (sib:MemoryUnitProjection {id:$targetId}) WHERE coalesce(sib.caseId,'')<>s.id OPTIONAL MATCH (sibOwner:CaseProjection)-[:CONTAINS]->(:MemoryUnitProjection {id:$targetId}) WHERE coalesce(sibOwner.id,'')<>s.id OPTIONAL MATCH (d:MemoryUnitTombstone {id:$targetId}) WITH s, t, d, count(f)+count(sib)+count(sibOwner) AS fences WHERE t.sourceVersion IS NULL AND t.projectionKey IS NULL AND fences=0 AND d IS NULL AND t.caseId=s.id";
         }
 
         // Stub creation and edge creation are separate commands. Resolve both endpoints
-        // again under the write lock, including the case and both terminal markers.
+        // again under the write lock, including the case, all fences and both terminal markers.
         const string endpoints = """
              OPTIONAL MATCH (sd:MemoryUnitTombstone {id:$sourceId})
              OPTIONAL MATCH (td:MemoryUnitTombstone {id:$targetId})
-             OPTIONAL MATCH (sf:MemoryUnitProjectionFence {id:$sourceId, initialPair:true})
-             OPTIONAL MATCH (tf:MemoryUnitProjectionFence {id:$targetId, initialPair:true})
-             WITH s, t, sd, td, sf, tf
+             OPTIONAL MATCH (sfInitial:MemoryUnitProjectionFence {id:$sourceId, initialPair:true})
+             OPTIONAL MATCH (tfInitial:MemoryUnitProjectionFence {id:$targetId, initialPair:true})
+             OPTIONAL MATCH (sfConflict:MemoryUnitProjectionFence {id:$sourceId})
+             WHERE sfConflict.caseId IS NULL OR sfConflict.caseId<>s.caseId
+             OPTIONAL MATCH (tfConflict:MemoryUnitProjectionFence {id:$targetId})
+             WHERE tfConflict.caseId IS NULL OR tfConflict.caseId<>t.caseId
+             OPTIONAL MATCH (ssib:MemoryUnitProjection {id:$sourceId})
+             WHERE coalesce(ssib.caseId,'')<>s.caseId
+             OPTIONAL MATCH (tsib:MemoryUnitProjection {id:$targetId})
+             WHERE coalesce(tsib.caseId,'')<>t.caseId
+             OPTIONAL MATCH (ssibOwner:CaseProjection)-[:CONTAINS]->(:MemoryUnitProjection {id:$sourceId})
+             WHERE coalesce(ssibOwner.id,'')<>s.caseId
+             OPTIONAL MATCH (tsibOwner:CaseProjection)-[:CONTAINS]->(:MemoryUnitProjection {id:$targetId})
+             WHERE coalesce(tsibOwner.id,'')<>t.caseId
+             WITH s, t, sd, td, count(sfInitial) AS sfInitials, count(tfInitial) AS tfInitials,
+                  count(sfConflict)+count(ssib)+count(ssibOwner) AS sfConflicts,
+                  count(tfConflict)+count(tsib)+count(tsibOwner) AS tfConflicts
              WHERE sd IS NULL AND td IS NULL AND s.caseId=t.caseId AND s.caseId<>''
+               AND sfConflicts=0 AND tfConflicts=0
             """;
         return endpoints + (edgeType == EdgeType.Annotates
-            ? " AND sf IS NULL AND s.sourceVersion IS NULL AND (tf IS NULL OR tf.caseId=t.caseId)"
-            : " AND tf IS NULL AND t.sourceVersion IS NULL AND t.projectionKey IS NULL AND (sf IS NULL OR sf.caseId=s.caseId)");
+            ? " AND sfInitials=0 AND s.sourceVersion IS NULL AND s.projectionKey IS NULL"
+            : " AND tfInitials=0 AND t.sourceVersion IS NULL AND t.projectionKey IS NULL");
     }
 
     /// <inheritdoc/>

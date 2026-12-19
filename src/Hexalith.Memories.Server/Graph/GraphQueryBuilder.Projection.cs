@@ -40,7 +40,16 @@ public sealed partial class GraphQueryBuilder
             OPTIONAL MATCH (prior)-[annotation:ANNOTATES]->()
             OPTIONAL MATCH (other:MemoryUnitProjectionFence {id:$id})
             WHERE other.caseId IS NULL OR other.caseId<>$caseId
-            WITH t, prior, f, count(owner)+count(annotation) AS ownershipLinks, count(other) AS conflicts
+            OPTIONAL MATCH (otherNode {id:$id})
+            WHERE (otherNode:MemoryUnit OR otherNode:MemoryUnitProjection)
+                AND (prior IS NULL OR id(otherNode)<>id(prior))
+                AND (otherNode.caseId IS NULL OR otherNode.caseId<>$caseId)
+            OPTIONAL MATCH (otherOwner)-[:CONTAINS]->(otherOwned {id:$id})
+            WHERE ((otherOwner:Case AND otherOwned:MemoryUnit) OR (otherOwner:CaseProjection AND otherOwned:MemoryUnitProjection))
+                AND (prior IS NULL OR id(otherOwned)<>id(prior))
+                AND coalesce(otherOwner.id,'')<>$caseId
+            WITH t, prior, f, count(owner)+count(annotation) AS ownershipLinks,
+                count(other)+count(otherNode)+count(otherOwner) AS conflicts
             WHERE t IS NULL AND conflicts=0
                 AND (prior.projectionKey IS NULL OR prior.projectionKey=$projectionKey)
                 AND (prior IS NULL OR prior.caseId=$caseId OR
@@ -67,11 +76,11 @@ public sealed partial class GraphQueryBuilder
                 ((type(r)='CONTAINS' AND old.id<>$caseId) OR
                  (type(r)='CAUSED_BY' AND old.id<>$causationId) OR
                  (type(r)='CORRELATED_WITH' AND old.id<>$correlationId)))
-                OR (type(r) IN ['CAUSED_BY','CORRELATED_WITH'] AND old.caseId IS NOT NULL AND old.caseId<>$caseId)
+                OR (type(r) IN ['CAUSED_BY','CORRELATED_WITH','REFERENCES','ANNOTATES'] AND coalesce(old.caseId,'')<>$caseId)
             DELETE r
             WITH DISTINCT m, previousIsStub, stubCreatedAt
             OPTIONAL MATCH (m)-[crossCase]->(neighbor)
-            WHERE type(crossCase) IN ['CAUSED_BY','CORRELATED_WITH'] AND neighbor.caseId IS NOT NULL AND neighbor.caseId<>$caseId
+            WHERE type(crossCase) IN ['CAUSED_BY','CORRELATED_WITH','REFERENCES','ANNOTATES'] AND coalesce(neighbor.caseId,'')<>$caseId
             DELETE crossCase
             WITH DISTINCT m, previousIsStub, stubCreatedAt
             MERGE (c:{{caseLabel}} {id:$caseId{{pairProperties}}})
@@ -80,18 +89,29 @@ public sealed partial class GraphQueryBuilder
                 contains.origin=$origin, contains.createdAt=coalesce(contains.createdAt,$projectedAt)
             WITH m, previousIsStub, stubCreatedAt
             OPTIONAL MATCH (erasedCause:MemoryUnitTombstone {id:$causationId})
-            OPTIONAL MATCH (erasedCorrelation:MemoryUnitTombstone {id:$correlationId})
-            OPTIONAL MATCH (priorCause:{{memoryLabel}} {id:$causationId{{pairProperties}}})
-            OPTIONAL MATCH (priorRoot:{{memoryLabel}} {id:$correlationId{{pairProperties}}})
-            FOREACH (_ IN CASE WHEN $causationId<>'' AND erasedCause IS NULL
-                    AND (priorCause IS NULL OR priorCause.caseId=$caseId) THEN [1] ELSE [] END |
+            OPTIONAL MATCH (causeConflict {id:$causationId})
+            WHERE (causeConflict:MemoryUnit OR causeConflict:MemoryUnitProjection OR causeConflict:MemoryUnitProjectionFence)
+                AND (causeConflict.caseId IS NULL OR causeConflict.caseId<>$caseId)
+            OPTIONAL MATCH (causeOwner)-[:CONTAINS]->(causeNode {id:$causationId})
+            WHERE ((causeOwner:Case AND causeNode:MemoryUnit) OR (causeOwner:CaseProjection AND causeNode:MemoryUnitProjection))
+                AND coalesce(causeOwner.id,'')<>$caseId
+            WITH m, previousIsStub, stubCreatedAt, erasedCause, count(causeConflict)+count(causeOwner) AS causeConflicts
+            FOREACH (_ IN CASE WHEN $causationId<>'' AND erasedCause IS NULL AND causeConflicts=0 THEN [1] ELSE [] END |
                 MERGE (cause:{{memoryLabel}} {id:$causationId{{pairProperties}}})
                 ON CREATE SET cause.isStub=true, cause.stubCreatedAt=$projectedAt, cause.caseId=$caseId, cause.projectionStub=true
                 MERGE (cause)-[causedBy:CAUSED_BY]->(m)
                 SET causedBy.projectionKey=$projectionKey, causedBy.sourceVersion=$sourceVersion, causedBy.confidence=$causedByConfidence,
                     causedBy.origin=$origin, causedBy.createdAt=coalesce(causedBy.createdAt,$projectedAt))
-            FOREACH (_ IN CASE WHEN $correlationId<>'' AND erasedCorrelation IS NULL
-                    AND (priorRoot IS NULL OR priorRoot.caseId=$caseId) THEN [1] ELSE [] END |
+            WITH m, previousIsStub, stubCreatedAt
+            OPTIONAL MATCH (erasedCorrelation:MemoryUnitTombstone {id:$correlationId})
+            OPTIONAL MATCH (rootConflict {id:$correlationId})
+            WHERE (rootConflict:MemoryUnit OR rootConflict:MemoryUnitProjection OR rootConflict:MemoryUnitProjectionFence)
+                AND (rootConflict.caseId IS NULL OR rootConflict.caseId<>$caseId)
+            OPTIONAL MATCH (rootOwner)-[:CONTAINS]->(rootNode {id:$correlationId})
+            WHERE ((rootOwner:Case AND rootNode:MemoryUnit) OR (rootOwner:CaseProjection AND rootNode:MemoryUnitProjection))
+                AND coalesce(rootOwner.id,'')<>$caseId
+            WITH m, previousIsStub, stubCreatedAt, erasedCorrelation, count(rootConflict)+count(rootOwner) AS rootConflicts
+            FOREACH (_ IN CASE WHEN $correlationId<>'' AND erasedCorrelation IS NULL AND rootConflicts=0 THEN [1] ELSE [] END |
                 MERGE (root:{{memoryLabel}} {id:$correlationId{{pairProperties}}})
                 ON CREATE SET root.isStub=true, root.stubCreatedAt=$projectedAt, root.caseId=$caseId, root.projectionStub=true
                 MERGE (root)-[correlatedWith:CORRELATED_WITH]->(m)
@@ -185,15 +205,19 @@ public sealed partial class GraphQueryBuilder
     {
         const string query = """
             MATCH (m:MemoryUnit {id:$memoryUnitId}), (next:Case {id:$correctedCaseId})
-            WHERE m.sourceVersion IS NULL AND m.caseId IN [$priorCaseId,$correctedCaseId]
-            OPTIONAL MATCH (f:MemoryUnitProjectionFence {id:$memoryUnitId, initialPair:true})
+            WHERE m.sourceVersion IS NULL AND m.projectionKey IS NULL AND m.caseId IN [$priorCaseId,$correctedCaseId]
+            OPTIONAL MATCH (f:MemoryUnitProjectionFence {id:$memoryUnitId})
+            OPTIONAL MATCH (sib:MemoryUnitProjection {id:$memoryUnitId})
+            WHERE coalesce(sib.caseId,'')<>$correctedCaseId
+            OPTIONAL MATCH (sibOwner:CaseProjection)-[:CONTAINS]->(:MemoryUnitProjection {id:$memoryUnitId})
+            WHERE coalesce(sibOwner.id,'')<>$correctedCaseId
             OPTIONAL MATCH (t:MemoryUnitTombstone {id:$memoryUnitId})
-            WITH m, next, f, t WHERE f IS NULL AND t IS NULL
+            WITH m, next, count(f)+count(sib)+count(sibOwner) AS fences, t WHERE fences=0 AND t IS NULL
             MATCH (owner:Case)-[link:CONTAINS]->(m)
             WITH m, next, collect(owner.id) AS owners, count(link.projectionKey) AS protectedLinks
             WHERE size(owners)=1 AND owners[0]=m.caseId AND protectedLinks=0
             OPTIONAL MATCH (m)-[reference]-(peer:MemoryUnit)
-            WHERE type(reference) IN ['CAUSED_BY','CORRELATED_WITH','ANNOTATES'] AND coalesce(peer.caseId,'')<>$correctedCaseId
+            WHERE type(reference) IN ['CAUSED_BY','CORRELATED_WITH','ANNOTATES','REFERENCES'] AND coalesce(peer.caseId,'')<>$correctedCaseId
             WITH m, next, count(reference) AS conflicts WHERE conflicts=0
             OPTIONAL MATCH (:Case {id:$priorCaseId})-[old:CONTAINS]->(m)
             DELETE old

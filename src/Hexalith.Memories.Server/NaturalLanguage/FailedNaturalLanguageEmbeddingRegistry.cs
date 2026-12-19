@@ -586,8 +586,9 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
                     or not readable(KEYS[5],ARGV[6],ARGV[7],ARGV[5],ARGV[8])) then return -1 end
             elseif #KEYS==9 and not obsolete(KEYS[5],KEYS[6],KEYS[7],ARGV[6],ARGV[7],ARGV[5],ARGV[8],ARGV[9]) then
                 if ARGV[10]~='' then
+                    local deadScore=redis.call('ZSCORE',KEYS[9],ARGV[5])
                     if redis.call('HGET',KEYS[8],ARGV[5])~=ARGV[10]
-                        or tonumber(redis.call('ZSCORE',KEYS[9],ARGV[5]))~=tonumber(ARGV[13]) then return -1 end
+                        or not deadScore or ARGV[13]=='' or tonumber(deadScore)~=tonumber(ARGV[13]) then return -1 end
                 elseif ARGV[8]=='' or (redis.call('EXISTS',KEYS[5])==0 and redis.call('EXISTS',KEYS[6])==1)
                     or (redis.call('EXISTS',KEYS[5])==1 and not readable(KEYS[5],ARGV[6],ARGV[7],ARGV[5],ARGV[8])) then
                     return -1
@@ -691,22 +692,25 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
         return null;
     }
 
-    private async Task TrimLiveQueueAsync(IDatabase db, string tenantId, int liveMaxEntries, int deadMaxEntries,
+    private async Task<string?> TrimLiveQueueAsync(IDatabase db, string tenantId, int liveMaxEntries, int deadMaxEntries,
         CancellationToken token = default, bool makeRoom = false)
     {
         long length = await db.SortedSetLengthAsync(LiveKey(tenantId)).ConfigureAwait(false);
         long excess = length - liveMaxEntries + (makeRoom ? 1 : 0);
         if (excess <= 0)
         {
-            return;
+            return null;
         }
 
-        // Walk past protected rows without changing their rank or payload.
+        // Walk past protected and unprovable rows without changing their rank or payload.
         // Never reselect an intervening replacement as the original victim.
         int offset = 0;
+        string? skippedError = null;
+        string? deadOverflowError = null;
+        bool triedCandidate = false;
         while (excess > 0 && offset < Math.Min(length, 100_000))
         {
-            int count = makeRoom ? 100 : (int)Math.Min(excess, 100);
+            int count = makeRoom || offset > 0 ? 100 : (int)Math.Min(excess, 100);
             var selected = await SelectAsync(db, LiveKey(tenantId), LivePayloadKey(tenantId), count, token, offset).ConfigureAwait(false);
             if (selected.Length == 0) { break; }
             foreach (var (member, payload, score) in selected)
@@ -717,33 +721,80 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
                 bool moved;
                 if (record is null)
                 {
+                    triedCandidate = true;
                     moved = await RemoveObservedAsync(db, tenantId, LiveKey(tenantId), LivePayloadKey(tenantId), member, payload, score, token)
                         .ConfigureAwait(false);
                 }
+                else if (!HasQualifiedShape(json))
+                {
+                    skippedError ??= "nl-retry-legacy-lineage-reconciliation-required";
+                    moved = false;
+                }
+                else if (record.TenantId != tenantId || (payload.HasValue && record.MemoryUnitId != member))
+                {
+                    skippedError ??= "nl-retry-payload-scope";
+                    moved = false;
+                }
+                else if (record.Revision is { IsInitialPair: false })
+                {
+                    skippedError ??= "nl-retry-non-initial-pair-unsupported";
+                    moved = false;
+                }
                 else
                 {
-                    if (!HasQualifiedShape(json))
-                        throw new InvalidOperationException("nl-retry-legacy-lineage-reconciliation-required");
-                    if (record.TenantId != tenantId || (payload.HasValue && record.MemoryUnitId != member))
-                        throw new InvalidOperationException("nl-retry-payload-scope");
-                    moved = record.Revision is not { IsInitialPair: false }
-                        && await MutateAsync(db, record, "overflow", payload.HasValue ? json : SerializeRecord(record),
+                    try
+                    {
+                        moved = await MutateAsync(db, record, "overflow", payload.HasValue ? json : SerializeRecord(record),
                             member, score, payload, makeRoom: makeRoom).ConfigureAwait(false);
+                        triedCandidate = true;
+                    }
+                    catch (InvalidOperationException error) when (error.Message is
+                        "nl-retry-payload-scope"
+                        or "nl-retry-non-initial-pair-unsupported"
+                        or "nl-retry-revision-invalid"
+                        or "nl-retry-legacy-lineage-reconciliation-required"
+                        or "nl-retry-dead-capacity-protected"
+                        or "nl-retry-live-capacity-protected")
+                    {
+                        if (error.Message == "nl-retry-dead-capacity-protected")
+                        {
+                            deadOverflowError ??= error.Message;
+                        }
+                        else if (error.Message == "nl-retry-live-capacity-protected")
+                        {
+                            triedCandidate = true;
+                        }
+                        else
+                        {
+                            skippedError ??= error.Message;
+                            if (error.Message is "nl-retry-legacy-lineage-reconciliation-required" or "nl-retry-payload-scope"
+                                && await db.SortedSetLengthAsync(DeadKey(tenantId)).ConfigureAwait(false) >= deadMaxEntries)
+                            {
+                                deadOverflowError ??= error.Message;
+                            }
+                        }
+
+                        moved = false;
+                    }
                 }
 
                 if (!moved) { offset++; }
                 else if (--excess == 0) { break; }
             }
-            if (selected.Length < count || (!makeRoom && offset > 0)) { break; }
+            if (selected.Length < count) { break; }
         }
 
-        if (makeRoom && excess > 0 && await db.SortedSetLengthAsync(LiveKey(tenantId)).ConfigureAwait(false) >= liveMaxEntries)
+        string? refusal = excess > 0
+            ? deadOverflowError ?? (!triedCandidate && skippedError is not null ? skippedError : "nl-retry-live-capacity-protected")
+            : null;
+        if (makeRoom && refusal is not null && await db.SortedSetLengthAsync(LiveKey(tenantId)).ConfigureAwait(false) >= liveMaxEntries)
         {
-            throw new InvalidOperationException("nl-retry-live-capacity-protected");
+            throw new InvalidOperationException(refusal);
         }
 
         await RemoveTenantBacklogIfEmptyAsync(db, tenantId).ConfigureAwait(false);
         await TrimQueueAsync(db, tenantId, DeadKey(tenantId), DeadPayloadKey(tenantId), deadMaxEntries, token).ConfigureAwait(false);
+        return refusal;
     }
 
     private static async Task TrimQueueAsync(IDatabase db, string tenant, RedisKey queueKey, RedisKey payloadKey, int maxEntries, CancellationToken token, bool makeRoom = false)
@@ -751,36 +802,155 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
         long length = await db.SortedSetLengthAsync(queueKey).WaitAsync(token).ConfigureAwait(false);
         long excess = length - maxEntries + (makeRoom ? 1 : 0);
         int offset = 0;
+        string? skippedError = null;
+        bool triedCandidate = false;
         while (excess > 0 && offset < Math.Min(length, 100_000))
         {
-            int count = makeRoom ? 100 : (int)Math.Min(excess, 100);
+            int count = makeRoom || offset > 0 ? 100 : (int)Math.Min(excess, 100);
             var selected = await SelectAsync(db, queueKey, payloadKey, count, token, offset).ConfigureAwait(false);
+            if (selected.Length == 0) { break; }
             foreach (var (member, payload, score) in selected)
             {
                 token.ThrowIfCancellationRequested();
                 string json = (payload.HasValue ? payload : member).ToString();
                 var record = TryDeserialize(json);
+                bool removed;
                 if (record is not null && !HasQualifiedShape(json))
-                    throw new InvalidOperationException("nl-retry-legacy-lineage-reconciliation-required");
-                if (record is not null && (record.TenantId != tenant || (payload.HasValue && record.MemoryUnitId != member)))
-                    throw new InvalidOperationException("nl-retry-payload-scope");
-                bool removed = record?.Revision is not { IsInitialPair: false }
-                    && await PruneObservedAsync(db, tenant, queueKey, payloadKey, member, payload, score, token,
-                        record, default, makeRoom ? maxEntries : maxEntries + 1).ConfigureAwait(false) == 1;
+                {
+                    skippedError ??= "nl-retry-legacy-lineage-reconciliation-required";
+                    removed = false;
+                }
+                else if (record is not null && (record.TenantId != tenant || (payload.HasValue && record.MemoryUnitId != member)))
+                {
+                    skippedError ??= "nl-retry-payload-scope";
+                    removed = false;
+                }
+                else
+                {
+                    triedCandidate = true;
+                    removed = record?.Revision is not { IsInitialPair: false }
+                        && await PruneObservedAsync(db, tenant, queueKey, payloadKey, member, payload, score, token,
+                            record, default, makeRoom ? maxEntries : maxEntries + 1).ConfigureAwait(false) == 1;
+                }
+
                 if (!removed) { offset++; }
                 else if (--excess == 0) { break; }
             }
-            if (selected.Length < count || (!makeRoom && offset > 0)) { break; }
+            if (selected.Length < count) { break; }
         }
         if (makeRoom && excess > 0 && await db.SortedSetLengthAsync(queueKey).ConfigureAwait(false) >= maxEntries)
         {
-            throw new InvalidOperationException("nl-retry-dead-capacity-protected");
+            throw new InvalidOperationException(!triedCandidate && skippedError is not null ? skippedError : "nl-retry-dead-capacity-protected");
         }
     }
 
     private async Task<bool> PromoteLegacyAsync(IDatabase db, FailedNaturalLanguageEmbeddingRecord record, RedisValue member, double? score)
     {
         return await MutateAsync(db, record, "promote", SerializeRecord(record), member, score).ConfigureAwait(false);
+    }
+
+    private const string SameUnitLegacyScan = """
+        local function matchesLegacyUnit(member, targetUnit)
+            if not string.find(member, '^%s*{') then return false end
+            local ok, parsed = pcall(cjson.decode, member)
+            if not ok or type(parsed) ~= 'table' then return false end
+            for k, v in pairs(parsed) do
+                if type(k) == 'string' and string.lower(k) == 'memoryunitid' and v == targetUnit then
+                    return true
+                end
+            end
+            return false
+        end
+        local function scanSameUnitLegacy(queue, targetUnit)
+            local card = redis.call('ZCARD', queue)
+            if card == 0 then return {}, {} end
+            if card > 100000 then
+                return nil, 'nl-retry-legacy-owner-reconciliation-required'
+            end
+            local cursor = '0'
+            local found, list = {}, {}
+            repeat
+                local page = redis.call('ZSCAN', queue, cursor, 'MATCH', '*{*', 'COUNT', 256)
+                cursor = page[1]
+                for i = 1, #page[2], 2 do
+                    local member = page[2][i]
+                    if member ~= targetUnit and not found[member] and matchesLegacyUnit(member, targetUnit) then
+                        list[#list + 1] = member
+                        found[member] = page[2][i + 1]
+                    end
+                end
+            until cursor == '0'
+            table.sort(list)
+            return list, found
+        end
+        """;
+
+    private static async Task<(RedisValue[] Tail, int Count, bool Superseded)> ObserveSameUnitLegacyLiveMembersAsync(
+        IDatabase db, FailedNaturalLanguageEmbeddingRecord record)
+    {
+        const string observe = SameUnitLegacyScan + "\n" + """
+            -- nl-retry-observe-same-unit-legacy-v1
+            local list, scores = scanSameUnitLegacy(KEYS[1], ARGV[1])
+            if not list then return redis.error_reply(scores) end
+            local out = {}
+            for _, member in ipairs(list) do
+                out[#out + 1] = member
+                out[#out + 1] = scores[member]
+                out[#out + 1] = redis.call('HEXISTS', KEYS[2], member) == 1 and '1' or '0'
+            end
+            return out
+            """;
+        RedisResult raw = await db.ScriptEvaluateAsync(
+            observe,
+            [(RedisKey)LiveKey(record.TenantId), (RedisKey)LivePayloadKey(record.TenantId)],
+            [(RedisValue)record.MemoryUnitId]).ConfigureAwait(false);
+        RedisResult[] rows = (RedisResult[])raw!;
+        if (rows.Length == 0)
+        {
+            return ([], 0, false);
+        }
+
+        int count = rows.Length / 3;
+        bool superseded = false;
+        bool allUnversioned = true;
+        List<RedisValue> tuples = new(count * 4);
+        for (int i = 0; i < count; i++)
+        {
+            string member = rows[3 * i].ToString();
+            double score = double.Parse(rows[3 * i + 1].ToString(), CultureInfo.InvariantCulture);
+            bool hasPayloadHash = rows[3 * i + 2].ToString() == "1";
+            if (hasPayloadHash)
+            {
+                throw new InvalidOperationException("nl-retry-payload-scope");
+            }
+
+            if (!HasQualifiedShape(member))
+            {
+                throw new InvalidOperationException("nl-retry-legacy-lineage-reconciliation-required");
+            }
+
+            FailedNaturalLanguageEmbeddingRecord? item = TryDeserialize(member);
+            if (item is null || item.TenantId != record.TenantId || item.MemoryUnitId != record.MemoryUnitId || item.CaseId != record.CaseId)
+            {
+                throw new InvalidOperationException("nl-retry-payload-scope");
+            }
+
+            ValidateRetryRevision(item.Revision);
+            if (item.Revision is not null && score != (double)item.QueuedAtTicks)
+            {
+                throw new InvalidOperationException("nl-retry-live-score-conflict");
+            }
+
+            superseded |= Supersedes(member, record);
+            allUnversioned &= item.Revision is null;
+            tuples.Add(member);
+            tuples.Add(score.ToString("R", CultureInfo.InvariantCulture));
+            tuples.Add(Lineage(item));
+            tuples.Add(SameLineage(item, record) ? "1" : "0");
+        }
+
+        RedisValue[] tail = ["1", allUnversioned ? "1" : "0", .. tuples];
+        return (tail, count, superseded);
     }
 
     // One awaited Redis command owns preflight and mutation. EXEC itself does not roll back
@@ -790,7 +960,7 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
     {
         IngestionIdentityGuard.Scope(record.TenantId, record.MemoryUnitId);
         IngestionIdentityGuard.Handle(record.MemoryUnitId);
-        const string mutate = RetryOrder + "\n" + """
+        const string mutate = RetryOrder + "\n" + SameUnitLegacyScan + "\n" + """
             -- nl-retry-atomic-move-v3
             for i,expected in ipairs({'zset','hash','zset','hash','set'}) do
                 local kind=redis.call('TYPE',KEYS[i]).ok
@@ -814,7 +984,7 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
                 local payload=redis.call('HGET',hash,id)
                 if (payload or '')~=bytes then return false end
                 local score=redis.call('ZSCORE',queue,id)
-                if payload then return score and tonumber(score)==tonumber(ticks) end
+                if payload then return score and ticks~='' and tonumber(score)==tonumber(ticks) end
                 return not score
             end
             if mode=='overflow' or mode=='promote' then
@@ -823,14 +993,53 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
                 if not score or ARGV[8]=='' or tonumber(score)~=tonumber(ARGV[8]) then return 0 end
                 if (ARGV[9]=='1' and selected~=ARGV[10]) or (ARGV[9]=='0' and selected) then return 0 end
             end
+            local function hasOtherLegacy(queue,targetUnit,exceptMember)
+                local list=scanSameUnitLegacy(queue,targetUnit)
+                if not list then return true end
+                for _,m in ipairs(list) do
+                    if m~=exceptMember then return true end
+                end
+                return false
+            end
             if mode=='overflow' and legacy~=unit and (current or redis.call('ZSCORE',KEYS[1],unit)) then return 0 end
+            if mode=='overflow' and hasOtherLegacy(KEYS[1],unit,legacy) then return 0 end
+            local legacyMembers=nil
             if mode=='enqueue' then
                 if (ARGV[9]=='1' and current~=ARGV[10]) or (ARGV[9]=='0' and current) then return -1 end
                 if not observed(KEYS[1],KEYS[2],unit,ARGV[10],ARGV[18]) then return -4 end
                 if (redis.call('HGET',KEYS[4],unit) or '')~=ARGV[15] then return -1 end
                 if not observed(KEYS[3],KEYS[4],unit,ARGV[15],ARGV[19]) then return -5 end
+                local foundList,foundScores=scanSameUnitLegacy(KEYS[1],unit)
+                if not foundList then return redis.error_reply(foundScores) end
+                local legacyChecked=ARGV[41]=='1'
+                if #foundList>0 then
+                    if not legacyChecked then return -6 end
+                    local expectedCount=(#ARGV-42)/4
+                    if expectedCount~=#foundList then return -6 end
+                    for idx=1,#foundList do
+                        local baseIdx=42+(idx-1)*4
+                        local m=foundList[idx]
+                        if m~=ARGV[baseIdx+1]
+                            or tonumber(foundScores[m])~=tonumber(ARGV[baseIdx+2])
+                            or redis.call('HGET',KEYS[2],m) then
+                            return -6
+                        end
+                    end
+                    legacyMembers=foundList
+                elseif legacyChecked then
+                    return -6
+                end
                 if ARGV[20]=='1' then return 0 end
                 if obsolete(KEYS[10],KEYS[11],KEYS[8],tenant,ARGV[12],unit,ARGV[13],ARGV[14]) then return 0 end
+                if legacyMembers and ARGV[13]=='' and ARGV[42]=='1' and redis.call('EXISTS',KEYS[8])==1 then
+                    local completed=redis.call('GET',KEYS[8])
+                    for idx=1,#legacyMembers do
+                        local baseIdx=42+(idx-1)*4
+                        if completed~=ARGV[baseIdx+3] and ARGV[baseIdx+4]~='1' then
+                            return redis.error_reply('nl-retry-legacy-lineage-reconciliation-required')
+                        end
+                    end
+                end
             elseif mode=='promote' then
                 if not redis.call('ZSCORE',KEYS[1],legacy) then return 0 end
                 if not current and redis.call('ZSCORE',KEYS[1],unit) then return redis.error_reply('nl-retry-legacy-lineage-reconciliation-required') end
@@ -852,7 +1061,9 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
             end
             if mode=='dead' or mode=='overflow' then
                 local target=redis.call('HGET',KEYS[4],unit)
-                if not observed(KEYS[3],KEYS[4],unit,ARGV[15],ARGV[19]) or ARGV[20]=='1' then return 0 end
+                if (target or '')~=ARGV[15] then return -1 end
+                if not observed(KEYS[3],KEYS[4],unit,ARGV[15],ARGV[19]) then return mode=='dead' and -5 or 0 end
+                if ARGV[20]=='1' then return 0 end
                 if target and target~=ARGV[4] and target~=ARGV[5]
                     and (ARGV[13]=='' or target~=ARGV[15]) then return 0 end
             end
@@ -866,22 +1077,29 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
                 if version~='' and (tonumber(score)~=tonumber(ticks) or not readable(syntax,tenant,caseId,id,version)) then return false end
                 return true
             end
-            local moveLive=mode=='enqueue' and not current and redis.call('ZCARD',KEYS[1])>=tonumber(ARGV[16])
+            local liveCard=redis.call('ZCARD',KEYS[1])
+            local replacedLegacy=legacyMembers and #legacyMembers or 0
+            local resultingLiveCard=liveCard-replacedLegacy+(current and 0 or 1)
+            local moveLive=mode=='enqueue' and not current and resultingLiveCard>tonumber(ARGV[16])
             local destination=nil
             if moveLive then
-                if not victim(KEYS[1],KEYS[2],21,KEYS[12]) then return -2 end
+                if resultingLiveCard>tonumber(ARGV[16])+1 then return -2 end
                 local id=ARGV[24]
+                if id==unit then return -2 end
+                if not victim(KEYS[1],KEYS[2],21,KEYS[12]) then return -2 end
                 if id~='' then
-                    if id==unit or redis.call('EXISTS',KEYS[13])==1 then return -2 end
+                    if redis.call('EXISTS',KEYS[13])==1 then return -2 end
                     if id~=ARGV[21] and (redis.call('ZSCORE',KEYS[1],id) or redis.call('HGET',KEYS[2],id)) then return -2 end
+                    if hasOtherLegacy(KEYS[1],id,ARGV[21]) then return -2 end
                     if not observed(KEYS[3],KEYS[4],id,ARGV[28],ARGV[29]) then return -2 end
                     destination=id
                 end
             elseif mode=='dead' or mode=='overflow' then
                 destination=unit
             end
-            local trimDead=destination and not redis.call('ZSCORE',KEYS[3],destination) and redis.call('ZCARD',KEYS[3])>=tonumber(ARGV[17])
-            if trimDead and not victim(KEYS[3],KEYS[4],31,KEYS[14]) then return -3 end
+            local deadCard=redis.call('ZCARD',KEYS[3])
+            local trimDead=destination and not redis.call('ZSCORE',KEYS[3],destination) and deadCard>=tonumber(ARGV[17])
+            if trimDead and (deadCard>tonumber(ARGV[17]) or not victim(KEYS[3],KEYS[4],31,KEYS[14])) then return -3 end
             local owners={[unit]=true}
             if moveLive then owners[ARGV[24]]=true end
             if trimDead then owners[ARGV[34]]=true end
@@ -919,6 +1137,11 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
                 redis.call('ZREM',KEYS[1],unit,legacy); redis.call('HDEL',KEYS[2],unit,legacy)
                 if ARGV[13]=='' then redis.call('ZREM',KEYS[1],ARGV[4]) end
             else
+                if legacyMembers then
+                    for _,m in ipairs(legacyMembers) do
+                        redis.call('ZREM',KEYS[1],m)
+                    end
+                end
                 redis.call('HSET',KEYS[2],unit,ARGV[5]); redis.call('ZADD',KEYS[1],ARGV[6],unit)
                 if mode~='enqueue' then
                     redis.call('ZREM',KEYS[1],legacy)
@@ -928,14 +1151,18 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
             end
             return 1
             """;
-        for (int attempt = 0; attempt < 8; attempt++)
+        RedisValue[] legacyTail = [];
+        int legacyCount = 0;
+        bool legacySuperseded = false;
+        RedisValue[] empty20 = Enumerable.Repeat(RedisValue.EmptyString, 20).ToArray();
+        for (int attempt = 0; attempt < 12; attempt++)
         {
             RedisValue dead = default;
-            bool superseded = false;
+            bool superseded = legacySuperseded;
             if (mode is "enqueue" or "dead" or "overflow")
             {
                 dead = await db.HashGetAsync(DeadPayloadKey(record.TenantId), record.MemoryUnitId).ConfigureAwait(false);
-                superseded = Supersedes(dead, record);
+                superseded |= Supersedes(dead, record);
             }
 
             if (mode == "enqueue")
@@ -961,13 +1188,17 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
                     (RedisValue)Lineage(record), record.CaseId, SourceVersion(record), ScopeDigest(record),
                     dead.HasValue ? dead : RedisValue.EmptyString, _liveMaxEntries + (mode == "overflow" && !makeRoom ? 1 : 0), _deadMaxEntries,
                     RevisionScore(observedPayload), RevisionScore(dead), superseded ? "1" : "0", .. aliases ?? []];
-            long result = (long)await db.ScriptEvaluateAsync(mutate, keys, args).ConfigureAwait(false);
+            RedisValue[] callArgs = legacyTail.Length > 0 ? [.. args, .. empty20, .. legacyTail] : args;
+            long result = (long)await db.ScriptEvaluateAsync(mutate, keys, callArgs).ConfigureAwait(false);
             if (result is -2 or -3)
             {
-                result = await AdmitWithRoomAsync(db, record.TenantId, mutate, keys, args, result).ConfigureAwait(false);
+                result = await AdmitWithRoomAsync(db, record.TenantId, mutate, keys, args, result, mode == "enqueue" ? record : null, legacyTail, legacyCount).ConfigureAwait(false);
             }
             switch (result)
             {
+                case -6:
+                    (legacyTail, legacyCount, legacySuperseded) = await ObserveSameUnitLegacyLiveMembersAsync(db, record).ConfigureAwait(false);
+                    break;
                 case -5: throw new InvalidOperationException("nl-retry-dead-score-conflict");
                 case -4: throw new InvalidOperationException("nl-retry-live-score-conflict");
                 case -1: break;
@@ -980,30 +1211,75 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
 
     // A capacity miss supplies no mutation authority. Walk each queue at most once,
     // retrying the original command with at most one observed victim per destination.
-    private async Task<long> AdmitWithRoomAsync(IDatabase db, string tenant, string script, RedisKey[] keys, RedisValue[] args, long result)
+    private async Task<long> AdmitWithRoomAsync(IDatabase db, string tenant, string script, RedisKey[] keys, RedisValue[] args, long result,
+        FailedNaturalLanguageEmbeddingRecord? incoming = null, RedisValue[]? legacyTail = null, int legacyCount = 0)
     {
+        bool sawDeadProtected = result == -3;
+        string? liveTrimError = null;
         if (await db.SortedSetLengthAsync(keys[2]).ConfigureAwait(false) > _deadMaxEntries)
         {
             // Recover pre-existing excess independently of the single slot needed here.
             await TrimQueueAsync(db, tenant, keys[2], keys[3], _deadMaxEntries, CancellationToken.None).ConfigureAwait(false);
         }
 
+        if (result == -2 && await db.SortedSetLengthAsync(keys[0]).ConfigureAwait(false) > _liveMaxEntries)
+        {
+            liveTrimError = await TrimLiveQueueAsync(db, tenant, _liveMaxEntries, _deadMaxEntries, CancellationToken.None).ConfigureAwait(false);
+            if (liveTrimError == "nl-retry-dead-capacity-protected")
+            {
+                sawDeadProtected = true;
+            }
+        }
+
+        RedisValue[] tail = legacyTail ?? [];
+        RedisValue[] empty = Enumerable.Repeat(RedisValue.EmptyString, 10).ToArray();
+        RedisValue[] bareArgs = tail.Length > 0 ? [.. args, .. empty, .. empty, .. tail] : args;
+        if (result == -2)
+        {
+            long currentLive = await db.SortedSetLengthAsync(keys[0]).ConfigureAwait(false);
+            if (currentLive - legacyCount <= _liveMaxEntries)
+            {
+                long afterTrim = (long)await db.ScriptEvaluateAsync(script, keys, bareArgs).ConfigureAwait(false);
+                if (afterTrim is not (-2 or -3))
+                {
+                    return afterTrim;
+                }
+                result = afterTrim;
+                sawDeadProtected |= result == -3;
+            }
+            else if (liveTrimError is not null)
+            {
+                long recheckExcess = (long)await db.ScriptEvaluateAsync(script, keys, bareArgs).ConfigureAwait(false);
+                if (recheckExcess is not (-2 or -3))
+                {
+                    return recheckExcess;
+                }
+                throw new InvalidOperationException(liveTrimError);
+            }
+        }
+
+        string? liveSkippedError = null;
+        string? deadSkippedError = null;
+        bool triedLive = false;
+        bool triedDead = false;
         await using var live = CandidatesAsync(true).GetAsyncEnumerator();
         await using var dead = CandidatesAsync(false).GetAsyncEnumerator();
-        RedisValue[] empty = Enumerable.Repeat(RedisValue.EmptyString, 10).ToArray();
         RedisValue[] moved = empty, dropped = empty;
         RedisKey syntax = keys[9], tombstone = keys[5], deadSyntax = keys[9];
         bool deadExhausted = false;
         while (result is -2 or -3)
         {
+            sawDeadProtected |= result == -3;
             if (result == -2 || (deadExhausted && moved != empty))
             {
                 if (!await live.MoveNextAsync().ConfigureAwait(false)) { break; }
                 (moved, syntax, tombstone) = live.Current;
+                triedLive = true;
             }
             else if (!deadExhausted && await dead.MoveNextAsync().ConfigureAwait(false))
             {
                 (dropped, deadSyntax, _) = dead.Current;
+                triedDead = true;
             }
             else
             {
@@ -1015,18 +1291,27 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
 
             result = (long)await db.ScriptEvaluateAsync(script,
                 [.. keys, syntax, tombstone, deadSyntax, RetryWorkflowHistory.Unresolved(tenant)],
-                [.. args, .. moved, .. dropped]).ConfigureAwait(false);
+                [.. args, .. moved, .. dropped, .. tail]).ConfigureAwait(false);
+            sawDeadProtected |= result == -3;
         }
 
         if (result is -2 or -3)
         {
             // A concurrent removal may already have freed the slot.
-            result = (long)await db.ScriptEvaluateAsync(script, keys, args).ConfigureAwait(false);
+            long recheck = (long)await db.ScriptEvaluateAsync(script, keys, bareArgs).ConfigureAwait(false);
+            if (recheck is not (-2 or -3))
+            {
+                result = recheck;
+            }
+            else if (sawDeadProtected)
+            {
+                result = -3;
+            }
         }
         return result switch
         {
-            -2 => throw new InvalidOperationException("nl-retry-live-capacity-protected"),
-            -3 => throw new InvalidOperationException("nl-retry-dead-capacity-protected"),
+            -2 => throw new InvalidOperationException(!triedLive && liveSkippedError is not null ? liveSkippedError : "nl-retry-live-capacity-protected"),
+            -3 => throw new InvalidOperationException(!triedDead && deadSkippedError is not null ? deadSkippedError : "nl-retry-dead-capacity-protected"),
             _ => result,
         };
 
@@ -1040,16 +1325,35 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
                 {
                     string json = (payload.HasValue ? payload : member).ToString();
                     var item = TryDeserialize(json);
+                    if (fromLive && incoming is not null && !payload.HasValue && item?.MemoryUnitId == incoming.MemoryUnitId) { continue; }
                     if (item is not null && !HasQualifiedShape(json))
-                        throw new InvalidOperationException("nl-retry-legacy-lineage-reconciliation-required");
+                    {
+                        if (fromLive) { liveSkippedError ??= "nl-retry-legacy-lineage-reconciliation-required"; }
+                        else { deadSkippedError ??= "nl-retry-legacy-lineage-reconciliation-required"; }
+                        continue;
+                    }
                     if (item is not null && (item.TenantId != tenant || (payload.HasValue && item.MemoryUnitId != member)))
-                        throw new InvalidOperationException("nl-retry-payload-scope");
+                    {
+                        if (fromLive) { liveSkippedError ??= "nl-retry-payload-scope"; }
+                        else { deadSkippedError ??= "nl-retry-payload-scope"; }
+                        continue;
+                    }
                     if (item?.Revision is { IsInitialPair: false }) { continue; }
                     RedisValue target = default;
                     if (fromLive && item is not null)
                     {
                         target = await db.HashGetAsync(keys[3], item.MemoryUnitId).ConfigureAwait(false);
-                        if (Supersedes(target, item) || (item.Revision is null && target.HasValue && target != json)) { continue; }
+                        bool targetSuperseded;
+                        try
+                        {
+                            targetSuperseded = Supersedes(target, item);
+                        }
+                        catch (InvalidOperationException error)
+                        {
+                            liveSkippedError ??= error.Message;
+                            continue;
+                        }
+                        if (targetSuperseded || (item.Revision is null && target.HasValue && target != json)) { continue; }
                     }
 
                     RedisValue[] values = [member, payload.HasValue ? payload : RedisValue.EmptyString,
@@ -1073,18 +1377,44 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
     /// <summary>Removes only the observed retry for this failed revision, without a terminal tombstone.</summary>
     internal static async Task CompensateAsync(IDatabase db, string tenant, string caseId, string unit, ProjectionRevision revision)
     {
-        foreach ((string queue, string payloads) in new[] { (LiveKey(tenant), LivePayloadKey(tenant)), (DeadKey(tenant), DeadPayloadKey(tenant)) })
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        ArgumentException.ThrowIfNullOrWhiteSpace(caseId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(unit);
+        ArgumentNullException.ThrowIfNull(revision);
+        if (!revision.IsValid)
+        {
+            throw new ArgumentException("nl-retry-revision-invalid", nameof(revision));
+        }
+
+        if (!revision.IsInitialPair)
+        {
+            return;
+        }
+
+        bool removedLive = false;
+        foreach ((string queue, string payloads, bool live) in new[]
+        {
+            (LiveKey(tenant), LivePayloadKey(tenant), true),
+            (DeadKey(tenant), DeadPayloadKey(tenant), false),
+        })
         {
             RedisValue payload = await db.HashGetAsync(payloads, unit).ConfigureAwait(false);
             if (!payload.HasValue) { continue; }
-            var record = TryDeserialize(payload.ToString());
+            string json = payload.ToString();
+            var record = TryDeserialize(json);
             if (record?.TenantId == tenant && record.CaseId == caseId && record.MemoryUnitId == unit
-                && revision.IsInitialPair && record.Revision == revision && HasQualifiedShape(payload.ToString()))
+                && record.Revision == revision && HasQualifiedShape(json))
             {
                 // Compensation can follow syntax cleanup. The failed record itself supplies
                 // the expected score, never an independently changed or absent membership.
-                await RemoveObservedAsync(db, tenant, queue, payloads, unit, payload, record.QueuedAtTicks, CancellationToken.None).ConfigureAwait(false);
+                bool removed = await RemoveObservedAsync(db, tenant, queue, payloads, unit, payload, record.QueuedAtTicks, CancellationToken.None).ConfigureAwait(false);
+                removedLive |= live && removed;
             }
+        }
+
+        if (removedLive)
+        {
+            await RemoveTenantBacklogIfEmptyAsync(db, tenant).ConfigureAwait(false);
         }
     }
 

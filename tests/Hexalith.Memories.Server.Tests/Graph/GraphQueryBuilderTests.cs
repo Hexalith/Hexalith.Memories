@@ -1162,6 +1162,152 @@ public class GraphQueryBuilderTests
         Should.Throw<ArgumentOutOfRangeException>(() => _builder.BuildBatchDeleteNodes(-1));
     }
 
+    [Theory]
+    [InlineData(EdgeType.CausedBy)]
+    [InlineData(EdgeType.CorrelatedWith)]
+    [InlineData(EdgeType.References)]
+    [InlineData(EdgeType.Annotates)]
+    public void CompatibilityEdgeGuards_VerifyBothEndpointsCasesFencesAndTombstones(EdgeType edgeType)
+    {
+        (string mergeQuery, _) = _builder.BuildMergeEdge("s-1", "t-1", edgeType, 0.8f, EdgeOrigin.Explicit);
+        (string restoreQuery, _) = _builder.BuildRestoreEdge("s-1", "t-1", edgeType, 0.8f, EdgeOrigin.Explicit, DateTimeOffset.UnixEpoch, null, null);
+        foreach (string query in new[] { mergeQuery, restoreQuery })
+        {
+            query.ShouldContain("sd:MemoryUnitTombstone");
+            query.ShouldContain("td:MemoryUnitTombstone");
+            query.ShouldContain("s.caseId=t.caseId");
+            query.ShouldContain("sfConflict:MemoryUnitProjectionFence");
+            query.ShouldContain("tfConflict:MemoryUnitProjectionFence");
+            if (edgeType == EdgeType.Annotates)
+            {
+                query.ShouldContain("sfInitials=0 AND s.sourceVersion IS NULL AND s.projectionKey IS NULL");
+            }
+            else
+            {
+                query.ShouldContain("tfInitials=0 AND t.sourceVersion IS NULL AND t.projectionKey IS NULL");
+            }
+        }
+    }
+
+    [Fact]
+    public void BuildDeleteMemoryUnitNode_GuardsNonTombstonePathAgainstProjectionFences()
+    {
+        (string query, IDictionary<string, object> parameters) = _builder.BuildDeleteMemoryUnitNode("mu-fenced");
+        parameters["id"].ShouldBe("mu-fenced");
+        query.ShouldContain("OPTIONAL MATCH (f:MemoryUnitProjectionFence {id:$id})");
+        query.ShouldContain("t IS NULL AND fences=0 AND m:MemoryUnit AND m.sourceVersion IS NULL AND m.projectionKey IS NULL");
+        query.ShouldContain("t IS NOT NULL AND (m:MemoryUnit OR m:MemoryUnitProjection OR m:MemoryUnitProjectionFence)");
+    }
+
+    [Fact]
+    public void BuildListProjectedUnitCasesForDeletion_IncludesUnscopedNodesAndFences()
+    {
+        (string query, IDictionary<string, object> parameters) = _builder.BuildListProjectedUnitCasesForDeletion("mu-unscoped");
+        parameters["id"].ShouldBe("mu-unscoped");
+        query.ShouldContain("WHERE m.caseId IS NOT NULL OR containers=0");
+        query.ShouldContain("coalesce(m.caseId, '') AS caseId");
+        query.ShouldContain("coalesce(c.id, '') AS caseId");
+        query.ShouldContain("MATCH (t:MemoryUnitTombstone {id:$id})");
+        query.ShouldContain("WHERE t.caseId IS NOT NULL");
+    }
+
+    [Fact]
+    public void CompatibilityMutations_GuardAgainstForeignAndUnscopedMemoryUnitProjections()
+    {
+        (string restoreNode, _) = _builder.BuildRestoreMemoryUnitNode(
+            "mu-1", "case-1", "body", "hash", "urn:test", SourceType.File, "openai", "model", 3, "user",
+            DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, "{}");
+        restoreNode.ShouldContain("sib:MemoryUnitProjection {id:$id}");
+        restoreNode.ShouldContain("sibOwner:CaseProjection");
+
+        (string scopedStub, _) = _builder.BuildMergeStubNode("mu-1", DateTimeOffset.UnixEpoch, "case-1");
+        scopedStub.ShouldContain("sib:MemoryUnitProjection {id:$id}");
+        scopedStub.ShouldContain("sibOwner:CaseProjection");
+
+        (string unscopedStub, _) = _builder.BuildMergeStubNode("mu-1", DateTimeOffset.UnixEpoch);
+        unscopedStub.ShouldContain("sib:MemoryUnitProjection {id:$id}");
+
+        (string containsEdge, _) = _builder.BuildMergeEdge("case-1", "mu-1", EdgeType.Contains, 1.0f, EdgeOrigin.Explicit);
+        containsEdge.ShouldContain("sib:MemoryUnitProjection {id:$targetId}");
+        containsEdge.ShouldContain("sibOwner:CaseProjection");
+
+        (string semanticEdge, _) = _builder.BuildMergeEdge("mu-1", "mu-2", EdgeType.References, 0.8f, EdgeOrigin.Explicit);
+        semanticEdge.ShouldContain("ssib:MemoryUnitProjection {id:$sourceId}");
+        semanticEdge.ShouldContain("tsib:MemoryUnitProjection {id:$targetId}");
+        semanticEdge.ShouldContain("ssibOwner:CaseProjection");
+        semanticEdge.ShouldContain("tsibOwner:CaseProjection");
+
+        (string moveCase, _) = _builder.BuildMoveUnversionedMemoryUnitCase("mu-1", "case-1", "case-2");
+        moveCase.ShouldContain("sib:MemoryUnitProjection {id:$memoryUnitId}");
+        moveCase.ShouldContain("sibOwner:CaseProjection");
+    }
+
+    [Fact]
+    public void CrossCaseFilters_IncludeReferencesAndCrossPairGuards()
+    {
+        (string restoreNode, _) = _builder.BuildRestoreMemoryUnitNode(
+            "mu-1", "case-1", "body", "hash", "urn:test", SourceType.File, "openai", "model", 3, "user",
+            DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, "{}");
+        restoreNode.ShouldContain("'REFERENCES'");
+        restoreNode.ShouldContain("coalesce(owner.id,'')<>$caseId");
+
+        (string moveCase, _) = _builder.BuildMoveUnversionedMemoryUnitCase("mu-1", "case-1", "case-2");
+        moveCase.ShouldContain("'REFERENCES'");
+
+        IndexInput siblingInput = new()
+        {
+            TenantId = "a0000000000000000001",
+            CaseId = "01J00000000000000000000001",
+            MemoryUnitId = "01J00000000000000000000002",
+            Revision = new(2, 2, 1),
+            Content = "body",
+            ContentHash = "hash",
+            SourceUri = "urn:test",
+            SourceType = SourceType.File,
+            IngestedBy = "user",
+            IngestedAt = DateTimeOffset.UnixEpoch,
+            EmbeddingProvider = "openai",
+            EmbeddingModel = "model",
+            EmbeddingDimensions = 3,
+            EmbeddingVector = [1f, 2f, 3f],
+            CausationId = "01J00000000000000000000003",
+            CorrelationId = "01J00000000000000000000004",
+        };
+        (string writeProjection, _) = _builder.BuildWriteProjection(siblingInput, "body", "{}", DateTimeOffset.UnixEpoch);
+        writeProjection.ShouldContain("'REFERENCES'");
+        writeProjection.ShouldContain("'ANNOTATES'");
+        writeProjection.ShouldContain("coalesce(old.caseId,'')<>$caseId");
+        writeProjection.ShouldContain("coalesce(neighbor.caseId,'')<>$caseId");
+        writeProjection.ShouldContain("coalesce(otherOwner.id,'')<>$caseId");
+        writeProjection.ShouldContain("coalesce(causeOwner.id,'')<>$caseId");
+        writeProjection.ShouldContain("coalesce(rootOwner.id,'')<>$caseId");
+        writeProjection.ShouldContain("otherNode:MemoryUnit OR otherNode:MemoryUnitProjection");
+        writeProjection.ShouldContain("causeConflict:MemoryUnitProjectionFence");
+        writeProjection.ShouldContain("rootConflict:MemoryUnitProjectionFence");
+    }
+
+    [Fact]
+    public void BuildMergeStubNode_ScopedOverload_ParameterizesCaseAndPeerWithPositiveProvenance()
+    {
+        DateTimeOffset created = DateTimeOffset.UnixEpoch;
+        (string refQuery, IDictionary<string, object> refParams) = _builder.BuildMergeStubNode("u-1", created, "case-1", annotation: false);
+        refQuery.ShouldContain("m.projectionStub=true");
+        refQuery.ShouldContain("m.caseId=owner");
+        refQuery.ShouldNotContain("case-1");
+        refParams["caseId"].ShouldBe("case-1");
+
+        (string annQuery, IDictionary<string, object> annParams) = _builder.BuildMergeStubNode("u-2", created, "case-1", annotation: true);
+        annQuery.ShouldContain("m.annotationStub=true");
+        annQuery.ShouldContain("m.caseId=owner");
+        annParams["caseId"].ShouldBe("case-1");
+
+        (string peerQuery, IDictionary<string, object> peerParams) = _builder.BuildMergeStubNode("u-3", created, null, annotation: false, peerId: "peer-1");
+        peerQuery.ShouldContain("peer:MemoryUnit {id:$peerId}");
+        peerQuery.ShouldContain("m.projectionStub=true");
+        peerQuery.ShouldNotContain("peer-1");
+        peerParams["peerId"].ShouldBe("peer-1");
+    }
+
     private static string FindRepoRoot()
     {
         DirectoryInfo? current = new(AppContext.BaseDirectory);

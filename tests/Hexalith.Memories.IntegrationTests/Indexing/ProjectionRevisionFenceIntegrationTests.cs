@@ -1124,6 +1124,950 @@ public sealed class ProjectionRevisionFenceIntegrationTests(RedisStackFixture re
         await CheckAsync(true);
     }
 
+    [Theory]
+    [InlineData(EdgeType.CausedBy, false)]
+    [InlineData(EdgeType.CorrelatedWith, false)]
+    [InlineData(EdgeType.References, false)]
+    [InlineData(EdgeType.CausedBy, true)]
+    [InlineData(EdgeType.CorrelatedWith, true)]
+    [InlineData(EdgeType.References, true)]
+    public async Task CompatibilityGraphEdgesVerifyBothEndpointsAcrossNormalAndRestorePaths(EdgeType edgeType, bool restore)
+    {
+        string tenant = NewTenant(), control = NewTenant();
+        string caseA = CaseAndMemoryUnitIdIssuer.Issue(), caseB = CaseAndMemoryUnitIdIssuer.Issue();
+        string source = CaseAndMemoryUnitIdIssuer.Issue();
+        string foreignChild = CaseAndMemoryUnitIdIssuer.Issue();
+        string sameCaseChild = CaseAndMemoryUnitIdIssuer.Issue();
+        string revisionedChild = CaseAndMemoryUnitIdIssuer.Issue();
+        string tombstonedSource = CaseAndMemoryUnitIdIssuer.Issue();
+        string tombstonedTarget = CaseAndMemoryUnitIdIssuer.Issue();
+        string siblingOnly = CaseAndMemoryUnitIdIssuer.Issue();
+        string edgeLabel = GraphQueryBuilder.ToUpperSnakeCase(edgeType);
+        var falkor = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase());
+        var targetGraph = falkor.SelectGraph(tenant);
+        var controlGraph = falkor.SelectGraph(control);
+
+        // Revisioned source in caseA on both tenant and control.
+        var sourceInput = Input(tenant, caseA, source, new(3, 1, 1), "revisioned-source") with { CausationId = null };
+        await WriteAsync("graph", sourceInput, source, 1);
+        await WriteAsync("graph", sourceInput with { TenantId = control }, source, 1);
+
+        // Revisioned child in caseA holding a revision-owned edge from source.
+        var revChildInput = Input(tenant, caseA, revisionedChild, new(4, 1, 1), "rev-child") with
+        {
+            CausationId = edgeType == EdgeType.CausedBy ? source : null,
+            CorrelationId = edgeType == EdgeType.CorrelatedWith ? source : null,
+        };
+        await WriteAsync("graph", revChildInput, revisionedChild, 1);
+        await WriteAsync("graph", revChildInput with { TenantId = control }, revisionedChild, 1);
+
+        // Helper to count persisted edges of edgeLabel between two units.
+        async Task<long> EdgeCountAsync(NFalkorDB.Graph g, string from, string to)
+            => (await g.QueryAsync($"MATCH (:MemoryUnit {{id:$from}})-[r:{edgeLabel}]->(:MemoryUnit {{id:$to}}) RETURN count(r) AS cnt",
+                new Dictionary<string, object> { ["from"] = from, ["to"] = to })).Single().GetValue<long>("cnt");
+
+        // 1. Foreign-case compatibility write referencing revisioned source must NOT create a cross-case edge.
+        var foreignInput = Input(tenant, caseB, foreignChild, new(1, 1, 1), "foreign-child") with
+        {
+            Revision = null,
+            CausationId = edgeType == EdgeType.CausedBy ? source : null,
+            CorrelationId = edgeType == EdgeType.CorrelatedWith ? source : null,
+        };
+        await WriteAsync("graph", foreignInput, foreignChild, 1);
+        (await EdgeCountAsync(targetGraph, source, foreignChild)).ShouldBe(0);
+
+        // Even when stub creation is skipped and native edge write runs directly (normal or restore), cross-case edge is refused.
+        var directForeign = restore
+            ? _graphQueries.BuildRestoreEdge(source, foreignChild, edgeType, 0.9f, EdgeOrigin.Inferred, DateTimeOffset.UnixEpoch, "reviewer", 0.5f)
+            : _graphQueries.BuildMergeEdge(source, foreignChild, edgeType, 0.9f, EdgeOrigin.Explicit);
+        (await targetGraph.QueryAsync(directForeign.Query, directForeign.Parameters)).Statistics.PropertiesSet.ShouldBe(0);
+        (await EdgeCountAsync(targetGraph, source, foreignChild)).ShouldBe(0);
+
+        // 2. Same-case compatibility child referencing revisioned source SUCCEEDS on both normal and restore paths.
+        var sameInput = Input(tenant, caseA, sameCaseChild, new(1, 1, 1), "same-child") with
+        {
+            Revision = null,
+            CausationId = !restore && edgeType == EdgeType.CausedBy ? source : null,
+            CorrelationId = !restore && edgeType == EdgeType.CorrelatedWith ? source : null,
+        };
+        await WriteAsync("graph", sameInput, sameCaseChild, 1);
+        if (restore)
+        {
+            var restoreEdge = _graphQueries.BuildRestoreEdge(source, sameCaseChild, edgeType, 0.85f, EdgeOrigin.Explicit, DateTimeOffset.UnixEpoch, null, null);
+            (await targetGraph.QueryAsync(restoreEdge.Query, restoreEdge.Parameters)).Statistics.PropertiesSet.ShouldBeGreaterThan(0);
+        }
+        else if (edgeType == EdgeType.References)
+        {
+            var mergeRef = _graphQueries.BuildMergeEdge(source, sameCaseChild, EdgeType.References, 0.85f, EdgeOrigin.Explicit);
+            (await targetGraph.QueryAsync(mergeRef.Query, mergeRef.Parameters)).Statistics.PropertiesSet.ShouldBeGreaterThan(0);
+        }
+
+        (await EdgeCountAsync(targetGraph, source, sameCaseChild)).ShouldBe(1);
+
+        // 3. Revision-owned relationship (or revisioned target for REFERENCES) cannot be overwritten or mutated by compatibility merge or restore edge.
+        var hijackRevEdge = restore
+            ? _graphQueries.BuildRestoreEdge(source, revisionedChild, edgeType, 0.1f, EdgeOrigin.Inferred, DateTimeOffset.UnixEpoch.AddDays(1), "forger", 0.2f)
+            : _graphQueries.BuildMergeEdge(source, revisionedChild, edgeType, 0.1f, EdgeOrigin.Inferred);
+        (await targetGraph.QueryAsync(hijackRevEdge.Query, hijackRevEdge.Parameters)).Statistics.PropertiesSet.ShouldBe(0);
+        if (edgeType == EdgeType.References)
+        {
+            (await EdgeCountAsync(targetGraph, source, revisionedChild)).ShouldBe(0);
+        }
+        else
+        {
+            var preserved = (await targetGraph.QueryAsync(
+                $"MATCH (:MemoryUnit {{id:$from}})-[r:{edgeLabel}]->(:MemoryUnit {{id:$to}}) RETURN r.origin AS origin, r.sourceVersion AS version, r.projectionKey IS NOT NULL AS owned",
+                new Dictionary<string, object> { ["from"] = source, ["to"] = revisionedChild })).Single();
+            preserved.GetValue<string>("origin").ShouldBe("explicit");
+            preserved.GetValue<long>("version").ShouldBe(4);
+            preserved.GetValue<bool>("owned").ShouldBeTrue();
+        }
+
+        // 4. Tombstone on either source or target blocks compatibility edge creation.
+        await WriteAsync("graph", Input(tenant, caseA, tombstonedSource, new(1, 1, 1), "ts") with { Revision = null, CausationId = null }, tombstonedSource, 1);
+        await WriteAsync("graph", Input(tenant, caseA, tombstonedTarget, new(1, 1, 1), "tt") with { Revision = null, CausationId = null }, tombstonedTarget, 1);
+        await targetGraph.QueryAsync("CREATE (:MemoryUnitTombstone {id:$id, caseId:$case})",
+            new Dictionary<string, object> { ["id"] = tombstonedSource, ["case"] = caseA });
+        var fromTombstoned = restore
+            ? _graphQueries.BuildRestoreEdge(tombstonedSource, sameCaseChild, edgeType, 0.5f, EdgeOrigin.Explicit, DateTimeOffset.UnixEpoch, null, null)
+            : _graphQueries.BuildMergeEdge(tombstonedSource, sameCaseChild, edgeType, 0.5f, EdgeOrigin.Explicit);
+        (await targetGraph.QueryAsync(fromTombstoned.Query, fromTombstoned.Parameters)).Statistics.PropertiesSet.ShouldBe(0);
+        (await EdgeCountAsync(targetGraph, tombstonedSource, sameCaseChild)).ShouldBe(0);
+
+        await targetGraph.QueryAsync("CREATE (:MemoryUnitTombstone {id:$id, caseId:$case})",
+            new Dictionary<string, object> { ["id"] = tombstonedTarget, ["case"] = caseA });
+        var toTombstoned = restore
+            ? _graphQueries.BuildRestoreEdge(source, tombstonedTarget, edgeType, 0.5f, EdgeOrigin.Explicit, DateTimeOffset.UnixEpoch, null, null)
+            : _graphQueries.BuildMergeEdge(source, tombstonedTarget, edgeType, 0.5f, EdgeOrigin.Explicit);
+        (await targetGraph.QueryAsync(toTombstoned.Query, toTombstoned.Parameters)).Statistics.PropertiesSet.ShouldBe(0);
+        (await EdgeCountAsync(targetGraph, source, tombstonedTarget)).ShouldBe(0);
+
+        // 5. Foreign sibling-pair fence blocks compatibility stub and node writes in another case; linked unit cannot move case.
+        await WriteAsync("graph", Input(tenant, caseA, siblingOnly, new(2, 2, 1), "sibling-only") with { CausationId = null }, siblingOnly, 1);
+        var foreignStub = _graphQueries.BuildMergeStubNode(siblingOnly, DateTimeOffset.UtcNow, caseB);
+        await targetGraph.QueryAsync(foreignStub.Query, foreignStub.Parameters);
+        (await targetGraph.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN count(m) AS cnt",
+            new Dictionary<string, object> { ["id"] = siblingOnly })).Single().GetValue<long>("cnt").ShouldBe(0);
+        var foreignNode = _graphQueries.BuildMergeMemoryUnitNode(siblingOnly, caseB, "hijack", "h", "urn:x", SourceType.File,
+            "openai", "model", Dimensions, "test", DateTimeOffset.UnixEpoch, "{}");
+        (await targetGraph.QueryAsync(foreignNode.Query, foreignNode.Parameters)).Statistics.PropertiesSet.ShouldBe(0);
+        var moveLinked = _graphQueries.BuildMoveUnversionedMemoryUnitCase(sameCaseChild, caseA, caseB);
+        (await targetGraph.QueryAsync(moveLinked.Query, moveLinked.Parameters)).ShouldBeEmpty();
+        (await targetGraph.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN m.caseId AS c",
+            new Dictionary<string, object> { ["id"] = sameCaseChild })).Single().GetValue<string>("c").ShouldBe(caseA);
+        var restoreCrossCase = _graphQueries.BuildRestoreMemoryUnitNode(sameCaseChild, caseB, "cross-case-restore", "h", "urn:x",
+            SourceType.File, "openai", "model", Dimensions, "test", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, "{}");
+        (await targetGraph.QueryAsync(restoreCrossCase.Query, restoreCrossCase.Parameters)).Statistics.PropertiesSet.ShouldBe(0);
+
+        if (edgeType == EdgeType.References)
+        {
+            // A pre-existing cross-case REFERENCES edge on a proven stub is removed when the rightful owner projects it.
+            string crossRefStub = CaseAndMemoryUnitIdIssuer.Issue();
+            var seedStub = _graphQueries.BuildMergeStubNode(crossRefStub, DateTimeOffset.UnixEpoch, caseA);
+            await targetGraph.QueryAsync(seedStub.Query, seedStub.Parameters);
+            var linkRef = _graphQueries.BuildMergeEdge(sameCaseChild, crossRefStub, EdgeType.References, 0.8f, EdgeOrigin.Explicit);
+            (await targetGraph.QueryAsync(linkRef.Query, linkRef.Parameters)).Statistics.PropertiesSet.ShouldBeGreaterThan(0);
+            (await EdgeCountAsync(targetGraph, sameCaseChild, crossRefStub)).ShouldBe(1);
+            await WriteAsync("graph", Input(tenant, caseB, crossRefStub, new(5, 1, 1), "rightful-owner") with { CausationId = null }, crossRefStub, 1);
+            (await EdgeCountAsync(targetGraph, sameCaseChild, crossRefStub)).ShouldBe(0);
+        }
+
+        // 6. Control tenant graph with identical IDs remains intact and isolated.
+        (await EdgeCountAsync(controlGraph, source, revisionedChild)).ShouldBe(edgeType == EdgeType.References ? 0 : 1);
+        (await EdgeCountAsync(controlGraph, source, sameCaseChild)).ShouldBe(0);
+        (await EdgeCountAsync(controlGraph, source, foreignChild)).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task WriteProjectionGuardsCrossCaseFencesCrossPairStubsAndForeignUnversionedUnits()
+    {
+        string tenant = NewTenant(), control = NewTenant();
+        string caseA = CaseAndMemoryUnitIdIssuer.Issue(), caseB = CaseAndMemoryUnitIdIssuer.Issue();
+        var falkor = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase());
+        var g = falkor.SelectGraph(tenant);
+        var cg = falkor.SelectGraph(control);
+
+        // 1. Compensated foreign fence (no node remains, only MemoryUnitProjectionFence in caseA):
+        // foreign caseB child referencing it via causation and correlation must NOT create a conflicting stub.
+        string compensatedUnit = CaseAndMemoryUnitIdIssuer.Issue();
+        await WriteAsync("graph", Input(tenant, caseA, compensatedUnit, new(2, 1, 1), "compensated-a") with { CausationId = null }, compensatedUnit, 1);
+        var compCmd = _graphQueries.BuildCompensateProjection(tenant, caseA, compensatedUnit, new(2, 1, 1));
+        await g.QueryAsync(compCmd.Query, compCmd.Parameters);
+        (await g.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN count(m) AS cnt",
+            new Dictionary<string, object> { ["id"] = compensatedUnit })).Single().GetValue<long>("cnt").ShouldBe(0);
+
+        string foreignChildInit = CaseAndMemoryUnitIdIssuer.Issue();
+        string foreignChildSib = CaseAndMemoryUnitIdIssuer.Issue();
+        await WriteAsync("graph", Input(tenant, caseB, foreignChildInit, new(1, 1, 1), "b-init") with { CausationId = compensatedUnit, CorrelationId = compensatedUnit }, foreignChildInit, 1);
+        await WriteAsync("graph", Input(tenant, caseB, foreignChildSib, new(1, 2, 1), "b-sib") with { CausationId = compensatedUnit, CorrelationId = compensatedUnit }, foreignChildSib, 1);
+        (await g.QueryAsync("MATCH (m {id:$id}) WHERE m:MemoryUnit OR m:MemoryUnitProjection RETURN count(m) AS cnt",
+            new Dictionary<string, object> { ["id"] = compensatedUnit })).Single().GetValue<long>("cnt").ShouldBe(0);
+
+        // Same-case child referencing compensatedUnit SUCCEEDS, and rightful caseA UnitErasure succeeds.
+        string sameChildComp = CaseAndMemoryUnitIdIssuer.Issue();
+        await WriteAsync("graph", Input(tenant, caseA, sameChildComp, new(1, 1, 1), "a-same") with { CausationId = compensatedUnit }, sameChildComp, 1);
+        (await g.QueryAsync("MATCH (c:MemoryUnit {id:$u})-[r:CAUSED_BY]->(:MemoryUnit {id:$child}) RETURN c.caseId AS owner",
+            new Dictionary<string, object> { ["u"] = compensatedUnit, ["child"] = sameChildComp })).Single().GetValue<string>("owner").ShouldBe(caseA);
+        var eraseCheckComp = _graphQueries.BuildCheckUnitErasure(caseA, compensatedUnit, installFence: false);
+        (await g.QueryAsync(eraseCheckComp.Query, eraseCheckComp.Parameters)).Count.ShouldBe(1);
+
+        // 2. Cross-pair stub prevention: caseA owns sibling-pair (2,1) unit; caseB initial-pair child must NOT create a :MemoryUnit stub;
+        // and caseA owns unversioned :MemoryUnit; caseB sibling-pair (2,1) child must NOT create a :MemoryUnitProjection stub.
+        string siblingOwned = CaseAndMemoryUnitIdIssuer.Issue();
+        string unversionedOwned = CaseAndMemoryUnitIdIssuer.Issue();
+        await WriteAsync("graph", Input(tenant, caseA, siblingOwned, new(3, 2, 1), "sib-a") with { CausationId = null }, siblingOwned, 1);
+        await WriteAsync("graph", Input(tenant, caseA, unversionedOwned, new(1, 1, 1), "unv-a") with { Revision = null, CausationId = null }, unversionedOwned, 1);
+
+        string foreignCross1 = CaseAndMemoryUnitIdIssuer.Issue();
+        string foreignCross2 = CaseAndMemoryUnitIdIssuer.Issue();
+        await WriteAsync("graph", Input(tenant, caseB, foreignCross1, new(1, 1, 1), "b-cross-1") with { CausationId = siblingOwned, CorrelationId = siblingOwned }, foreignCross1, 1);
+        await WriteAsync("graph", Input(tenant, caseB, foreignCross2, new(1, 2, 1), "b-cross-2") with { CausationId = unversionedOwned, CorrelationId = unversionedOwned }, foreignCross2, 1);
+        (await g.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN count(m) AS cnt",
+            new Dictionary<string, object> { ["id"] = siblingOwned })).Single().GetValue<long>("cnt").ShouldBe(0);
+        (await g.QueryAsync("MATCH (m:MemoryUnitProjection {id:$id}) RETURN count(m) AS cnt",
+            new Dictionary<string, object> { ["id"] = unversionedOwned })).Single().GetValue<long>("cnt").ShouldBe(0);
+        (await g.QueryAsync(_graphQueries.BuildCheckUnitErasure(caseA, siblingOwned, false).Query,
+            _graphQueries.BuildCheckUnitErasure(caseA, siblingOwned, false).Parameters)).Count.ShouldBe(1);
+        (await g.QueryAsync(_graphQueries.BuildCheckUnitErasure(caseA, unversionedOwned, false).Query,
+            _graphQueries.BuildCheckUnitErasure(caseA, unversionedOwned, false).Parameters)).Count.ShouldBe(1);
+
+        // 3. Sibling-pair write rejects foreign-case unversioned :MemoryUnit, foreign CONTAINS owner, and unscoped :MemoryUnit.
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            WriteAsync("graph", Input(tenant, caseB, unversionedOwned, new(1, 2, 1), "hijack-sib") with { CausationId = null }, unversionedOwned, 1));
+        (await g.QueryAsync("MATCH (m {id:$id}) WHERE m:MemoryUnitProjection OR m:MemoryUnitProjectionFence RETURN count(m) AS cnt",
+            new Dictionary<string, object> { ["id"] = unversionedOwned })).Single().GetValue<long>("cnt").ShouldBe(0);
+
+        string foreignContainsUnit = CaseAndMemoryUnitIdIssuer.Issue();
+        await g.QueryAsync("CREATE (:Case {id:$ca})-[:CONTAINS]->(:MemoryUnit {id:$u, caseId:$cb, content:'split'})",
+            new Dictionary<string, object> { ["ca"] = caseA, ["cb"] = caseB, ["u"] = foreignContainsUnit });
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            WriteAsync("graph", Input(tenant, caseB, foreignContainsUnit, new(1, 2, 1), "hijack-contains") with { CausationId = null }, foreignContainsUnit, 1));
+
+        string unscopedUnit = CaseAndMemoryUnitIdIssuer.Issue();
+        await g.QueryAsync("CREATE (:MemoryUnit {id:$u, isStub:true})", new Dictionary<string, object> { ["u"] = unscopedUnit });
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            WriteAsync("graph", Input(tenant, caseB, unscopedUnit, new(1, 2, 1), "hijack-unscoped") with { CausationId = null }, unscopedUnit, 1));
+
+        // 4. Valid same-case sibling-pair write over same-case unversioned :MemoryUnit SUCCEEDS, and wrong-tenant control stays isolated.
+        await WriteAsync("graph", Input(tenant, caseA, unversionedOwned, new(1, 2, 1), "valid-sib-a") with { CausationId = null }, unversionedOwned, 1);
+        (await g.QueryAsync("MATCH (m:MemoryUnitProjection {id:$id, schemaGeneration:2, embeddingConfigurationEpoch:1}) RETURN m.caseId AS c",
+            new Dictionary<string, object> { ["id"] = unversionedOwned })).Single().GetValue<string>("c").ShouldBe(caseA);
+
+        await WriteAsync("graph", Input(control, caseB, unversionedOwned, new(1, 2, 1), "control-b") with { CausationId = null }, unversionedOwned, 1);
+        (await cg.QueryAsync("MATCH (m:MemoryUnitProjection {id:$id}) RETURN m.caseId AS c",
+            new Dictionary<string, object> { ["id"] = unversionedOwned })).Single().GetValue<string>("c").ShouldBe(caseB);
+    }
+
+    [Fact]
+    public async Task CompatibilityCleanupAndRepairPreserveCompensatedRevisionedStubsAndEdges()
+    {
+        string tenant = NewTenant(), control = NewTenant();
+        string caseA = CaseAndMemoryUnitIdIssuer.Issue();
+        string fencedUnit = CaseAndMemoryUnitIdIssuer.Issue();
+        string peerUnit = CaseAndMemoryUnitIdIssuer.Issue();
+        string unversionedUnit = CaseAndMemoryUnitIdIssuer.Issue();
+        var falkor = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase());
+        var g = falkor.SelectGraph(tenant);
+        var cg = falkor.SelectGraph(control);
+
+        // Seed revisioned unit in both tenant and control, link via a non-projectionKey REFERENCES edge, then compensate.
+        var rev = new ProjectionRevision(4, 1, 1);
+        await WriteAsync("graph", Input(tenant, caseA, fencedUnit, rev, "fenced-body") with { CausationId = null }, fencedUnit, 1);
+        await WriteAsync("graph", Input(tenant, caseA, peerUnit, new(1, 1, 1), "peer-body") with { Revision = null, CausationId = null }, peerUnit, 1);
+        var refEdge = _graphQueries.BuildMergeEdge(fencedUnit, peerUnit, EdgeType.References, 0.8f, EdgeOrigin.Explicit);
+        (await g.QueryAsync(refEdge.Query, refEdge.Parameters)).Statistics.PropertiesSet.ShouldBeGreaterThan(0);
+
+        await WriteAsync("graph", Input(control, caseA, fencedUnit, rev, "control-body") with { CausationId = null }, fencedUnit, 1);
+
+        var compensate = _graphQueries.BuildCompensateProjection(tenant, caseA, fencedUnit, rev);
+        await g.QueryAsync(compensate.Query, compensate.Parameters);
+        // After compensation with a remaining non-projectionKey edge, sourceVersion is null while MemoryUnitProjectionFence remains.
+        var stubBefore = (await g.QueryAsync(
+            "MATCH (m:MemoryUnit {id:$id}) RETURN m.isStub AS s, m.sourceVersion IS NULL AS noVer, m.schemaGeneration AS gen",
+            new Dictionary<string, object> { ["id"] = fencedUnit })).Single();
+        stubBefore.GetValue<bool>("s").ShouldBeTrue();
+        stubBefore.GetValue<bool>("noVer").ShouldBeTrue();
+        stubBefore.GetValue<long>("gen").ShouldBe(1);
+
+        // 1. Compatibility CleanupGraphActivity (Revision == null) MUST NOT delete the stub, rewrite its properties, or delete its non-projectionKey edge.
+        var cleanupActivity = new CleanupGraphActivity(graph.Connection, _graphQueries, NullLogger<CleanupGraphActivity>.Instance);
+        await cleanupActivity.RunAsync(null!, new CleanupInput(tenant, fencedUnit));
+        var stubAfterCleanup = (await g.QueryAsync(
+            "MATCH (m:MemoryUnit {id:$id})-[r:REFERENCES]->(:MemoryUnit {id:$peer}) RETURN m.schemaGeneration AS gen, count(r) AS edges",
+            new Dictionary<string, object> { ["id"] = fencedUnit, ["peer"] = peerUnit })).Single();
+        stubAfterCleanup.GetValue<long>("gen").ShouldBe(1);
+        stubAfterCleanup.GetValue<long>("edges").ShouldBe(1);
+
+        // 2. RepairUnitActivity (RemoveOrphanedGraph) MUST NOT delete or mutate the fenced stub and MUST report convergence failure.
+        var inspection = Substitute.For<IConsistencyInspectionService>();
+        inspection.InspectAsync(tenant, Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                string id = call.ArgAt<string>(1);
+                bool present = (await g.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN count(m) AS c",
+                    new Dictionary<string, object> { ["id"] = id })).Single().GetValue<long>("c") > 0;
+                return new ConsistencyInspectionResult(tenant, id, false, false, present, null, null, null,
+                    ConsistencyRepairRecommendation.RemoveOrphanedGraph, DateTimeOffset.UtcNow);
+            });
+        var repair = new RepairUnitActivity(inspection, Substitute.For<ISemanticIndexer>(), Substitute.For<IGraphNodeMerger>(),
+            redis.Connection, graph.Connection, _graphQueries, NullLogger<RepairUnitActivity>.Instance);
+        var repairResult = await repair.RunAsync(null!, new(tenant, fencedUnit, ConsistencyRepairRecommendation.RemoveOrphanedGraph));
+        repairResult.Succeeded.ShouldBeFalse();
+        (await g.QueryAsync("MATCH (m:MemoryUnit {id:$id})-[r:REFERENCES]->(:MemoryUnit {id:$peer}) RETURN count(r) AS edges",
+            new Dictionary<string, object> { ["id"] = fencedUnit, ["peer"] = peerUnit })).Single().GetValue<long>("edges").ShouldBe(1);
+
+        // 3. Valid unversioned control: normal unversioned node IS cleaned up by CleanupGraphActivity and RepairUnitActivity.
+        await WriteAsync("graph", Input(tenant, caseA, unversionedUnit, new(1, 1, 1), "unv") with { Revision = null, CausationId = null }, unversionedUnit, 1);
+        var repairUnv = await repair.RunAsync(null!, new(tenant, unversionedUnit, ConsistencyRepairRecommendation.RemoveOrphanedGraph));
+        repairUnv.Succeeded.ShouldBeTrue();
+        (await g.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN count(m) AS cnt",
+            new Dictionary<string, object> { ["id"] = unversionedUnit })).Single().GetValue<long>("cnt").ShouldBe(0);
+
+        // 4. Valid tombstoned control: legacy unscoped tombstone (caseId IS NULL) permits BuildDeleteMemoryUnitNode to remove the fenced stub and fence.
+        await g.QueryAsync("CREATE (:MemoryUnitTombstone {id:$id})", new Dictionary<string, object> { ["id"] = fencedUnit });
+        var deleteCmd = _graphQueries.BuildDeleteMemoryUnitNode(fencedUnit);
+        await g.QueryAsync(deleteCmd.Query, deleteCmd.Parameters);
+        (await g.QueryAsync("MATCH (m {id:$id}) WHERE m:MemoryUnit OR m:MemoryUnitProjectionFence RETURN count(m) AS cnt",
+            new Dictionary<string, object> { ["id"] = fencedUnit })).Single().GetValue<long>("cnt").ShouldBe(0);
+
+        // 5. Wrong-tenant control remains untouched.
+        (await cg.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN m.content AS c",
+            new Dictionary<string, object> { ["id"] = fencedUnit })).Single().GetValue<string>("c").ShouldBe("control-body");
+    }
+
+    [Theory]
+    [InlineData("unscoped-stub-with-syntax")]
+    [InlineData("corrupt-fence-with-syntax")]
+    [InlineData("corrupt-fence-with-same-case-projection")]
+    public async Task CaseServiceRefusesUnitAndCaseDeletionForUnscopedGraphNodesAndCorruptFences(string mode)
+    {
+        var token = TestContext.Current.CancellationToken;
+        string tenant = NewTenant(), control = NewTenant();
+        string caseA = CaseAndMemoryUnitIdIssuer.Issue();
+        string badUnit = CaseAndMemoryUnitIdIssuer.Issue();
+        string cleanSyntaxUnit = CaseAndMemoryUnitIdIssuer.Issue();
+        string cleanStubUnit = CaseAndMemoryUnitIdIssuer.Issue();
+        var db = redis.Connection.GetDatabase();
+        var falkor = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase());
+        var g = falkor.SelectGraph(tenant);
+        var cg = falkor.SelectGraph(control);
+        Provision("syntactic", tenant);
+        Provision("syntactic", control);
+        await db.HashSetAsync(tenant + ":case:" + caseA, "name", "case-a");
+        await db.HashSetAsync(control + ":case:" + caseA, "name", "case-a");
+
+        // Seed valid Redis syntax for badUnit in tenant (and clean control in control tenant).
+        await WriteAsync("syntactic", Input(tenant, caseA, badUnit, new(1, 1, 1), "valid-syntax") with { Revision = null }, badUnit, 1);
+        await WriteAsync("syntactic", Input(control, caseA, badUnit, new(1, 1, 1), "control-syntax") with { Revision = null }, badUnit, 1);
+
+        if (mode == "unscoped-stub-with-syntax")
+        {
+            await g.QueryAsync("CREATE (:MemoryUnit {id:$id, isStub:true})", new Dictionary<string, object> { ["id"] = badUnit });
+        }
+        else if (mode == "corrupt-fence-with-syntax")
+        {
+            await g.QueryAsync("CREATE (:MemoryUnitProjectionFence {id:$id, documentKey:'corrupt-key', initialPair:true, sourceVersion:1})",
+                new Dictionary<string, object> { ["id"] = badUnit });
+        }
+        else
+        {
+            await WriteAsync("graph", Input(tenant, caseA, badUnit, new(1, 1, 1), "same-case-proj") with { CausationId = null }, badUnit, 1);
+            await g.QueryAsync("CREATE (:MemoryUnitProjectionFence {id:$id, documentKey:'corrupt-key-2', initialPair:false, sourceVersion:2})",
+                new Dictionary<string, object> { ["id"] = badUnit });
+        }
+
+        // Verify UnitErasure itself rejects this graph state.
+        var erasureCheck = _graphQueries.BuildCheckUnitErasure(caseA, badUnit, installFence: false);
+        (await g.QueryAsync(erasureCheck.Query, erasureCheck.Parameters)).ShouldBeEmpty();
+
+        var commands = Substitute.For<IMemoriesCommandStore>();
+        var schedules = Substitute.For<ICaseProjectionWorkflowScheduler>();
+        var service = new CaseService(redis.Connection, graph.Connection, _graphQueries,
+            new CaseActivityService(redis.Connection, NullLogger<CaseActivityService>.Instance), null!,
+            Substitute.For<Dapr.Actors.Client.IActorProxyFactory>(), NullLogger<CaseService>.Instance, commands, schedules);
+
+        // Both unit deletion and case deletion MUST refuse before EventStore acceptance or workflow scheduling.
+        (await service.DeleteMemoryUnitAsync(tenant, caseA, badUnit, token)).ShouldBeFalse();
+        (await service.DeleteCaseAsync(tenant, caseA, token)).ShouldBeFalse();
+        commands.ReceivedCalls().ShouldBeEmpty();
+        schedules.ReceivedCalls().ShouldBeEmpty();
+
+        // Valid controls in the same tenant: graphless syntax unit and proven same-case stub unit delete cleanly.
+        await WriteAsync("syntactic", Input(tenant, caseA, cleanSyntaxUnit, new(1, 1, 1), "clean-syntax") with { Revision = null }, cleanSyntaxUnit, 1);
+        var cleanStub = _graphQueries.BuildMergeStubNode(cleanStubUnit, DateTimeOffset.UtcNow, caseA);
+        await g.QueryAsync(cleanStub.Query, cleanStub.Parameters);
+        (await service.DeleteMemoryUnitAsync(tenant, caseA, cleanSyntaxUnit, token)).ShouldBeTrue();
+        (await service.DeleteMemoryUnitAsync(tenant, caseA, cleanStubUnit, token)).ShouldBeTrue();
+        commands.ReceivedCalls().Count().ShouldBe(2);
+        schedules.ReceivedCalls().Count().ShouldBe(2);
+
+        // Wrong-tenant control with identical unit ID deletes cleanly without cross-tenant interference.
+        var controlCommands = Substitute.For<IMemoriesCommandStore>();
+        var controlSchedules = Substitute.For<ICaseProjectionWorkflowScheduler>();
+        var controlService = new CaseService(redis.Connection, graph.Connection, _graphQueries,
+            new CaseActivityService(redis.Connection, NullLogger<CaseActivityService>.Instance), null!,
+            Substitute.For<Dapr.Actors.Client.IActorProxyFactory>(), NullLogger<CaseService>.Instance, controlCommands, controlSchedules);
+        (await controlService.DeleteMemoryUnitAsync(control, caseA, badUnit, token)).ShouldBeTrue();
+        (await controlService.DeleteCaseAsync(control, caseA, token)).ShouldBeTrue();
+        controlCommands.ReceivedCalls().Count().ShouldBe(2);
+        controlSchedules.ReceivedCalls().Count().ShouldBe(2);
+        (await cg.QueryAsync("MATCH (n) RETURN count(n) AS cnt")).Single().GetValue<long>("cnt").ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task WriteProjectionCleansForeignAnnotatesAndUnscopedNeighborsWhilePreservingSameCaseAnnotations()
+    {
+        var token = TestContext.Current.CancellationToken;
+        string tenant = NewTenant(), control = NewTenant();
+        string caseA = CaseAndMemoryUnitIdIssuer.Issue(), caseB = CaseAndMemoryUnitIdIssuer.Issue();
+        string stubUnit = CaseAndMemoryUnitIdIssuer.Issue();
+        string foreignAnn = CaseAndMemoryUnitIdIssuer.Issue();
+        string unscopedStub = CaseAndMemoryUnitIdIssuer.Issue();
+        string unscopedIn = CaseAndMemoryUnitIdIssuer.Issue();
+        string unscopedOut = CaseAndMemoryUnitIdIssuer.Issue();
+        string sameTarget = CaseAndMemoryUnitIdIssuer.Issue();
+        string sameAnn = CaseAndMemoryUnitIdIssuer.Issue();
+        var falkor = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase());
+        var g = falkor.SelectGraph(tenant);
+        var cg = falkor.SelectGraph(control);
+
+        // 1. Seed a projectionStub in caseA with an incoming foreign-case ANNOTATES edge in both tenant and control.
+        foreach (var targetGraph in new[] { g, cg })
+        {
+            var stubCmd = _graphQueries.BuildMergeStubNode(stubUnit, DateTimeOffset.UnixEpoch, caseA);
+            await targetGraph.QueryAsync(stubCmd.Query, stubCmd.Parameters);
+            await WriteAsync("graph", Input(targetGraph == g ? tenant : control, caseA, foreignAnn, new(1, 1, 1), "foreign-ann") with { Revision = null, CausationId = null }, foreignAnn, 1);
+            var linkAnn = _graphQueries.BuildMergeEdge(foreignAnn, stubUnit, EdgeType.Annotates, 0.9f, EdgeOrigin.Explicit);
+            (await targetGraph.QueryAsync(linkAnn.Query, linkAnn.Parameters)).Statistics.PropertiesSet.ShouldBeGreaterThan(0);
+        }
+
+        (await g.QueryAsync("MATCH (:MemoryUnit {id:$a})-[r:ANNOTATES]->(:MemoryUnit {id:$u}) RETURN count(r) AS cnt",
+            new Dictionary<string, object> { ["a"] = foreignAnn, ["u"] = stubUnit })).Single().GetValue<long>("cnt").ShouldBe(1);
+
+        // Rightful owner caseB resolves stubUnit via revisioned BuildWriteProjection:
+        // foreign ANNOTATES edge must be removed while foreignAnn itself remains intact in caseA.
+        await WriteAsync("graph", Input(tenant, caseB, stubUnit, new(1, 1, 1), "rightful-b") with { CausationId = null }, stubUnit, 1);
+        (await g.QueryAsync("MATCH (m:MemoryUnit {id:$u}) RETURN m.caseId AS c, m.isStub AS s, m.projectionStub AS p",
+            new Dictionary<string, object> { ["u"] = stubUnit })).Single().GetValue<string>("c").ShouldBe(caseB);
+        (await g.QueryAsync("MATCH (:MemoryUnit {id:$a})-[r:ANNOTATES]->(:MemoryUnit {id:$u}) RETURN count(r) AS cnt",
+            new Dictionary<string, object> { ["a"] = foreignAnn, ["u"] = stubUnit })).Single().GetValue<long>("cnt").ShouldBe(0);
+        (await g.QueryAsync("MATCH (m:MemoryUnit {id:$a}) RETURN m.caseId AS c",
+            new Dictionary<string, object> { ["a"] = foreignAnn })).Single().GetValue<string>("c").ShouldBe(caseA);
+
+        // Subsequent CaseService.DeleteMemoryUnitAsync by rightful caseB succeeds with zero foreign annotation cascade.
+        var commands = Substitute.For<IMemoriesCommandStore>();
+        var schedules = Substitute.For<ICaseProjectionWorkflowScheduler>();
+        var service = new CaseService(redis.Connection, graph.Connection, _graphQueries,
+            new CaseActivityService(redis.Connection, NullLogger<CaseActivityService>.Instance), null!,
+            Substitute.For<Dapr.Actors.Client.IActorProxyFactory>(), NullLogger<CaseService>.Instance, commands, schedules);
+        (await service.DeleteMemoryUnitAsync(tenant, caseB, stubUnit, token)).ShouldBeTrue();
+        commands.ReceivedCalls().Count().ShouldBe(1);
+        schedules.ReceivedCalls().Count().ShouldBe(1);
+
+        // 2. Unscoped (caseId IS NULL) incoming and outgoing neighbors (CAUSED_BY, CORRELATED_WITH, REFERENCES, ANNOTATES) are cleaned.
+        var stubU = _graphQueries.BuildMergeStubNode(unscopedStub, DateTimeOffset.UnixEpoch, caseA);
+        await g.QueryAsync(stubU.Query, stubU.Parameters);
+        await g.QueryAsync("CREATE (:MemoryUnit {id:$inId, isStub:true}), (:MemoryUnit {id:$outId, isStub:true})",
+            new Dictionary<string, object> { ["inId"] = unscopedIn, ["outId"] = unscopedOut });
+        await g.QueryAsync("""
+            MATCH (inNode:MemoryUnit {id:$inId}), (u:MemoryUnit {id:$u}), (outNode:MemoryUnit {id:$outId})
+            CREATE (inNode)-[:CAUSED_BY]->(u), (inNode)-[:CORRELATED_WITH]->(u), (inNode)-[:REFERENCES]->(u), (inNode)-[:ANNOTATES]->(u),
+                   (u)-[:CAUSED_BY]->(outNode), (u)-[:CORRELATED_WITH]->(outNode), (u)-[:REFERENCES]->(outNode)
+            """, new Dictionary<string, object> { ["inId"] = unscopedIn, ["u"] = unscopedStub, ["outId"] = unscopedOut });
+        await WriteAsync("graph", Input(tenant, caseB, unscopedStub, new(1, 1, 1), "resolved-clean") with { CausationId = null }, unscopedStub, 1);
+        (await g.QueryAsync("MATCH (:MemoryUnit {id:$u})-[r]-(n:MemoryUnit) WHERE n.id IN [$inId,$outId] RETURN count(r) AS cnt",
+            new Dictionary<string, object> { ["u"] = unscopedStub, ["inId"] = unscopedIn, ["outId"] = unscopedOut }))
+            .Single().GetValue<long>("cnt").ShouldBe(0);
+
+        // Outgoing ANNOTATES to an unscoped neighbor on an already-owned node is also cleaned on next revisioned write.
+        await g.QueryAsync("MATCH (u:MemoryUnit {id:$u}), (outNode:MemoryUnit {id:$outId}) CREATE (u)-[:ANNOTATES]->(outNode)",
+            new Dictionary<string, object> { ["u"] = unscopedStub, ["outId"] = unscopedOut });
+        await WriteAsync("graph", Input(tenant, caseB, unscopedStub, new(2, 1, 1), "resolved-clean-v2") with { CausationId = null }, unscopedStub, 1);
+        (await g.QueryAsync("MATCH (:MemoryUnit {id:$u})-[r:ANNOTATES]->(:MemoryUnit {id:$outId}) RETURN count(r) AS cnt",
+            new Dictionary<string, object> { ["u"] = unscopedStub, ["outId"] = unscopedOut })).Single().GetValue<long>("cnt").ShouldBe(0);
+
+        // 3. Legitimate same-case annotation survives revisioned projection writes on the target unit.
+        await WriteAsync("graph", Input(tenant, caseB, sameTarget, new(1, 1, 1), "target-v1") with { CausationId = null }, sameTarget, 1);
+        await WriteAsync("graph", Input(tenant, caseB, sameAnn, new(1, 1, 1), "same-ann") with { Revision = null, CausationId = null }, sameAnn, 1);
+        var sameLink = _graphQueries.BuildMergeEdge(sameAnn, sameTarget, EdgeType.Annotates, 0.9f, EdgeOrigin.Explicit);
+        (await g.QueryAsync(sameLink.Query, sameLink.Parameters)).Statistics.PropertiesSet.ShouldBeGreaterThan(0);
+        await WriteAsync("graph", Input(tenant, caseB, sameTarget, new(2, 1, 1), "target-v2") with { CausationId = null }, sameTarget, 1);
+        (await g.QueryAsync("MATCH (:MemoryUnit {id:$a})-[r:ANNOTATES]->(m:MemoryUnit {id:$t}) RETURN count(r) AS cnt, m.content AS content",
+            new Dictionary<string, object> { ["a"] = sameAnn, ["t"] = sameTarget })).Single().GetValue<long>("cnt").ShouldBe(1);
+
+        // 4. Wrong-tenant control graph remains completely unaffected.
+        (await cg.QueryAsync("MATCH (:MemoryUnit {id:$a})-[r:ANNOTATES]->(m:MemoryUnit {id:$u}) RETURN count(r) AS cnt, m.caseId AS c",
+            new Dictionary<string, object> { ["a"] = foreignAnn, ["u"] = stubUnit })).Single().GetValue<long>("cnt").ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task CompatibilityMutationsGuardAgainstUnfencedForeignAndUnscopedSiblingProjections()
+    {
+        string tenant = NewTenant(), control = NewTenant();
+        string caseA = CaseAndMemoryUnitIdIssuer.Issue(), caseB = CaseAndMemoryUnitIdIssuer.Issue();
+        string sibStubNode = CaseAndMemoryUnitIdIssuer.Issue();
+        string sibStubForStub = CaseAndMemoryUnitIdIssuer.Issue();
+        string sibStubEdge = CaseAndMemoryUnitIdIssuer.Issue();
+        string sibStubMove = CaseAndMemoryUnitIdIssuer.Issue();
+        string unscopedSib = CaseAndMemoryUnitIdIssuer.Issue();
+        string sameEdgeSib = CaseAndMemoryUnitIdIssuer.Issue();
+        string sameMoveSib = CaseAndMemoryUnitIdIssuer.Issue();
+        string peerB = CaseAndMemoryUnitIdIssuer.Issue();
+        string peerA = CaseAndMemoryUnitIdIssuer.Issue();
+        var falkor = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase());
+        var g = falkor.SelectGraph(tenant);
+        var cg = falkor.SelectGraph(control);
+
+        // Create real unfenced sibling-pair (2,1) causation/correlation stubs in caseA via WriteProjection.
+        await WriteAsync("graph", Input(tenant, caseA, CaseAndMemoryUnitIdIssuer.Issue(), new(1, 2, 1), "sib-child-1") with
+            { CausationId = sibStubNode, CorrelationId = sibStubForStub }, sibStubNode, 1);
+        await WriteAsync("graph", Input(tenant, caseA, CaseAndMemoryUnitIdIssuer.Issue(), new(1, 2, 1), "sib-child-2") with
+            { CausationId = sibStubEdge, CorrelationId = sibStubMove }, sibStubEdge, 1);
+        await WriteAsync("graph", Input(tenant, caseA, CaseAndMemoryUnitIdIssuer.Issue(), new(1, 2, 1), "sib-child-3") with
+            { CausationId = sameEdgeSib, CorrelationId = null }, sameEdgeSib, 1);
+        await WriteAsync("graph", Input(tenant, caseB, CaseAndMemoryUnitIdIssuer.Issue(), new(1, 2, 1), "sib-child-b") with
+            { CausationId = sameMoveSib, CorrelationId = null }, sameMoveSib, 1);
+        // Unscoped MemoryUnitProjection without a fence.
+        await g.QueryAsync("CREATE (:MemoryUnitProjection {id:$id, schemaGeneration:2, embeddingConfigurationEpoch:1, isStub:true})",
+            new Dictionary<string, object> { ["id"] = unscopedSib });
+
+        // Confirm none of the sibling stubs have a MemoryUnitProjectionFence.
+        (await g.QueryAsync("MATCH (f:MemoryUnitProjectionFence) WHERE f.id IN [$a,$b,$c,$d,$e] RETURN count(f) AS cnt",
+            new Dictionary<string, object> { ["a"] = sibStubNode, ["b"] = sibStubForStub, ["c"] = sibStubEdge, ["d"] = sibStubMove, ["e"] = unscopedSib }))
+            .Single().GetValue<long>("cnt").ShouldBe(0);
+
+        // 1. BuildMergeMemoryUnitNode / BuildRestoreMemoryUnitNode: refused for foreign caseB and unscoped sibling; allowed for same caseA.
+        foreach (string blockedId in new[] { sibStubNode, unscopedSib })
+        {
+            var mergeForeign = _graphQueries.BuildMergeMemoryUnitNode(blockedId, caseB, "hijack", "h", "urn:x", SourceType.File,
+                "openai", "model", Dimensions, "test", DateTimeOffset.UnixEpoch, "{}");
+            (await g.QueryAsync(mergeForeign.Query, mergeForeign.Parameters)).Statistics.PropertiesSet.ShouldBe(0);
+            var restoreForeign = _graphQueries.BuildRestoreMemoryUnitNode(blockedId, caseB, "hijack", "h", "urn:x", SourceType.File,
+                "openai", "model", Dimensions, "test", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, "{}");
+            (await g.QueryAsync(restoreForeign.Query, restoreForeign.Parameters)).Statistics.PropertiesSet.ShouldBe(0);
+            (await g.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN count(m) AS cnt",
+                new Dictionary<string, object> { ["id"] = blockedId })).Single().GetValue<long>("cnt").ShouldBe(0);
+        }
+        var mergeSame = _graphQueries.BuildMergeMemoryUnitNode(sibStubNode, caseA, "same-case-ok", "h", "urn:x", SourceType.File,
+            "openai", "model", Dimensions, "test", DateTimeOffset.UnixEpoch, "{}");
+        (await g.QueryAsync(mergeSame.Query, mergeSame.Parameters)).Statistics.PropertiesSet.ShouldBeGreaterThan(0);
+
+        // 2. BuildMergeStubNode: refused for foreign caseB, unscoped sibling, and unscoped overload; allowed for same caseA.
+        foreach (var cmd in new[]
+        {
+            _graphQueries.BuildMergeStubNode(sibStubForStub, DateTimeOffset.UnixEpoch, caseB),
+            _graphQueries.BuildMergeStubNode(sibStubForStub, DateTimeOffset.UnixEpoch),
+            _graphQueries.BuildMergeStubNode(unscopedSib, DateTimeOffset.UnixEpoch, caseB),
+        })
+        {
+            await g.QueryAsync(cmd.Query, cmd.Parameters);
+        }
+        (await g.QueryAsync("MATCH (m:MemoryUnit) WHERE m.id IN [$a,$b] RETURN count(m) AS cnt",
+            new Dictionary<string, object> { ["a"] = sibStubForStub, ["b"] = unscopedSib })).Single().GetValue<long>("cnt").ShouldBe(0);
+        var sameStubCmd = _graphQueries.BuildMergeStubNode(sibStubForStub, DateTimeOffset.UnixEpoch, caseA);
+        await g.QueryAsync(sameStubCmd.Query, sameStubCmd.Parameters);
+        (await g.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN m.caseId AS c",
+            new Dictionary<string, object> { ["id"] = sibStubForStub })).Single().GetValue<string>("c").ShouldBe(caseA);
+
+        // 3. BuildMergeEdge / BuildRestoreEdge (all edge types): refused when either endpoint has a foreign/unscoped :MemoryUnitProjection; allowed for same-case.
+        await g.QueryAsync("""
+            MERGE (:Case {id:$cb})
+            MERGE (:Case {id:$ca})
+            CREATE (:MemoryUnit {id:$edgeU, caseId:$cb, content:'preexisting'}),
+                   (:MemoryUnit {id:$unscU, caseId:$cb, content:'preexisting'}),
+                   (:MemoryUnit {id:$peerB, caseId:$cb, content:'peer-b'}),
+                   (:MemoryUnit {id:$sameU, caseId:$ca, content:'same-a'}),
+                   (:MemoryUnit {id:$peerA, caseId:$ca, content:'peer-a'})
+            """, new Dictionary<string, object> { ["ca"] = caseA, ["cb"] = caseB, ["edgeU"] = sibStubEdge, ["unscU"] = unscopedSib, ["peerB"] = peerB, ["sameU"] = sameEdgeSib, ["peerA"] = peerA });
+
+        foreach (string conflictedUnit in new[] { sibStubEdge, unscopedSib })
+        {
+            foreach (bool restore in new[] { false, true })
+            {
+                var containsCmd = restore
+                    ? _graphQueries.BuildRestoreEdge(caseB, conflictedUnit, EdgeType.Contains, 1.0f, EdgeOrigin.Explicit, DateTimeOffset.UnixEpoch, null, null)
+                    : _graphQueries.BuildMergeEdge(caseB, conflictedUnit, EdgeType.Contains, 1.0f, EdgeOrigin.Explicit);
+                (await g.QueryAsync(containsCmd.Query, containsCmd.Parameters)).Statistics.PropertiesSet.ShouldBe(0);
+
+                foreach (EdgeType et in new[] { EdgeType.CausedBy, EdgeType.CorrelatedWith, EdgeType.References, EdgeType.Annotates })
+                {
+                    var inCmd = restore
+                        ? _graphQueries.BuildRestoreEdge(peerB, conflictedUnit, et, 0.8f, EdgeOrigin.Explicit, DateTimeOffset.UnixEpoch, null, null)
+                        : _graphQueries.BuildMergeEdge(peerB, conflictedUnit, et, 0.8f, EdgeOrigin.Explicit);
+                    (await g.QueryAsync(inCmd.Query, inCmd.Parameters)).Statistics.PropertiesSet.ShouldBe(0);
+
+                    var outCmd = restore
+                        ? _graphQueries.BuildRestoreEdge(conflictedUnit, peerB, et, 0.8f, EdgeOrigin.Explicit, DateTimeOffset.UnixEpoch, null, null)
+                        : _graphQueries.BuildMergeEdge(conflictedUnit, peerB, et, 0.8f, EdgeOrigin.Explicit);
+                    (await g.QueryAsync(outCmd.Query, outCmd.Parameters)).Statistics.PropertiesSet.ShouldBe(0);
+                }
+            }
+        }
+        // Same-case control edges succeed on sameEdgeSib (whose unfenced :MemoryUnitProjection has caseId = caseA).
+        var okContains = _graphQueries.BuildMergeEdge(caseA, sameEdgeSib, EdgeType.Contains, 1.0f, EdgeOrigin.Explicit);
+        (await g.QueryAsync(okContains.Query, okContains.Parameters)).Statistics.PropertiesSet.ShouldBeGreaterThan(0);
+        foreach (EdgeType et in new[] { EdgeType.CausedBy, EdgeType.CorrelatedWith, EdgeType.References, EdgeType.Annotates })
+        {
+            var okEdge = _graphQueries.BuildMergeEdge(peerA, sameEdgeSib, et, 0.8f, EdgeOrigin.Explicit);
+            (await g.QueryAsync(okEdge.Query, okEdge.Parameters)).Statistics.PropertiesSet.ShouldBeGreaterThan(0);
+        }
+
+        // 4. BuildMoveUnversionedMemoryUnitCase: refused when unfenced :MemoryUnitProjection has non-target case (caseA) or null case; allowed when it matches target caseB.
+        await g.QueryAsync("""
+            MATCH (ca:Case {id:$ca})
+            CREATE (m1:MemoryUnit {id:$moveConflict, caseId:$ca, content:'move-conflict'}),
+                   (m2:MemoryUnit {id:$moveSame, caseId:$ca, content:'move-same'}),
+                   (ca)-[:CONTAINS]->(m1), (ca)-[:CONTAINS]->(m2)
+            """, new Dictionary<string, object> { ["ca"] = caseA, ["moveConflict"] = sibStubMove, ["moveSame"] = sameMoveSib });
+        var refusedMove = _graphQueries.BuildMoveUnversionedMemoryUnitCase(sibStubMove, caseA, caseB);
+        (await g.QueryAsync(refusedMove.Query, refusedMove.Parameters)).ShouldBeEmpty();
+        (await g.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN m.caseId AS c",
+            new Dictionary<string, object> { ["id"] = sibStubMove })).Single().GetValue<string>("c").ShouldBe(caseA);
+
+        var okMove = _graphQueries.BuildMoveUnversionedMemoryUnitCase(sameMoveSib, caseA, caseB);
+        (await g.QueryAsync(okMove.Query, okMove.Parameters)).Count.ShouldBe(1);
+        (await g.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN m.caseId AS c",
+            new Dictionary<string, object> { ["id"] = sameMoveSib })).Single().GetValue<string>("c").ShouldBe(caseB);
+
+        // 5. Wrong-tenant control: control tenant has no sibling projection for sibStubNode, so caseB compatibility write succeeds cleanly.
+        var ctlWrite = _graphQueries.BuildMergeMemoryUnitNode(sibStubNode, caseB, "control-b", "h", "urn:x", SourceType.File,
+            "openai", "model", Dimensions, "test", DateTimeOffset.UnixEpoch, "{}");
+        (await cg.QueryAsync(ctlWrite.Query, ctlWrite.Parameters)).Statistics.PropertiesSet.ShouldBeGreaterThan(0);
+    }
+
+    [Fact]
+    public async Task CaseServiceRefusesDeletionForForeignGraphTombstoneAndAllowsSameCaseTombstoneRetry()
+    {
+        var token = TestContext.Current.CancellationToken;
+        string tenant = NewTenant(), control = NewTenant();
+        string caseA = CaseAndMemoryUnitIdIssuer.Issue(), caseB = CaseAndMemoryUnitIdIssuer.Issue();
+        string foreignTombUnit = CaseAndMemoryUnitIdIssuer.Issue();
+        string foreignTombWithSameNode = CaseAndMemoryUnitIdIssuer.Issue();
+        string sameTombOnly = CaseAndMemoryUnitIdIssuer.Issue();
+        string caselessTombWithSyntax = CaseAndMemoryUnitIdIssuer.Issue();
+        var db = redis.Connection.GetDatabase();
+        var falkor = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase());
+        var g = falkor.SelectGraph(tenant);
+        var cg = falkor.SelectGraph(control);
+        Provision("syntactic", tenant);
+        Provision("syntactic", control);
+        await db.HashSetAsync(tenant + ":case:" + caseA, "name", "case-a");
+        await db.HashSetAsync(control + ":case:" + caseA, "name", "case-a");
+
+        // 1. FalkorDB-only foreign MemoryUnitTombstone (no Redis tombstone!) alongside valid Redis syntax in caseA.
+        await WriteAsync("syntactic", Input(tenant, caseA, foreignTombUnit, new(1, 1, 1), "syntax-a") with { Revision = null }, foreignTombUnit, 1);
+        await WriteAsync("syntactic", Input(control, caseA, foreignTombUnit, new(1, 1, 1), "control-a") with { Revision = null }, foreignTombUnit, 1);
+        await g.QueryAsync("CREATE (:MemoryUnitTombstone {id:$id, caseId:$cb})",
+            new Dictionary<string, object> { ["id"] = foreignTombUnit, ["cb"] = caseB });
+        (await db.KeyExistsAsync(SourcePublicationVisibility.Tombstone(tenant, foreignTombUnit))).ShouldBeFalse();
+        (await g.QueryAsync(_graphQueries.BuildCheckUnitErasure(caseA, foreignTombUnit, false).Query,
+            _graphQueries.BuildCheckUnitErasure(caseA, foreignTombUnit, false).Parameters)).ShouldBeEmpty();
+
+        var commands = Substitute.For<IMemoriesCommandStore>();
+        var schedules = Substitute.For<ICaseProjectionWorkflowScheduler>();
+        var service = new CaseService(redis.Connection, graph.Connection, _graphQueries,
+            new CaseActivityService(redis.Connection, NullLogger<CaseActivityService>.Instance), null!,
+            Substitute.For<Dapr.Actors.Client.IActorProxyFactory>(), NullLogger<CaseService>.Instance, commands, schedules);
+
+        (await service.DeleteMemoryUnitAsync(tenant, caseA, foreignTombUnit, token)).ShouldBeFalse();
+        (await service.DeleteCaseAsync(tenant, caseA, token)).ShouldBeFalse();
+        commands.ReceivedCalls().ShouldBeEmpty();
+        schedules.ReceivedCalls().ShouldBeEmpty();
+
+        // 2. FalkorDB-only foreign tombstone alongside a same-case MemoryUnit node also refuses before EventStore acceptance.
+        await WriteAsync("graph", Input(tenant, caseA, foreignTombWithSameNode, new(1, 1, 1), "node-a") with { CausationId = null }, foreignTombWithSameNode, 1);
+        await g.QueryAsync("CREATE (:MemoryUnitTombstone {id:$id, caseId:$cb})",
+            new Dictionary<string, object> { ["id"] = foreignTombWithSameNode, ["cb"] = caseB });
+        (await service.DeleteMemoryUnitAsync(tenant, caseA, foreignTombWithSameNode, token)).ShouldBeFalse();
+        commands.ReceivedCalls().ShouldBeEmpty();
+        schedules.ReceivedCalls().ShouldBeEmpty();
+
+        // 3. Valid same-case tombstone retry (no Redis syntax) and case-less legacy tombstone + Redis syntax both SUCCEED.
+        await g.QueryAsync("CREATE (:MemoryUnitTombstone {id:$id, caseId:$ca})",
+            new Dictionary<string, object> { ["id"] = sameTombOnly, ["ca"] = caseA });
+        (await service.DeleteMemoryUnitAsync(tenant, caseA, sameTombOnly, token)).ShouldBeTrue();
+
+        await WriteAsync("syntactic", Input(tenant, caseA, caselessTombWithSyntax, new(1, 1, 1), "caseless-syntax") with { Revision = null }, caselessTombWithSyntax, 1);
+        await g.QueryAsync("CREATE (:MemoryUnitTombstone {id:$id})", new Dictionary<string, object> { ["id"] = caselessTombWithSyntax });
+        (await service.DeleteMemoryUnitAsync(tenant, caseA, caselessTombWithSyntax, token)).ShouldBeTrue();
+        commands.ReceivedCalls().Count().ShouldBe(2);
+        schedules.ReceivedCalls().Count().ShouldBe(2);
+
+        // Also verify DeleteCaseAsync succeeds when only same-case / case-less tombstoned units exist in a clean case.
+        string cleanCase = CaseAndMemoryUnitIdIssuer.Issue();
+        string retryUnit = CaseAndMemoryUnitIdIssuer.Issue();
+        await db.HashSetAsync(tenant + ":case:" + cleanCase, "name", "clean-case");
+        await WriteAsync("syntactic", Input(tenant, cleanCase, retryUnit, new(1, 1, 1), "retry-syntax") with { Revision = null }, retryUnit, 1);
+        await g.QueryAsync("CREATE (:MemoryUnitTombstone {id:$id, caseId:$c})",
+            new Dictionary<string, object> { ["id"] = retryUnit, ["c"] = cleanCase });
+        (await service.DeleteCaseAsync(tenant, cleanCase, token)).ShouldBeTrue();
+        commands.ReceivedCalls().Count().ShouldBe(3);
+        schedules.ReceivedCalls().Count().ShouldBe(3);
+
+        // 4. Wrong-tenant control with identical unit ID deletes cleanly.
+        var ctlCommands = Substitute.For<IMemoriesCommandStore>();
+        var ctlSchedules = Substitute.For<ICaseProjectionWorkflowScheduler>();
+        var ctlService = new CaseService(redis.Connection, graph.Connection, _graphQueries,
+            new CaseActivityService(redis.Connection, NullLogger<CaseActivityService>.Instance), null!,
+            Substitute.For<Dapr.Actors.Client.IActorProxyFactory>(), NullLogger<CaseService>.Instance, ctlCommands, ctlSchedules);
+        (await ctlService.DeleteMemoryUnitAsync(control, caseA, foreignTombUnit, token)).ShouldBeTrue();
+        (await ctlService.DeleteCaseAsync(control, caseA, token)).ShouldBeTrue();
+        ctlCommands.ReceivedCalls().Count().ShouldBe(2);
+        ctlSchedules.ReceivedCalls().Count().ShouldBe(2);
+        (await cg.QueryAsync("MATCH (n) RETURN count(n) AS cnt")).Single().GetValue<long>("cnt").ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task CompatibilityStubsCarryExactCaseAndProvenanceAndReconcilePartiallyProjectedAnnotations()
+    {
+        var token = TestContext.Current.CancellationToken;
+        string tenant = NewTenant(), control = NewTenant();
+        string caseA = CaseAndMemoryUnitIdIssuer.Issue(), caseB = CaseAndMemoryUnitIdIssuer.Issue();
+        string causeRef = CaseAndMemoryUnitIdIssuer.Issue(), corrRef = CaseAndMemoryUnitIdIssuer.Issue();
+        string child = CaseAndMemoryUnitIdIssuer.Issue();
+        string historicalStub = CaseAndMemoryUnitIdIssuer.Issue();
+        string unprovenScoped = CaseAndMemoryUnitIdIssuer.Issue();
+        string materialized = CaseAndMemoryUnitIdIssuer.Issue();
+        string partialAnn = CaseAndMemoryUnitIdIssuer.Issue();
+        string realAnn = CaseAndMemoryUnitIdIssuer.Issue();
+        string realTarget = CaseAndMemoryUnitIdIssuer.Issue();
+        var falkor = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase());
+        var g = falkor.SelectGraph(tenant);
+        var cg = falkor.SelectGraph(control);
+        var db = redis.Connection.GetDatabase();
+
+        // 1. Compatibility IndexGraphActivity creates scoped projectionStub nodes with exact case and positive provenance.
+        await WriteAsync("graph", Input(tenant, caseA, child, new(1, 1, 1), "compat-child") with
+        {
+            Revision = null,
+            CausationId = causeRef,
+            CorrelationId = corrRef,
+        }, child, 1);
+        foreach (string stubId in new[] { causeRef, corrRef })
+        {
+            var row = (await g.QueryAsync(
+                "MATCH (m:MemoryUnit {id:$id}) RETURN m.isStub AS s, m.projectionStub AS p, m.caseId AS c, m.stubCreatedAt AS t",
+                new Dictionary<string, object> { ["id"] = stubId })).Single();
+            row.GetValue<bool>("s").ShouldBeTrue();
+            row.GetValue<bool>("p").ShouldBeTrue();
+            row.GetValue<string>("c").ShouldBe(caseA);
+            string originalTime = row.GetValue<string>("t");
+            originalTime.ShouldNotBeNullOrWhiteSpace();
+
+            // Re-running stub creation with a later timestamp preserves original stubCreatedAt.
+            var replayStub = _graphQueries.BuildMergeStubNode(stubId, DateTimeOffset.UtcNow.AddHours(1), caseA);
+            await g.QueryAsync(replayStub.Query, replayStub.Parameters);
+            (await g.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN m.stubCreatedAt AS t",
+                new Dictionary<string, object> { ["id"] = stubId })).Single().GetValue<string>("t").ShouldBe(originalTime);
+        }
+
+        // Legitimate projection owner in caseB yields proven compatibility reference stubs and removes cross-case edges.
+        await WriteAsync("graph", Input(tenant, caseB, causeRef, new(2, 1, 1), "real-owner-b") with { CausationId = null }, causeRef, 1);
+        await WriteAsync("graph", Input(tenant, caseB, corrRef, new(2, 1, 1), "real-corr-b") with { CausationId = null }, corrRef, 1);
+        (await g.QueryAsync("MATCH (:MemoryUnit {id:$id})-[r:CAUSED_BY|CORRELATED_WITH]->(:MemoryUnit {id:$child}) RETURN count(r) AS cnt",
+            new Dictionary<string, object> { ["id"] = causeRef, ["child"] = child })).Single().GetValue<long>("cnt").ShouldBe(0);
+        (await g.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN m.caseId AS c, m.isStub AS s, m.projectionStub AS p",
+            new Dictionary<string, object> { ["id"] = causeRef })).Single().GetValue<string>("c").ShouldBe(caseB);
+
+        // 2. Historical, unproven, and materialized nodes are NEVER upgraded and keep their original timestamps.
+        string t0 = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero).ToString("o");
+        await g.QueryAsync("CREATE (:MemoryUnit {id:$id, isStub:true, stubCreatedAt:$t})",
+            new Dictionary<string, object> { ["id"] = historicalStub, ["t"] = t0 });
+        await g.QueryAsync("CREATE (:MemoryUnit {id:$id, caseId:$c, isStub:true, stubCreatedAt:$t})",
+            new Dictionary<string, object> { ["id"] = unprovenScoped, ["c"] = caseA, ["t"] = t0 });
+        await WriteAsync("graph", Input(tenant, caseA, materialized, new(1, 1, 1), "already-real") with { Revision = null, CausationId = null }, materialized, 1);
+        foreach (string id in new[] { historicalStub, unprovenScoped, materialized })
+        {
+            var attempt = _graphQueries.BuildMergeStubNode(id, DateTimeOffset.UtcNow.AddDays(1), caseA, annotation: false);
+            await g.QueryAsync(attempt.Query, attempt.Parameters);
+            var annAttempt = _graphQueries.BuildMergeStubNode(id, DateTimeOffset.UtcNow.AddDays(1), caseA, annotation: true);
+            await g.QueryAsync(annAttempt.Query, annAttempt.Parameters);
+            await Should.ThrowAsync<InvalidOperationException>(() =>
+                WriteAsync("graph", Input(tenant, caseB, id, new(3, 1, 1), "steal") with { CausationId = null }, id, 1));
+        }
+
+        (await g.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN m.stubCreatedAt AS t, coalesce(m.projectionStub,false) AS p, coalesce(m.annotationStub,false) AS a",
+            new Dictionary<string, object> { ["id"] = historicalStub })).Single().GetValue<string>("t").ShouldBe(t0);
+        (await g.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN m.stubCreatedAt AS t, coalesce(m.projectionStub,false) AS p, coalesce(m.annotationStub,false) AS a",
+            new Dictionary<string, object> { ["id"] = unprovenScoped })).Single().GetValue<bool>("p").ShouldBeFalse();
+        (await g.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN m.isStub AS s, m.content AS c",
+            new Dictionary<string, object> { ["id"] = materialized })).Single().GetValue<bool>("s").ShouldBeFalse();
+
+        // 3. Partially projected annotation (interrupted after stub creation, before edge creation) reconciles via never-scheduled flow.
+        var (store, entry, source) = await UnscheduledAsync(tenant, caseA, partialAnn);
+        var projectAnn = new ProjectAnnotationGraphActivity(graph.Connection, _graphQueries);
+        var partialInput = new AnnotationProjectionInput(tenant, caseA, partialAnn, "missing-target", source, "note", "note", "user",
+            new Dictionary<string, MetadataField>(StringComparer.Ordinal));
+        (await Should.ThrowAsync<InvalidOperationException>(() => projectAnn.RunAsync(null!, partialInput)))
+            .Message.ShouldBe("annotation-graph-projection-refused");
+        var stubRow = (await g.QueryAsync(
+            "MATCH (m:MemoryUnit {id:$id}) RETURN m.isStub AS s, m.annotationStub AS a, m.caseId AS c, m.stubCreatedAt AS t",
+            new Dictionary<string, object> { ["id"] = partialAnn })).Single();
+        stubRow.GetValue<bool>("s").ShouldBeTrue();
+        stubRow.GetValue<bool>("a").ShouldBeTrue();
+        stubRow.GetValue<string>("c").ShouldBe(caseA);
+        string annCreatedAt = stubRow.GetValue<string>("t");
+
+        // Foreign projection cannot steal a pending annotation stub; retry preserves original stubCreatedAt.
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            WriteAsync("graph", Input(tenant, caseB, partialAnn, new(5, 1, 1), "steal-ann") with { CausationId = null }, partialAnn, 1));
+        await Should.ThrowAsync<InvalidOperationException>(() => projectAnn.RunAsync(null!, partialInput));
+        (await g.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN m.stubCreatedAt AS t",
+            new Dictionary<string, object> { ["id"] = partialAnn })).Single().GetValue<string>("t").ShouldBe(annCreatedAt);
+
+        // Seed identical annotation stub in control tenant to verify tenant isolation.
+        var controlStub = _graphQueries.BuildMergeStubNode(partialAnn, DateTimeOffset.UtcNow, caseA, annotation: true);
+        await cg.QueryAsync(controlStub.Query, controlStub.Parameters);
+
+        // Never-scheduled reconciler cleans up the partially projected annotation stub and replays idempotently.
+        var reconciler = new SourceInventoryFailureReconciler(redis.Connection, graph.Connection, _graphQueries,
+            Substitute.For<IWorkflowPayloadStore>(), store, Substitute.For<IDaprWorkflowClient>());
+        await reconciler.ReconcileAsync(tenant, source, entry, token);
+        await reconciler.ReconcileAsync(tenant, source, entry, token);
+        (await g.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN count(m) AS cnt",
+            new Dictionary<string, object> { ["id"] = partialAnn })).Single().GetValue<long>("cnt").ShouldBe(0);
+        (await db.StringGetAsync(SourcePublicationVisibility.Tombstone(tenant, partialAnn))).ToString().ShouldBe("case:" + caseA);
+        (await store.ReadAsync(tenant, source, null, 100, token)).Entries.Single().TerminalVerified.ShouldBeTrue();
+        (await cg.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN count(m) AS cnt",
+            new Dictionary<string, object> { ["id"] = partialAnn })).Single().GetValue<long>("cnt").ShouldBe(1);
+
+        // 4. Real annotation honors producer and terminal ownership: same-case succeeds, foreign target refused, materialized cannot be stolen.
+        await WriteAsync("graph", Input(tenant, caseA, realTarget, new(1, 1, 1), "real-target") with { CausationId = null }, realTarget, 1);
+        var foreignTargetAnn = new AnnotationProjectionInput(tenant, caseB, CaseAndMemoryUnitIdIssuer.Issue(), realTarget, "urn:ann:foreign", "note", "note", "user",
+            new Dictionary<string, MetadataField>(StringComparer.Ordinal));
+        (await Should.ThrowAsync<InvalidOperationException>(() => projectAnn.RunAsync(null!, foreignTargetAnn)))
+            .Message.ShouldBe("annotation-graph-projection-refused");
+        var validAnn = new AnnotationProjectionInput(tenant, caseA, realAnn, realTarget, "urn:ann:real", "note", "note", "user",
+            new Dictionary<string, MetadataField>(StringComparer.Ordinal));
+        (await projectAnn.RunAsync(null!, validAnn)).ShouldBeTrue();
+        await WriteAsync("graph", Input(tenant, caseA, realAnn, new(1, 1, 1), "real-annotation") with { Revision = null, CausationId = realTarget }, realAnn, 1);
+        (await g.QueryAsync("MATCH (:MemoryUnit {id:$a})-[r:ANNOTATES]->(:MemoryUnit {id:$t}) RETURN count(r) AS cnt",
+            new Dictionary<string, object> { ["a"] = realAnn, ["t"] = realTarget })).Single().GetValue<long>("cnt").ShouldBe(1);
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            WriteAsync("graph", Input(tenant, caseB, realAnn, new(6, 1, 1), "steal-real-ann") with { CausationId = null }, realAnn, 1));
+        var deleter = new DeleteMemoryUnitProjectionActivity(redis.Connection, graph.Connection, _graphQueries, workflowClient: Substitute.For<IDaprWorkflowClient>());
+        await Should.ThrowAsync<InvalidOperationException>(() => deleter.RunAsync(null!, new(tenant, caseB, realAnn, [])));
+    }
+
+    [Theory]
+    [InlineData("chunks-and-set")]
+    [InlineData("chunks-only")]
+    [InlineData("raw-set-only")]
+    [InlineData("foreign-chunk")]
+    [InlineData("disjoint-legacy-nl-overlap")]
+    [InlineData("disjoint-raw-overlap")]
+    public async Task UnscheduledCleanupRefusesUntrackedChunksAndRawDocumentSetWhilePreservingDisjointOverlap(string mode)
+    {
+        var token = TestContext.Current.CancellationToken;
+        string tenant = NewTenant(), control = NewTenant();
+        string caseA = CaseAndMemoryUnitIdIssuer.Issue(), caseB = CaseAndMemoryUnitIdIssuer.Issue();
+        string unit = mode == "disjoint-raw-overlap" ? "nl:" + CaseAndMemoryUnitIdIssuer.Issue() : CaseAndMemoryUnitIdIssuer.Issue();
+        var db = redis.Connection.GetDatabase();
+        var falkor = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase());
+        var g = falkor.SelectGraph(tenant);
+        Provision("vector", tenant);
+
+        string controlChunk = IndexSchemaDefinitions.BuildSemanticChunkKey(control, unit, 0);
+        await db.HashSetAsync(controlChunk, [new("tenantId", control), new("memoryUnitId", unit), new("caseId", caseA), new("chunkText", "control")]);
+
+        if (mode == "disjoint-raw-overlap")
+        {
+            string overlapKey = IndexSchemaDefinitions.BuildSemanticKey(tenant, unit);
+            string overlapOwner = unit["nl:".Length..];
+            await db.HashSetAsync(overlapKey, [new("tenantId", tenant), new("memoryUnitId", overlapOwner), new("caseId", caseB), new("content", "disjoint-owner")]);
+            string invKey = SourceInventoryStore.BuildKey(tenant, "https://synthetic.invalid/disjoint-raw");
+            await db.StringSetAsync(invKey, "snap");
+            string auth = UnitOwnershipAuthority.Serialize(new UnitOwnershipRecord("historical-v2", tenant, unit, Guid.NewGuid().ToString("N"),
+                UnitOwnershipAuthority.Producer(unit, "https://synthetic.invalid/disjoint-raw", caseA), "ev-1", "owned-disposable-writers-excluded"));
+            await db.StringSetAsync(UnitOwnershipAuthority.Key(tenant, unit), auth);
+            await RedisProjectionFence.VerifyInventoryAsync(db, tenant, caseA, unit, installFence: true,
+                unscheduled: (invKey, "snap", auth));
+            (await db.StringGetAsync(SourcePublicationVisibility.Tombstone(tenant, unit))).ToString().ShouldBe("case:" + caseA);
+            (await db.HashGetAsync(overlapKey, "content")).ToString().ShouldBe("disjoint-owner");
+            (await db.HashGetAsync(controlChunk, "chunkText")).ToString().ShouldBe("control");
+            return;
+        }
+
+        var (store, entry, source) = await UnscheduledAsync(tenant, caseA, unit);
+        var payloads = Substitute.For<IWorkflowPayloadStore>();
+        string rawDocSet = RedisProjectionFence.GuardKey(tenant, string.Empty, unit, null, KeyFamily.RawVector) + ":documents";
+        string chunk0 = IndexSchemaDefinitions.BuildSemanticChunkKey(tenant, unit, 0);
+        string chunk1 = IndexSchemaDefinitions.BuildSemanticChunkKey(tenant, unit, 1);
+
+        // Seed a graph stub in tenant.
+        var stubCmd = _graphQueries.BuildMergeStubNode(unit, DateTimeOffset.UtcNow, caseA);
+        await g.QueryAsync(stubCmd.Query, stubCmd.Parameters);
+
+        if (mode is "chunks-and-set" or "chunks-only" or "raw-set-only" or "foreign-chunk")
+        {
+            string chunkCase = mode == "foreign-chunk" ? caseB : caseA;
+            await WriteAsync("vector", Input(tenant, chunkCase, unit, new(1, 1, 1), "chunk-body") with
+            {
+                Revision = null,
+                SourceInventoryTracked = false,
+            }, unit, 2, "chunks");
+
+            // Confirm no syntax, whole vector, or publication set exists.
+            (await db.KeyExistsAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit))).ShouldBeFalse();
+            (await db.KeyExistsAsync(IndexSchemaDefinitions.BuildSemanticKey(tenant, unit))).ShouldBeFalse();
+            (await db.KeyExistsAsync(SourcePublicationVisibility.Keys(tenant, unit))).ShouldBeFalse();
+
+            if (mode == "chunks-only")
+            {
+                await db.KeyDeleteAsync(rawDocSet);
+            }
+            else if (mode == "raw-set-only")
+            {
+                await db.KeyDeleteAsync([chunk0, chunk1]);
+            }
+
+            var reconciler = new SourceInventoryFailureReconciler(redis.Connection, graph.Connection, _graphQueries,
+                payloads, store, Substitute.For<IDaprWorkflowClient>());
+            var error = await Should.ThrowAsync<RedisServerException>(() => reconciler.ReconcileAsync(tenant, source, entry, token));
+            error.Message.ShouldContain(mode == "foreign-chunk"
+                ? "projection-vector-owner-invalid"
+                : "source-inventory-unscheduled-output-reconciliation-required");
+
+            // Refusal leaves inventory, fences, graph, payload, Redis documents and control tenant completely intact.
+            (await store.ReadAsync(tenant, source, null, 100, token)).Entries.Single().ShouldBe(entry);
+            (await db.KeyExistsAsync(SourcePublicationVisibility.Tombstone(tenant, unit))).ShouldBeFalse();
+            (await g.QueryAsync("MATCH (t:MemoryUnitTombstone {id:$id}) RETURN count(t) AS cnt",
+                new Dictionary<string, object> { ["id"] = unit })).Single().GetValue<long>("cnt").ShouldBe(0);
+            (await g.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN count(m) AS cnt",
+                new Dictionary<string, object> { ["id"] = unit })).Single().GetValue<long>("cnt").ShouldBe(1);
+            await payloads.DidNotReceive().DeleteAsync(Arg.Any<WorkflowPayloadReference>(), Arg.Any<CancellationToken>());
+            if (mode != "raw-set-only")
+            {
+                (await db.HashGetAsync(chunk0, "chunkText")).ToString().ShouldBe("chunk-body");
+            }
+            if (mode != "chunks-only")
+            {
+                (await db.KeyExistsAsync(rawDocSet)).ShouldBeTrue();
+            }
+        }
+        else
+        {
+            string overlapKey = mode == "disjoint-legacy-nl-overlap"
+                ? IndexSchemaDefinitions.BuildLegacyNaturalLanguageSemanticKey(tenant, unit)
+                : IndexSchemaDefinitions.BuildSemanticKey(tenant, unit);
+            string overlapOwner = mode == "disjoint-legacy-nl-overlap" ? "nl:" + unit : unit["nl:".Length..];
+            await db.HashSetAsync(overlapKey, [new("tenantId", tenant), new("memoryUnitId", overlapOwner), new("caseId", caseB), new("content", "disjoint-owner")]);
+
+            var reconciler = new SourceInventoryFailureReconciler(redis.Connection, graph.Connection, _graphQueries,
+                payloads, store, Substitute.For<IDaprWorkflowClient>());
+            await reconciler.ReconcileAsync(tenant, source, entry, token);
+            await reconciler.ReconcileAsync(tenant, source, entry, token);
+
+            (await store.ReadAsync(tenant, source, null, 100, token)).Entries.Single().TerminalVerified.ShouldBeTrue();
+            (await db.StringGetAsync(SourcePublicationVisibility.Tombstone(tenant, unit))).ToString().ShouldBe("case:" + caseA);
+            (await g.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN count(m) AS cnt",
+                new Dictionary<string, object> { ["id"] = unit })).Single().GetValue<long>("cnt").ShouldBe(0);
+            (await db.HashGetAsync(overlapKey, "content")).ToString().ShouldBe("disjoint-owner");
+        }
+
+        (await db.HashGetAsync(controlChunk, "chunkText")).ToString().ShouldBe("control");
+    }
+
     private static string NewTenant() => "a" + Guid.NewGuid().ToString("N")[..19];
 
     private static async Task AssertGraphEdgeCountsAsync(NFalkorDB.Graph tenantGraph, string unit, long contains, long causedBy, long correlatedWith)
@@ -1158,18 +2102,38 @@ public sealed class ProjectionRevisionFenceIntegrationTests(RedisStackFixture re
 
     private void Provision(string adapter, string tenant)
     {
-        var ft = redis.Connection.GetDatabase().FT();
+        IDatabase db = redis.Connection.GetDatabase();
+        var ft = db.FT();
         if (adapter == "syntactic")
         {
-            ft.Create(IndexSchemaDefinitions.GetSyntacticIndexName(tenant),
-                IndexSchemaDefinitions.CreateSyntacticParams(tenant), IndexSchemaDefinitions.CreateSyntacticSchema());
+            string index = IndexSchemaDefinitions.GetSyntacticIndexName(tenant);
+            ft.Create(index, IndexSchemaDefinitions.CreateSyntacticParams(tenant), IndexSchemaDefinitions.CreateSyntacticSchema());
+            WaitForIndexReady(db, index);
         }
         else if (adapter == "vector")
         {
-            ft.Create(IndexSchemaDefinitions.GetSemanticIndexName(tenant),
-                IndexSchemaDefinitions.CreateSemanticParams(tenant), IndexSchemaDefinitions.CreateSemanticSchema(Dimensions));
-            ft.Create(IndexSchemaDefinitions.GetNaturalLanguageSemanticIndexName(tenant),
-                IndexSchemaDefinitions.CreateNaturalLanguageSemanticParams(tenant), IndexSchemaDefinitions.CreateNaturalLanguageSemanticSchema(Dimensions));
+            string rawIndex = IndexSchemaDefinitions.GetSemanticIndexName(tenant);
+            string nlIndex = IndexSchemaDefinitions.GetNaturalLanguageSemanticIndexName(tenant);
+            ft.Create(rawIndex, IndexSchemaDefinitions.CreateSemanticParams(tenant), IndexSchemaDefinitions.CreateSemanticSchema(Dimensions));
+            ft.Create(nlIndex, IndexSchemaDefinitions.CreateNaturalLanguageSemanticParams(tenant), IndexSchemaDefinitions.CreateNaturalLanguageSemanticSchema(Dimensions));
+            WaitForIndexReady(db, rawIndex);
+            WaitForIndexReady(db, nlIndex);
+        }
+    }
+
+    private static void WaitForIndexReady(IDatabase db, string index)
+    {
+        DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            RedisResult[] info = (RedisResult[])db.Execute("FT.INFO", index)!;
+            int indexing = Array.FindIndex(info, value => value.ToString() == "indexing");
+            if (indexing >= 0 && indexing + 1 < info.Length && info[indexing + 1].ToString() == "0")
+            {
+                return;
+            }
+
+            Thread.Sleep(20);
         }
     }
 

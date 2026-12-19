@@ -436,14 +436,21 @@ public sealed class RefreshPublicationIntegrationTests(RedisStackFixture redis, 
         }
         else
         {
-            await new IndexGraphActivity(graph.Connection, queries, NullLogger<IndexGraphActivity>.Instance, null, redis.Connection)
-                .RunAsync(null!, new IndexInput
-                {
-                    TenantId = tenant, CaseId = otherCase, MemoryUnitId = target, Revision = revision, Content = "sibling",
-                    ContentHash = "hash", SourceUri = "urn:fixture:sibling", SourceType = SourceType.File, IngestedBy = "test",
-                    IngestedAt = DateTimeOffset.UnixEpoch, EmbeddingVector = [1f, 0f, 0f], EmbeddingProvider = "openai",
-                    EmbeddingModel = "model", EmbeddingDimensions = 3,
-                });
+            // BuildWriteProjection now prevents cross-case sibling-pair writes over foreign unversioned :MemoryUnit nodes.
+            (await Should.ThrowAsync<InvalidOperationException>(() =>
+                new IndexGraphActivity(graph.Connection, queries, NullLogger<IndexGraphActivity>.Instance, null, redis.Connection)
+                    .RunAsync(null!, new IndexInput
+                    {
+                        TenantId = tenant, CaseId = otherCase, MemoryUnitId = target, Revision = revision, Content = "sibling",
+                        ContentHash = "hash", SourceUri = "urn:fixture:sibling", SourceType = SourceType.File, IngestedBy = "test",
+                        IngestedAt = DateTimeOffset.UnixEpoch, EmbeddingVector = [1f, 0f, 0f], EmbeddingProvider = "openai",
+                        EmbeddingModel = "model", EmbeddingDimensions = 3,
+                    }))).Message.ShouldBe("graph-projection-write-refused");
+
+            // Seed a pre-existing conflicting sibling projection directly to verify defense-in-depth at terminal erasure.
+            await activeGraph.QueryAsync(
+                "CREATE (:MemoryUnitProjection {id:$id,caseId:$caseId,schemaGeneration:2,embeddingConfigurationEpoch:1,sourceVersion:8,content:'sibling'})",
+                new Dictionary<string, object> { ["id"] = target, ["caseId"] = otherCase });
         }
 
         Task<bool> DeleteAsync() => input is CaseDeletionProjectionInput whole
