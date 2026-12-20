@@ -25,4 +25,11 @@ public sealed record FailedUnitInput(
     IReadOnlyDictionary<string, MetadataField>? Metadata = null,
     string? CausationId = null,
     string? CorrelationId = null,
-    WorkflowTraceContext? TraceContext = null) : IWorkflowTraceContextCarrier;
+    WorkflowTraceContext? TraceContext = null) : IWorkflowTraceContextCarrier
+{
+    /// <summary>The workflow execution producing this failure, absent on historical deliveries.</summary>
+    public string? WorkflowInstanceId { get; init; }
+
+    /// <summary>The scheduler-verified predecessor for a failed retry.</summary>
+    public string? PreviousWorkflowInstanceId { get; init; }
+}

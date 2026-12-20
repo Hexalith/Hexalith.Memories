@@ -22,6 +22,9 @@ public interface ITenantWorkQuotaActor : IActor
     /// <summary>Reserves ingestion capacity for a previously issued producer identity.</summary>
     Task<WorkReservation?> ReserveProducerAsync(string workId, string claim);
 
+    /// <summary>Reserves an ingestion slot from inside its executing workflow without issuing a producer claim.</summary>
+    Task<WorkReservation?> ReserveExecutingIngestionAsync(string workId);
+
     /// <summary>Repairs or reserves pending capacity for the same identity.</summary>
     Task<WorkReservation?> ReserveAsync(string workId, WorkKind kind, string? workflowId);
 

@@ -30,9 +30,9 @@ using StackExchange.Redis;
 /// <summary>
 /// Story 6.3 integration coverage for bulk re-ingestion and counter-stage concurrency.
 /// </summary>
-[Collection("AspireIngestionPipeline")]
+[Collection(nameof(TrustedInternalAdmissionIntegrationCollection))]
 [Trait("Category", "Integration")]
-public sealed class RetryFailureIntegrationTests(AspireIngestionPipelineFixture fixture)
+public sealed class RetryFailureIntegrationTests
 {
     [Fact]
     public async Task ReIngestBulk_MixedOutcomes_EnumeratedInResponse()
@@ -43,10 +43,15 @@ public sealed class RetryFailureIntegrationTests(AspireIngestionPipelineFixture 
         const string missingId = "missing-unit";
         const string erroredId = "wrong-type-unit";
         CancellationToken token = TestContext.Current.CancellationToken;
+        await using var fixture = new AspireIngestionPipelineFixture(
+            EmbeddingProviderTestMode.GoogleFake, embeddingProviderSecret: null, trustedAdmission: true);
+        fixture.EnableNativeResume();
+        await fixture.InitializeAsync(token);
         IngestionIntegrationTestDriver driver = new(fixture);
-        string tenantId = $"tenant-bulk-retry-{Guid.NewGuid():N}";
+        string tenantId = fixture.TrustedTenant;
         string caseId = await driver.CreateTenantAndCaseAsync(tenantId, cancellationToken: token);
         string otherCase = await driver.CreateCaseAsync(tenantId, cancellationToken: token);
+        await driver.WaitForCaseProjectionAsync(tenantId, caseId, token);
         int sourcesRecovered = 0;
         await using ScriptedHttpServer source = await ScriptedHttpServer.StartAsync((request, _) =>
             ValueTask.FromResult(Volatile.Read(ref sourcesRecovered) == 1 && request.Path.Value is firstPath or secondPath
@@ -196,6 +201,8 @@ public sealed class RetryFailureIntegrationTests(AspireIngestionPipelineFixture 
     [Fact]
     public async Task CounterActor_TracksConcurrentInflightWorkflows()
     {
+        await using var fixture = new AspireIngestionPipelineFixture();
+        await fixture.InitializeAsync(TestContext.Current.CancellationToken);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(CounterStageBarrierWorker.ObservationSeconds));
         CancellationToken token = deadline.Token;

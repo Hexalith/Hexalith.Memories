@@ -344,8 +344,11 @@ Record this result separately from the authenticated canary traversal in onboard
      are absent;
    - read-only Redis scans find no `{tenantId}:mu:*`, `{tenantId}:vec:*`, `{tenantId}:vecnl:*`, legacy
      `{tenantId}:vec:nl:*`, `{tenantId}:case:*`, `dedup:{tenantId}:*`,
-     `{tenantId}:eventstore:*`, or `{tenantId}:embedding-migration:*` keys—the complete key families owned
-     by the current deletion activity;
+     `{tenantId}:eventstore:*`, `{tenantId}:embedding-migration:*`, `{tenantId}:failed-unit:*`,
+     `{tenantId}:failed-unit-delivery:*`, `{tenantId}:failed-unit-claim:*`, `{tenantId}:memories:projection-revision:*`,
+     `{tenantId}:memories:projection-keys:*`, or `{tenantId}:memories:projection:*` keys.
+     The last three checks cover revision guards, unit inventories and sibling pairs even if the
+     tenant ownership set is missing. Verify hashed producer records and payload erasure separately.
    - `GRAPH.LIST` omits the tenant graph and workflow deletion evidence records graph/state/registry
      cleanup;
    - an authorized stale tenant request is denied/not found and cannot search or mutate data; and

@@ -344,6 +344,46 @@ public sealed class ReferencedSourceProducerIntegrationTests(RedisStackFixture r
         (await db.StringGetAsync(inventoryKey)).ShouldBe(original);
     }
 
+    /// <summary>A historical event alias proves one exact source, never all bytes under the alias.</summary>
+    [Fact]
+    public async Task HistoricalEventReconciliationRejectsForeignAndIncompleteAliasProof()
+    {
+        var token = TestContext.Current.CancellationToken;
+        string tenant = "a" + Guid.NewGuid().ToString("N")[..19];
+        const string source = "urn:fixture:event", caseId = "case";
+        string unit = CaseAndMemoryUnitIdIssuer.Issue(), alias = DedupKeyBuilder.BuildKey(tenant, caseId, source);
+        var db = redis.Connection.GetDatabase();
+        await OwnedSemanticInventory.ReconcileAsync(db, tenant, unit);
+        var inventory = new SourceInventoryStore(redis.Connection, new QueryCursorCodec(new EphemeralDataProtectionProvider(), "EventAlias"));
+        var payloads = new DaprWorkflowPayloadStore(state.DaprClient, Options.Create(new WorkflowPayloadStoreOptions()), TimeProvider.System, redis.Connection);
+        var original = await payloads.SaveAsync(tenant, alias, WorkflowPayloadKind.SourceBytes, new byte[] { 1, 2 }, "source", token);
+        var peer = await payloads.SaveAsync(tenant, alias, WorkflowPayloadKind.SourceBytes, new byte[] { 3, 4 }, "peer", token);
+        await inventory.AdmitAsync(alias, new IngestionInput
+        {
+            TenantId = tenant, CaseId = caseId, SourceType = SourceType.Event, SourceUri = source,
+            PayloadReference = original, ContentType = "text/plain", IngestedBy = "fixture",
+        }, token);
+        await inventory.SetSchedulingAsync(tenant, source, alias, "Scheduling", token);
+        await inventory.RecordCandidateAsync(tenant, source, alias, unit, token);
+        var entry = (await inventory.ReadAsync(tenant, source, null, 100, token)).Entries.ShouldHaveSingleItem();
+        var reconciler = new SourceInventoryFailureReconciler(redis.Connection, graph.Connection, new GraphQueryBuilder(),
+            payloads, inventory, Substitute.For<IDaprWorkflowClient>());
+        foreach (var invalid in new[] { entry with { CandidateMemoryUnitId = null },
+            entry with { WorkflowInstanceId = DedupKeyBuilder.BuildKey(tenant, caseId, "another") } })
+        {
+            (await Should.ThrowAsync<InvalidOperationException>(() => reconciler.ReconcileAsync(tenant, source, invalid, token)))
+                .Message.ShouldBe("source-inventory-failed-payload-scope");
+            (await db.KeyExistsAsync(SourcePublicationVisibility.Tombstone(tenant, unit))).ShouldBeFalse();
+            (await payloads.ReadAsync(original, tenant, alias, WorkflowPayloadKind.SourceBytes, token)).ShouldBe([1, 2]);
+        }
+
+        await reconciler.ReconcileAsync(tenant, source, entry, token);
+        (await Should.ThrowAsync<WorkflowPayloadException>(() => payloads.ReadAsync(original, tenant, alias,
+            WorkflowPayloadKind.SourceBytes, token))).ErrorCode.ShouldBe("PAYLOAD_NOT_FOUND");
+        (await payloads.ReadAsync(peer, tenant, alias, WorkflowPayloadKind.SourceBytes, token)).ShouldBe([3, 4]);
+        (await db.SetLengthAsync(WorkflowPayloadLedger.Key(tenant, alias))).ShouldBe(1);
+    }
+
     [Theory]
     [InlineData(false, "foreign")]
     [InlineData(true, "foreign")]
@@ -384,6 +424,10 @@ public sealed class ReferencedSourceProducerIntegrationTests(RedisStackFixture r
         }
         var payloads = new DaprWorkflowPayloadStore(state.DaprClient, Options.Create(new WorkflowPayloadStoreOptions()), TimeProvider.System, redis.Connection);
         WorkflowPayloadReference original = await payloads.SaveAsync(tenant, sourceOwner, WorkflowPayloadKind.SourceBytes, new byte[] { 1, 2, 3 }, cancellationToken: token);
+        // The historical workflow ID can hold unrelated data. Only the exact
+        // source proven by the failed retry is owned by this deletion.
+        WorkflowPayloadReference peer = await payloads.SaveAsync(tenant, sourceOwner, WorkflowPayloadKind.SourceBytes,
+            new byte[] { 4, 5 }, idSuffix: "peer", cancellationToken: token);
         var codec = new QueryCursorCodec(new EphemeralDataProtectionProvider(), "ReferenceCopyTests");
         var inventory = new SourceInventoryStore(redis.Connection, codec);
         var registry = Substitute.For<IIngestionWorkflowInFlightRegistry>();
@@ -459,7 +503,9 @@ public sealed class ReferencedSourceProducerIntegrationTests(RedisStackFixture r
         SourceInventoryEntry terminal = (await recreated.ReadAsync(tenant, "urn:synthetic:referenced", null, 100, token)).Entries.ShouldHaveSingleItem();
         terminal.State.ShouldBe("Deleted"); terminal.TerminalVerified.ShouldBeTrue();
         (await Should.ThrowAsync<WorkflowPayloadException>(() => recreatedPayloads.ReadAsync(admitted.SourcePayloadReference!, tenant, "retry-unit", WorkflowPayloadKind.SourceBytes, token))).ErrorCode.ShouldBe("PAYLOAD_NOT_FOUND");
-        (await recreatedPayloads.ReadAsync(original, tenant, sourceOwner, WorkflowPayloadKind.SourceBytes, token)).ShouldBe([1, 2, 3]);
+        (await Should.ThrowAsync<WorkflowPayloadException>(() => recreatedPayloads.ReadAsync(original, tenant, sourceOwner,
+            WorkflowPayloadKind.SourceBytes, token))).ErrorCode.ShouldBe("PAYLOAD_NOT_FOUND");
+        (await recreatedPayloads.ReadAsync(peer, tenant, sourceOwner, WorkflowPayloadKind.SourceBytes, token)).ShouldBe([4, 5]);
         (await restarted.GetDatabase().SetLengthAsync(WorkflowPayloadLedger.Key(tenant, sourceOwner))).ShouldBe(1);
         (await restarted.GetDatabase().KeyExistsAsync(PersistFailedUnitActivity.BuildHashKey(tenant, "retry-unit"))).ShouldBeFalse();
     }

@@ -72,24 +72,19 @@ public sealed partial class IndexGraphActivity : WorkflowTraceLinkedActivity<Ind
                     PersistenceModelMapper.ToStored(input.Metadata),
                     MemoriesPersistenceJsonContext.Options),
                 projectedAt);
-            bool written = false;
+            NFalkorDB.ResultSet? acknowledged = null;
             await TenantIngestionOwnership.GraphWriteAsync(
                 ownershipStore,
                 input.TenantId,
                 async () =>
                 {
-                    NFalkorDB.ResultSet projectionResult = await falkor.SelectGraph(graphId)
+                    acknowledged = await falkor.SelectGraph(graphId)
                         .QueryAsync(projectionQuery, projectionParameters)
                         .WaitAsync(GraphOperationTimeout)
                         .ConfigureAwait(false);
-                    written = projectionResult.Any();
-                    if (written)
-                    {
-                        TryEmitStubResolvedTelemetry(projectionResult, input, projectedAt);
-                    }
                 },
-                CancellationToken.None).ConfigureAwait(false);
-            if (!written)
+                CancellationToken.None, projection: input).ConfigureAwait(false);
+            if (acknowledged is null || !acknowledged.Any())
             {
                 var check = _graphQueryBuilder.BuildCheckSupersededProjection(input);
                 if (!(await falkor.SelectGraph(graphId).QueryAsync(check.Query, check.Parameters)
@@ -100,6 +95,7 @@ public sealed partial class IndexGraphActivity : WorkflowTraceLinkedActivity<Ind
             }
             else
             {
+                TryEmitStubResolvedTelemetry(acknowledged, input, projectedAt);
                 if (input.CausationId == input.MemoryUnitId) { LogCausationIdSelfEdgeSkipped(_logger, input.MemoryUnitId); }
                 if (input.CorrelationId == input.MemoryUnitId) { LogCorrelationIdSelfEdgeSkipped(_logger, input.MemoryUnitId); }
                 _logger.LogInformation("Indexed memory unit {MemoryUnitId} in FalkorDB graph for tenant {TenantId}",
@@ -109,115 +105,86 @@ public sealed partial class IndexGraphActivity : WorkflowTraceLinkedActivity<Ind
             return new IndexResult("graph", input.MemoryUnitId, input.TenantId);
         }
 
-        string writeIdentity = await TenantIngestionOwnership.BeginOperationAsync(ownershipStore, input.TenantId, CancellationToken.None).ConfigureAwait(false);
+        // Build every command before acquiring durable authority. Local validation
+        // cannot leave an operation waiting for an acknowledgement that will never arrive.
+        var graph = falkor.SelectGraph(graphId);
+        var caseCommand = _graphQueryBuilder.BuildMergeCaseNode(input.CaseId);
+        DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
+        var unitCommand = _graphQueryBuilder.BuildMergeMemoryUnitNode(
+            input.MemoryUnitId,
+            input.CaseId,
+            content,
+            input.ContentHash,
+            input.SourceUri,
+            input.SourceType,
+            input.EmbeddingProvider,
+            input.EmbeddingModel,
+            input.EmbeddingDimensions,
+            input.IngestedBy,
+            input.IngestedAt,
+            JsonSerializer.Serialize(
+                PersistenceModelMapper.ToStored(input.Metadata),
+                MemoriesPersistenceJsonContext.Options));
+        List<(string Query, IDictionary<string, object> Parameters)> edges =
+        [
+            _graphQueryBuilder.BuildMergeEdge(input.CaseId, input.MemoryUnitId, EdgeType.Contains, EdgeTypeDefaults.Contains, EdgeOrigin.Explicit),
+        ];
+        if (input.CausationId == input.MemoryUnitId) { LogCausationIdSelfEdgeSkipped(_logger, input.MemoryUnitId); }
+        else if (!string.IsNullOrWhiteSpace(input.CausationId))
+        {
+            edges.Add(_graphQueryBuilder.BuildMergeStubNode(input.CausationId, nowUtc, input.CaseId));
+            edges.Add(_graphQueryBuilder.BuildMergeEdge(input.CausationId, input.MemoryUnitId, EdgeType.CausedBy, EdgeTypeDefaults.CausedBy, EdgeOrigin.Explicit));
+        }
+        if (input.CorrelationId == input.MemoryUnitId) { LogCorrelationIdSelfEdgeSkipped(_logger, input.MemoryUnitId); }
+        else if (!string.IsNullOrWhiteSpace(input.CorrelationId))
+        {
+            edges.Add(_graphQueryBuilder.BuildMergeStubNode(input.CorrelationId, nowUtc, input.CaseId));
+            edges.Add(_graphQueryBuilder.BuildMergeEdge(input.CorrelationId, input.MemoryUnitId, EdgeType.CorrelatedWith, EdgeTypeDefaults.CorrelatedWith, EdgeOrigin.Explicit));
+        }
+
+        string? writeIdentity = await TenantIngestionOwnership.TryBeginOperationAsync(ownershipStore, input.TenantId, CancellationToken.None, input).ConfigureAwait(false);
+        if (writeIdentity is null)
+        {
+            return new IndexResult("graph", input.MemoryUnitId, input.TenantId);
+        }
+
+        bool pending = false;
+        async Task<NFalkorDB.ResultSet> ExecuteAsync((string Query, IDictionary<string, object> Parameters) command)
+        {
+            pending = true;
+            try
+            {
+                var result = await graph.QueryAsync(command.Query, command.Parameters).WaitAsync(GraphOperationTimeout).ConfigureAwait(false);
+                pending = false;
+                return result;
+            }
+            catch (RedisServerException error) when (TenantIngestionOwnership.IsDefiniteGraphRejection(error))
+            {
+                pending = false;
+                throw;
+            }
+        }
 
         try
         {
-            // 1. Merge case node
-            (string query, IDictionary<string, object> parameters) = _graphQueryBuilder.BuildMergeCaseNode(input.CaseId);
-            await falkor.SelectGraph(graphId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout).ConfigureAwait(false);
-
-            // Activities are non-deterministic code and may read wall clock directly (unlike workflows).
-            // The MERGE query's ON CREATE SET is idempotent so replays re-apply the same timestamp to the
-            // durable state without drift.
-            DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
-
-            // 2. Merge memory unit node (idempotent — creates or updates). Story 9.2 Task 7.3 reads
-            //    previousIsStub + stubCreatedAt from the MERGE result to emit 9154 on retroactive
-            //    resolution (causal-chain gap filled by a subsequently-arriving event).
-            (query, parameters) = _graphQueryBuilder.BuildMergeMemoryUnitNode(
-                input.MemoryUnitId,
-                input.CaseId,
-                content,
-                input.ContentHash,
-                input.SourceUri,
-                input.SourceType,
-                input.EmbeddingProvider,
-                input.EmbeddingModel,
-                input.EmbeddingDimensions,
-                input.IngestedBy,
-                input.IngestedAt,
-                JsonSerializer.Serialize(
-                    PersistenceModelMapper.ToStored(input.Metadata),
-                    MemoriesPersistenceJsonContext.Options));
-            NFalkorDB.ResultSet mergeResult = await falkor.SelectGraph(graphId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout).ConfigureAwait(false);
-            if (mergeResult.Statistics.PropertiesSet <= 0)
+            await ExecuteAsync(caseCommand).ConfigureAwait(false);
+            NFalkorDB.ResultSet mergeResult = await ExecuteAsync(unitCommand).ConfigureAwait(false);
+            if (mergeResult.Statistics.PropertiesSet > 0)
+            {
+                TryEmitStubResolvedTelemetry(mergeResult, input, nowUtc);
+                foreach (var edge in edges) { await ExecuteAsync(edge).ConfigureAwait(false); }
+            }
+        }
+        finally
+        {
+            if (!pending)
             {
                 await TenantIngestionOwnership.CompleteOperationAsync(ownershipStore, input.TenantId, writeIdentity, CancellationToken.None).ConfigureAwait(false);
-                return new IndexResult("graph", input.MemoryUnitId, input.TenantId);
             }
-            TryEmitStubResolvedTelemetry(mergeResult, input, nowUtc);
-
-            // 3. Contains edge: case → memory unit
-            (query, parameters) = _graphQueryBuilder.BuildMergeEdge(
-                input.CaseId,
-                input.MemoryUnitId,
-                EdgeType.Contains,
-                EdgeTypeDefaults.Contains,
-                EdgeOrigin.Explicit);
-            await falkor.SelectGraph(graphId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout).ConfigureAwait(false);
-
-            // 4. Optional CausedBy edge. Symmetric to the CorrelationId guard below: a self-edge is
-            //    skipped when CausationId == MemoryUnitId (malformed publisher where `causationid ==
-            //    cloudevent.id` — produces a spurious cycle). Emits 9156 at Debug (high-frequency path).
-            if (!string.IsNullOrWhiteSpace(input.CausationId)
-                && !string.Equals(input.CausationId, input.MemoryUnitId, StringComparison.Ordinal))
-            {
-                (query, parameters) = _graphQueryBuilder.BuildMergeStubNode(input.CausationId, nowUtc, input.CaseId);
-                await falkor.SelectGraph(graphId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout).ConfigureAwait(false);
-
-                (query, parameters) = _graphQueryBuilder.BuildMergeEdge(
-                    input.CausationId,
-                    input.MemoryUnitId,
-                    EdgeType.CausedBy,
-                    EdgeTypeDefaults.CausedBy,
-                    EdgeOrigin.Explicit);
-                await falkor.SelectGraph(graphId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout).ConfigureAwait(false);
-            }
-            else if (string.Equals(input.CausationId, input.MemoryUnitId, StringComparison.Ordinal))
-            {
-                LogCausationIdSelfEdgeSkipped(_logger, input.MemoryUnitId);
-            }
-
-            // 5. Optional CorrelatedWith edge (Story 9.2 Task 6 — Risk #3 + Risk #15). The existing edge
-            //    direction root-to-current is preserved (ADR 9.2-C). A self-edge is skipped when the
-            //    current event IS the correlation root (CorrelationId == MemoryUnitId), because a root
-            //    correlating with itself produces a spurious cycle and operators treat root-outbound
-            //    traversals as "the group of correlated events" — including the root in that set would
-            //    be confusing.
-            if (!string.IsNullOrWhiteSpace(input.CorrelationId)
-                && !string.Equals(input.CorrelationId, input.MemoryUnitId, StringComparison.Ordinal))
-            {
-                (query, parameters) = _graphQueryBuilder.BuildMergeStubNode(input.CorrelationId, nowUtc, input.CaseId);
-                await falkor.SelectGraph(graphId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout).ConfigureAwait(false);
-
-                (query, parameters) = _graphQueryBuilder.BuildMergeEdge(
-                    input.CorrelationId,
-                    input.MemoryUnitId,
-                    EdgeType.CorrelatedWith,
-                    EdgeTypeDefaults.CorrelatedWith,
-                    EdgeOrigin.Explicit);
-                await falkor.SelectGraph(graphId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout).ConfigureAwait(false);
-            }
-            else if (string.Equals(input.CorrelationId, input.MemoryUnitId, StringComparison.Ordinal))
-            {
-                // Debug level — high-frequency; structured event id 9155 via NaturalLanguageIntegrationLog.
-                LogCorrelationIdSelfEdgeSkipped(_logger, input.MemoryUnitId);
-            }
-
-            _logger.LogInformation(
-                "Indexed memory unit {MemoryUnitId} in FalkorDB graph for tenant {TenantId}",
-                input.MemoryUnitId,
-                input.TenantId);
-
-            await TenantIngestionOwnership.CompleteOperationAsync(ownershipStore, input.TenantId, writeIdentity, CancellationToken.None).ConfigureAwait(false);
-            return new IndexResult("graph", input.MemoryUnitId, input.TenantId);
         }
-        catch (RedisServerException error) when (TenantIngestionOwnership.IsDefiniteGraphRejection(error))
-        {
-            await TenantIngestionOwnership.CompleteOperationAsync(ownershipStore, input.TenantId, writeIdentity, CancellationToken.None).ConfigureAwait(false);
-            throw;
-        }
+
+        _logger.LogInformation("Indexed memory unit {MemoryUnitId} in FalkorDB graph for tenant {TenantId}", input.MemoryUnitId, input.TenantId);
+        return new IndexResult("graph", input.MemoryUnitId, input.TenantId);
     }
 
     [LoggerMessage(EventId = 9155, Level = LogLevel.Debug, Message = "CorrelationId self-edge skipped for memory unit {MemoryUnitId} (CorrelationId == MemoryUnitId).")]

@@ -47,15 +47,20 @@ internal sealed class RefreshPublicationStore([FromKeyedServices("redis")] IConn
         """;
 
     private const string CheckPublish = ResolvePublicationAddress + "\n" + """
-        if redis.call('HEXISTS',KEYS[9],KEYS[1]) == 0 and redis.call('HLEN',KEYS[9]) >= 1024 then return 0 end
-        if redis.call('EXISTS',KEYS[7]) == 1 or redis.call('GET',KEYS[4]) ~= ARGV[4] then return 0 end
+        if redis.call('EXISTS',KEYS[7],KEYS[#KEYS]) ~= 0 then return 0 end
         local current = redis.call('GET', KEYS[1])
         local token = redis.call('GET', KEYS[2])
-        if token then
-            if token == ARGV[2] and current == ARGV[2] and redis.call('GET',KEYS[4]) == ARGV[4] then return 1 end
-            return 0
-        end
         local revision = redis.call('GET',KEYS[3])
+        local bound = redis.call('GET',KEYS[4]) == ARGV[4]
+        -- An ambiguous acknowledgement must never ask the workflow to compensate
+        -- the current unit. Only the exact retained token can confirm a replay.
+        if current == ARGV[2] then
+            if token == current and bound and revision == ARGV[3] then return 1 end
+            return -1
+        end
+        if not current and token == ARGV[2] then return -1 end
+        if token or not bound then return 0 end
+        if redis.call('HEXISTS',KEYS[9],KEYS[1]) == 0 and redis.call('HLEN',KEYS[9]) >= 1024 then return 0 end
         if revision and (not string.match(revision,'^[0-9]+$') or #ARGV[3] < #revision or (#ARGV[3] == #revision and (ARGV[3] < revision or (ARGV[3] == revision and (ARGV[1] == '' or redis.call('EXISTS',KEYS[8]) == 0))))) then return 0 end
         if (ARGV[1] == '' and current) or (ARGV[1] ~= '' and current ~= ARGV[1]) then return 0 end
         -- Lua errors do not roll back earlier writes. Validate the entire window, including
@@ -283,8 +288,9 @@ internal sealed class RefreshPublicationStore([FromKeyedServices("redis")] IConn
                 (RedisValue)(input.Revision is { } revision ? RedisProjectionFence.Version(revision) : string.Empty),
                 input.TenantId, input.CaseId, input.SourceUri, .. PublicationAddresses(input.TenantId, input.CaseId, candidateId),
                 .. input.ExpectedMemoryUnitId is { } previous ? PublicationAddresses(input.TenantId, input.CaseId, previous) : []],
-            precondition: CheckPublish)
+            precondition: CheckPublish, readOnlyKey: PersistFailedUnitActivity.BuildCaseFenceKey(input.TenantId, input.CaseId))
             .WaitAsync(cancellationToken).ConfigureAwait(false);
+        if ((long)result == -1) { throw new InvalidOperationException("source-refresh-confirmation-unavailable"); }
         bool published = (long)result == 1;
         if (published)
         {
@@ -293,7 +299,7 @@ internal sealed class RefreshPublicationStore([FromKeyedServices("redis")] IConn
         return published;
     }
 
-    private static IEnumerable<RedisValue> PublicationAddresses(string tenantId, string caseId, string unit)
+    internal static IEnumerable<RedisValue> PublicationAddresses(string tenantId, string caseId, string unit)
     {
         foreach (KeyFamily family in new[] { KeyFamily.Syntactic, KeyFamily.RawVector, KeyFamily.NaturalLanguageVector })
         {
@@ -354,30 +360,21 @@ internal sealed class RefreshPublicationStore([FromKeyedServices("redis")] IConn
 
     private static string TenantManagedKey(string tenantId) => "refresh-managed-tenant:" + tenantId;
 
-    internal async Task<bool> CommitOrdinaryAsync(string tenantId, string caseId, string sourceUri, string candidate, CancellationToken cancellationToken,
-        ProjectionRevision? revision = null, bool requirePublishedWinner = false)
-    {
-        if (revision is { IsInitialPair: false })
-        {
-            return false;
-        }
-
-        const string check = ResolvePublicationAddress + "\n" + """
-            if redis.call('EXISTS',KEYS[3])==1 or redis.call('GET',KEYS[1])~=ARGV[1] then
-                -- Compatibility duplicates and compensated losers still record their inventory outcome.
-                if ARGV[2]=='' and ARGV[18]=='0' then return 1 end
-                return 0
-            end
-            if not typeMatches(KEYS[2],'set') or redis.call('SCARD',KEYS[2])>4096 then return 0 end
-            local keys=redis.call('SMEMBERS',KEYS[2])
+    /// <summary>Validates the entire winning publication again in the final inventory CAS.</summary>
+    internal const string CheckOrdinary = """
+        local function checkOrdinary(KEYS,ARGV)
+        """ + "\n" + ResolvePublicationAddress + "\n" + """
+            if redis.call('EXISTS',KEYS[3],KEYS[4])~=0 or redis.call('GET',KEYS[1])~=ARGV[1]
+                or (ARGV[19]~='' and redis.call('GET',ARGV[19])~=ARGV[1]) then return 0 end
+            if redis.call('TYPE',KEYS[2]).ok~='set' or redis.call('SCARD',KEYS[2])>4096 then return 0 end
             local syntax=ARGV[5]
-            if not typeMatches(syntax,'hash') then return 0 end
+            if redis.call('TYPE',syntax).ok~='hash' or redis.call('SISMEMBER',KEYS[2],syntax)==0
+                or redis.call('HGET',syntax,'sourceUri')~=ARGV[17] or redis.call('HGET',syntax,'id')~=ARGV[1] then return 0 end
             local version=redis.call('HGET',syntax,'projectionSourceVersion')
-            if ARGV[2]~='' and version~=ARGV[2] then return 0 end
-            if version and (redis.call('SISMEMBER',KEYS[2],syntax)==0 or redis.call('HGET',syntax,'sourceUri')~=ARGV[17]) then return 0 end
-            local winner=ARGV[18]=='1' or (ARGV[2]=='' and version)
-            if winner and (redis.call('SISMEMBER',KEYS[2],syntax)==0 or redis.call('HGET',syntax,'sourceUri')~=ARGV[17]
-                or redis.call('HGET',syntax,'publicationVisible')~='1') then return 0 end
+            -- Only a duplicate can acknowledge another producer's version.
+            if (ARGV[18]~='duplicate' or ARGV[2]~='') and (version or '')~=ARGV[2] then return 0 end
+            local confirm=ARGV[18]~='publish'
+            local keys=redis.call('SMEMBERS',KEYS[2])
             local counts={}
             for _,key in ipairs(keys) do
                 local family=address(key,5)
@@ -391,11 +388,34 @@ internal sealed class RefreshPublicationStore([FromKeyedServices("redis")] IConn
                         or redis.call('SISMEMBER',guard..':documents',key)==0 then return 0 end
                     counts[guard]=(counts[guard] or 0)+1
                 end
-                -- A duplicate may only confirm its winner, never publish hidden output.
-                if winner and redis.call('HGET',key,'publicationVisible')~='1' then return 0 end
+                if confirm and redis.call('HGET',key,'publicationVisible')~='1' then return 0 end
             end
             if not complete(KEYS[2],5,ARGV[3],ARGV[4],ARGV[1],version,counts) then return 0 end
-            if winner then return 1 end
+            if confirm then return 1 end
+            return keys
+        end
+        """;
+
+    /// <summary>Shares the exact publication scope and optional token between publication and final inventory checks.</summary>
+    internal static RedisValue[] PublicationArguments(string tenant, string caseId, string source, string unit, ProjectionRevision? revision,
+        SourcePublicationOutcome outcome, string? tokenKey, bool publish = false)
+        => [unit, revision is null ? string.Empty : RedisProjectionFence.Version(revision), tenant, caseId,
+            .. PublicationAddresses(tenant, caseId, unit), source,
+            outcome == SourcePublicationOutcome.Duplicate ? "duplicate" : publish ? "publish" : "confirm", tokenKey ?? string.Empty];
+
+    /// <summary>Publishes the producer's staged output or verifies its already visible duplicate.</summary>
+    internal async Task<bool> CommitOrdinaryAsync(string tenantId, string caseId, string sourceUri, string candidate, CancellationToken cancellationToken,
+        ProjectionRevision? revision = null, SourcePublicationOutcome outcome = SourcePublicationOutcome.Own, string? winnerTokenKey = null)
+    {
+        if (revision is { IsInitialPair: false } || outcome is not (SourcePublicationOutcome.Own or SourcePublicationOutcome.Duplicate))
+        {
+            return false;
+        }
+
+        const string check = CheckOrdinary + "\n" + """
+            if redis.call('EXISTS',KEYS[#KEYS-1])==1 then return 0 end
+            local keys=checkOrdinary({KEYS[1],KEYS[2],KEYS[3],KEYS[#KEYS]},ARGV)
+            if type(keys)~='table' then return keys end
             """;
         const string commit = """
             for _,key in ipairs(keys) do redis.call('HSET',key,'publicationVisible','1') end
@@ -404,9 +424,8 @@ internal sealed class RefreshPublicationStore([FromKeyedServices("redis")] IConn
         RedisResult result = await TenantIngestionOwnership.WriteAsync(redis.GetDatabase(), tenantId, commit,
             [(RedisKey)DedupKeyBuilder.BuildKey(tenantId, caseId, sourceUri),
                 (RedisKey)SourcePublicationVisibility.Keys(tenantId, candidate), (RedisKey)SourcePublicationVisibility.Tombstone(tenantId, candidate)],
-            [(RedisValue)candidate, (RedisValue)(revision is null ? string.Empty : RedisProjectionFence.Version(revision)), tenantId, caseId,
-                .. PublicationAddresses(tenantId, caseId, candidate), sourceUri, requirePublishedWinner ? "1" : "0"],
-            cancellationToken, precondition: check)
+            PublicationArguments(tenantId, caseId, sourceUri, candidate, revision, outcome, winnerTokenKey, publish: true),
+            cancellationToken, precondition: check, readOnlyKey: PersistFailedUnitActivity.BuildCaseFenceKey(tenantId, caseId))
             .ConfigureAwait(false);
         return (long)result == 1;
     }

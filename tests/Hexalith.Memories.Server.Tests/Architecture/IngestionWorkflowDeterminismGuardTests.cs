@@ -20,7 +20,7 @@ public static partial class IngestionWorkflowDeterminismGuardTests
         (string RelativePath, int Line, string Method, string NameExpression)[] expected =
         [
             ("src/Hexalith.Memories.Server/Activities/Cases/ScheduleAnnotationIngestionActivity.cs", 95, "direct", "nameof(IngestionWorkflow)"),
-            ("src/Hexalith.Memories.Server/Ingestion/DaprIngestionWorkflowScheduler.cs", 394, "direct", "nameof(IngestionWorkflow)"),
+            ("src/Hexalith.Memories.Server/Ingestion/DaprIngestionWorkflowScheduler.cs", 435, "direct", "nameof(IngestionWorkflow)"),
             ("src/Hexalith.Memories.Server/Workflows/AnnotationProjectionWorkflow.cs", 47, "child", "nameof(IngestionWorkflow)"),
         ];
 
@@ -80,11 +80,11 @@ public static partial class IngestionWorkflowDeterminismGuardTests
             "slimInput = await PrepareInputAsync( _payloadStore, input.FailedRetry?.MemoryUnitId ?? instanceId, input, _workflowConfigurationCapture, _workflowTraceContextCapture, cancellationToken)",
             "ScheduleNewWorkflowAsync(nameof(IngestionWorkflow), instanceId, slimInput, null, cancellationToken)");
         AssertContains(scheduler, "if (input.FailedRetry is not null) { throw new ArgumentException(");
-        AssertContains(scheduler, "return ScheduleCoreAsync(instanceId, input, null, cancellationToken, ownershipGeneration: ownershipGeneration);");
+        AssertContains(scheduler, "return (await ScheduleCoreAsync(instanceId, input, null, cancellationToken, ownershipGeneration: ownershipGeneration).ConfigureAwait(false)).InstanceId;");
         AssertContains(scheduler, "state?.RuntimeStatus != WorkflowRuntimeStatus.Failed");
         AssertOrdered(scheduler,
             "var (previous, retryInput) = await ProveFailedRetryAsync(record, input, cancellationToken)",
-            "return await ScheduleCoreAsync(attemptId, retryInput, previous, cancellationToken)");
+            "return (await ScheduleCoreAsync(attemptId, retryInput, previous, cancellationToken)");
         AssertContains(scheduler, "return (previous, input with { FailedRetry = new(previousWorkflow, record.MemoryUnitId), Revision = stored.Revision });");
         AssertOrdered(LoadNormalizedSource(repoRoot, "src/Hexalith.Memories.Server/Ingestion/ReIngestionCoordinator.cs"),
             "await _scheduler.ValidateFailedRetryAsync(record, input, cancellationToken)",
@@ -113,10 +113,10 @@ public static partial class IngestionWorkflowDeterminismGuardTests
             coordinator,
             "work = await _admission.ReserveAsync(input.TenantId, memoryUnitId, WorkKind.Ingestion, memoryUnitId, cancellationToken)",
             "await _commandStore .AcceptIdempotentAsync(",
-            "await _revisionReader.ReadAsync(command, confirmedOperationId, CancellationToken.None)",
+            "await _revisionReader.ReadAsync(command, confirmedOperationId, actorId, CancellationToken.None)",
             "await _ingestReservation .TryReservePendingAsync(",
-            "await (work is not null && _workflowScheduler is DaprIngestionWorkflowScheduler shared",
-            "? shared.ScheduleAcceptedAdmittedAsync(memoryUnitId, input, revision, work, CancellationToken.None, ownershipGeneration)",
+            "(string instanceId, bool dispatched) = await (work is not null",
+            "? _workflowScheduler.ScheduleAcceptedAdmittedAsync(memoryUnitId, input, revision, work, CancellationToken.None, ownershipGeneration)",
             ": _workflowScheduler.ScheduleAcceptedAsync(memoryUnitId, input, revision, CancellationToken.None, ownershipGeneration)",
             "await PromoteHeldReservationAsync(heldReservation, input, operationScope, normalizedToken, instanceId,");
         AssertContains(coordinator, "await _ingestReservation.PromoteToScheduledAsync(");
@@ -124,7 +124,7 @@ public static partial class IngestionWorkflowDeterminismGuardTests
         AssertOrdered(endpoints, "return await coordinator.ExecuteAsync(context, input, operationScope,",
             "return await coordinator.ResumeAsync(context, input, operationScope, memoryUnitId, operationId,");
         AssertOrdered(coordinator, "internal async Task<IResult> ResumeAsync(",
-            ".ReadForResumeAsync(command, operationId, actorId, cancellationToken)",
+            ".ReadAsync(command, operationId, actorId, cancellationToken)",
             ".ScheduleAcceptedAsync(memoryUnitId, verifiedInput, revision,");
         AssertOrdered(scheduler,
             "await schedulingOwner.TryClaimIngestionScheduleAsync(instanceId, owner)",
@@ -243,8 +243,8 @@ public static partial class IngestionWorkflowDeterminismGuardTests
         endpoints.ShouldNotContain("ScheduleNewWorkflowAsync(nameof(IngestionWorkflow)");
         coordinator.ShouldNotContain("ScheduleNewWorkflowAsync(nameof(IngestionWorkflow)");
         AssertContains(endpoints, "await DispatchAsync( acceptanceCoordinator, cases, httpContext, input, IngestionAcceptanceIdentity.OperationIngestUrl,");
-        AssertOrdered(coordinator, "await (work is not null && _workflowScheduler is DaprIngestionWorkflowScheduler shared",
-            "? shared.ScheduleAcceptedAdmittedAsync(memoryUnitId, input, revision, work, CancellationToken.None, ownershipGeneration)",
+        AssertOrdered(coordinator, "(string instanceId, bool dispatched) = await (work is not null",
+            "? _workflowScheduler.ScheduleAcceptedAdmittedAsync(memoryUnitId, input, revision, work, CancellationToken.None, ownershipGeneration)",
             ": _workflowScheduler.ScheduleAcceptedAsync(memoryUnitId, input, revision, CancellationToken.None, ownershipGeneration)");
         AssertOrdered(scheduler, "work.WorkId != instanceId || work.WorkflowId != instanceId",
             "return ScheduleCoreAsync(instanceId, input, null, cancellationToken, work, ownershipGeneration);",

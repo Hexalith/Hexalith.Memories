@@ -18,7 +18,10 @@ internal sealed class WorkflowPayloadLedger(IConnectionMultiplexer redis)
         if (json.Length > 16384) { throw new InvalidOperationException("workflow-payload-ledger-reference-bound"); }
         long result = (long)await TenantIngestionOwnership.WriteAsync(redis.GetDatabase(), reference.TenantId, Retain,
             [(RedisKey)Key(reference.TenantId, reference.MemoryUnitId), (RedisKey)FenceKey(reference.TenantId, reference.MemoryUnitId), (RedisKey)PendingKey(reference.TenantId, reference.MemoryUnitId), (RedisKey)TenantIngestionOwnership.PayloadUnits(reference.TenantId)],
-            [(RedisValue)json, (RedisValue)writeId, (RedisValue)reference.MemoryUnitId]).WaitAsync(token).ConfigureAwait(false);
+            [(RedisValue)json, (RedisValue)writeId, (RedisValue)reference.MemoryUnitId,
+                TenantIngestionOwnership.SourceFences(reference.TenantId), SourceFence(reference)], token,
+            precondition: "if redis.call('EXISTS',KEYS[#KEYS])==1 or redis.call('SISMEMBER',ARGV[4],ARGV[5])==1 then return -1 end",
+            readOnlyKey: SourcePublicationVisibility.Tombstone(reference.TenantId, reference.MemoryUnitId)).ConfigureAwait(false);
         if (result != 1) { throw new InvalidOperationException(result == -1 ? "workflow-payload-unit-erased" : "workflow-payload-ledger-capacity"); }
         return writeId;
     }
@@ -70,6 +73,43 @@ internal sealed class WorkflowPayloadLedger(IConnectionMultiplexer redis)
         }
     }
 
+    /// <summary>Verifies exact source absence, including historical event references under the original dedup ID.</summary>
+    internal async Task PurgeRetainedSourceAsync(WorkflowPayloadReference source, IWorkflowPayloadStore payloads, CancellationToken token)
+    {
+        // The original producer's ledger may contain other references. A failure
+        // proves this one source only and must never purge the entire alias.
+        string tenant = source.TenantId, owner = source.MemoryUnitId;
+        // An alias can have unrelated payloads. Fence only the exact Dapr
+        // address and let writes already in progress settle before retry.
+        const string fence = """
+            if redis.call('EXISTS',KEYS[1])==1 then return 1 end
+            if redis.call('SCARD',KEYS[2])>=tonumber(ARGV[2]) and redis.call('SISMEMBER',KEYS[2],ARGV[1])==0 then
+                return redis.error_reply('workflow-payload-source-fence-capacity')
+            end
+            redis.call('SADD',KEYS[2],ARGV[1])
+            return 1
+            """;
+        await TenantIngestionOwnership.WriteAsync(redis.GetDatabase(), tenant, fence,
+            [FenceKey(tenant, owner), TenantIngestionOwnership.SourceFences(tenant)],
+            [SourceFence(source), TenantIngestionOwnership.Capacity], token, ownedKeyCount: 0).ConfigureAwait(false);
+        if (await redis.GetDatabase().HashLengthAsync(PendingKey(tenant, owner)).WaitAsync(token).ConfigureAwait(false) != 0)
+        {
+            throw new InvalidOperationException("workflow-payload-write-completion-unresolved");
+        }
+
+        try
+        {
+            _ = await payloads.ReadAsync(source, tenant, owner, WorkflowPayloadKind.SourceBytes, token).ConfigureAwait(false);
+            await payloads.DeleteAsync(source, token).ConfigureAwait(false);
+            _ = await payloads.ReadAsync(source, tenant, owner, WorkflowPayloadKind.SourceBytes, token).ConfigureAwait(false);
+            throw new InvalidOperationException("workflow-payload-ledger-bytes-retained");
+        }
+        catch (WorkflowPayloadException error) when (error.ErrorCode == "PAYLOAD_NOT_FOUND")
+        {
+            await RemoveAsync(source, token).ConfigureAwait(false);
+        }
+    }
+
     /// <summary>Checks the permanent writer fence after an asynchronous save completes.</summary>
     internal async Task<bool> IsFencedAsync(string tenant, string unit, CancellationToken token)
     {
@@ -80,5 +120,6 @@ internal sealed class WorkflowPayloadLedger(IConnectionMultiplexer redis)
 
     internal static string Key(string tenant, string unit) => "workflow-payload-ledger:" + Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new[] { tenant, unit })));
     internal static string PendingKey(string tenant, string unit) => Key(tenant, unit) + ":writing";
+    private static string SourceFence(WorkflowPayloadReference source) => Key(source.TenantId, source.Id) + ":source-erased";
     private static string FenceKey(string tenant, string unit) => Key(tenant, unit) + ":erased";
 }

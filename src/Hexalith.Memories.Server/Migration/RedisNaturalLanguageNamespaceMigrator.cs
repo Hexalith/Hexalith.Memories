@@ -86,7 +86,7 @@ internal static class RedisNaturalLanguageNamespaceMigrator
                 (RedisKey)(source.HasValue ? SourceInventoryStore.BuildKey(tenant, source.ToString()) : "__unused-source-inventory"),
                 (RedisKey)SourcePublicationVisibility.Keys(tenant, unit), (RedisKey)TenantIngestionOwnership.Fence(tenant),
                 (RedisKey)RedisProjectionFence.GuardKey(tenant, string.Empty, unit, null, Hexalith.Memories.EventStore.Keys.KeyFamily.NaturalLanguageVector)],
-            [(RedisValue)unit, (RedisValue)tenant, source.HasValue ? source : RedisValue.EmptyString], ct, precondition: ownership).ConfigureAwait(false);
+            [(RedisValue)unit, (RedisValue)tenant, source.HasValue ? source : RedisValue.EmptyString], ct, precondition: ownership, ownedKeyPositions: [2, 6]).ConfigureAwait(false);
         if ((long)result == -4)
             throw new InvalidOperationException("nl-namespace-legacy-owner-reconciliation-required");
         if ((long)result == -3)

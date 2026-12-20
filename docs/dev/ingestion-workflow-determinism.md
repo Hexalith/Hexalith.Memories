@@ -44,11 +44,19 @@ new durable input. The new attempt has an independent workflow id while its busi
 id is retained. Ordinary scheduling rejects caller-supplied lineage. Replay reads only this
 serialized context; absent context preserves all previous histories and identity decisions.
 
+The failure path evaluates `memories-failed-unit-lineage-v1` before calling
+`PersistFailedUnitActivity`. The activity checks the workflow ID against its
+Dapr context. A retry supplies the predecessor captured by the scheduler.
+A matching successor can replace the prior failure even when its timestamp
+is equal or earlier. Redelivery of an older execution leaves the latest
+failure and any restored claim intact. Unpatched histories omit these IDs.
+Two legacy deliveries retain their UTC tick ordering.
+
 ## Direct and child workflow entry points
 
 Every path that starts `IngestionWorkflow` has one of these obligations:
 
-- **Top-level scheduling** uses `IIngestionWorkflowScheduler.ScheduleAsync` for ordinary compatibility work. Confirmed V1 file and URL submissions use `ScheduleAcceptedAdmittedAsync` with a reservation or `ScheduleAcceptedAsync` with the verified revision. Explicit resumes reuse `ScheduleAcceptedAsync`. Only `ScheduleFailedRetryAsync` can assign retry lineage. All paths capture configuration before the final claim-check and Dapr dispatch.
+- **Top-level scheduling** uses `IIngestionWorkflowScheduler.ScheduleAsync` for ordinary compatibility work. Confirmed V1 file and URL submissions use `ScheduleAcceptedAdmittedAsync` with a reservation or `ScheduleAcceptedAsync` with the verified revision. Explicit resumes reuse `ScheduleAcceptedAsync`. Both scheduler methods return the workflow ID and whether this call dispatched new work. Convergence and preflight hits do not increment the document counter. Only `ScheduleFailedRetryAsync` can assign retry lineage. All paths capture configuration before the final claim-check and Dapr dispatch.
 - **Child workflow path:** capture configuration before the parent workflow is
   scheduled, carry it on the parent's durable input, and copy the same value to every
   `IngestionInput` child. `AnnotationProjectionWorkflow` follows this rule. Never read
@@ -122,7 +130,61 @@ compensates the loser. The inventory output activity receives the winner ID
 without the loser’s revision. If the activity refuses that winner on a revisioned
 request, the `memories-post-index-duplicate-confirmation-v1` patch fails the
 workflow without repeating cleanup. Unpatched histories replay their original
-duplicate result. Unversioned inputs retain compatibility behavior.
+duplicate result.
+
+Tracked unversioned ordinary histories use `memories-confirm-compatibility-publication-v1`
+to confirm output before reporting success or releasing retry bytes. A
+refused publication fails that workflow. Histories without the patch keep
+their previous ordering and duplicate handling. Refresh losers can still
+record compensated output after relinquishing their pointer.
+
+The `memories-compatibility-duplicate-winner-v1` patch asks both ordinary
+compatibility duplicate paths to verify a visible winner. When a token selected
+the winner, the workflow carries that pointer alongside the source pointer.
+The activity checks the winner again during the atomic inventory update.
+Older inputs omit the new fields. A distinct retained ordinary candidate can
+still identify the winner when an older activity is redelivered.
+
+`memories-explicit-publication-v1` records the selected outcome in the
+inventory activity input. A producer can publish its own staged documents
+only while it holds the source pointer and any token it saved. Both early
+and post-index duplicates confirm the visible winner through the same
+activity. The final inventory write checks the source, syntax, publication
+membership, visibility, tenant, case, unit, revision, terminal fences and
+any selected token in one Redis operation. Losing that check leaves the
+producer unconfirmed and the retry payload available.
+
+A compensated refresh candidate and a superseded refresh token retain
+separate provenance without confirming publication. A successful refresh
+publishes the retained candidate before completing its inventory. A lost
+acknowledgement can be retried against the same visible revision and token.
+An inconsistent token on the current unit fails confirmation without
+triggering compensation. New tracked refresh histories also confirm early
+duplicates before releasing bytes. Older histories retain their activity
+order and omit the outcome field.
+
+The retry coordinator binds a fresh workflow ID to the claimed failure
+before admission. Only that scheduler can settle the exact unchanged
+attempt as unscheduled before calling Dapr, including cancellation while
+waiting for the initial Preparing acknowledgement. After the call starts,
+a timeout or lost acknowledgement leaves the attempt in the in-flight registry.
+On restart, a missing retry delays startup for the remainder of the five-minute
+visibility window. The registry retains the row after that window for later
+checks. An active workflow counts toward the drain and a terminal observation
+retires the row.
+
+Restoring a failed retry records that attempt in the existing restoration
+marker. A subsequent list, lookup or retry can retire the restored public
+failure only when the latest completed inventory, predecessor, workflow
+input and indexed result all match. Settlement compares the inventory and
+entire failure hash again. It leaves delivery, payload erasure evidence
+and the current dedup pointer intact.
+
+At the dedup stage, `memories-scoped-dedup-write-v1` carries the exact tenant
+and case on source and token writes. Historical calls retain the original
+key-only input. The activity checks every possible owner of an ambiguous
+key, including cases with colons. Creation and preflight promotion check
+the erasure fences in the same Redis operation.
 
 Annotation children use the ID on the parent input. Their optional generation
 evidence reaches the admission activity in its internal input and stays outside
@@ -159,7 +221,12 @@ in the serialized actor turn. If the reservation reply is lost, the caller
 can surrender exactly its own claim, including when cancellation arrives
 before redemption. Both calls share the original admission deadline.
 Confirmed or ambiguous dispatch still protects the deployment fence.
-These calls run outside the orchestrator and do not change durable history.
+These calls run outside the orchestrator. After claim-check, a top-level
+ingestion with a quota reservation carries its opaque `AdmissionFence` into
+Dapr history. The start activity and a resume observing the same running
+workflow can confirm this exact reservation if the producer stops before
+acknowledging dispatch. A replaced fence fails closed. Historical workflows
+and direct children have no fence and retain the original activity sequence.
 
 New ingestion histories use the `memories-ingestion-work-admission-v1` patch
 before projection side effects. Older histories keep the original activity

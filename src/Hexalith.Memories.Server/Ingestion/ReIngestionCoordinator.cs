@@ -54,6 +54,13 @@ internal sealed class ReIngestionCoordinator
             return ReIngestionAttemptResult.CaseMismatch(memoryUnitId);
         }
 
+        // The retry may already have succeeded despite a lost start reply.
+        // Settle before reading source bytes that success may have released.
+        if (await _registry.TrySettleRestoredAsync(record, _scheduler, cancellationToken).ConfigureAwait(false))
+        {
+            return ReIngestionAttemptResult.Conflict(memoryUnitId);
+        }
+
         ReIngestionAttemptResult? unsupported = await ValidateSourcePayloadAsync(
             record,
             cancellationToken).ConfigureAwait(false);
@@ -80,6 +87,9 @@ internal sealed class ReIngestionCoordinator
             return ReIngestionAttemptResult.Conflict(memoryUnitId);
         }
 
+        // Use the same unique ID for inventory admission, Dapr dispatch and
+        // restoration so a later lookup can prove which retry actually ran.
+        record = record with { RetryAttemptId = "retry-" + Guid.NewGuid().ToString("N") };
         try
         {
             string workflowInstanceId = await _scheduler
@@ -88,9 +98,17 @@ internal sealed class ReIngestionCoordinator
             RetryFailureLog.LogReIngestionScheduled(_logger, tenantId, caseId, memoryUnitId, workflowInstanceId);
             return ReIngestionAttemptResult.Scheduled(memoryUnitId, workflowInstanceId);
         }
+        catch (FailedRetryEligibilityException terminal) when (terminal.Message is FailedRetryEligibilityException.CaseErased or FailedRetryEligibilityException.UnitErased)
+        {
+            // The terminal decision won after claim. The unit or case cannot accept restoration.
+            return ReIngestionAttemptResult.Conflict(memoryUnitId);
+        }
         catch (Exception schedulingException)
         {
-            await RestoreClaimAsync(record, schedulingException).ConfigureAwait(false);
+            if (!await RestoreClaimAsync(record, schedulingException).ConfigureAwait(false))
+            {
+                return ReIngestionAttemptResult.Conflict(memoryUnitId);
+            }
             if (schedulingException is FailedRetryEligibilityException) { return ReIngestionAttemptResult.Conflict(memoryUnitId); }
             throw;
         }
@@ -262,11 +280,17 @@ internal sealed class ReIngestionCoordinator
         return null;
     }
 
-    private async Task RestoreClaimAsync(FailedUnitRecord record, Exception schedulingException)
+    private async Task<bool> RestoreClaimAsync(FailedUnitRecord record, Exception schedulingException)
     {
         try
         {
             await _registry.RestoreAsync(record, CancellationToken.None).ConfigureAwait(false);
+            return true;
+        }
+        catch (InvalidOperationException terminal) when (terminal.Message == "failed-unit-restore-fenced")
+        {
+            // Erasure can also win during the scheduler's second payload read.
+            return false;
         }
         catch (Exception restoreException)
         {

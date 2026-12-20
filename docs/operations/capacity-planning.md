@@ -111,7 +111,7 @@ The ordinary units contributed 11,651 bytes each of source, extracted text and c
 
 **Capacity decision still owed.** Platform Operations and the Administrator need the supported profile’s concurrent tenant count, representative retained workload over its retention window, allocatable storage and reserved headroom. Compare peak physical demand with that usable budget using the procedure below, then publish the per-tenant logical byte limit in the PRD. The 1 MiB input boundary, 100K-unit reference workload, per-unit ledger ceilings, and bootstrap PVC sizes each measure something different.
 
-### Ingestion ownership capacity · 1 December 2026
+### Ingestion ownership capacity · 20 December 2026
 
 The disposable Redis Stack fixture loaded independent three-byte file sources through
 `SourceInventoryStore.AdmitAsync`. The completed-source shape also called
@@ -123,15 +123,41 @@ even before the corresponding store writes a key. [Measurement test](../../tests
 
 | Source inventory shape | Accepted sources | Ownership set members | Materialized member keys | First refused admission |
 | --- | ---: | ---: | ---: | ---: |
-| Admission only | 8,192 | 65,536 | 8,192 | 8,193 |
-| Admission and completion | 7,281 | 65,529 | 14,562 | 7,282 |
+| Admission only | 8,192 | 65,536 | 16,384 | 8,193 |
+| Admission and completion | 7,281 | 65,529 | 21,843 | 7,282 |
 
-A new admission required eight ownership members. The 7,282nd completed-shape
+Each admission materialized the source inventory and a producer scope key.
+A separate tenant sorted set indexes ordinary producers by case before
+claim-check storage or URL fetch, even without a source reference. It uses one member per producer and survives until unit or
+tenant erasure. Historical event erasure can also retain a tenant set of exact
+payload fences. Each set has a 65,536-member limit. Both sit outside the
+ownership set, so include their allocations separately when estimating memory.
+Tenant purge removes both sets.
+Completion added the output alias. The producer scope replaced the read-only
+legacy vector name among the eight members reserved at admission. The 7,282nd completed-shape
 input hit the 65,536-member limit with seven places left. In both shapes, the refused
 admission left the ownership set and materialized keys intact. Purge removed those
 keys and their registry and retained the tenant fence. An independent tenant with
-matching case, source and unit IDs retained its source record and both materialized
+matching case, source and unit IDs retained its source record and all three materialized
 keys.
+
+Case deletion reads ordinary producers, graph rows, failed-unit scores and
+syntax keys in pages of 256 per source. It checks up to 65,536 distinct units
+independently of the 4,096-key limit for a single publication. Discovery and
+the deletion activity each read the tenant registry once for multi-unit
+requests. The activity verifies every owner before mutation and checks each
+unit again while erasing batches of at most 16. It releases reserved physical
+document names only after confirming absence, leaving room for deletion
+receipts even at the admission limit. Producer scope, authority, provenance
+and terminal tombstones remain.
+
+The deleting case status prevents ordinary admissions during workflow
+retries. Pending payload saves keep deletion incomplete until their exact
+writes settle. Final closure requires empty producer and retry inventories
+and no pending graph writes. A concurrent arrival missed during paging
+requires renewed discovery. The [case erasure tests](../../tests/Hexalith.Memories.IntegrationTests/Indexing/CaseProducerErasureIntegrationTests.cs)
+exercise these limits with independent issuance evidence. Historical data
+without completeness proof still requires owner reconciliation.
 
 Reproduce the two cases from the repository root with the pinned Redis Stack
 Testcontainers fixture.

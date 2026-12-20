@@ -15,6 +15,10 @@ internal sealed record MemoryUnitDeletionProjectionInput(
     string MemoryUnitId,
     IReadOnlyList<string> AnnotationMemoryUnitIds)
 {
+    /// <summary>Gets the accepted failure digests. Null preserves earlier workflow histories.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? FailureDigests { get; init; }
+
     /// <summary>Gets the exact revision to compensate for a superseded refresh candidate.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ProjectionRevision? Revision { get; init; }

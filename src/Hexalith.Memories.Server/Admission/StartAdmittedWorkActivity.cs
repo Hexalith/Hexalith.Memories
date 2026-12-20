@@ -14,7 +14,22 @@ internal sealed class StartAdmittedWorkActivity(WorkAdmission admission)
     /// <inheritdoc/>
     public override async Task<WorkReservation?> RunAsync(WorkflowActivityContext context, WorkAdmissionInput input)
     {
-        WorkReservation? work = input.Existing ?? await admission.ReserveAsync(input.TenantId, input.WorkId, input.Kind, context.InstanceId, CancellationToken.None)
+        // The workflow itself can prove Dapr accepted this handoff even if its producer
+        // stopped before confirming. Never fall back to reserving by an ID on mismatch.
+        if (input.AdmissionFence is { } fence)
+        {
+            if (input.Kind != WorkKind.Ingestion || input.WorkId != context.InstanceId
+                || (input.Existing is { } prior && (prior.Fence != fence || prior.WorkId != input.WorkId || prior.WorkflowId != context.InstanceId))
+                || !await admission.ConfirmIngestionDispatchAsync(input.TenantId, input.WorkId, fence).ConfigureAwait(false))
+            {
+                throw new InvalidOperationException("work-admission-ownership-lost");
+            }
+
+            return await admission.StartOwnedAsync(input.TenantId, input.WorkId, fence, CancellationToken.None).ConfigureAwait(false)
+                ?? throw new InvalidOperationException("work-admission-ownership-lost");
+        }
+
+        WorkReservation? work = input.Existing ?? await admission.ReserveExecutingAsync(input.TenantId, input.WorkId, input.Kind, context.InstanceId)
             .ConfigureAwait(false);
         if (work is null)
         {
@@ -26,6 +41,13 @@ internal sealed class StartAdmittedWorkActivity(WorkAdmission admission)
         if (work.WorkId != input.WorkId || work.WorkflowId != context.InstanceId)
         {
             throw new InvalidOperationException("work-admission-handoff-mismatch");
+        }
+
+        // Older histories can still supply an already issued producer reference.
+        if (work.Kind == WorkKind.Ingestion && work.WorkflowId == work.WorkId && work.PendingClaim is not null
+            && !await admission.ConfirmIngestionDispatchAsync(input.TenantId, work).ConfigureAwait(false))
+        {
+            throw new InvalidOperationException("work-admission-ownership-lost");
         }
 
         return await admission.StartOwnedAsync(input.TenantId, work, CancellationToken.None).ConfigureAwait(false)

@@ -30,9 +30,9 @@ public class ReIngestionCoordinatorTests
         var fenced = new InvalidOperationException("tenant-ingestion-erased");
         registry.GetAsync("tenant-1", "mu-url", Arg.Any<CancellationToken>()).Returns(record);
         registry.RemoveAsync(record, Arg.Any<CancellationToken>()).Returns(true);
-        scheduler.ScheduleFailedRetryAsync(record, Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
+        scheduler.ScheduleFailedRetryAsync(Arg.Is<FailedUnitRecord>(claim => MatchesClaim(record, claim)), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<string>(scheduling));
-        registry.RestoreAsync(record, CancellationToken.None).Returns(Task.FromException(fenced));
+        registry.RestoreAsync(Arg.Is<FailedUnitRecord>(claim => MatchesClaim(record, claim)), CancellationToken.None).Returns(Task.FromException(fenced));
         var coordinator = new ReIngestionCoordinator(registry, Substitute.For<IWorkflowPayloadStore>(), scheduler,
             NullLogger<ReIngestionCoordinator>.Instance);
         var error = await Should.ThrowAsync<InvalidOperationException>(() => coordinator.TryScheduleAsync("tenant-1", "case-1", "mu-url", default));
@@ -47,10 +47,10 @@ public class ReIngestionCoordinatorTests
         var record = CreateRecord("mu-url", SourceType.Url);
         registry.GetAsync("tenant-1", "mu-url", Arg.Any<CancellationToken>()).Returns(record);
         registry.RemoveAsync(record, Arg.Any<CancellationToken>()).Returns(true);
-        scheduler.ScheduleFailedRetryAsync(record, Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
+        scheduler.ScheduleFailedRetryAsync(Arg.Is<FailedUnitRecord>(claim => MatchesClaim(record, claim)), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<string>(new FailedRetryEligibilityException("failed-retry-workflow-proof-mismatch")));
         bool restored = false;
-        registry.RestoreAsync(record, CancellationToken.None).Returns(_ => { restored = true; return Task.CompletedTask; });
+        registry.RestoreAsync(Arg.Is<FailedUnitRecord>(claim => MatchesClaim(record, claim)), CancellationToken.None).Returns(_ => { restored = true; return Task.CompletedTask; });
         var coordinator = new ReIngestionCoordinator(registry, Substitute.For<IWorkflowPayloadStore>(), scheduler,
             NullLogger<ReIngestionCoordinator>.Instance);
         var result = await coordinator.TryScheduleAsync("tenant-1", "case-1", "mu-url", default);
@@ -355,7 +355,7 @@ public class ReIngestionCoordinatorTests
             () => coordinator.TryScheduleAsync("tenant-1", "case-1", "mu-1", CancellationToken.None));
 
         ex.Message.ShouldBe("scheduler down");
-        await registry.Received().RestoreAsync(record, CancellationToken.None);
+        await registry.Received().RestoreAsync(Arg.Is<FailedUnitRecord>(claim => MatchesClaim(record, claim)), CancellationToken.None);
     }
 
     [Fact]
@@ -480,4 +480,8 @@ public class ReIngestionCoordinatorTests
             Func<TState, Exception?, string> formatter)
             => Entries.Add((logLevel, eventId, formatter(state, exception)));
     }
+
+    private static bool MatchesClaim(FailedUnitRecord failure, FailedUnitRecord claim)
+        => claim.RetryAttemptId?.StartsWith("retry-", StringComparison.Ordinal) == true
+            && claim with { RetryAttemptId = null } == failure;
 }

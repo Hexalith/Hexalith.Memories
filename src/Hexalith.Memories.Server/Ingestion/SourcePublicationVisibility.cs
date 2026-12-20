@@ -10,6 +10,19 @@ internal static partial class SourcePublicationVisibility
 {
     internal const string Field = "publicationVisible";
     internal const int KeyCapacity = 4096;
+
+    /// <summary>Validates initial-pair ownership and exact decimal versions at the target, including retry writes.</summary>
+    internal const string RetrySyntax = """
+        local function readable(syntax,tenant,caseId,unit,version)
+            if redis.call('TYPE',syntax).ok~='hash' then return false end
+            local live=redis.call('HMGET',syntax,'tenantId','caseId','id','projectionSourceVersion',
+                'schemaGeneration','embeddingConfigurationEpoch','memoryUnitId')
+            if live[1]~=tenant or live[2]~=caseId or caseId=='' or live[3]~=unit or (live[7] and live[7]~=unit) then return false end
+            if version=='' then return not live[4] and not live[5] and not live[6] and redis.call('HEXISTS',syntax,'projectionKey')==0 end
+            return live[4]==version and live[5]=='1' and live[6]=='1'
+        end
+        """;
+
     private const string RecoveryGuard = """
         local expectedExists=tonumber(table.remove(ARGV))
         local expectedVersion=table.remove(ARGV)
@@ -60,10 +73,31 @@ internal static partial class SourcePublicationVisibility
         KeyFamily? family = null, bool curated = false)
     {
         IngestionIdentityGuard.Handle(unit);
+        if (expectedRetryPayload is not null
+            && (NaturalLanguage.FailedNaturalLanguageEmbeddingRegistry.TryDeserialize(expectedRetryPayload) is not { Revision: null } retry
+                || !NaturalLanguage.FailedNaturalLanguageEmbeddingRegistry.HasQualifiedShape(expectedRetryPayload)
+                || retry.TenantId != tenant || retry.MemoryUnitId != unit || retry.CaseId != caseId || string.IsNullOrWhiteSpace(caseId)
+                || key != IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(tenant, unit)))
+        {
+            throw new NaturalLanguage.RetryPublicationRejectedException();
+        }
+        caseId ??= entries.FirstOrDefault(entry => entry.Name == "caseId").Value;
         if (!tracked && (string.IsNullOrWhiteSpace(sourceUri) || string.IsNullOrWhiteSpace(caseId)))
         {
-            RedisValue[] scope = await db.HashGetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit), ["caseId", "sourceUri"]).ConfigureAwait(false);
-            if (scope is { Length: 2 }) { caseId = scope[0]; sourceUri = scope[1]; }
+            RedisValue[] scope;
+            try
+            {
+                scope = await db.HashGetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit), ["caseId", "sourceUri"]).ConfigureAwait(false);
+            }
+            catch (RedisServerException error) when (expectedRetryPayload is not null && error.Message.StartsWith("WRONGTYPE", StringComparison.Ordinal))
+            {
+                throw new NaturalLanguage.RetryPublicationRejectedException();
+            }
+            if (scope is { Length: 2 })
+            {
+                caseId ??= scope[0];
+                sourceUri = scope[1];
+            }
         }
         bool scoped = !string.IsNullOrWhiteSpace(caseId) && !string.IsNullOrWhiteSpace(sourceUri);
         if (scoped) { IngestionIdentityGuard.Scope(tenant, sourceUri!); IngestionIdentityGuard.Handle(caseId!); }
@@ -72,14 +106,21 @@ internal static partial class SourcePublicationVisibility
         string guard = family is null ? noRevision : RedisProjectionFence.GuardKey(tenant, string.Empty, unit, null, family);
         RedisValue[] arguments = [(RedisValue)(tracked ? "1" : "0"), (RedisValue)unit, (RedisValue)(scoped ? "1" : "0"),
             .. entries.Where(entry => entry.Name != Field).SelectMany(entry => new[] { entry.Name, entry.Value }),
-            .. expectedRetryPayload is null ? Array.Empty<RedisValue>() : [(RedisValue)expectedRetryPayload],
+            .. expectedRetryPayload is null ? Array.Empty<RedisValue>() : [(RedisValue)expectedRetryPayload, tenant, caseId!],
             .. migrationAuthority is null ? Array.Empty<RedisValue>() :
                 [(RedisValue)(migrationAuthority.Status ?? string.Empty), (RedisValue)(migrationAuthority.Version ?? string.Empty),
                     (RedisValue)(migrationAuthority.Exists ? 1 : 0)]];
-        const string retryGuard = """
+        const string retryGuard = RetrySyntax + "\n" + """
+            local caseId=table.remove(ARGV)
+            local tenant=table.remove(ARGV)
             local expected=table.remove(ARGV)
-            if redis.call('HGET',KEYS[8],ARGV[2])~=expected or redis.call('EXISTS',KEYS[9])~=1
-                or redis.call('HEXISTS',KEYS[9],'projectionSourceVersion')==1 or redis.call('EXISTS',KEYS[12])==1 then return 0 end
+            if redis.call('HGET',KEYS[8],ARGV[2])~=expected or not readable(KEYS[9],tenant,caseId,ARGV[2],'')
+                or redis.call('EXISTS',KEYS[12])==1 then return 0 end
+            if redis.call('EXISTS',KEYS[1])==1 then
+                if redis.call('TYPE',KEYS[1]).ok~='hash' then return 0 end
+                local owner=redis.call('HMGET',KEYS[1],'tenantId','caseId','memoryUnitId','id')
+                if owner[1]~=tenant or owner[2]~=caseId or owner[3]~=ARGV[2] or (owner[4] and owner[4]~=ARGV[2]) then return 0 end
+            end
             """;
         const string compatibilityGuard = """
             if redis.call('EXISTS',KEYS[3])==1 then return 0 end
@@ -101,7 +142,7 @@ internal static partial class SourcePublicationVisibility
                 arguments, precondition: (semantic ? RecoveryGuard + "\n" : string.Empty)
                     + (expectedRetryPayload is null ? string.Empty : retryGuard + "\n") + compatibilityGuard,
                 readOnlyKey: semantic ? (RedisKey?)EmbeddingMigrationMarkerReader.GetActiveMarkerKey(tenant) : null,
-                ownedKeyCount: curated ? 1 : null).ConfigureAwait(false);
+                ownedKeyPositions: curated ? [1] : [1, 2, 11], projectionCase: caseId).ConfigureAwait(false);
         }
         catch (RedisServerException exception) when (exception.Message.EndsWith("embedding-migration-phase-changed", StringComparison.Ordinal))
         {

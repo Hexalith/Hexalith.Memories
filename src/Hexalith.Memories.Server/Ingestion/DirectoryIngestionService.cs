@@ -310,7 +310,9 @@ internal sealed partial class DirectoryIngestionService
                     }
                 }
 
-                if (_sourceInventory is not null && ownershipGeneration is not null)
+                // Directory ingestion claim-checks before entering the scheduler. Make
+                // the file discoverable to case deletion even without generation issuance.
+                if (_sourceInventory is not null)
                 {
                     ownsAdmission = (await _sourceInventory.AdmitWithOwnershipAsync(requestedInstanceId, input, schedulingCancellationToken, ownershipGeneration: ownershipGeneration).ConfigureAwait(false)).OwnsAdmission;
                 }

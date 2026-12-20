@@ -133,8 +133,8 @@ internal sealed class EventStoreWebAppFactory : WebApplicationFactory<Program>
     {
         RedisMultiplexer.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(RedisDatabase);
         FalkorDbMultiplexer.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(FalkorDbDatabase);
-        ProjectionRevisionReader.ReadAsync(Arg.Any<AcceptMemoryUnitIngestionCommand>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(new ProjectionRevision(1, ProjectionRevision.InitialSchemaGeneration, ProjectionRevision.InitialEmbeddingConfigurationEpoch));
+        ProjectionRevisionReader.ReadAsync(Arg.Any<AcceptMemoryUnitIngestionCommand>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns((new ProjectionRevision(1, ProjectionRevision.InitialSchemaGeneration, ProjectionRevision.InitialEmbeddingConfigurationEpoch), false));
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)

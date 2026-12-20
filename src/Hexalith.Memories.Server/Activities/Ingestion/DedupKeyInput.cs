@@ -13,4 +13,11 @@ using Hexalith.Memories.Contracts.V1;
 public sealed record DedupKeyInput(
     string DedupKey,
     string MemoryUnitId,
-    WorkflowTraceContext? TraceContext = null) : IWorkflowTraceContextCarrier;
+    WorkflowTraceContext? TraceContext = null) : IWorkflowTraceContextCarrier
+{
+    /// <summary>Exact tenant for new writes. Older workflow histories carry only the key.</summary>
+    public string? TenantId { get; init; }
+
+    /// <summary>Exact case for new writes, including legacy identifiers containing colons.</summary>
+    public string? CaseId { get; init; }
+}

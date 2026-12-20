@@ -128,7 +128,7 @@ public sealed class IndexNaturalLanguageSemanticActivity : WorkflowTraceLinkedAc
         else
         {
             await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, hashKey, [.. hashEntries],
-                input.SourceInventoryTracked, expectedRetryPayload: expectedPayload, migrationAuthority: migrationAuthority, family: KeyFamily.NaturalLanguageVector).ConfigureAwait(false);
+                input.SourceInventoryTracked, caseId: input.CaseId, expectedRetryPayload: expectedPayload, migrationAuthority: migrationAuthority, family: KeyFamily.NaturalLanguageVector).ConfigureAwait(false);
         }
 
         _logger.LogInformation(

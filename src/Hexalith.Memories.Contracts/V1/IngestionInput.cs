@@ -91,4 +91,7 @@ public sealed record IngestionInput : IWorkflowTraceContextCarrier
 
     /// <summary>Gets a verified transient cleanup snapshot to reopen; permanent source fences can never be reopened.</summary>
     public string? ReopenSourceVersion { get; init; }
+
+    /// <summary>Gets the scheduler-owned reservation fence for this execution. Absent for direct children and historical inputs.</summary>
+    public string? AdmissionFence { get; init; }
 }

@@ -138,6 +138,15 @@ internal sealed partial class WorkflowReplaySafetyHostedService : IHostedLifecyc
                     continue;
                 }
 
+                // A retry can be tracked before the start is visible or lose its
+                // acknowledgement. Keep the reservation until a terminal observation.
+                if (state is not { Exists: true } && entry.InstanceId.StartsWith("retry-", StringComparison.Ordinal)
+                    && entry.InstanceId.Length == 38 && entry.InstanceId.AsSpan(6).IndexOfAnyExcept("0123456789abcdef") < 0)
+                {
+                    if (IsWithinVisibilityWindow(entry.TrackedAt)) { count++; }
+                    continue;
+                }
+
                 if (AnnotationProjectionWorkflow.GetIngestionInstanceId(entry.InstanceId) is string childId)
                 {
                     (bool active, bool retain) = await CheckAnnotationChildAsync(

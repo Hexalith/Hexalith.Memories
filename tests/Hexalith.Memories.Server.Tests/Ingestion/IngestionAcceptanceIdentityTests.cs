@@ -61,7 +61,8 @@ public sealed class IngestionAcceptanceIdentityTests
         string expected = "v1-sub-" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData("6:issuer|5:alice"u8));
         IngestionAcceptanceIdentity.ResolveResumeActorId(Bearer(subject)).ShouldBe(expected);
         IngestionAcceptanceIdentity.ResolveResumeActorId(Bearer(subject, new Claim(ClaimTypes.NameIdentifier, "alice"))).ShouldBe(expected);
-        IngestionAcceptanceIdentity.ResolveResumeActorId(Bearer(new Claim("sub", "alice", ClaimValueTypes.String, "second"))).ShouldNotBe(expected);
+        IngestionAcceptanceIdentity.ResolveResumeActorId(Bearer(new Claim("sub", "alice", ClaimValueTypes.String, "second")))
+            .ShouldBe("v1-sub-" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData("6:second|5:alice"u8)));
         IngestionAcceptanceIdentity.ResolveResumeActorId(new ClaimsPrincipal(new ClaimsIdentity([subject]))).ShouldBeNull();
         IngestionAcceptanceIdentity.ResolveResumeActorId(Bearer(subject, subject)).ShouldBeNull();
         IngestionAcceptanceIdentity.ResolveResumeActorId(Bearer(subject, new Claim(ClaimTypes.NameIdentifier, "other"))).ShouldBeNull();

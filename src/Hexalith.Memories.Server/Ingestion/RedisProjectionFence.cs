@@ -6,8 +6,10 @@
 namespace Hexalith.Memories.Server.Ingestion;
 
 using System.Globalization;
+using System.Text.RegularExpressions;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore.Keys;
+using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.NaturalLanguage;
 using StackExchange.Redis;
@@ -15,6 +17,9 @@ using StackExchange.Redis;
 /// <summary>Shared Redis revision checks and the exact inventory needed for pair-independent unit erasure.</summary>
 internal static class RedisProjectionFence
 {
+    /// <summary>Maximum number of independent units checked or erased concurrently for a case.</summary>
+    internal const int ErasureBatchSize = 16;
+
     internal const string SourceVersionField = "projectionSourceVersion";
 
     // Committed sequences are canonical positive Int64 decimals. Redis Lua numbers would round
@@ -89,10 +94,10 @@ internal static class RedisProjectionFence
 
     internal static string GuardKey(string tenant, string caseId, string unit, ProjectionRevision? revision, KeyFamily family)
         => revision is null or { IsInitialPair: true }
-            ? tenant + ":memories:projection-revision:" + family.Tag + ":" + unit
+            ? IndexSchemaDefinitions.ProjectionRevisionPrefix(tenant) + family.Tag + ":" + unit
             : IndexSchemaDefinitions.BuildPairProjectionKey(tenant, caseId, unit, revision, family) + ":revision";
 
-    internal static string UnitInventory(string tenant, string unit) => tenant + ":memories:projection-keys:" + unit;
+    internal static string UnitInventory(string tenant, string unit) => IndexSchemaDefinitions.ProjectionInventoryPrefix(tenant) + unit;
 
     internal static string Version(ProjectionRevision revision)
     {
@@ -196,17 +201,67 @@ internal static class RedisProjectionFence
         return owner switch { 1 => true, 0 => false, _ => null };
     }
 
+    /// <summary>Identifies the exact failure claim without persisting its payload in deletion workflow history.</summary>
+    internal static string FailureDigest(string snapshot)
+        => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(snapshot)));
+
+    /// <summary>
+    /// Reads the independent sibling and legacy chunk witnesses once per case operation.
+    /// Writers atomically retain new documents in the unit inventory, which is always
+    /// checked again at the fence and erase turns. A disappearing witness is rechecked too.
+    /// </summary>
+    internal static async Task<ILookup<string, RedisValue>?> ReadCaseRegistryAsync(IDatabase db, string tenant, int units, CancellationToken token)
+    {
+        if (units < 2) { return null; }
+        string registry = TenantIngestionOwnership.Key(tenant);
+        long count = await db.SetLengthAsync(registry).WaitAsync(token).ConfigureAwait(false);
+        if (count > TenantIngestionOwnership.Capacity) { throw new InvalidOperationException("tenant-ingestion-ownership-capacity"); }
+        string pair = IndexSchemaDefinitions.PairProjectionPrefix(tenant);
+        string raw = IndexSchemaDefinitions.GetSemanticKeyPrefix(tenant);
+        HashSet<(string Unit, RedisValue Key)> witnesses = [];
+        if (count > 0)
+        {
+            await foreach (RedisValue key in db.SetScanAsync(registry, pageSize: 256).WithCancellation(token).ConfigureAwait(false))
+            {
+                string address = key.ToString();
+                if (address.StartsWith(pair, StringComparison.Ordinal))
+                {
+                    Match match = Regex.Match(address[pair.Length..], "u[A-Z0-9]+u([A-Z0-9]+)u[1-9][0-9]*u[1-9][0-9]*");
+                    if (match.Success) { witnesses.Add((match.Groups[1].Value, key)); }
+                }
+                else if (address.StartsWith(raw, StringComparison.Ordinal))
+                {
+                    int delimiter = address.LastIndexOf(':');
+                    if (delimiter > raw.Length && delimiter < address.Length - 1 && address[(delimiter + 1)..].All(char.IsAsciiDigit))
+                    {
+                        witnesses.Add((address[raw.Length..delimiter], key));
+                    }
+                }
+                if (witnesses.Count > TenantIngestionOwnership.Capacity) { throw new InvalidOperationException("tenant-ingestion-ownership-capacity"); }
+            }
+        }
+        return witnesses.ToLookup(item => item.Unit, item => item.Key, StringComparer.Ordinal);
+    }
+
     /// <summary>Deletes the complete, case-verified pair inventory and any remaining compatibility addresses.</summary>
-    internal static Task<RedisResult> DeleteAllPairsAsync(IDatabase db, string tenant, string caseId, string unit, RedisKey[] semanticKeys)
-        => VerifyInventoryAsync(db, tenant, caseId, unit, eraseKeys: semanticKeys);
+    internal static Task<RedisResult> DeleteAllPairsAsync(IDatabase db, string tenant, string caseId, string unit, RedisKey[] semanticKeys, string? failureProof = null,
+        ILookup<string, RedisValue>? registry = null)
+        => VerifyInventoryAsync(db, tenant, caseId, unit, eraseKeys: semanticKeys, failureProof: failureProof, registry: registry);
 
     /// <summary>Checks ownership at preflight, atomic fence installation and final atomic erasure.</summary>
     internal static async Task<RedisResult> VerifyInventoryAsync(IDatabase db, string tenant, string caseId, string unit,
         bool installFence = false, RedisKey[]? eraseKeys = null, RedisValue[]? retryProof = null,
-        (RedisKey Inventory, RedisValue Snapshot, RedisValue Authority)? unscheduled = null, RedisValue[]? producerProof = null)
+        (RedisKey Inventory, RedisValue Snapshot, RedisValue Authority)? unscheduled = null, RedisValue[]? producerProof = null,
+        bool requireStub = false, string? failureProof = null, bool observeFailure = false,
+        ILookup<string, RedisValue>? registry = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(caseId);
-        const string script = ValidateDocument + "\n" + FailedNaturalLanguageEmbeddingRegistry.RetryErasureProof + "\n" + """
+        const string script = ValidateDocument + "\n" + FailedUnitsRegistry.CombineClaims + "\n" + FailedNaturalLanguageEmbeddingRegistry.RetryErasureProof + "\n" + """
+            local fileMember=table.remove(ARGV)
+            local fileIndex=table.remove(ARGV)
+            if redis.call('ZSCORE',fileIndex,fileMember) and ARGV[21]=='' then
+                return redis.error_reply('unit-ownership-producer-conflict')
+            end
             local caseId=ARGV[18]
             local function matchesEvidence(key,expected)
                 local value=redis.call('GET',key)
@@ -287,8 +342,18 @@ internal static class RedisProjectionFence
                     history=true
                 end
             end
-            for _,key in ipairs(redis.call('SMEMBERS',KEYS[3])) do
-                if key==ARGV[4] or key==KEYS[5] then history=true end
+            history=history or registered(ARGV[4]) or registered(KEYS[5])
+            local size=tonumber(table.remove(ARGV))
+            local witnesses={}
+            if size<0 then
+                witnesses=redis.call('SMEMBERS',KEYS[3])
+            else
+                for i=1,size do
+                    local key=table.remove(ARGV)
+                    if registered(key) then witnesses[#witnesses+1]=key end
+                end
+            end
+            for _,key in ipairs(witnesses) do
                 collectChunk(key)
                 if string.sub(key,1,#ARGV[3])==ARGV[3] and string.match(key,'u[A-Z0-9]+u([A-Z0-9]+)u[1-9][0-9]*u[1-9][0-9]*')==ARGV[2]
                     and not allowed[key] then return redis.error_reply('projection-sibling-inventory-incomplete') end
@@ -336,6 +401,54 @@ internal static class RedisProjectionFence
             for key,_ in pairs(chunks) do
                 if not checkVector(key) then return redis.error_reply('projection-vector-owner-invalid') end
             end
+            -- The hash and case index form a single claim. Compare every field,
+            -- including the restoration ID, and the original sorted-set score.
+            local failure,index=ARGV[25],ARGV[26]
+            local claimed=ARGV[1]..':failed-unit-claim:'..ARGV[2]
+            local score=redis.call('ZSCORE',index,ARGV[2])
+            local fields=redis.call('HKEYS',failure)
+            local snapshot=''
+            if #fields>0 or score then
+                local owner=redis.call('HMGET',failure,'tenantId','caseId','memoryUnitId','id')
+                if not score or owner[1]~=ARGV[1] or owner[2]~=caseId or (owner[3] and owner[3]~=ARGV[2])
+                    or (owner[4] and owner[4]~=ARGV[2]) then
+                    return redis.error_reply('failed-unit-erasure-owner-invalid')
+                end
+                table.sort(fields)
+                local values={score}
+                for _,field in ipairs(fields) do
+                    values[#values+1]=field
+                    values[#values+1]=redis.call('HGET',failure,field)
+                end
+                snapshot=cjson.encode(values)
+            end
+            if redis.call('EXISTS',claimed)==1 then
+                if ARGV[21]=='' then return redis.error_reply('unit-ownership-producer-conflict') end
+                if not registered(claimed) then
+                    return redis.error_reply('failed-unit-erasure-owner-invalid')
+                end
+                snapshot=combineClaims(redis.call('GET',claimed),snapshot)
+            end
+            if ARGV[27]=='stub' and (history or ARGV[21]~='' or snapshot~='' or #observeRetries(ARGV[2])>0
+                or redis.call('EXISTS',KEYS[9],KEYS[10])>0 or redis.call('SISMEMBER',KEYS[11],ARGV[2])==1) then
+                return redis.error_reply('projection-graph-reference-history')
+            end
+            -- A freshly issued file reserves its unit before candidate registration.
+            -- Only that exact, independently bound issuer may seal an empty
+            -- projection inventory when case erasure wins the race.
+            local sealEmpty=false
+            if ARGV[22]=='terminal' and ARGV[19]~='' and ARGV[20]=='' and ARGV[21]~=''
+                and redis.call('ZSCORE',fileIndex,fileMember) then
+                local issuer=cjson.decode(ARGV[19])
+                if issuer.Kind=='issued-canonical-v3' or issuer.Kind=='issued-v2' then
+                    if not registered(KEYS[5]) or #members~=0 or next(chunks)~=nil
+                        or redis.call('EXISTS',KEYS[4],KEYS[7],ARGV[4],ARGV[6],ARGV[9],ARGV[12],ARGV[15])~=0 then
+                        return redis.error_reply('source-publication-existing-candidate')
+                    end
+                    sealEmpty=true
+                end
+            end
+            if ARGV[17]=='observe' then return snapshot end
             if ARGV[17]=='fence' then
                 -- The source was closed before dispatch. Retain the producer proof and
                 -- refuse any independent evidence of materialized output, including
@@ -347,8 +460,12 @@ internal static class RedisProjectionFence
                         return redis.error_reply('source-inventory-unscheduled-output-reconciliation-required')
                     end
                 end
-                if not retriesMatch(ARGV[2],25) then return redis.error_reply('nl-retry-payload-changed-during-erasure') end
+                if not retriesMatch(ARGV[2],29) then return redis.error_reply('nl-retry-payload-changed-during-erasure') end
+                if snapshot~=ARGV[28] then return redis.error_reply('failed-unit-changed-during-erasure') end
+                if sealEmpty then redis.call('SET',KEYS[5],ARGV[19]) end
                 redis.call('SET',KEYS[1],'case:'..caseId)
+                -- Keep the exact payload proof until Dapr confirms physical
+                -- absence. The tombstone now prevents claim and replacement.
             end
             if ARGV[17]~='erase' then return history and 1 or 0 end
             -- An empty compatibility list is reserved for a graph-only endpoint.
@@ -356,13 +473,33 @@ internal static class RedisProjectionFence
             for i=9,#KEYS do
                 if not checkVector(KEYS[i]) then return redis.error_reply('projection-vector-owner-invalid') end
             end
+            -- Terminal erasure consumes the discovery evidence, never compensation.
+            if snapshot~=ARGV[28] then return redis.error_reply('failed-unit-changed-during-erasure') end
+            if snapshot~='' then
+                redis.call('ZREM',index,ARGV[2])
+                redis.call('DEL',failure,claimed)
+                redis.call('SREM',KEYS[3],failure,claimed)
+                if redis.call('EXISTS',index)==0 then redis.call('SREM',KEYS[3],index) end
+            end
+            local candidates,delivery=ARGV[29],ARGV[30]
+            redis.call('ZREM',fileIndex,fileMember)
+            redis.call('SREM',candidates,ARGV[2])
+            if redis.call('EXISTS',candidates)==0 then redis.call('SREM',KEYS[3],candidates) end
+            redis.call('DEL',delivery)
+            redis.call('SREM',KEYS[3],delivery)
             for key,_ in pairs(semantic) do redis.call('DEL',key) end
             for key,_ in pairs(allowed) do
                 redis.call('DEL',key)
                 redis.call('SREM',KEYS[3],key)
             end
             redis.call('SREM',KEYS[3],KEYS[2],KEYS[4])
-            return redis.call('DEL',KEYS[2],KEYS[4],ARGV[15],ARGV[6])
+            local deleted=redis.call('DEL',KEYS[2],KEYS[4],ARGV[15],ARGV[6])
+            -- Retire spent document reservations only after exact physical absence.
+            -- Leave producer authority, provenance and terminal markers intact.
+            for _,key in ipairs({ARGV[6],ARGV[9],ARGV[12]}) do
+                if redis.call('EXISTS',key)==0 then redis.call('SREM',KEYS[3],key) end
+            end
+            return deleted
             """;
         List<RedisValue> args = [tenant, unit, IndexSchemaDefinitions.PairProjectionPrefix(tenant), SourcePublicationVisibility.Keys(tenant, unit)];
         // Supply the trusted initial addresses and family tags independently of the stored inventory.
@@ -373,28 +510,55 @@ internal static class RedisProjectionFence
             args.Add(GuardKey(tenant, string.Empty, unit, null, family));
         }
 
-        args.Add(eraseKeys is not null ? "erase" : installFence ? "fence" : "inspect");
+        args.Add(eraseKeys is not null ? "erase" : installFence ? "fence" : observeFailure ? "observe" : "inspect");
         args.Add(caseId);
         args.AddRange(producerProof ?? await UnitOwnershipAuthority.ObserveErasureAsync(db, tenant, caseId, unit, unscheduled?.Authority ?? default)
             .ConfigureAwait(false));
         List<RedisKey> extra = [];
-        if (installFence)
+        if (unscheduled is { } source)
         {
-            if (unscheduled is { } source)
-            {
-                extra.Add(source.Inventory);
-                args.AddRange(["unscheduled", source.Snapshot, source.Authority]);
-            }
-            else
-            {
-                args.AddRange(["terminal", "", ""]);
-            }
+            extra.Add(source.Inventory);
+            args.AddRange(["unscheduled", source.Snapshot, source.Authority]);
+        }
+        else
+        {
+            args.AddRange(["terminal", "", ""]);
+        }
 
+        args.AddRange([PersistFailedUnitActivity.BuildHashKey(tenant, unit), PersistFailedUnitActivity.BuildSortedSetKey(tenant, caseId),
+            requireStub ? "stub" : "unit", failureProof ?? string.Empty]);
+        if (requireStub)
+        {
+            // The retry proof addresses its keys from the end of KEYS. Keep these before it.
+            extra.AddRange([WorkflowPayloadLedger.Key(tenant, unit), WorkflowPayloadLedger.PendingKey(tenant, unit),
+                TenantIngestionOwnership.PayloadUnits(tenant)]);
+        }
+        if (installFence || requireStub)
+        {
             extra.AddRange(FailedNaturalLanguageEmbeddingRegistry.RetryKeys(tenant));
             args.AddRange(retryProof ?? []);
         }
 
-        return await db.ScriptEvaluateAsync(script,
+        if (eraseKeys is not null)
+        {
+            args.AddRange([SourceInventoryStore.RetryCandidates(tenant, caseId), PersistFailedUnitActivity.BuildDeliveryKey(tenant, unit)]);
+        }
+        RedisValue[]? witnesses = registry is null ? null : [.. registry[unit]];
+        args.AddRange(witnesses ?? []);
+        args.Add(witnesses?.Length ?? -1);
+        args.AddRange([TenantIngestionOwnership.FileCandidates(tenant), TenantIngestionOwnership.ProjectionPrefix(caseId) + unit]);
+        const string verifyWriters = TenantIngestionOwnership.CheckPendingGraphWrites + "\n" + """
+            local candidates=table.remove(ARGV)
+            if ARGV[21]=='' and redis.call('SISMEMBER',candidates,ARGV[2])==1 then
+                return redis.error_reply('unit-ownership-producer-conflict')
+            end
+            """;
+        if (installFence)
+        {
+            args.AddRange([SourceInventoryStore.RetryCandidates(tenant, caseId),
+                TenantIngestionOwnership.Operations(tenant), TenantIngestionOwnership.ProjectionPrefix(caseId, unit)]);
+        }
+        return await db.ScriptEvaluateAsync(installFence ? verifyWriters + "\n" + script : script,
             [SourcePublicationVisibility.Tombstone(tenant, unit), UnitInventory(tenant, unit), TenantIngestionOwnership.Key(tenant),
                 GuardKey(tenant, string.Empty, unit, null, KeyFamily.RawVector) + ":documents",
                 SourcePublicationVisibility.KeyProvenance(tenant, unit), UnitOwnershipAuthority.Key(tenant, unit),

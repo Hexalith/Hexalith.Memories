@@ -300,6 +300,10 @@ public class RestoreDataPlaneActivityTests
             IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
             redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(redisDb);
             Hexalith.Memories.Server.Tests.Infrastructure.AtomicPublicationWriteFixture.Configure(redisDb);
+            redisDb.ScriptEvaluateAsync(
+                Arg.Is<string>(script => script.Contains("tenant-ingestion-operation-capacity", StringComparison.Ordinal)),
+                Arg.Is<RedisKey[]>(keys => keys.Length == 3 && keys[0] == TenantIngestionOwnership.Operations("acme")),
+                Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>()).Returns(RedisResult.Create(1L));
 
             (IConnectionMultiplexer falkorDb, _) = CreateMockFalkorDb();
             IGraphQueryBuilder builder = CreateMockBuilder();

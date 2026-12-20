@@ -56,7 +56,7 @@ public sealed class ReIngestionEndpointE2ETests : IDisposable
         FailedUnitRecord record = CreateRecord("mu-proof", SourceType.Url);
         _registry.GetAsync(TenantId, "mu-proof", Arg.Any<CancellationToken>()).Returns(record);
         _registry.RemoveAsync(record, Arg.Any<CancellationToken>()).Returns(true);
-        _scheduler.ScheduleFailedRetryAsync(record, Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
+        _scheduler.ScheduleFailedRetryAsync(Arg.Is<FailedUnitRecord>(claim => MatchesClaim(record, claim)), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<string>(new FailedRetryEligibilityException("failed-retry-inventory-proof-mismatch")));
         using HttpClient client = CreateAuthorizedClient();
         using HttpResponseMessage response = bulk
@@ -76,7 +76,7 @@ public sealed class ReIngestionEndpointE2ETests : IDisposable
             response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
             (await ReadJsonAsync<ErrorResponse>(response)).Code.ShouldBe("RE_INGESTION_IN_PROGRESS");
         }
-        await _registry.Received(1).RestoreAsync(record, CancellationToken.None);
+        await _registry.Received(1).RestoreAsync(Arg.Is<FailedUnitRecord>(claim => MatchesClaim(record, claim)), CancellationToken.None);
     }
 
     [Fact]
@@ -169,7 +169,7 @@ public sealed class ReIngestionEndpointE2ETests : IDisposable
         {
             _registry.GetAsync(TenantId, record.MemoryUnitId, Arg.Any<CancellationToken>()).Returns(record);
             _registry.RemoveAsync(record, Arg.Any<CancellationToken>()).Returns(true);
-            _scheduler.ScheduleFailedRetryAsync(record, Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
+            _scheduler.ScheduleFailedRetryAsync(Arg.Is<FailedUnitRecord>(claim => MatchesClaim(record, claim)), Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
                 .Returns($"wf-{record.MemoryUnitId}");
         }
 
@@ -271,4 +271,8 @@ public sealed class ReIngestionEndpointE2ETests : IDisposable
         value.ShouldNotBeNull();
         return value;
     }
+
+    private static bool MatchesClaim(FailedUnitRecord failure, FailedUnitRecord claim)
+        => claim.RetryAttemptId?.StartsWith("retry-", StringComparison.Ordinal) == true
+            && claim with { RetryAttemptId = null } == failure;
 }

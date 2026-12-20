@@ -9,6 +9,7 @@ using Hexalith.Memories.Server.Ingestion;
 
 using Dapr.Workflow;
 
+using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Graph;
 using Hexalith.Memories.Server.Infrastructure;
@@ -34,16 +35,32 @@ internal sealed class DeleteCaseProjectionActivity(
 
         await new DeleteMemoryUnitProjectionActivity(redis, falkorDb, graphQueryBuilder, inventory,
             payloadStore: payloadStore, workflowClient: workflowClient, retryOptions: retryOptions, revisionReader: revisionReader)
-            .DeleteUnitsAsync(db, falkor, input.TenantId, input.CaseId, input.MemoryUnitIds).ConfigureAwait(false);
+            .DeleteUnitsAsync(db, falkor, input.TenantId, input.CaseId, input.MemoryUnitIds, caseDeletion: true, failureDigests: input.FailureDigests).ConfigureAwait(false);
+
+        // A newly authorized candidate outside this request must first be discovered
+        // and erased with its own proof. Close admission before removing the graph.
+        // Leave the Redis case discoverable until both graph commands acknowledge.
+        const string close = TenantIngestionOwnership.CheckPendingGraphWrites + "\n" + """
+            if redis.call('ZCARD',KEYS[2])~=0 or redis.call('SCARD',KEYS[3])~=0
+                or redis.call('ZLEXCOUNT',KEYS[4],'['..prefix,'('..ARGV[1])~=0 then return 0 end
+            """;
+        if ((long)await TenantIngestionOwnership.WriteAsync(db, input.TenantId, "redis.call('SET',KEYS[1],'1') return 1",
+            [PersistFailedUnitActivity.BuildCaseFenceKey(input.TenantId, input.CaseId),
+                PersistFailedUnitActivity.BuildSortedSetKey(input.TenantId, input.CaseId),
+                SourceInventoryStore.RetryCandidates(input.TenantId, input.CaseId), TenantIngestionOwnership.FileCandidates(input.TenantId)],
+            [TenantIngestionOwnership.FileCandidateLimit(input.CaseId),
+                TenantIngestionOwnership.Operations(input.TenantId), TenantIngestionOwnership.ProjectionPrefix(input.CaseId)],
+            precondition: close, ownedKeyCount: 1).ConfigureAwait(false) != 1)
+        {
+            throw new InvalidOperationException("failed-unit-case-index-changed-during-erasure");
+        }
 
         (string caseDelQuery, IDictionary<string, object> caseDelParams) = graphQueryBuilder.BuildDeleteCaseNode(input.CaseId);
         await falkor.SelectGraph(input.TenantId).QueryAsync(caseDelQuery, caseDelParams).ConfigureAwait(false);
         (string siblingQuery, IDictionary<string, object> siblingParameters) = graphQueryBuilder.BuildDeleteSiblingCaseProjections(input.CaseId);
         await falkor.SelectGraph(input.TenantId).QueryAsync(siblingQuery, siblingParameters).ConfigureAwait(false);
-        await Task.WhenAll(
-            db.KeyDeleteAsync($"{input.TenantId}:case:{input.CaseId}:members"),
-            db.KeyDeleteAsync($"{input.TenantId}:case:{input.CaseId}:activity"),
-            db.KeyDeleteAsync($"{input.TenantId}:case:{input.CaseId}")).ConfigureAwait(false);
+        string caseKey = $"{input.TenantId}:case:{input.CaseId}";
+        await db.KeyDeleteAsync([caseKey + ":members", caseKey + ":activity", caseKey + ":activity:summary", caseKey]).ConfigureAwait(false);
         return true;
     }
 

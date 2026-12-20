@@ -550,7 +550,14 @@ internal static class CasesEndpoints
                 return TenantStatusGuard.ToHttpResult(tenantStatusError);
             }
 
-            bool deleted = await caseService.DeleteCaseAsync(tenantId, caseId, cancellationToken);
+            bool? deletion = await caseService.TryDeleteCaseAsync(tenantId, caseId, cancellationToken);
+            if (deletion is not bool deleted)
+            {
+                scope.MarkValidationError("BACKEND_UNAVAILABLE");
+                return ErrorResults.BackendUnavailableResult(
+                    "Case deletion could not verify the complete inventory.",
+                    "Retry deletion after pending writes finish. If this persists, request ownership reconciliation.");
+            }
             if (!deleted)
             {
                 scope.MarkValidationError("CASE_NOT_FOUND");
@@ -562,6 +569,13 @@ internal static class CasesEndpoints
                     "CASE_NOT_FOUND",
                     $"Case '{caseId}' not found in tenant '{tenantId}'.",
                     $"Use GET /{MemoriesRoutes.CasesPath(tenantId)} to list available cases."));
+            }
+            catch (Exception ex) when (ex is RedisException or TimeoutException or InvalidOperationException)
+            {
+                scope.MarkUnhandledException(ex, "BACKEND_UNAVAILABLE");
+                return ErrorResults.BackendUnavailableResult(
+                    "Case deletion could not be confirmed.",
+                    "Retry deletion after pending writes finish. If this persists, request ownership reconciliation.");
             }
             catch (Exception ex)
             {

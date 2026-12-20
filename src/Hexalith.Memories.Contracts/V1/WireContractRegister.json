@@ -212,7 +212,8 @@
       "sourceRevisionNumber": {"member": "SourceRevisionNumber", "shape": "number:int64", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 18, "introducedIn": "1.7"},
       "refreshIdentityDigest": {"member": "RefreshIdentityDigest", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 19, "introducedIn": "1.7"},
       "expectedMemoryUnitId": {"member": "ExpectedMemoryUnitId", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 20, "introducedIn": "1.7"},
-      "reopenSourceVersion": {"member": "ReopenSourceVersion", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 21, "introducedIn": "1.7"}
+      "reopenSourceVersion": {"member": "ReopenSourceVersion", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 21, "introducedIn": "1.7"},
+      "admissionFence": {"member": "AdmissionFence", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 22, "introducedIn": "1.7"}
     },
     "IngestionWorkflowConfiguration": {
       "retry": {"member": "Retry", "shape": "object:IngestionActivityRetryConfiguration", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.7"},

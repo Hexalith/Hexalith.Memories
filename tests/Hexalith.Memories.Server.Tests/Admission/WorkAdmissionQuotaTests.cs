@@ -91,6 +91,38 @@ public sealed class WorkAdmissionQuotaTests
         (await first.GetOutstandingAsync()).ShouldBe([next]);
     }
 
+    /// <summary>A stopped producer leaves only the durable input capable of recovering its pending execution.</summary>
+    [Fact]
+    public async Task OnlyTheAcceptedExecutionCanRecoverAnInterruptedHandoff()
+    {
+        var (owner, control, _) = CreateOwners();
+        var first = (await owner.ReserveAsync("unit", WorkKind.Ingestion, "unit")).ShouldNotBeNull();
+        var other = (await control.ReserveAsync("unit", WorkKind.Ingestion, "unit")).ShouldNotBeNull();
+        var proxies = Substitute.For<IActorProxyFactory>();
+        proxies.CreateActorProxy<ITenantWorkQuotaActor>(new ActorId(WorkAdmission.Partition("first")), nameof(TenantWorkQuotaActor),
+            Arg.Any<ActorProxyOptions?>()).Returns(owner);
+        var context = Substitute.For<WorkflowActivityContext>();
+        context.InstanceId.Returns("unit");
+        var activity = new StartAdmittedWorkActivity(new WorkAdmission(proxies));
+        var input = new WorkAdmissionInput("first", "unit", WorkKind.Ingestion) { AdmissionFence = first.Fence };
+
+        (await activity.RunAsync(context, input with { AdmissionFence = null })).ShouldBeNull();
+        await Should.ThrowAsync<InvalidOperationException>(() => activity.RunAsync(context, input with { AdmissionFence = other.Fence }));
+        (await owner.FindAsync("unit")).ShouldBe(first);
+        var started = (await activity.RunAsync(context, input)).ShouldNotBeNull();
+        started.Fence.ShouldBe(first.Fence);
+        started.Running.ShouldBeTrue();
+        started.PendingClaim.ShouldBeNull();
+        (await activity.RunAsync(context, input)).ShouldBe(started);
+        (await owner.ReleaseUndispatchedAsync("unit", first.PendingClaim!)).ShouldBeFalse();
+        (await owner.ReleaseAsync("unit", first.Fence)).ShouldBeTrue();
+
+        var replacement = (await owner.ReserveAsync("unit", WorkKind.Ingestion, "unit")).ShouldNotBeNull();
+        await Should.ThrowAsync<InvalidOperationException>(() => activity.RunAsync(context, input));
+        (await owner.FindAsync("unit")).ShouldBe(replacement);
+        (await control.FindAsync("unit")).ShouldBe(other);
+    }
+
     [Fact]
     public async Task AnEarlierRunningResponseCannotStartAfterItsFenceWasReplaced()
     {
@@ -975,10 +1007,21 @@ public sealed class WorkAdmissionQuotaTests
     [InlineData(WorkflowRuntimeStatus.Canceled, "replaced", false)]
     [InlineData(WorkflowRuntimeStatus.Terminated, "stale", false)]
     [InlineData(WorkflowRuntimeStatus.Terminated, "issued", false)]
-    public async Task TerminalDispatchRequiresStableOwnedExecutionAndCurrentFence(WorkflowRuntimeStatus status, string mode, bool released)
+    [InlineData(WorkflowRuntimeStatus.Terminated, "interrupted", true)]
+    [InlineData(WorkflowRuntimeStatus.Terminated, "wrong-fence", false)]
+    [InlineData(WorkflowRuntimeStatus.Terminated, "child", true, true)]
+    [InlineData(WorkflowRuntimeStatus.Terminated, "lost-reply", true, true)]
+    [InlineData(WorkflowRuntimeStatus.Terminated, "retry", true, true)]
+    [InlineData(WorkflowRuntimeStatus.Terminated, "replaced", false, true)]
+    [InlineData(WorkflowRuntimeStatus.Terminated, "foreign", false, true)]
+    [InlineData(WorkflowRuntimeStatus.Terminated, "changed", false, true)]
+    public async Task TerminalDispatchRequiresStableOwnedExecutionAndCurrentFence(WorkflowRuntimeStatus status, string mode, bool released, bool child = false)
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 12, 10, 0, mode == "stale" ? 1 : 0, TimeSpan.Zero));
-        var limits = Options.Create(new WorkAdmissionOptions { DeploymentPending = 1, TenantPending = 1 });
+        var limits = Options.Create(new WorkAdmissionOptions
+        {
+            DeploymentPending = 1, TenantPending = 1, TenantRunning = 3, TenantInteractiveHeadroom = 1, TenantIngestionHeadroom = 1,
+        });
         var deployment = new DeploymentWorkQuotaActor(
             ActorHost.CreateForTest<DeploymentWorkQuotaActor>(new ActorTestOptions { ActorId = new ActorId("deployment") }), limits, clock);
         SubstituteActorState<DeploymentReservation>(deployment);
@@ -996,8 +1039,61 @@ public sealed class WorkAdmissionQuotaTests
         var first = Create("first");
         var second = Create("second");
         proxies.CreateActorProxy<ITenantWorkQuotaActor>(Arg.Any<ActorId>(), Arg.Any<string>(), Arg.Any<ActorProxyOptions?>()).Returns(first);
-        var initial = (await first.ReserveAsync("unit", WorkKind.Ingestion, "unit")).ShouldNotBeNull();
-        if (mode != "issued")
+        WorkReservation initial;
+        if (child)
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                string key = $"running-{i}";
+                var blocker = (await first.ReserveAsync(key, WorkKind.Ingestion, key)).ShouldNotBeNull();
+                (await first.TryStartAsync(key, blocker.Fence)).ShouldBeTrue();
+            }
+
+            var context = Substitute.For<WorkflowActivityContext>();
+            context.InstanceId.Returns("unit");
+            var activity = new StartAdmittedWorkActivity(new WorkAdmission(proxies, clock));
+            if (mode is "lost-reply" or "retry")
+            {
+                var transport = Substitute.For<ITenantWorkQuotaActor>();
+                async Task<WorkReservation?> LoseReplyAsync()
+                {
+                    await first.ReserveExecutingIngestionAsync("unit");
+                    throw new TimeoutException();
+                }
+                transport.ReserveExecutingIngestionAsync("unit").Returns(_ => LoseReplyAsync());
+                proxies.CreateActorProxy<ITenantWorkQuotaActor>(Arg.Any<ActorId>(), Arg.Any<string>(), Arg.Any<ActorProxyOptions?>()).Returns(transport);
+                await Should.ThrowAsync<TimeoutException>(() => activity.RunAsync(context, new("first", "unit", WorkKind.Ingestion)));
+                proxies.CreateActorProxy<ITenantWorkQuotaActor>(Arg.Any<ActorId>(), Arg.Any<string>(), Arg.Any<ActorProxyOptions?>()).Returns(first);
+                initial = (await first.FindAsync("unit")).ShouldNotBeNull();
+                initial.DeploymentPending.ShouldBeFalse();
+                if (mode == "retry")
+                {
+                    (await activity.RunAsync(context, new("first", "unit", WorkKind.Ingestion))).ShouldBe(initial);
+                }
+            }
+            else
+            {
+                initial = (await activity.RunAsync(context, new("first", "unit", WorkKind.Ingestion))).ShouldNotBeNull();
+            }
+
+            initial.Running.ShouldBeFalse();
+            initial.PendingClaim.ShouldBeNull();
+        }
+        else
+        {
+            initial = (await first.ReserveAsync("unit", WorkKind.Ingestion, "unit")).ShouldNotBeNull();
+        }
+
+        if (mode == "issued")
+        {
+            var context = Substitute.For<WorkflowActivityContext>();
+            context.InstanceId.Returns("unit");
+            var activity = new StartAdmittedWorkActivity(new WorkAdmission(proxies, clock));
+            (await activity.RunAsync(context, new("first", "unit", WorkKind.Ingestion))).ShouldBeNull();
+            (await first.FindAsync("unit")).ShouldBe(initial);
+        }
+
+        if (!child && mode is not ("issued" or "interrupted"))
         {
             // Confirmed dispatch and a lost Dapr acknowledgement retire the producer claim identically.
             (await first.ConfirmIngestionDispatchAsync(initial.WorkId, initial.Fence)).ShouldBeTrue();
@@ -1017,13 +1113,14 @@ public sealed class WorkAdmissionQuotaTests
 
             return CreateIngestionWorkflowState("unit", mode == "foreign" ? "second" : "first",
                 mode switch { "live" => WorkflowRuntimeStatus.Running, "changed" => WorkflowRuntimeStatus.Failed, _ => status },
-                true, mode == "workflow" ? "OtherWorkflow" : nameof(IngestionWorkflow));
+                true, mode == "workflow" ? "OtherWorkflow" : nameof(IngestionWorkflow),
+                mode switch { "interrupted" => initial.Fence, "wrong-fence" => "different", _ => null });
         });
 
         clock.Advance(TimeSpan.FromMinutes(1));
         using var reconciler = new WorkAdmissionReconciler(new WorkAdmission(proxies, clock), workflows, clock, NullLogger<WorkAdmissionReconciler>.Instance);
         await reconciler.ReconcilePartitionAsync(WorkAdmission.Partition("first"), TestContext.Current.CancellationToken);
-        (await first.GetOutstandingAsync()).Length.ShouldBe(released ? 0 : 1);
+        (await first.GetOutstandingAsync()).Length.ShouldBe((child ? 2 : 0) + (released ? 0 : 1));
         ((await second.ReserveAsync("next", WorkKind.Ingestion, "next")) is not null).ShouldBe(released);
     }
 
@@ -1341,13 +1438,18 @@ public sealed class WorkAdmissionQuotaTests
             DateTimeOffset.UtcNow);
         failedRegistry.GetAsync(tenantId, "unit-1", Arg.Any<CancellationToken>()).Returns(failedUnit);
         failedRegistry.RemoveAsync(failedUnit, Arg.Any<CancellationToken>()).Returns(true);
-        scheduler.ScheduleFailedRetryAsync(failedUnit, Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
+        Hexalith.Memories.Server.Ingestion.FailedUnitRecord? claimed = null;
+        scheduler.ScheduleFailedRetryAsync(
+                Arg.Do<Hexalith.Memories.Server.Ingestion.FailedUnitRecord>(record => claimed = record),
+                Arg.Any<IngestionInput>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<string>(new WorkAdmissionRefusedException()));
         using HttpResponseMessage busyReIngest = await client.PostAsync($"/api/v1/tenants/{tenantId}/cases/case-1/memory-units/unit-1/re-ingest", content: null, ct);
         busyReIngest.StatusCode.ShouldBe(System.Net.HttpStatusCode.TooManyRequests);
         busyReIngest.Headers.RetryAfter.ShouldNotBeNull();
         (await busyReIngest.Content.ReadAsStringAsync(ct)).ShouldContain(WorkAdmissionHttp.BusyCode);
-        await failedRegistry.Received(1).RestoreAsync(failedUnit, Arg.Any<CancellationToken>());
+        claimed.ShouldNotBeNull().RetryAttemptId.ShouldNotBeNull().ShouldStartWith("retry-");
+        (claimed with { RetryAttemptId = null }).ShouldBe(failedUnit);
+        await failedRegistry.Received(1).RestoreAsync(claimed, Arg.Any<CancellationToken>());
     }
 
     [Theory]
@@ -1546,7 +1648,7 @@ public sealed class WorkAdmissionQuotaTests
         await state.Received(3).SaveStateAsync(Arg.Any<CancellationToken>());
     }
 
-    private static WorkflowState CreateIngestionWorkflowState(string instanceId, string tenantId, WorkflowRuntimeStatus status, bool includePayload, string workflow = nameof(IngestionWorkflow))
+    private static WorkflowState CreateIngestionWorkflowState(string instanceId, string tenantId, WorkflowRuntimeStatus status, bool includePayload, string workflow = nameof(IngestionWorkflow), string? admissionFence = null)
     {
         JsonDaprSerializer serializer = new(MemoriesJsonContext.Options);
         Type metadataType = Type.GetType("Dapr.Workflow.Client.WorkflowMetadata, Dapr.Workflow", throwOnError: true)!;
@@ -1562,6 +1664,7 @@ public sealed class WorkAdmissionQuotaTests
                 ContentType = "text/plain",
                 SourceType = SourceType.File,
                 IngestedBy = "operator",
+                AdmissionFence = admissionFence,
             };
             metadataType.GetProperty("SerializedInput")!.SetValue(metadata, serializer.Serialize(input));
         }

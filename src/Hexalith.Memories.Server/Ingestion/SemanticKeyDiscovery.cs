@@ -170,9 +170,29 @@ internal static class SemanticKeyDiscovery
         {
             throw new InvalidOperationException("source-publication-legacy-owner-reconciliation-required");
         }
-        RedisResult raw = await db.ExecuteAsync("FT.SEARCH", index,
-                        "@" + field + ":{" + RediSearchQueryEscaper.EscapeTag(value) + "}", "NOCONTENT", "LIMIT", "0",
-                        SourcePublicationVisibility.KeyCapacity + 1, "TIMEOUT", "1000", "DIALECT", "2").WaitAsync(cancellationToken).ConfigureAwait(false);
+        int capacity = field == "caseId" ? TenantIngestionOwnership.Capacity : SourcePublicationVisibility.KeyCapacity;
+        int pageSize = field == "caseId" ? 256 : capacity + 1;
+        List<string> keys = [];
+        long? expected = null;
+        do
+        {
+            RedisResult raw = await db.ExecuteAsync("FT.SEARCH", index,
+                "@" + field + ":{" + RediSearchQueryEscaper.EscapeTag(value) + "}", "NOCONTENT", "LIMIT", keys.Count,
+                pageSize, "TIMEOUT", "1000", "DIALECT", "2").WaitAsync(cancellationToken).ConfigureAwait(false);
+            var (total, page) = ParsePage(raw);
+            expected ??= total;
+            if (total != expected || total > capacity || page.Length != Math.Min(pageSize, total - keys.Count))
+            {
+                throw new InvalidOperationException("source-publication-key-capacity");
+            }
+            keys.AddRange(page);
+        }
+        while (keys.Count < expected);
+        return [.. keys];
+    }
+
+    private static (long Total, string[] Keys) ParsePage(RedisResult raw)
+    {
         RedisResult[] rows = (RedisResult[])raw!;
         long total;
         string[] discovered;
@@ -196,11 +216,7 @@ internal static class SemanticKeyDiscovery
                 return fields.TryGetValue("id", out RedisResult? id) ? id.ToString() : string.Empty;
             }).ToArray();
         }
-        if (total > SourcePublicationVisibility.KeyCapacity || discovered.Length != total)
-        {
-            throw new InvalidOperationException("source-publication-key-capacity");
-        }
-        return discovered;
+        return (total, discovered);
     }
 
     private static void ValidateCoverage(RedisResult raw, string prefix, string field, string value)

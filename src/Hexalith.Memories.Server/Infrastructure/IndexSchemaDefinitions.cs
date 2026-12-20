@@ -114,6 +114,13 @@ internal static class IndexSchemaDefinitions
     internal static IReadOnlyDictionary<string, IReadOnlyList<SemanticKeyFamily>> SemanticKeyNamespaceRegistrations
         => SemanticKeyNamespaceRegistrationValues;
 
+    /// <summary>Gets the initial pair's guard and document membership prefix.</summary>
+    internal static string ProjectionRevisionPrefix(string tenant) => ValidateTenantId(tenant) + ":memories:projection-revision:";
+
+    /// <summary>Gets the per-unit inventory prefix across all pairs.</summary>
+    internal static string ProjectionInventoryPrefix(string tenant) => ValidateTenantId(tenant) + ":memories:projection-keys:";
+
+    /// <summary>Gets the prefix for all sibling projections and their guard metadata.</summary>
     internal static string PairProjectionPrefix(string tenant) => ValidateTenantId(tenant) + ":memories:projection:";
 
     /// <summary>Renders a document identity outside the first pair's native search prefixes.</summary>

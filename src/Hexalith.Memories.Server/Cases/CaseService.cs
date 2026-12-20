@@ -17,6 +17,7 @@ using Dapr.Workflow;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore.Domain.Commands;
 using Hexalith.Memories.Server.Activities.Cases;
+using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Actors;
 using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Graph;
@@ -393,28 +394,35 @@ internal sealed partial class CaseService
     /// <param name="requireActiveOwner">Require explicit tenant and active status for recovery.</param>
     internal async Task<Case?> ReadCaseRecordAsync(string tenantId, string caseId, bool requireActiveOwner = false)
     {
+        return (await ReadCaseProjectionAsync(tenantId, caseId, requireActiveOwner, CancellationToken.None).ConfigureAwait(false)).Value;
+    }
+
+    /// <summary>Separates an absent cache entry from an existing but ineligible case.</summary>
+    internal async Task<(bool Present, Case? Value)> ReadCaseProjectionAsync(
+        string tenantId, string caseId, bool requireActiveOwner, CancellationToken token)
+    {
         IDatabase db = _redis.GetDatabase();
         string redisKey = $"{tenantId}:case:{caseId}";
-        HashEntry[] entries = await db.HashGetAllAsync(redisKey).ConfigureAwait(false);
+        HashEntry[] entries = await db.HashGetAllAsync(redisKey).WaitAsync(token).ConfigureAwait(false);
         if (entries.Length == 0)
         {
-            return null;
+            return (false, null);
         }
 
         if (requireActiveOwner && (!entries.Any(entry => entry.Name == "tenantId" && entry.Value == tenantId)
             || !entries.Any(entry => entry.Name == "status" && string.Equals(entry.Value, "active", StringComparison.OrdinalIgnoreCase))))
         {
-            return null;
+            return (true, null);
         }
 
         string? storedTenantId = ReadStoredTenantId(entries);
         if (storedTenantId is not null && !string.Equals(storedTenantId, tenantId, StringComparison.Ordinal))
         {
             TenantMismatchMonitor.RecordMismatch(_logger, tenantId, storedTenantId, nameof(Case), caseId);
-            return null;
+            return (true, null);
         }
 
-        return ParseCaseFromHash(entries, tenantId);
+        return (true, ParseCaseFromHash(entries, tenantId));
     }
 
     public async Task<CaseStatusDetail?> GetCaseStatusAsync(string tenantId, string caseId, CancellationToken cancellationToken)
@@ -684,7 +692,8 @@ internal sealed partial class CaseService
     {
         IDatabase db = _redis.GetDatabase();
         NFalkorDB.FalkorDB falkor = new(_falkorDb.GetDatabase());
-        if (!await HasSoleOwnerAsync(db, falkor, tenantId, caseId, memoryUnitId, cancellationToken).ConfigureAwait(false))
+        Dictionary<string, string> failures = new(StringComparer.Ordinal);
+        if (!await HasSoleOwnerAsync(db, falkor, tenantId, caseId, memoryUnitId, failures, cancellationToken).ConfigureAwait(false))
         {
             return false;
         }
@@ -700,7 +709,7 @@ internal sealed partial class CaseService
 
         foreach (string annotation in annotationIds)
         {
-            if (!await HasSoleOwnerAsync(db, falkor, tenantId, caseId, annotation, cancellationToken).ConfigureAwait(false))
+            if (!await HasSoleOwnerAsync(db, falkor, tenantId, caseId, annotation, failures, cancellationToken).ConfigureAwait(false))
             {
                 return false;
             }
@@ -715,7 +724,7 @@ internal sealed partial class CaseService
         await _projectionWorkflowScheduler.ScheduleAsync(
             nameof(MemoryUnitDeletionProjectionWorkflow),
             $"memory-unit-delete-{memoryUnitId}",
-            new MemoryUnitDeletionProjectionInput(tenantId, caseId, memoryUnitId, annotationIds),
+            new MemoryUnitDeletionProjectionInput(tenantId, caseId, memoryUnitId, annotationIds) { FailureDigests = failures },
             cancellationToken).ConfigureAwait(false);
 
         _logger.LogInformation(
@@ -733,6 +742,14 @@ internal sealed partial class CaseService
     public async Task<bool> DeleteCaseAsync(
         string tenantId, string caseId, CancellationToken cancellationToken)
     {
+        return await TryDeleteCaseAsync(tenantId, caseId, cancellationToken).ConfigureAwait(false) == true;
+    }
+
+    /// <summary>Returns false for a missing case and null for incomplete or conflicting ownership.</summary>
+    internal async Task<bool?> TryDeleteCaseAsync(string tenantId, string caseId, CancellationToken cancellationToken)
+    {
+        static bool ValidUnit(string value) => !string.IsNullOrWhiteSpace(value) && value.Length <= 512 && !value.Any(char.IsControl);
+
         IDatabase db = _redis.GetDatabase();
         string caseKey = $"{tenantId}:case:{caseId}";
 
@@ -746,26 +763,98 @@ internal sealed partial class CaseService
         // A graphless initial projection can still be found by the tenant syntax
         // index. Sibling-only Redis discovery awaits pair activation in Story 34.31.
         NFalkorDB.FalkorDB falkor = new(_falkorDb.GetDatabase());
-        (string listQuery, IDictionary<string, object> listParams) = _graphQueryBuilder.BuildListCaseProjectionIdsForDeletion(caseId);
-        NFalkorDB.ResultSet result = await falkor.SelectGraph(tenantId).QueryAsync(listQuery, listParams).WaitAsync(TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+        const int pageSize = 256;
         HashSet<string> discovered = new(StringComparer.Ordinal);
-        foreach (var row in result)
+        for (int offset = 0; ; offset += pageSize)
         {
-            string unit = row.GetValue<string>("memoryUnitId");
-            if (string.IsNullOrWhiteSpace(unit)) { return false; }
-            discovered.Add(unit);
+            var (query, parameters) = _graphQueryBuilder.BuildListCaseProjectionIdsForDeletion(caseId, offset);
+            var result = await falkor.SelectGraph(tenantId).QueryAsync(query, parameters)
+                .WaitAsync(TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+            foreach (var row in result)
+            {
+                string unit = row.GetValue<string>("memoryUnitId");
+                if (!ValidUnit(unit)) { return null; }
+                discovered.Add(unit);
+            }
+            if (discovered.Count > TenantIngestionOwnership.Capacity || offset > TenantIngestionOwnership.Capacity) { return null; }
+            // UNION returns at least one full page if any branch still has more rows.
+            if (result.Count < pageSize) { break; }
         }
 
         string[] indexed = await SemanticKeyDiscovery.FindCaseUnitsAsync(db, tenantId, caseId, cancellationToken).ConfigureAwait(false);
         HashSet<string> initial = new(indexed, StringComparer.Ordinal);
         discovered.UnionWith(initial);
-        if (discovered.Count > SourcePublicationVisibility.KeyCapacity) { return false; }
-        List<string> memoryUnitIds = [.. discovered.Order(StringComparer.Ordinal)];
-        foreach (string unit in memoryUnitIds)
+        // A failed-unit score only locates a candidate. Each one must also own its exact failure hash.
+        string failureKey = PersistFailedUnitActivity.BuildSortedSetKey(tenantId, caseId);
+        HashSet<string> failed = new(StringComparer.Ordinal);
+        for (int offset = 0; ; offset += pageSize)
         {
-            if (!await HasSoleOwnerAsync(db, falkor, tenantId, caseId, unit, cancellationToken, initial.Contains(unit)).ConfigureAwait(false))
+            RedisValue[] page = await db.SortedSetRangeByRankAsync(failureKey, offset, offset + pageSize - 1)
+                .WaitAsync(cancellationToken).ConfigureAwait(false);
+            foreach (RedisValue member in page)
             {
-                return false;
+                string unit = member.ToString();
+                if (!ValidUnit(unit) || !failed.Add(unit) || failed.Count > TenantIngestionOwnership.Capacity) { return null; }
+            }
+            if (page.Length < pageSize) { break; }
+        }
+        discovered.UnionWith(failed);
+        string candidatesKey = SourceInventoryStore.RetryCandidates(tenantId, caseId);
+        if (await db.SetLengthAsync(candidatesKey).WaitAsync(cancellationToken).ConfigureAwait(false) > SourcePublicationVisibility.KeyCapacity)
+        {
+            return null;
+        }
+        HashSet<string> candidates = new(StringComparer.Ordinal);
+        foreach (RedisValue member in await db.SetMembersAsync(candidatesKey).WaitAsync(cancellationToken).ConfigureAwait(false))
+        {
+            string unit = member.ToString();
+            if (!ValidUnit(unit)) { return null; }
+            candidates.Add(unit);
+        }
+
+        // All ordinary producers join before storage, including URLs without a source reference.
+        // Seek after the last exact member. A concurrent addition behind the cursor must
+        // still pass the activity's atomic empty-range check before the case can close.
+        string prefix = TenantIngestionOwnership.ProjectionPrefix(caseId);
+        string limit = TenantIngestionOwnership.FileCandidateLimit(caseId);
+        RedisValue start = prefix;
+        string index = TenantIngestionOwnership.FileCandidates(tenantId);
+        if (await db.SortedSetLengthAsync(index).WaitAsync(cancellationToken).ConfigureAwait(false) > TenantIngestionOwnership.Capacity)
+        {
+            return null;
+        }
+        for (int offset = 0; ; offset += pageSize)
+        {
+            RedisValue[] page = await db.SortedSetRangeByValueAsync(index, start, limit,
+                offset == 0 ? Exclude.Stop : Exclude.Both, take: pageSize).WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (offset + page.Length > TenantIngestionOwnership.Capacity) { return null; }
+            foreach (RedisValue member in page)
+            {
+                string value = member.ToString();
+                if (!value.StartsWith(prefix, StringComparison.Ordinal) || !ValidUnit(value[prefix.Length..])) { return null; }
+                candidates.Add(value[prefix.Length..]);
+            }
+            if (page.Length < pageSize) { break; }
+            start = page[^1];
+        }
+        discovered.UnionWith(candidates);
+        Dictionary<string, string> failures = new(StringComparer.Ordinal);
+        if (discovered.Count > TenantIngestionOwnership.Capacity) { return null; }
+        var registry = await RedisProjectionFence.ReadCaseRegistryAsync(db, tenantId, discovered.Count, cancellationToken).ConfigureAwait(false);
+        List<string> memoryUnitIds = [.. discovered.Order(StringComparer.Ordinal)];
+        foreach (var batch in memoryUnitIds.Chunk(RedisProjectionFence.ErasureBatchSize))
+        {
+            var results = await Task.WhenAll(batch.Select(async unit =>
+            {
+                Dictionary<string, string> observed = new(StringComparer.Ordinal);
+                bool valid = await HasSoleOwnerAsync(db, falkor, tenantId, caseId, unit, observed, cancellationToken,
+                    initial.Contains(unit), caseDeletion: true, candidate: candidates.Contains(unit), registry: registry).ConfigureAwait(false);
+                return (Unit: unit, Valid: valid, Digest: observed.GetValueOrDefault(unit));
+            })).ConfigureAwait(false);
+            foreach (var result in results)
+            {
+                if (!result.Valid || (failed.Contains(result.Unit) && result.Digest is null)) { return null; }
+                if (result.Digest is not null) { failures[result.Unit] = result.Digest; }
             }
         }
 
@@ -778,7 +867,7 @@ internal sealed partial class CaseService
         await _projectionWorkflowScheduler.ScheduleAsync(
             nameof(CaseDeletionProjectionWorkflow),
             $"case-delete-{caseId}",
-            new CaseDeletionProjectionInput(tenantId, caseId, memoryUnitIds),
+            new CaseDeletionProjectionInput(tenantId, caseId, memoryUnitIds) { FailureDigests = failures },
             cancellationToken).ConfigureAwait(false);
 
         _logger.LogInformation(
@@ -789,7 +878,8 @@ internal sealed partial class CaseService
     }
 
     private async Task<bool> HasSoleOwnerAsync(IDatabase db, NFalkorDB.FalkorDB graph, string tenant, string caseId,
-        string unit, CancellationToken token, bool requireSyntax = false)
+        string unit, Dictionary<string, string> failures, CancellationToken token, bool requireSyntax = false, bool caseDeletion = false, bool candidate = false,
+        ILookup<string, RedisValue>? registry = null)
     {
         string syntax = IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit);
         RedisValue[] fields = await db.HashGetAsync(syntax, ["caseId", "tenantId", "id", "memoryUnitId"]).WaitAsync(token).ConfigureAwait(false);
@@ -809,11 +899,36 @@ internal sealed partial class CaseService
         // and producer evidence here, then check it again inside the activity.
         try
         {
+            if (!caseDeletion)
+            {
+                candidate = await db.SortedSetScoreAsync(TenantIngestionOwnership.FileCandidates(tenant),
+                        TenantIngestionOwnership.ProjectionPrefix(caseId) + unit).WaitAsync(token).ConfigureAwait(false) == 0
+                    || await db.SetContainsAsync(SourceInventoryStore.RetryCandidates(tenant, caseId), unit).WaitAsync(token).ConfigureAwait(false);
+            }
+            RedisValue[] producer = await UnitOwnershipAuthority.ObserveErasureAsync(db, tenant, caseId, unit)
+                .WaitAsync(token).ConfigureAwait(false);
+            if (candidate && producer[2].IsNullOrEmpty) { return false; }
+            if (caseDeletion && CommittedMemoryUnitProjectionReader.IsGraphReference(tenant, unit))
+            {
+                if (requireSyntax) { return false; }
+                await RedisProjectionFence.VerifyInventoryAsync(db, tenant, caseId, unit, requireStub: true, registry: registry, producerProof: producer).WaitAsync(token).ConfigureAwait(false);
+                var check = _graphQueryBuilder.BuildCheckUnitErasure(caseId, unit, false, requireStub: true);
+                var proof = await graph.SelectGraph(tenant).QueryAsync(check.Query, check.Parameters)
+                    .WaitAsync(TimeSpan.FromSeconds(10), token).ConfigureAwait(false);
+                return proof.Count == 1 && proof.Single().GetValue<string>("scope") == "stub";
+            }
+
             if (_revisionReader is not null && !await _revisionReader.AllowsErasureAsync(tenant, caseId, unit, token).ConfigureAwait(false))
             {
                 return false;
             }
-            await RedisProjectionFence.VerifyInventoryAsync(db, tenant, caseId, unit).WaitAsync(token).ConfigureAwait(false);
+            var failure = await RedisProjectionFence.VerifyInventoryAsync(db, tenant, caseId, unit, observeFailure: true, registry: registry, producerProof: producer)
+                .WaitAsync(token).ConfigureAwait(false);
+            if (failure.ToString() is { Length: > 0 } snapshot)
+            {
+                _ = FailedUnitsRegistry.RetainedSources(snapshot, tenant, caseId, unit);
+                failures[unit] = RedisProjectionFence.FailureDigest(snapshot);
+            }
             await NaturalLanguage.FailedNaturalLanguageEmbeddingRegistry.ObserveErasureAsync(db, tenant, caseId, unit, token)
                 .ConfigureAwait(false);
         }
@@ -826,7 +941,7 @@ internal sealed partial class CaseService
         var owners = await graph.SelectGraph(tenant).QueryAsync(query, parameters).WaitAsync(TimeSpan.FromSeconds(10), token).ConfigureAwait(false);
         if (owners.Count == 0)
         {
-            return storedCase.HasValue || owned == true;
+            return storedCase.HasValue || owned == true || failures.ContainsKey(unit) || candidate;
         }
 
         if (owners.Count != 1)

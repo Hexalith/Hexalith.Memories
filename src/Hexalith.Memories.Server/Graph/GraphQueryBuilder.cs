@@ -230,24 +230,25 @@ public sealed partial class GraphQueryBuilder : IGraphQueryBuilder
     }
 
     /// <inheritdoc/>
-    public (string Query, IDictionary<string, object> Parameters) BuildListCaseProjectionIdsForDeletion(string caseId)
+    public (string Query, IDictionary<string, object> Parameters) BuildListCaseProjectionIdsForDeletion(string caseId, int offset = 0)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(caseId);
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
         const string query = """
             MATCH (c {id:$caseId})-[:CONTAINS]->(m)
             WHERE (c:Case AND m:MemoryUnit) OR (c:CaseProjection AND m:MemoryUnitProjection)
-            RETURN DISTINCT m.id AS memoryUnitId LIMIT 4097
+            RETURN DISTINCT m.id AS memoryUnitId ORDER BY memoryUnitId SKIP $offset LIMIT 256
             UNION
             MATCH (f:MemoryUnitProjectionFence {caseId:$caseId})
-            RETURN DISTINCT f.id AS memoryUnitId LIMIT 4097
+            RETURN DISTINCT f.id AS memoryUnitId ORDER BY memoryUnitId SKIP $offset LIMIT 256
             UNION
             MATCH (p:MemoryUnitProjection {caseId:$caseId})
-            RETURN DISTINCT p.id AS memoryUnitId LIMIT 4097
+            RETURN DISTINCT p.id AS memoryUnitId ORDER BY memoryUnitId SKIP $offset LIMIT 256
             UNION
             MATCH (u:MemoryUnit {caseId:$caseId})
-            RETURN DISTINCT u.id AS memoryUnitId LIMIT 4097
+            RETURN DISTINCT u.id AS memoryUnitId ORDER BY memoryUnitId SKIP $offset LIMIT 256
             """;
-        return (query, new Dictionary<string, object> { ["caseId"] = caseId });
+        return (query, new Dictionary<string, object> { ["caseId"] = caseId, ["offset"] = offset });
     }
 
     /// <inheritdoc/>

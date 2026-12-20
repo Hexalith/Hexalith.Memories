@@ -484,15 +484,11 @@ public sealed class SourceInventoryProducerIntegrationTests(RedisStackFixture re
         }
         else
         {
-            if (scenario is "tombstone" or "tenant-fence")
-                await Should.ThrowAsync<InvalidOperationException>(() => coordinator.TryScheduleAsync(tenant, input.CaseId, "producer", token));
-            else (await coordinator.TryScheduleAsync(tenant, input.CaseId, "producer", token)).Outcome.ShouldBe(ReIngestionAttemptOutcome.Conflict);
+            (await coordinator.TryScheduleAsync(tenant, input.CaseId, "producer", token)).Outcome.ShouldBe(ReIngestionAttemptOutcome.Conflict);
             (await inventory.ReadAsync(tenant, input.SourceUri, null, 100, token)).Entries.ShouldBe([original]);
             (await recreated.GetDatabase().StringGetAsync(pointer)).ToString().ShouldBe("newer-publication");
-            if (scenario is not ("tombstone" or "tenant-fence"))
-                (await restoredRegistry.GetAsync(tenant, "producer", token)).ShouldNotBeNull();
-            else
-                (await restoredRegistry.GetAsync(tenant, "producer", token)).ShouldBeNull();
+            // Refusal precedes claim. The deleting owner still needs the payload proof.
+            (await restoredRegistry.GetAsync(tenant, "producer", token)).ShouldNotBeNull().SourcePayloadReference.ShouldBe(restored.SourcePayloadReference);
         }
     }
 
@@ -518,7 +514,7 @@ public sealed class SourceInventoryProducerIntegrationTests(RedisStackFixture re
             new IngestionWorkflowConfigurationCapture(Options.Create(new IngestionSettings()), Options.Create(new NaturalLanguageDescriptionOptions())),
             new WorkflowTraceContextCapture(), registry, TimeProvider.System, NullLogger<DaprIngestionWorkflowScheduler>.Instance, inventory,
             admission: new WorkAdmission(proxies));
-        Task<string> Schedule() => scheduler.ScheduleAcceptedAsync("producer", input, new(7, 1, 1), token, null);
+        async Task<string> Schedule() => (await scheduler.ScheduleAcceptedAsync("producer", input, new(7, 1, 1), token, null)).InstanceId;
 
         if (fault == "quota")
         {
@@ -962,7 +958,12 @@ public sealed class SourceInventoryProducerIntegrationTests(RedisStackFixture re
         await db.HashSetAsync(tenant + ":mu:producer", [new("content", "synthetic discarded content"), new("caseId", input.CaseId)]);
         await db.HashSetAsync(tenant + ":vec:producer", [new("memoryUnitId", "producer"), new("caseId", input.CaseId)]);
         await db.HashSetAsync(tenant + ":vec:producer:0", [new("memoryUnitId", "producer"), new("caseId", input.CaseId)]);
-        await db.HashSetAsync(tenant + ":mu:winner", [new("content", "synthetic canonical survivor"), new("caseId", input.CaseId)]);
+        await db.HashSetAsync(tenant + ":mu:winner", [new("content", "synthetic canonical survivor"), new("caseId", input.CaseId),
+            new("tenantId", tenant), new("id", "winner"), new("sourceUri", input.SourceUri), new("publicationVisible", "1")]);
+        // The published winner owns syntax only. Exclude fixture placeholders for absent vectors.
+        await db.KeyDeleteAsync(SourcePublicationVisibility.Keys(tenant, "winner"));
+        await db.SetAddAsync(SourcePublicationVisibility.Keys(tenant, "winner"), tenant + ":mu:winner");
+        await db.StringSetAsync(DedupKeyBuilder.BuildKey(tenant, input.CaseId, input.SourceUri), "winner");
         await db.HashSetAsync(tenant + ":mu:unrelated", [new("content", "unrelated survivor")]);
         await new NFalkorDB.FalkorDB(graph.Connection.GetDatabase()).SelectGraph(tenant)
             .QueryAsync("CREATE (:MemoryUnit {id:'producer',caseId:'case',content:'discarded'}),(:MemoryUnit {id:'winner',caseId:'case'}),(:MemoryUnit {id:'unrelated'})");
@@ -979,14 +980,15 @@ public sealed class SourceInventoryProducerIntegrationTests(RedisStackFixture re
         context.CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity), Arg.Any<SourceInventoryOutputInput>(), Arg.Any<WorkflowTaskOptions>())
             .Returns(async call =>
             {
-                await new RecordSourceInventoryOutputActivity(inventory, new RefreshPublicationStore(redis.Connection, inventory, graph.Connection)).RunAsync(null!, call.Arg<SourceInventoryOutputInput>());
+                (await new RecordSourceInventoryOutputActivity(inventory, new RefreshPublicationStore(redis.Connection, inventory, graph.Connection))
+                    .RunAsync(null!, call.Arg<SourceInventoryOutputInput>())).ShouldBeTrue();
                 if (loseOutputAcknowledgement) { throw new InvalidOperationException("lost durable output acknowledgement"); }
                 return true;
             });
         MethodInfo boundary = typeof(IngestionWorkflow).GetMethod("CompletePostIndexDuplicateAsync", BindingFlags.Static | BindingFlags.NonPublic)!;
         Task<IngestionResult> boundaryTask = (Task<IngestionResult>)boundary.Invoke(null, [context, "producer", "winner", null,
             new CleanupInput("producer", tenant), Array.Empty<WorkflowPayloadReference>(), new WorkflowTaskOptions(),
-            NullLogger.Instance, (Func<string, string, Task<bool>>)((_, _) => Task.FromResult(true)), false, input])!;
+            NullLogger.Instance, (Func<string, string, Task<bool>>)((_, _) => Task.FromResult(true)), false, input, null])!;
         IngestionResult? result = null;
         if (loseOutputAcknowledgement) { await Should.ThrowAsync<InvalidOperationException>(() => boundaryTask); }
         else { result = await boundaryTask; result.WasDuplicate.ShouldBeTrue(); result.MemoryUnitId.ShouldBe("winner"); }
@@ -1020,8 +1022,10 @@ public sealed class SourceInventoryProducerIntegrationTests(RedisStackFixture re
         }
     }
 
-    [Fact]
-    public async Task CompensatedSupersededOutputBecomesTerminalDeletedAfterActualOutputActivityAndRecreation()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CompensatedSupersededOutputBecomesTerminalDeletedAfterActualOutputActivityAndRecreation(bool explicitOutcome)
     {
         CancellationToken token = TestContext.Current.CancellationToken;
         string tenant = "superseded-output-" + Guid.NewGuid().ToString("N");
@@ -1036,8 +1040,11 @@ public sealed class SourceInventoryProducerIntegrationTests(RedisStackFixture re
         await new NFalkorDB.FalkorDB(graph.Connection.GetDatabase()).SelectGraph(tenant).QueryAsync("CREATE (:MemoryUnit {id:'loser',caseId:'case'}),(:MemoryUnit {id:'unrelated'})");
         await new Hexalith.Memories.Server.Activities.Cases.DeleteMemoryUnitProjectionActivity(redis.Connection, graph.Connection, new GraphQueryBuilder(), inventory, workflowClient: Substitute.For<IDaprWorkflowClient>())
             .RunAsync(null!, new(tenant, input.CaseId, "loser", []));
-        await new RecordSourceInventoryOutputActivity(inventory, new RefreshPublicationStore(redis.Connection, inventory, graph.Connection))
-            .RunAsync(null!, new(tenant, input.SourceUri, "loser", input.CaseId, "loser"));
+        (await new RecordSourceInventoryOutputActivity(inventory, new RefreshPublicationStore(redis.Connection, inventory, graph.Connection))
+            .RunAsync(null!, new(tenant, input.SourceUri, "loser", input.CaseId, "loser")
+            {
+                Outcome = explicitOutcome ? SourcePublicationOutcome.CompensatedLoser : null,
+            })).ShouldBeFalse();
         var workflows = Substitute.For<IIngestionWorkflowStateReader>();
         workflows.GetWorkflowStateAsync("loser", true, Arg.Any<CancellationToken>()).Returns(State(input, WorkflowRuntimeStatus.Completed,
             new("loser", MemoryUnitStatus.Failed, DateTimeOffset.UtcNow, false, "source-refresh-superseded")));
@@ -1233,7 +1240,8 @@ public sealed class SourceInventoryProducerIntegrationTests(RedisStackFixture re
         return store;
     }
 
-    private static WorkflowState State(IngestionInput? input, WorkflowRuntimeStatus status, IngestionResult? result = null, string instanceId = "producer")
+    /// <summary>Builds a Dapr state observation for scheduler proof tests.</summary>
+    internal static WorkflowState State(IngestionInput? input, WorkflowRuntimeStatus status, IngestionResult? result = null, string instanceId = "producer")
     {
         var serializer = new JsonDaprSerializer(MemoriesJsonContext.Options);
         Type metadataType = Type.GetType("Dapr.Workflow.Client.WorkflowMetadata, Dapr.Workflow", true)!;

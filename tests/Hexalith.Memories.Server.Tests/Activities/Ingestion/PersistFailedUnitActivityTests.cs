@@ -56,7 +56,9 @@ public class PersistFailedUnitActivityTests
         RedisKey[] keys = (RedisKey[])args[1]!;
         keys[0].ToString().ShouldBe("tenant-1:failed-unit:mu-99");
         keys[1].ToString().ShouldBe("tenant-1:case:case-1:failed-units");
-        keys[2].ToString().ShouldBe("publication-tombstone:tenant-1:mu-99");
+        keys[2].ToString().ShouldBe("tenant-1:failed-unit-delivery:mu-99");
+        keys[3].ToString().ShouldBe("publication-tombstone:tenant-1:mu-99");
+        keys[4].ToString().ShouldBe("tenant-1:case:case-1:failed-units-closed");
 
         RedisValue[] argv = (RedisValue[])args[2]!;
         argv[^1].ToString().ShouldBe("mu-99");

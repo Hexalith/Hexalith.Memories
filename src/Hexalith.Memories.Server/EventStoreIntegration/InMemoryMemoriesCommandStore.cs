@@ -163,13 +163,8 @@ internal sealed class InMemoryMemoriesCommandStore : IMemoriesCommandStore, IAcc
     }
 
     /// <inheritdoc/>
-    public async Task<ProjectionRevision?> ReadAsync(
-        AcceptMemoryUnitIngestionCommand command, string operationId, CancellationToken cancellationToken)
-        => (await ReadForResumeAsync(command, operationId, actorId: null, cancellationToken).ConfigureAwait(false)).Revision;
-
-    /// <inheritdoc/>
-    public Task<(ProjectionRevision? Revision, bool Refused)> ReadForResumeAsync(
-        AcceptMemoryUnitIngestionCommand command, string operationId, string? actorId, CancellationToken cancellationToken)
+    public Task<(ProjectionRevision? Revision, bool Refused)> ReadAsync(
+        AcceptMemoryUnitIngestionCommand command, string operationId, string actorId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (_tenants)
@@ -179,7 +174,7 @@ internal sealed class InMemoryMemoriesCommandStore : IMemoriesCommandStore, IAcc
                 && tenant is { Status: TenantStatus.Active, SchemaGeneration: > 0, EmbeddingConfigurationEpoch: > 0 })
             {
                 if (committed.OperationId != operationId || committed.Payload != JsonSerializer.Serialize(command, SerializerOptions)
-                    || (actorId is not null && committed.ActorId != actorId))
+                    || committed.ActorId != actorId)
                 {
                     return Task.FromResult<(ProjectionRevision?, bool)>((null, true));
                 }

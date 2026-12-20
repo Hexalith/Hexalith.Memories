@@ -258,9 +258,11 @@ public sealed class UnitOwnershipAuthorityIntegrationTests(RedisStackFixture red
         (await db.KeyExistsAsync(SourcePublicationVisibility.KeyProvenance(tenant, unit))).ShouldBeFalse();
     }
 
-    /// <summary>Directory batches reserve exact unit authority before their early claim-check writes.</summary>
-    [Fact]
-    public async Task DirectoryReservesIssuanceBeforeSavingAnySourcePayload()
+    /// <summary>Directory batches join case discovery before storage, with or without generation issuance.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DirectoryReservesIssuanceBeforeSavingAnySourcePayload(bool issued)
     {
         CancellationToken token = TestContext.Current.CancellationToken;
         string tenant = "directory-issuance-" + Guid.NewGuid().ToString("N");
@@ -268,7 +270,7 @@ public sealed class UnitOwnershipAuthorityIntegrationTests(RedisStackFixture red
         try
         {
             await File.WriteAllTextAsync(Path.Combine(directory, "source.txt"), "owned synthetic bytes", token);
-            var settings = Settings();
+            var settings = issued ? Settings() : Options.Create(new IngestionSettings());
             settings.Value.AllowedDirectoryRoots = [directory];
             var inventory = Store(redis.Connection, settings);
             var payloads = Substitute.For<IWorkflowPayloadStore>();
@@ -278,7 +280,9 @@ public sealed class UnitOwnershipAuthorityIntegrationTests(RedisStackFixture red
                 {
                     string unit = call.ArgAt<string>(1);
                     RedisValue authority = await redis.Connection.GetDatabase().StringGetAsync(UnitOwnershipAuthority.Key(tenant, unit));
-                    reservedBeforeWrite = UnitOwnershipAuthority.IsComplete(authority, authority, tenant, unit);
+                    UnitOwnershipAuthority.IsComplete(authority, authority, tenant, unit).ShouldBe(issued);
+                    reservedBeforeWrite = await redis.Connection.GetDatabase().SortedSetScoreAsync(
+                        TenantIngestionOwnership.FileCandidates(tenant), TenantIngestionOwnership.ProjectionPrefix("case") + unit) == 0;
                     reservedBeforeWrite.ShouldBeTrue();
                     ReadOnlyMemory<byte> bytes = call.ArgAt<ReadOnlyMemory<byte>>(3);
                     string hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes.Span));
@@ -295,6 +299,13 @@ public sealed class UnitOwnershipAuthorityIntegrationTests(RedisStackFixture red
             result.ErrorCode.ShouldBeNull();
             reservedBeforeWrite.ShouldBeTrue();
             CaseAndMemoryUnitIdentifierValidator.IsValid(result.Outcome!.InstanceIds.ShouldHaveSingleItem()).ShouldBeTrue();
+            await redis.Connection.GetDatabase().StringSetAsync(
+                Hexalith.Memories.Server.Activities.Ingestion.PersistFailedUnitActivity.BuildCaseFenceKey(tenant, "case"), "1");
+            var refused = await service.IngestAsync(new DirectoryIngestionRequest { TenantId = tenant,
+                CaseId = "case", DirectoryPath = directory, IngestedBy = "owned-control" }, token);
+            refused.ErrorCode.ShouldBe("BATCH_SCHEDULING_FAILED");
+            payloads.ReceivedCalls().Count().ShouldBe(1);
+            scheduler.ReceivedCalls().Count().ShouldBe(1);
         }
         finally { Directory.Delete(directory, recursive: true); }
     }

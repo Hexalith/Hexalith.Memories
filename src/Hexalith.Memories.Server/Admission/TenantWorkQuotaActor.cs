@@ -149,7 +149,11 @@ internal sealed class TenantWorkQuotaActor(
     public Task<WorkReservation?> ReserveAsync(string workId, WorkKind kind, string? workflowId)
         => ReserveCoreAsync(workId, kind, workflowId, null);
 
-    private async Task<WorkReservation?> ReserveCoreAsync(string workId, WorkKind kind, string? workflowId, string? producerClaim)
+    /// <inheritdoc/>
+    public Task<WorkReservation?> ReserveExecutingIngestionAsync(string workId)
+        => ReserveCoreAsync(workId, WorkKind.Ingestion, workId, null, executing: true);
+
+    private async Task<WorkReservation?> ReserveCoreAsync(string workId, WorkKind kind, string? workflowId, string? producerClaim, bool executing = false)
     {
         Dictionary<string, WorkReservation> entries = await ReadAsync().ConfigureAwait(false);
         await ReconcileReleasesAsync(entries).ConfigureAwait(false);
@@ -159,6 +163,13 @@ internal sealed class TenantWorkQuotaActor(
         {
             bool ingress = kind is WorkKind.Ingestion or WorkKind.Batch && work.Kind is WorkKind.Ingestion or WorkKind.Batch;
             if (work.Releasing || work.WorkflowId != workflowId || (work.Kind != kind && !ingress))
+            {
+                return null;
+            }
+
+            // An activity without an existing fence may be a delayed retry from a
+            // prior execution. Only the producer can settle its outstanding claim.
+            if (executing && (work.DeploymentPending || work.ExclusivePending || work.PendingClaim is not null || work.AdditionalClaims is not null))
             {
                 return null;
             }
@@ -194,7 +205,7 @@ internal sealed class TenantWorkQuotaActor(
 
             work = new(workId, Guid.NewGuid().ToString("N"), kind, workflowId, timeProvider.GetUtcNow())
             {
-                DeploymentPending = kind == WorkKind.Ingestion && workflowId == workId,
+                DeploymentPending = !executing && kind == WorkKind.Ingestion && workflowId == workId,
             };
             entries.Add(workId, work);
             await SaveAsync(entries).ConfigureAwait(false);
@@ -679,7 +690,7 @@ internal sealed class TenantWorkQuotaActor(
     {
         Dictionary<string, WorkReservation> entries = await ReadAsync().ConfigureAwait(false);
         if (!entries.TryGetValue(workId, out WorkReservation? work) || work.Fence != fence || work.Releasing
-            || work.Kind != WorkKind.Ingestion || work.WorkflowId != workId)
+            || work.DeploymentPending || work.Kind != WorkKind.Ingestion || work.WorkflowId != workId)
         {
             return false;
         }

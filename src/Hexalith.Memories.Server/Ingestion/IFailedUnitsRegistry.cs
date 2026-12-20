@@ -16,6 +16,10 @@ internal interface IFailedUnitsRegistry
 
     Task<FailedUnitSummary?> GetSummaryAsync(string tenantId, string memoryUnitId, CancellationToken cancellationToken);
 
+    /// <summary>Settles a restored predecessor only after successful workflow and inventory readback.</summary>
+    Task<bool> TrySettleRestoredAsync(FailedUnitRecord record, IIngestionWorkflowScheduler scheduler, CancellationToken token)
+        => Task.FromResult(false);
+
     Task<bool> RemoveAsync(FailedUnitRecord observed, CancellationToken cancellationToken);
 
     Task RestoreAsync(FailedUnitRecord record, CancellationToken cancellationToken);

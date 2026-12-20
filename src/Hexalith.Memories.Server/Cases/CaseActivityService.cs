@@ -9,6 +9,8 @@ using System.Globalization;
 using System.Text.Json;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Server.Activities.Ingestion;
+using Hexalith.Memories.Server.Ingestion;
 
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -23,6 +25,7 @@ internal sealed class CaseActivityService
     private const string LastActivityUnixMillisecondsField = "lastActivityUnixMilliseconds";
 
     private const string AppendAndSummarizeScript = """
+        if redis.call('EXISTS',KEYS[3],KEYS[4])~=0 then return 0 end
         local summaryType = redis.call('TYPE', KEYS[2]).ok
         if summaryType ~= 'none' and summaryType ~= 'hash' then
             return redis.error_reply('WRONGTYPE case activity summary must be a hash')
@@ -82,7 +85,8 @@ internal sealed class CaseActivityService
             if (eventType == CaseActivityEventType.IngestionFailed)
             {
                 // Establish the legacy baseline before appending the failure we will increment below.
-                _ = await GetSummaryAsync(db, key, summaryKey, backfillTimestamp: false, cancellationToken)
+                _ = await GetSummaryAsync(db, key, summaryKey, PersistFailedUnitActivity.BuildCaseFenceKey(tenantId, caseId),
+                    TenantIngestionOwnership.Fence(tenantId), backfillTimestamp: false, cancellationToken)
                     .ConfigureAwait(false);
             }
 
@@ -104,7 +108,9 @@ internal sealed class CaseActivityService
                 arguments.Add(memoryUnitId);
             }
 
-            _ = await db.ScriptEvaluateAsync(AppendAndSummarizeScript, [key, summaryKey], [.. arguments])
+            _ = await db.ScriptEvaluateAsync(AppendAndSummarizeScript,
+                [key, summaryKey, PersistFailedUnitActivity.BuildCaseFenceKey(tenantId, caseId), TenantIngestionOwnership.Fence(tenantId)],
+                [.. arguments])
                 .ConfigureAwait(false);
 
             return true;
@@ -164,7 +170,8 @@ internal sealed class CaseActivityService
         {
             IDatabase db = _redis.GetDatabase();
             (int failedCount, _) = await GetSummaryAsync(
-                db, ActivityKey(tenantId, caseId), SummaryKey(tenantId, caseId), backfillTimestamp: false, cancellationToken)
+                db, ActivityKey(tenantId, caseId), SummaryKey(tenantId, caseId), PersistFailedUnitActivity.BuildCaseFenceKey(tenantId, caseId),
+                TenantIngestionOwnership.Fence(tenantId), backfillTimestamp: false, cancellationToken)
                 .ConfigureAwait(false);
             return failedCount;
         }
@@ -195,7 +202,8 @@ internal sealed class CaseActivityService
             }
 
             (_, DateTimeOffset? lastActivity) = await GetSummaryAsync(
-                db, ActivityKey(tenantId, caseId), SummaryKey(tenantId, caseId), backfillTimestamp: true, cancellationToken)
+                db, ActivityKey(tenantId, caseId), SummaryKey(tenantId, caseId), PersistFailedUnitActivity.BuildCaseFenceKey(tenantId, caseId),
+                TenantIngestionOwnership.Fence(tenantId), backfillTimestamp: true, cancellationToken)
                 .ConfigureAwait(false);
             return lastActivity;
         }
@@ -210,10 +218,12 @@ internal sealed class CaseActivityService
         IDatabase db,
         RedisKey activityKey,
         RedisKey summaryKey,
+        RedisKey closure,
+        RedisKey tenantFence,
         bool backfillTimestamp,
         CancellationToken cancellationToken)
     {
-        while (true)
+        while (await db.KeyExistsAsync([closure, tenantFence]).ConfigureAwait(false) == 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
             RedisValue[] observed = await db.HashGetAsync(summaryKey, [FailedCountField, FailedCountReconciledField])
@@ -230,26 +240,29 @@ internal sealed class CaseActivityService
             (int retainedFailures, DateTimeOffset? lastActivity) = await ReadRetainedSummaryAsync(db, activityKey)
                 .ConfigureAwait(false);
             int failedCount = existingCount;
+            ITransaction transaction = db.CreateTransaction();
+            _ = transaction.AddCondition(Condition.KeyNotExists(closure));
+            _ = transaction.AddCondition(Condition.KeyNotExists(tenantFence));
             if (!reconciled)
             {
                 // An older writer may have undercounted retained failures. Never discard an existing
                 // lifetime count that also includes failures trimmed from the stream.
                 failedCount = Math.Max(existingCount, retainedFailures);
-                ITransaction transaction = db.CreateTransaction();
+
                 _ = transaction.AddCondition(ObservedField(summaryKey, FailedCountField, observed[0]));
                 _ = transaction.AddCondition(ObservedField(summaryKey, FailedCountReconciledField, observed[1]));
                 _ = transaction.HashSetAsync(summaryKey,
                     [new(FailedCountField, failedCount), new(FailedCountReconciledField, "1")]);
-                if (!await transaction.ExecuteAsync().ConfigureAwait(false))
-                {
-                    continue;
-                }
             }
 
-            bool timestampStored = await db.HashSetAsync(
-                summaryKey, LastActivityUnixMillisecondsField, lastActivity?.ToUnixTimeMilliseconds() ?? -1, When.NotExists)
-                .ConfigureAwait(false);
-            if (!timestampStored && backfillTimestamp)
+            Task<bool> timestampStored = transaction.HashSetAsync(
+                summaryKey, LastActivityUnixMillisecondsField, lastActivity?.ToUnixTimeMilliseconds() ?? -1, When.NotExists);
+            if (!await transaction.ExecuteAsync().ConfigureAwait(false))
+            {
+                continue;
+            }
+
+            if (!await timestampStored.ConfigureAwait(false) && backfillTimestamp)
             {
                 RedisValue current = await db.HashGetAsync(summaryKey, LastActivityUnixMillisecondsField).ConfigureAwait(false);
                 if (long.TryParse(current.ToString(), out long milliseconds))
@@ -260,6 +273,8 @@ internal sealed class CaseActivityService
 
             return (failedCount, lastActivity);
         }
+
+        return (0, null);
     }
 
     private static Condition ObservedField(RedisKey key, RedisValue field, RedisValue observed) => observed.IsNull

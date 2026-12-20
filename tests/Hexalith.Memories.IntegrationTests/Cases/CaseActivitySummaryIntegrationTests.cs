@@ -8,6 +8,7 @@ namespace Hexalith.Memories.IntegrationTests.Cases;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
 using Hexalith.Memories.Server.Cases;
+using Hexalith.Memories.Server.Ingestion;
 
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -50,7 +51,7 @@ public sealed class CaseActivitySummaryIntegrationTests(RedisStackFixture redis)
         var options = ConfigurationOptions.Parse(redis.ConnectionString);
         options.User = user;
         options.Password = password;
-        await db.ExecuteAsync("ACL", "SETUSER", user, "on", ">" + password, $"~{tenant}:case:*", "+@all", "-hset");
+        await db.ExecuteAsync("ACL", "SETUSER", user, "on", ">" + password, $"~{tenant}:case:*", $"~{TenantIngestionOwnership.Fence(tenant)}", "+@all", "-hset");
         try
         {
             using ConnectionMultiplexer restricted = await ConnectionMultiplexer.ConnectAsync(options);

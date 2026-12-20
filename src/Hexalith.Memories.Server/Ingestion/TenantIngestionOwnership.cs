@@ -12,35 +12,54 @@ internal static class TenantIngestionOwnership
     internal static string Key(string tenant) => "ingestion-tenant-keys:" + Digest(tenant);
     internal static string Fence(string tenant) => "ingestion-tenant-erased:" + Digest(tenant);
     internal static string PayloadUnits(string tenant) => "ingestion-tenant-payload-units:" + Digest(tenant);
+    /// <summary>One bounded, tenant-local index of ordinary producers, erased with the registry itself.</summary>
+    internal static string FileCandidates(string tenant) => "ingestion-tenant-file-candidates:" + Digest(tenant);
+
+    /// <summary>Exclusive upper bound for the case prefix, replacing the trailing colon with its successor.</summary>
+    internal static string FileCandidateLimit(string caseId) => Digest(caseId) + ";";
+
+    /// <summary>Exact historical source fences share one bounded set independent of the key registry.</summary>
+    internal static string SourceFences(string tenant) => "ingestion-tenant-source-fences:" + Digest(tenant);
+
     internal static string Operations(string tenant) => "ingestion-tenant-writes:" + Digest(tenant);
 
     /// <summary>Retains exact key ownership and checks the deletion fence in the same atomic operation as each write.</summary>
     internal static async Task<RedisResult> WriteAsync(IDatabase db, string tenant, string script, RedisKey[] keys,
-        RedisValue[] arguments, CancellationToken token = default, string? precondition = null, RedisKey? readOnlyKey = null, int? ownedKeyCount = null)
+        RedisValue[] arguments, CancellationToken token = default, string? precondition = null, RedisKey? readOnlyKey = null, int? ownedKeyCount = null,
+        string? ownershipCheck = null, int[]? ownedKeyPositions = null, string? projectionCase = null)
     {
         IngestionIdentityGuard.Handle(tenant, 128);
         int registry = keys.Length + 1, fence = keys.Length + 2;
         string tenantFence = $"if redis.call('EXISTS',KEYS[{fence}])==1 then return redis.error_reply('tenant-ingestion-erased') end";
+        string positions = ownedKeyPositions is null
+            ? $"i=1,{ownedKeyCount ?? keys.Length}"
+            : "_,i in ipairs({" + string.Join(",", ownedKeyPositions) + "})";
         string retain = $$"""
             local missing=0
-            for i=1,{{ownedKeyCount ?? keys.Length}} do
-                if string.sub(KEYS[i],1,9)~='__unused-' and string.sub(KEYS[i],1,25)~='ingestion-unit-authority:' and string.sub(KEYS[i],1,31)~='ingestion-ownership-generation:' and redis.call('SISMEMBER',KEYS[{{registry}}],KEYS[i])==0 then missing=missing+1 end
+            for {{positions}} do
+                if KEYS[i]~=KEYS[{{fence}}] and string.sub(KEYS[i],1,9)~='__unused-' and string.sub(KEYS[i],1,25)~='ingestion-unit-authority:' and string.sub(KEYS[i],1,31)~='ingestion-ownership-generation:' and redis.call('SISMEMBER',KEYS[{{registry}}],KEYS[i])==0 then missing=missing+1 end
             end
             if redis.call('SCARD',KEYS[{{registry}}])+missing>{{Capacity}} then return redis.error_reply('tenant-ingestion-ownership-capacity') end
-            for i=1,{{ownedKeyCount ?? keys.Length}} do
-                if string.sub(KEYS[i],1,9)~='__unused-' and string.sub(KEYS[i],1,25)~='ingestion-unit-authority:' and string.sub(KEYS[i],1,31)~='ingestion-ownership-generation:' then redis.call('SADD',KEYS[{{registry}}],KEYS[i]) end
+            for {{positions}} do
+                if KEYS[i]~=KEYS[{{fence}}] and string.sub(KEYS[i],1,9)~='__unused-' and string.sub(KEYS[i],1,25)~='ingestion-unit-authority:' and string.sub(KEYS[i],1,31)~='ingestion-ownership-generation:' then redis.call('SADD',KEYS[{{registry}}],KEYS[i]) end
             end
             """;
         try
         {
             RedisKey[] scriptKeys = [.. keys, (RedisKey)Key(tenant), (RedisKey)Fence(tenant)];
+            if (projectionCase is not null)
+            {
+                scriptKeys = [.. scriptKeys, Activities.Ingestion.PersistFailedUnitActivity.BuildCaseFenceKey(tenant, projectionCase)];
+                precondition = $"if redis.call('EXISTS',KEYS[{scriptKeys.Length}])==1 then return 0 end\n" + precondition;
+            }
             if (readOnlyKey is RedisKey extra)
             {
                 scriptKeys = [.. scriptKeys, extra];
             }
 
-            // A rejected precondition leaves both the target and its ownership inventory unchanged.
-            return await db.ScriptEvaluateAsync(precondition + "\n" + tenantFence + "\n" + retain + "\n" + script,
+            // Preserve callers that return a scoped refusal on tenant erasure. Issuance
+            // examines producer evidence only for live tenants, before retaining any keys.
+            return await db.ScriptEvaluateAsync(precondition + "\n" + tenantFence + "\n" + ownershipCheck + "\n" + retain + "\n" + script,
                 scriptKeys, arguments).WaitAsync(token).ConfigureAwait(false);
         }
         catch (RedisServerException error) when (error.Message.Contains("tenant-ingestion-", StringComparison.Ordinal))
@@ -49,12 +68,51 @@ internal static class TenantIngestionOwnership
         }
     }
 
+    /// <summary>Scopes pending graph writes to their exact case and optionally one unit.</summary>
+    internal static string ProjectionPrefix(string caseId, string? unit = null)
+        => Digest(caseId) + ":" + (unit is null ? string.Empty : Digest(unit) + ":");
+
+    /// <summary>Rejects deletion while a matching graph command can still take effect.</summary>
+    internal const string CheckPendingGraphWrites = """
+        local prefix=table.remove(ARGV)
+        local operations=table.remove(ARGV)
+        for _,id in ipairs(redis.call('SMEMBERS',operations)) do
+            if string.sub(id,1,#prefix)==prefix then return redis.error_reply('projection-graph-write-unresolved') end
+        end
+        """;
+
     /// <summary>Retains non-expiring write authority before an asynchronous graph materialization.</summary>
-    internal static async Task<string> BeginOperationAsync(IDatabase db, string tenant, CancellationToken token)
+    internal static async Task<string> BeginOperationAsync(IDatabase db, string tenant, CancellationToken token,
+        Workflows.Contracts.IndexInput? projection = null)
+        => await TryBeginOperationAsync(db, tenant, token, projection).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("graph-projection-write-refused");
+
+    /// <summary>Returns no write authority for a tombstoned unit. A closed case always refuses admission.</summary>
+    internal static async Task<string?> TryBeginOperationAsync(IDatabase db, string tenant, CancellationToken token,
+        Workflows.Contracts.IndexInput? projection)
     {
         string writeId = Guid.NewGuid().ToString("N");
-        await WriteAsync(db, tenant, "if redis.call('SCARD',KEYS[1])>=4096 then return redis.error_reply('tenant-ingestion-operation-capacity') end return redis.call('SADD',KEYS[1],ARGV[1])",
-            [(RedisKey)Operations(tenant)], [(RedisValue)writeId], token).ConfigureAwait(false);
+        RedisKey[] keys = [Operations(tenant)];
+        if (projection is not null)
+        {
+            if (projection.TenantId != tenant) { throw new InvalidOperationException("graph-projection-write-refused"); }
+            writeId = ProjectionPrefix(projection.CaseId, projection.MemoryUnitId) + writeId;
+            keys = [.. keys, Activities.Ingestion.PersistFailedUnitActivity.BuildCaseFenceKey(tenant, projection.CaseId),
+                SourcePublicationVisibility.Tombstone(tenant, projection.MemoryUnitId)];
+        }
+
+        const string verify = """
+            if #KEYS==5 then
+                if redis.call('EXISTS',KEYS[2])==1 then return -1 end
+                if redis.call('EXISTS',KEYS[3])==1 then return -2 end
+            end
+            if redis.call('SCARD',KEYS[1])>=4096 then return redis.error_reply('tenant-ingestion-operation-capacity') end
+            """;
+        RedisResult admission = await WriteAsync(db, tenant, "return redis.call('SADD',KEYS[1],ARGV[1])", keys, [writeId], token,
+            ownedKeyCount: 1, ownershipCheck: verify).ConfigureAwait(false);
+        if (admission is null) { throw new InvalidOperationException("graph-projection-write-refused"); }
+        if ((long)admission == -2) { return null; }
+        if ((long)admission != 1) { throw new InvalidOperationException("graph-projection-write-refused"); }
         return writeId;
     }
 
@@ -68,14 +126,16 @@ internal static class TenantIngestionOwnership
     /// <param name="write">The command issued to the graph backend.</param>
     /// <param name="token">The operation cancellation token.</param>
     /// <param name="restoreRelationship">The relationship of a single FalkorDB restore-edge command, when applicable.</param>
+    /// <param name="projection">The graph projection whose case and unit must remain live.</param>
     internal static async Task GraphWriteAsync(
         IDatabase db,
         string tenant,
         Func<Task> write,
         CancellationToken token,
-        string? restoreRelationship = null)
+        string? restoreRelationship = null,
+        Workflows.Contracts.IndexInput? projection = null)
     {
-        string writeId = await BeginOperationAsync(db, tenant, token).ConfigureAwait(false);
+        string writeId = await BeginOperationAsync(db, tenant, token, projection).ConfigureAwait(false);
         try { await write().WaitAsync(token).ConfigureAwait(false); }
         catch (RedisServerException error) when (IsDefiniteGraphRejection(error))
         {
@@ -124,11 +184,13 @@ internal static class TenantIngestionOwnership
         if (await db.SetLengthAsync(Key(tenant)).WaitAsync(token).ConfigureAwait(false) > Capacity)
         { throw new InvalidOperationException("tenant-ingestion-ownership-capacity"); }
         RedisValue[] owned = await db.SetMembersAsync(Key(tenant)).WaitAsync(token).ConfigureAwait(false);
-        foreach (RedisValue[] batch in owned.Chunk(256))
+        // Older namespace migrations mistakenly registered the permanent fence as disposable.
+        foreach (RedisValue[] batch in owned.Where(key => !key.ToString().StartsWith("ingestion-tenant-erased:", StringComparison.Ordinal)).Chunk(256))
         {
             token.ThrowIfCancellationRequested();
             await db.KeyDeleteAsync(batch.Select(key => (RedisKey)key.ToString()).ToArray()).WaitAsync(token).ConfigureAwait(false);
         }
+        await db.KeyDeleteAsync([FileCandidates(tenant), SourceFences(tenant)]).WaitAsync(token).ConfigureAwait(false);
         await db.KeyDeleteAsync(Key(tenant)).WaitAsync(token).ConfigureAwait(false);
     }
 

@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.Tests.Activities.Cases;
 using Dapr.Workflow;
 
 using Hexalith.Memories.Server.Activities.Cases;
+using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Graph;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Ingestion;
@@ -48,11 +49,11 @@ public class DeleteMemoryUnitProjectionActivityTests
             builder.BuildCheckUnitErasure("case-001", "ann-001", true);
             builder.BuildEraseUnitProjections("case-001", "ann-001");
             redisDb.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Is<RedisKey[]>(keys => keys.Contains((RedisKey)IndexSchemaDefinitions.BuildSemanticKey("tenant-1", "ann-001"))),
-                Arg.Is<RedisValue[]>(args => IsErasure(args, "ann-001")), Arg.Any<CommandFlags>());
+                Arg.Is<RedisValue[]>(args => IsErasure(args, "ann-001", 0)), Arg.Any<CommandFlags>());
             builder.BuildCheckUnitErasure("case-001", "mu-001", true);
             builder.BuildEraseUnitProjections("case-001", "mu-001");
             redisDb.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Is<RedisKey[]>(keys => keys.Contains((RedisKey)IndexSchemaDefinitions.BuildSemanticKey("tenant-1", "mu-001"))),
-                Arg.Is<RedisValue[]>(args => IsErasure(args, "mu-001")), Arg.Any<CommandFlags>());
+                Arg.Is<RedisValue[]>(args => IsErasure(args, "mu-001", 0)), Arg.Any<CommandFlags>());
         });
     }
 
@@ -67,7 +68,7 @@ public class DeleteMemoryUnitProjectionActivityTests
         MemoryUnitDeletionProjectionInput input = new("tenant-1", "case-001", "mu-001", []);
 
         redisDb.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(),
-                Arg.Is<RedisValue[]>(args => IsErasure(args, "mu-001")), Arg.Any<CommandFlags>())
+                Arg.Is<RedisValue[]>(args => IsErasure(args, "mu-001", -1)), Arg.Any<CommandFlags>())
             .Returns(Task.FromException<RedisResult>(new RedisConnectionException(ConnectionFailureType.UnableToConnect, StackExchange.Redis.CommandFlags.None, "Vector delete failed")));
 
         // Act / Assert — the failure surfaces for workflow retry and the syntactic hash survives,
@@ -113,6 +114,9 @@ public class DeleteMemoryUnitProjectionActivityTests
     {
         IDatabase db = Substitute.For<IDatabase>();
         db.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>()).Returns(RedisResult.Create(1L));
+        db.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(),
+            Arg.Is<RedisValue[]>(args => args.Length > 16 && args[16] == "observe"), Arg.Any<CommandFlags>())
+            .Returns(RedisResult.Create(RedisValue.EmptyString));
         db.ScriptEvaluateAsync(Arg.Is<string>(script => script.EndsWith("return observeRetries(ARGV[1])", StringComparison.Ordinal)),
             Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>()).Returns(RedisResult.Create(Array.Empty<RedisResult>()));
         foreach (string unit in new[] { "mu-001", "ann-001" })
@@ -152,10 +156,19 @@ public class DeleteMemoryUnitProjectionActivityTests
         yield break;
     }
 
-    private static bool IsErasure(RedisValue[]? args, string unit)
-        => args is { Length: 21 } && args[18].HasValue && args[18] == args[19] && args[20] == RedisValue.EmptyString && args[1] == unit && args[5] == IndexSchemaDefinitions.BuildSyntacticKey("tenant-1", unit)
+    private static bool IsErasure(RedisValue[]? args, string unit, int witnesses)
+        => args is { Length: 33 } && args[18].HasValue && args[18] == args[19] && args[20] == RedisValue.EmptyString && args[1] == unit && args[5] == IndexSchemaDefinitions.BuildSyntacticKey("tenant-1", unit)
             && args[11] == IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey("tenant-1", unit)
-            && args[16] == "erase" && args[17] == "case-001";
+            && args[16] == "erase" && args[17] == "case-001"
+            && args[24] == PersistFailedUnitActivity.BuildHashKey("tenant-1", unit)
+            && args[25] == PersistFailedUnitActivity.BuildSortedSetKey("tenant-1", "case-001")
+            && args[28] == SourceInventoryStore.RetryCandidates("tenant-1", "case-001")
+            && args[29] == PersistFailedUnitActivity.BuildDeliveryKey("tenant-1", unit)
+            // The multi-unit cascade supplies an empty independent registry snapshot.
+            // A standalone target checks the registry directly in its atomic command.
+            && args[30] == witnesses
+            && args[31] == TenantIngestionOwnership.FileCandidates("tenant-1")
+            && args[32] == TenantIngestionOwnership.ProjectionPrefix("case-001") + unit;
 
     private static RedisResult CreateFalkorDbResult() => RedisResult.Create(
     [

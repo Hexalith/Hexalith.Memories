@@ -28,6 +28,12 @@ public sealed class WorkAdmission
         _interactive = new(_clock);
     }
 
+    /// <summary>Reserves from a running workflow activity, which already proves dispatch.</summary>
+    internal Task<WorkReservation?> ReserveExecutingAsync(string tenantId, string workId, WorkKind kind, string workflowId)
+        => kind == WorkKind.Ingestion && workflowId == workId
+            ? Tenant(Partition(tenantId)).ReserveExecutingIngestionAsync(workId).WaitAsync(_requestBudget, _clock)
+            : ReserveAsync(tenantId, workId, kind, workflowId, CancellationToken.None);
+
     /// <summary>Reserves one unit after authorization and before an irreversible handoff.</summary>
     internal async Task<WorkReservation?> ReserveAsync(string tenantId, string workId, WorkKind kind, string? workflowId, CancellationToken token)
     {
@@ -82,7 +88,11 @@ public sealed class WorkAdmission
 
     /// <summary>Retires producer claims once the workflow may own its existing slot.</summary>
     internal Task<bool> ConfirmIngestionDispatchAsync(string tenantId, WorkReservation work)
-        => Tenant(Partition(tenantId)).ConfirmIngestionDispatchAsync(work.WorkId, work.Fence).WaitAsync(_requestBudget, _clock);
+        => ConfirmIngestionDispatchAsync(tenantId, work.WorkId, work.Fence);
+
+    /// <summary>Revalidates the original reservation captured in an acknowledged workflow execution.</summary>
+    internal Task<bool> ConfirmIngestionDispatchAsync(string tenantId, string workId, string fence)
+        => Tenant(Partition(tenantId)).ConfirmIngestionDispatchAsync(workId, fence).WaitAsync(_requestBudget, _clock);
 
     /// <summary>Surrenders exactly this pending producer claim, including legacy exclusive reservations.</summary>
     internal Task<bool> ReleaseUndispatchedAsync(string tenantId, WorkReservation work)
@@ -95,7 +105,11 @@ public sealed class WorkAdmission
 
     /// <summary>Acquires running capacity for an exact, previously reserved identity and returns its current state.</summary>
     internal Task<WorkReservation?> StartOwnedAsync(string tenantId, WorkReservation work, CancellationToken token)
-        => Tenant(Partition(tenantId)).StartOwnedAsync(work.WorkId, work.Fence).WaitAsync(_requestBudget, _clock, token);
+        => StartOwnedAsync(tenantId, work.WorkId, work.Fence, token);
+
+    /// <summary>Offers running capacity only to the same execution that confirmed its handoff.</summary>
+    internal Task<WorkReservation?> StartOwnedAsync(string tenantId, string workId, string fence, CancellationToken token)
+        => Tenant(Partition(tenantId)).StartOwnedAsync(workId, fence).WaitAsync(_requestBudget, _clock, token);
 
     /// <summary>Reserves and offers a bounded workflow batch for one trusted tenant in a single actor turn.</summary>
     internal Task<WorkReservation?[]> StartWorkflowBatchAsync(string tenantId, string workflowId, WorkAdmissionInput[] inputs, CancellationToken token)

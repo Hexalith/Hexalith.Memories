@@ -108,8 +108,8 @@ public interface IGraphQueryBuilder
     /// <summary>Lists all memory unit IDs linked to a case via CONTAINS edges.</summary>
     (string Query, IDictionary<string, object> Parameters) BuildListCaseMemoryUnitIds(string caseId);
 
-    /// <summary>Lists all owned units for erasure, including units only present in a sibling pair.</summary>
-    (string Query, IDictionary<string, object> Parameters) BuildListCaseProjectionIdsForDeletion(string caseId);
+    /// <summary>Lists one page per graph source for erasure, including units only present in a sibling pair.</summary>
+    (string Query, IDictionary<string, object> Parameters) BuildListCaseProjectionIdsForDeletion(string caseId, int offset = 0);
 
     /// <summary>Finds the case attached to a revisioned unit or its retained graph fence.</summary>
     (string Query, IDictionary<string, object> Parameters) BuildListProjectedUnitCasesForDeletion(string memoryUnitId);
@@ -124,10 +124,10 @@ public interface IGraphQueryBuilder
     (string Query, IDictionary<string, object> Parameters) BuildDeleteMemoryUnitNode(string memoryUnitId);
 
     /// <summary>Checks every owner and optionally installs a case-scoped terminal fence in the same graph operation.</summary>
-    (string Query, IDictionary<string, object> Parameters) BuildCheckUnitErasure(string caseId, string memoryUnitId, bool installFence, bool unscheduled = false);
+    (string Query, IDictionary<string, object> Parameters) BuildCheckUnitErasure(string caseId, string memoryUnitId, bool installFence, bool unscheduled = false, bool requireStub = false);
 
     /// <summary>Erases a fenced unit only while every projection still belongs to the authorized case.</summary>
-    (string Query, IDictionary<string, object> Parameters) BuildEraseUnitProjections(string caseId, string memoryUnitId, bool unscheduled = false);
+    (string Query, IDictionary<string, object> Parameters) BuildEraseUnitProjections(string caseId, string memoryUnitId, bool unscheduled = false, bool requireStub = false);
 
     /// <summary>Counts memory unit nodes in the tenant graph.</summary>
     (string Query, IDictionary<string, object> Parameters) BuildCountMemoryUnits();

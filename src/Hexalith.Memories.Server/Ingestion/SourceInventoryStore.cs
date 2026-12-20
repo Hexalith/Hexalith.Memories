@@ -78,6 +78,35 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
         return new SourceInventoryAdmissionResult(created, alreadyCompleted);
     }
 
+    /// <summary>Requires the latest live retry and derives its predecessor from the same immutable inventory observation.</summary>
+    internal async Task<(string Snapshot, string Previous, WorkflowPayloadReference? Payload)?> ReadCompletedRetryAsync(
+        FailedUnitRecord record, string attempt, CancellationToken token)
+    {
+        RedisValue raw = await redis.GetDatabase().StringGetAsync(BuildKey(record.TenantId, record.SourceUri))
+            .WaitAsync(token).ConfigureAwait(false);
+        SourceInventorySnapshot snapshot = Parse(raw, record.TenantId, record.SourceUri);
+        string unit = record.MemoryUnitId;
+        SourceInventoryEntry? entry = LatestRetryPredecessor(snapshot, record.CaseId, unit);
+        if (snapshot.AdmissionClosed || entry is not { State: "Completed", SchedulingState: "Scheduling" or "Scheduled" }
+            || entry.WorkflowInstanceId != attempt || entry.CaseId != record.CaseId || entry.FailedRetryMemoryUnitId != unit
+            || entry.MemoryUnitId != unit || entry.CandidateMemoryUnitId != unit || entry.CandidateArtifactsDeleted)
+        {
+            return null;
+        }
+
+        SourceInventorySnapshot before = snapshot with { Entries = [.. snapshot.Entries!.TakeWhile(item => item != entry)] };
+        SourceInventoryEntry? previous = LatestRetryPredecessor(before, record.CaseId, unit);
+        string dedup = Activities.Ingestion.DedupKeyBuilder.BuildKey(record.TenantId, record.CaseId, record.SourceUri);
+        string original = record.SourceType == SourceType.Event && record.SourcePayloadReference?.MemoryUnitId == dedup ? dedup : unit;
+        if (previous is not null && (previous.CaseId != record.CaseId || previous.WorkflowInstanceId is null
+            || previous.SourcePayloadReference != record.SourcePayloadReference))
+        {
+            return null;
+        }
+
+        return (raw.ToString(), previous?.WorkflowInstanceId ?? original, entry.SourcePayloadReference);
+    }
+
     /// <summary>Finds the newest potential failed producer; only conclusively never-scheduled retries can be skipped.</summary>
     internal async Task<SourceInventoryEntry?> FindFailedRetryAsync(FailedUnitRecord record, CancellationToken token)
     {
@@ -91,6 +120,9 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
         { throw new FailedRetryEligibilityException("failed-retry-inventory-proof-mismatch"); }
         return entry;
     }
+
+    /// <summary>Discovers retries authorized to write, including the window before their first projection.</summary>
+    internal static string RetryCandidates(string tenant, string caseId) => $"{tenant}:case:{caseId}:retry-candidates";
 
     /// <summary>Adds an independent failed-attempt generation without resetting or removing its predecessor's source/output obligations.</summary>
     internal Task AdmitFailedRetryAsync(string instanceId, IngestionInput input, SourceInventoryEntry? previous, CancellationToken token)
@@ -113,7 +145,7 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
                     SchedulingState: "Preparing",
                     SourcePayloadReference: IngestionPayloadClaimCheck.GetSourceReference(instanceId, input)) { FailedRetryMemoryUnitId = retry.MemoryUnitId }],
             };
-        }, token, retry.MemoryUnitId);
+        }, token, retryAdmission: instanceId);
     }
 
     private static SourceInventoryEntry? LatestRetryPredecessor(SourceInventorySnapshot snapshot, string caseId, string unit)
@@ -152,7 +184,9 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
             if (entry.SchedulingState == scheduling) { return current; }
             if (!valid) { throw new InvalidOperationException("source-inventory-scheduling-conflict"); }
             return current with { Entries = [.. current.Entries!.Select(item => item == entry ? item with { SchedulingState = scheduling } : item)] };
-        }, token, liveMemoryUnitId: requireLiveUnit ? workflow : null, enforcePreconditionOnNoChange: requireLiveUnit);
+        }, token, liveMemoryUnitId: requireLiveUnit ? workflow : null, enforcePreconditionOnNoChange: requireLiveUnit,
+            retryAdmission: scheduling == "Scheduling" ? workflow : null,
+            acknowledgedWorkflow: scheduling == "Scheduled" ? workflow : null);
 
     /// <summary>Acknowledges an independently observed annotation execution against its exact retained admission.</summary>
     internal Task AcknowledgeAnnotationScheduleAsync(
@@ -180,6 +214,27 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
                 Entries = [.. current.Entries!.Select(item => item == entry ? item with { SchedulingState = "Scheduled" } : item)],
             };
         }, token);
+
+    /// <summary>Only the creator of a unique retry may prove it never called Dapr, even after committing Scheduling.</summary>
+    internal async Task<bool> SettleUndispatchedRetryAsync(string workflow, IngestionInput input, CancellationToken token)
+    {
+        FailedIngestionRetry retry = input.FailedRetry ?? throw new InvalidOperationException("failed-retry-context-required");
+        SourceInventoryEntry expected = new(input.CaseId, workflow, TokenHash(input.IdempotencyToken),
+            SchedulingState: "Preparing", SourcePayloadReference: IngestionPayloadClaimCheck.GetSourceReference(workflow, input))
+        { FailedRetryMemoryUnitId = retry.MemoryUnitId };
+        bool settled = false;
+        await ChangeAsync(input.TenantId, input.SourceUri, current =>
+        {
+            SourceInventoryEntry? entry = LatestRetryPredecessor(current, input.CaseId, retry.MemoryUnitId);
+            settled = entry == expected || entry == (expected with { SchedulingState = "Scheduling" });
+            if (!settled) { return current; }
+            return current with
+            {
+                Entries = [.. current.Entries!.Select(item => item == entry ? item with { SchedulingState = "Unscheduled" } : item)],
+            };
+        }, token).ConfigureAwait(false);
+        return settled;
+    }
 
     /// <summary>Settles only an admission whose persisted state proves it never crossed the scheduling boundary.</summary>
     internal Task SetUnscheduledIfPreparingAsync(string workflow, IngestionInput input, CancellationToken token)
@@ -411,10 +466,42 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
         throw new InvalidOperationException("source-inventory-unscheduled-output-reconciliation-required");
     }
 
-    /// <summary>Records canonical output before completion acknowledgement; publication cannot erase superseded provenance.</summary>
-    internal async Task CompleteAsync(string tenantId, string sourceUri, string workflowId, string caseId, string unitId,
-        CancellationToken cancellationToken, ProjectionRevision? revision = null, bool refresh = false, bool requirePublishedWinner = false)
+    /// <summary>Requires the admitted refresh identity before making a staged candidate visible.</summary>
+    internal async Task EnsureRefreshCandidateAsync(IngestionInput input, string unitId, CancellationToken token)
     {
+        SourceInventorySnapshot current = await ReadSnapshotAsync(input.TenantId, input.SourceUri, token).ConfigureAwait(false);
+        SourceInventoryEntry? entry = (current.Entries ?? []).SingleOrDefault(item => item.WorkflowInstanceId == unitId);
+        if (entry is null || entry.CaseId != input.CaseId || entry.State == "Deleted"
+            || (entry.CandidateMemoryUnitId is not null && entry.CandidateMemoryUnitId != unitId)
+            || (entry.MemoryUnitId is not null && entry.MemoryUnitId != unitId)
+            || entry.SourceRevisionNumber != input.SourceRevisionNumber || entry.RefreshIdentityDigest != input.RefreshIdentityDigest
+            || entry.IdempotencyTokenHash != TokenHash(input.IdempotencyToken))
+        {
+            throw new InvalidOperationException("source-inventory-output-mismatch");
+        }
+    }
+
+    /// <summary>Reads physical deletion evidence for an older compensated output redelivered without an outcome.</summary>
+    internal Task<bool> HasDeletionReceiptAsync(string tenant, string unit)
+        => redis.GetDatabase().KeyExistsAsync(DeletionReceiptKey(tenant, unit));
+
+    /// <summary>Resolves ordinary duplicates from historical activity inputs without overriding refresh outcomes.</summary>
+    internal async Task<bool> IsOrdinaryDuplicateAsync(Activities.Ingestion.SourceInventoryOutputInput output, CancellationToken token)
+    {
+        SourceInventorySnapshot current = await ReadSnapshotAsync(output.TenantId, output.SourceUri, token).ConfigureAwait(false);
+        SourceInventoryEntry? entry = (current.Entries ?? []).SingleOrDefault(item => item.WorkflowInstanceId == output.WorkflowInstanceId);
+        return entry is { RefreshProtocolVersion: null, SourceRevisionNumber: null, CandidateMemoryUnitId: { } candidate }
+            && entry.CaseId == output.CaseId && candidate != output.MemoryUnitId;
+    }
+
+    /// <summary>Retains canonical provenance. Historical provenance without a publication has no outcome or tuple.</summary>
+    internal async Task CompleteAsync(string tenantId, string sourceUri, string workflowId, string caseId, string unitId,
+        CancellationToken cancellationToken, SourcePublicationOutcome? outcome = null, ProjectionRevision? revision = null, string? winnerTokenKey = null)
+    {
+        if (outcome is null && (revision is not null || winnerTokenKey is not null))
+        {
+            throw new InvalidOperationException("source-inventory-publication-outcome-required");
+        }
         if (revision is { IsInitialPair: false })
         {
             throw new InvalidOperationException("source-inventory-non-initial-pair-unsupported");
@@ -423,7 +510,8 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
         IngestionIdentityGuard.Handle(workflowId);
         IngestionIdentityGuard.Handle(caseId);
         IngestionIdentityGuard.Handle(unitId);
-        if (revision is null && !requirePublishedWinner)
+        bool confirm = outcome is SourcePublicationOutcome.Own or SourcePublicationOutcome.Duplicate;
+        if (!confirm)
         {
             await RetainAliasAsync(tenantId, sourceUri, unitId, cancellationToken).ConfigureAwait(false);
         }
@@ -432,17 +520,19 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
         {
             SourceInventoryEntry prior = (current.Entries ?? []).SingleOrDefault(entry => entry.WorkflowInstanceId == workflowId)
                 ?? throw new InvalidOperationException("source-inventory-admission-missing");
-            if (prior.CaseId != caseId || (prior.MemoryUnitId is not null && prior.MemoryUnitId != unitId))
+            if (prior.CaseId != caseId || (prior.MemoryUnitId is not null && prior.MemoryUnitId != unitId)
+                || (outcome is SourcePublicationOutcome.Own or SourcePublicationOutcome.CompensatedLoser
+                    && prior.CandidateMemoryUnitId is { } candidate && candidate != unitId)
+                || (confirm && (current.Entries ?? []).Any(known => known.MemoryUnitId == unitId && known.State == "Deleted")))
             {
                 throw new InvalidOperationException("source-inventory-output-mismatch");
             }
             return current with { Entries = [.. current.Entries!.Select(entry => entry == prior
                 ? entry with { MemoryUnitId = unitId, State = (current.Entries ?? []).Any(known => known.MemoryUnitId == unitId && known.State == "Deleted") ? "Deleted" : "Completed" } : entry)] };
-        }, cancellationToken, completedProjection: revision is null && !requirePublishedWinner ? null
-            : (caseId, unitId, revision is null ? string.Empty : RedisProjectionFence.Version(revision), refresh, requirePublishedWinner),
-            enforcePreconditionOnNoChange: revision is not null || requirePublishedWinner)
-            .ConfigureAwait(false);
-        if (revision is null && !requirePublishedWinner)
+        }, cancellationToken, completedProjection: confirm
+            ? (caseId, unitId, revision, outcome!.Value, winnerTokenKey) : null,
+            enforcePreconditionOnNoChange: confirm).ConfigureAwait(false);
+        if (!confirm)
         {
             await RetainAliasAsync(tenantId, sourceUri, unitId, cancellationToken).ConfigureAwait(false);
         }
@@ -643,8 +733,8 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
 
     private async Task ChangeAsync(string tenantId, string sourceUri, Func<SourceInventorySnapshot, SourceInventorySnapshot> change, CancellationToken cancellationToken,
         string? liveMemoryUnitId = null, (string Workflow, string Candidate)? freshCandidate = null, (string Workflow, string? IssuanceKind)? freshAdmission = null,
-        (RedisKey[] Keys, RedisValue[] Values)? erasureProof = null, (string CaseId, string UnitId, string Version, bool Refresh, bool RequireWinner)? completedProjection = null,
-        bool enforcePreconditionOnNoChange = false)
+        (RedisKey[] Keys, RedisValue[] Values)? erasureProof = null, (string CaseId, string UnitId, ProjectionRevision? Revision, SourcePublicationOutcome Outcome, string? TokenKey)? completedProjection = null,
+        bool enforcePreconditionOnNoChange = false, string? retryAdmission = null, string? acknowledgedWorkflow = null)
     {
         string key = BuildKey(tenantId, sourceUri);
         IDatabase db = redis.GetDatabase();
@@ -654,7 +744,18 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
             RedisValue raw = await db.StringGetAsync(key).WaitAsync(cancellationToken).ConfigureAwait(false);
             SourceInventorySnapshot current = Parse(raw, tenantId, sourceUri);
             SourceInventorySnapshot updated = change(current);
-            if (updated == current && !enforcePreconditionOnNoChange) { return; }
+            string? retryWorkflow = retryAdmission ?? freshCandidate?.Workflow;
+            SourceInventoryEntry? retry = retryWorkflow is null ? null : (updated.Entries ?? []).SingleOrDefault(
+                entry => entry.WorkflowInstanceId == retryWorkflow && entry.FailedRetryMemoryUnitId is not null);
+            // The producer scope and the tenant-local discovery index are
+            // established before claim-check storage, independently of syntax.
+            string? workflow = freshAdmission?.Workflow ?? freshCandidate?.Workflow ?? retryAdmission ?? acknowledgedWorkflow;
+            // A legacy event workflow named for a dedup pointer is an alias,
+            // never a unit that case deletion may purge wholesale.
+            SourceInventoryEntry? ordinary = workflow is null || workflow.StartsWith("dedup:", StringComparison.Ordinal) ? null : (updated.Entries ?? []).SingleOrDefault(entry =>
+                entry.WorkflowInstanceId == workflow && entry.FailedRetryMemoryUnitId is null && entry.State == "Admitted");
+            bool unchanged = updated == current;
+            if (unchanged && !enforcePreconditionOnNoChange && retry is null && ordinary is null) { return; }
             string? initializeCandidate = freshCandidate is { } fresh && (current.FreshCandidateWorkflows ?? []).Contains(fresh.Workflow, StringComparer.Ordinal)
                 && (current.Entries ?? []).Any(entry =>
                 entry.WorkflowInstanceId == fresh.Workflow && entry.CandidateMemoryUnitId is null && entry.FailedRetryMemoryUnitId is null)
@@ -674,12 +775,86 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
             updated = updated with { Entries = entries };
             string serialized = JsonSerializer.Serialize(updated with { Version = Guid.NewGuid().ToString("N") }, Json);
             if (serialized.Length > MaximumDocumentCharacters) { throw new InvalidOperationException("source-inventory-document-capacity"); }
+            if (retry?.FailedRetryMemoryUnitId is { } output)
+            {
+                // Both admission and candidate delivery (including redelivery of an older
+                // history) acquire a case binding. Correction compares that same binding
+                // when it takes the regeneration claim and when it commits the move.
+                RedisValue[] owner;
+                try
+                {
+                    owner = await UnitOwnershipAuthority.ObserveErasureAsync(db, tenantId, retry.CaseId, output)
+                        .WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (InvalidOperationException)
+                {
+                    throw new FailedRetryEligibilityException("failed-retry-producer-conflict");
+                }
+                bool candidate = freshCandidate is not null || retry.SourcePayloadReference is not null;
+                const string verify = """
+                    if (redis.call('GET',KEYS[1]) or '')~=ARGV[1] then return 0 end
+                    if redis.call('EXISTS',KEYS[9])==1 then return -3 end
+                    if redis.call('EXISTS',KEYS[8])==1 then return -1 end
+                    if ARGV[10]=='1' and redis.call('SCARD',KEYS[3])>=tonumber(ARGV[11])
+                        and redis.call('SISMEMBER',KEYS[3],ARGV[9])==0 then return -2 end
+                    for i=4,5 do
+                        if (redis.call('GET',KEYS[i]) or '')~=ARGV[i-1] then return 0 end
+                    end
+                    if (redis.call('GET',KEYS[2]) or '')~=ARGV[5] then return 0 end
+                    local correction=redis.call('GET',KEYS[6])
+                    if correction then
+                        local target=redis.call('HMGET',KEYS[7],'tenantId','caseId','id','memoryUnitId')
+                        if not string.match(correction,'^%d+$') or target[1]~=ARGV[7] or target[2]~=ARGV[8]
+                            or (target[3] or target[4])~=ARGV[9] or (target[4] and target[4]~=ARGV[9]) then return -2 end
+                    end
+                    """;
+                // An undispatched or ambiguous handoff holds no deletion lock. The
+                // candidate activity must join the case inventory before any writes.
+                const string bind = """
+                    if ARGV[10]=='1' then redis.call('SADD',KEYS[3],ARGV[9]) end
+                    redis.call('SET',KEYS[2],ARGV[6])
+                    redis.call('SET',KEYS[1],ARGV[2])
+                    return 1
+                    """;
+                long result = (long)await TenantIngestionOwnership.WriteAsync(db, tenantId, bind,
+                    [key, UnitOwnershipAuthority.ProducerScopeKey(tenantId, output), RetryCandidates(tenantId, retry.CaseId),
+                        UnitOwnershipAuthority.Key(tenantId, output), SourcePublicationVisibility.KeyProvenance(tenantId, output),
+                        DerivedStores.RedisDerivedStoreService.BuildUnitFenceKey(tenantId, output),
+                        Infrastructure.IndexSchemaDefinitions.BuildSyntacticKey(tenantId, output), SourcePublicationVisibility.Tombstone(tenantId, output),
+                        Activities.Ingestion.PersistFailedUnitActivity.BuildCaseFenceKey(tenantId, retry.CaseId)],
+                    [raw.HasValue ? raw : RedisValue.EmptyString, unchanged ? raw : serialized, .. owner,
+                        owner[2].IsNullOrEmpty ? UnitOwnershipAuthority.ProducerScope(tenantId, output, retry.CaseId, string.Empty) : owner[2],
+                        tenantId, retry.CaseId, output, candidate ? "1" : "0", SourcePublicationVisibility.KeyCapacity],
+                    cancellationToken, verify, ownedKeyCount: candidate ? 3 : 2).ConfigureAwait(false);
+                if (result == 1) { return; }
+                if (result == -3) { throw new FailedRetryEligibilityException(FailedRetryEligibilityException.CaseErased); }
+                if (result < 0) { throw new FailedRetryEligibilityException(result == -1 ? FailedRetryEligibilityException.UnitErased : "failed-retry-producer-conflict"); }
+                continue;
+            }
             const string insert = "if redis.call('EXISTS',KEYS[1]) == 1 then return 0 end redis.call('SET',KEYS[1],ARGV[2]); return 1";
             RedisKey[] keys = liveMemoryUnitId is null ? [(RedisKey)key]
                 : [(RedisKey)key, (RedisKey)SourcePublicationVisibility.Tombstone(tenantId, liveMemoryUnitId)];
             string script = raw.HasValue ? CompareExchange : insert;
             string? issuedUnit = initializeCandidate ?? (freshAdmission is { } admission
                 && !(current.Entries ?? []).Any(entry => entry.WorkflowInstanceId == admission.Workflow) ? admission.Workflow : null);
+            const string checkProducer = """
+                -- All members have score zero. One lexicographic range belongs to each case.
+                local member=table.remove(ARGV)
+                local candidates=table.remove(ARGV)
+                local caseKey=table.remove(ARGV)
+                local caseFence=table.remove(ARGV)
+                local tombstone=table.remove(ARGV)
+                if redis.call('EXISTS',caseFence)==1 or redis.call('HGET',caseKey,'status')=='deleting' then return redis.error_reply('source-inventory-case-erased') end
+                if redis.call('EXISTS',tombstone)==1 then return redis.error_reply('source-publication-existing-candidate') end
+                if redis.call('ZCARD',candidates)>=65536 and not redis.call('ZSCORE',candidates,member) then
+                    return redis.error_reply('tenant-ingestion-ownership-capacity')
+                end
+                """;
+            RedisValue[] producerArgs = ordinary is null ? [] :
+                [SourcePublicationVisibility.Tombstone(tenantId, workflow!),
+                    Activities.Ingestion.PersistFailedUnitActivity.BuildCaseFenceKey(tenantId, ordinary.CaseId),
+                    $"{tenantId}:case:{ordinary.CaseId}", TenantIngestionOwnership.FileCandidates(tenantId), TenantIngestionOwnership.ProjectionPrefix(ordinary.CaseId) + workflow];
+            const string retainProducer = "redis.call('ZADD',candidates,0,member)\n";
             if (issuedUnit is not null)
             {
                 string? kind = freshAdmission is { } newAdmission
@@ -691,26 +866,38 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
                 string authority = kind is null ? string.Empty : UnitOwnershipAuthority.Serialize(new UnitOwnershipRecord(kind, tenantId, issuedUnit,
                     _ownershipSettings.OwnershipGeneration!, producerBinding,
                     "service-issuance:" + _ownershipSettings.OwnershipGeneration, _ownershipSettings.OwnershipWriterExclusionEvidenceId!));
+                // Reserve the eight owned names, including producer scope. Authority and generation
+                // survive purge independently. The legacy vector is only inspected here.
                 keys = [(RedisKey)key, (RedisKey)SourcePublicationVisibility.KeyProvenance(tenantId, issuedUnit),
                     (RedisKey)SourcePublicationVisibility.Keys(tenantId, issuedUnit),
                     Infrastructure.IndexSchemaDefinitions.BuildSyntacticKey(tenantId, issuedUnit),
                     Infrastructure.IndexSchemaDefinitions.BuildSemanticKey(tenantId, issuedUnit),
                     Infrastructure.IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(tenantId, issuedUnit),
                     (RedisKey)SourcePublicationVisibility.Tombstone(tenantId, issuedUnit),
-                    Infrastructure.IndexSchemaDefinitions.BuildLegacyNaturalLanguageSemanticKey(tenantId, issuedUnit),
+                    UnitOwnershipAuthority.ProducerScopeKey(tenantId, issuedUnit),
                     UnitOwnershipAuthority.Key(tenantId, issuedUnit),
                     issued ? UnitOwnershipAuthority.GenerationKey(_ownershipSettings.OwnershipGeneration!) : "__unused-ownership-generation",
-                    UnitOwnershipAuthority.ProducerScopeKey(tenantId, issuedUnit)];
+                    Infrastructure.IndexSchemaDefinitions.BuildLegacyNaturalLanguageSemanticKey(tenantId, issuedUnit)];
                 RedisValue[] authorityArguments = [(RedisValue)(raw.HasValue ? raw.ToString() : string.Empty), (RedisValue)serialized,
                     authority, _ownershipSettings.OwnershipWriterExclusionEvidenceId ?? string.Empty, initializeCandidate is null ? "0" : "1",
                     producerBinding, tenantId, issuedUnit, UnitOwnershipAuthority.CanonicalRecordKind,
                     CaseAndMemoryUnitIdentifierValidator.IsValid(issuedUnit) ? "1" : "0",
                     UnitOwnershipAuthority.ProducerScope(tenantId, issuedUnit, producer.CaseId, producerBinding),
-                    UnitOwnershipAuthority.ProducerScope(tenantId, issuedUnit, producer.CaseId, string.Empty)];
+                    UnitOwnershipAuthority.ProducerScope(tenantId, issuedUnit, producer.CaseId, string.Empty), producer.CaseId];
 
-                script = """
+                const string verifyIssuance = """
                     local current=redis.call('GET',KEYS[1]) or ''
                     if current~=ARGV[1] then return 0 end
+                    -- The correction claim is held across asynchronous regeneration.
+                    -- Once committed, only the corrected destination may bind a producer.
+                    local correction=redis.call('GET',KEYS[#KEYS])
+                    if correction then
+                        local target=redis.call('HMGET',KEYS[4],'tenantId','caseId','id','memoryUnitId')
+                        if not string.match(correction,'^%d+$') or target[1]~=ARGV[7] or target[2]~=ARGV[13]
+                            or (target[3] or target[4])~=ARGV[8] or (target[4] and target[4]~=ARGV[8]) then
+                            return redis.error_reply('unit-ownership-producer-conflict')
+                        end
+                    end
                     local retained=redis.call('GET',KEYS[9])
                     local scope=ARGV[3]~='' and ARGV[11] or ARGV[12]
                     local canonical=false
@@ -724,7 +911,7 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
                         canonical=owner.Kind==ARGV[9]
                         if canonical or owner.Kind=='issued-v2' then scope=ARGV[11] end
                     end
-                    local priorScope=redis.call('GET',KEYS[11])
+                    local priorScope=redis.call('GET',KEYS[8])
                     if priorScope and priorScope~=scope then return redis.error_reply('unit-ownership-producer-conflict') end
                     if ARGV[10]=='1' and redis.call('EXISTS',KEYS[7])==1 then
                         return redis.error_reply('source-publication-existing-candidate')
@@ -735,13 +922,10 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
                         local owner=redis.call('GET',KEYS[9])
                         if owner and owner~=ARGV[3] then return redis.error_reply('unit-ownership-producer-conflict') end
                         if not owner then
-                            for i=2,8 do
-                                if redis.call('EXISTS',KEYS[i])==1 then return redis.error_reply('source-publication-existing-candidate') end
+                            if redis.call('EXISTS',KEYS[2],KEYS[3],KEYS[4],KEYS[5],KEYS[6],KEYS[7],KEYS[11])~=0 then
+                                return redis.error_reply('source-publication-existing-candidate')
                             end
                         elseif redis.call('EXISTS',KEYS[7])==1 then return redis.error_reply('source-publication-existing-candidate') end
-                        redis.call('SET',KEYS[9],ARGV[3])
-                        redis.call('SET',KEYS[10],ARGV[4])
-                        if ARGV[5]=='1' then redis.call('SET',KEYS[2],ARGV[3]) end
                     elseif ARGV[5]=='1' and canonical then
                         -- Canonical ownership is established at admission by the trusted producer.
                         -- An ID or a fresh candidate marker alone cannot establish that ownership.
@@ -749,26 +933,57 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
                         if provenance then
                             if provenance~=retained then return redis.error_reply('unit-ownership-provenance-conflict') end
                         else
-                            for i=3,8 do
-                                if redis.call('EXISTS',KEYS[i])==1 then return redis.error_reply('source-publication-existing-candidate') end
+                            if redis.call('EXISTS',KEYS[3],KEYS[4],KEYS[5],KEYS[6],KEYS[7],KEYS[11])~=0 then
+                                return redis.error_reply('source-publication-existing-candidate')
                             end
-                            redis.call('SET',KEYS[2],retained)
                         end
                     elseif ARGV[5]=='1' and redis.call('EXISTS',KEYS[2])==0 then
-                        for i=3,8 do
-                            if redis.call('EXISTS',KEYS[i])==1 then return redis.error_reply('source-publication-existing-candidate') end
+                        if redis.call('EXISTS',KEYS[3],KEYS[4],KEYS[5],KEYS[6],KEYS[7],KEYS[11])~=0 then
+                            return redis.error_reply('source-publication-existing-candidate')
                         end
                     end
-                    redis.call('SET',KEYS[11],scope)
+                    """;
+                // Register owned names only after all refusal paths, in the same Redis turn.
+                script = """
+                    if ARGV[3]~='' then
+                        redis.call('SET',KEYS[9],ARGV[3])
+                        redis.call('SET',KEYS[10],ARGV[4])
+                        if ARGV[5]=='1' then redis.call('SET',KEYS[2],ARGV[3]) end
+                    elseif ARGV[5]=='1' and canonical then
+                        redis.call('SETNX',KEYS[2],retained)
+                    end
+                    redis.call('SET',KEYS[8],scope)
                     redis.call('SET',KEYS[1],ARGV[2]); return 1
                     """;
-                bool issuedSaved = (long)await TenantIngestionOwnership.WriteAsync(db, tenantId, script, keys, authorityArguments,
-                    cancellationToken).ConfigureAwait(false) == 1;
+                bool issuedSaved = (long)await TenantIngestionOwnership.WriteAsync(db, tenantId,
+                    ordinary is null ? script : retainProducer + script, keys, [.. authorityArguments, .. producerArgs],
+                    cancellationToken, readOnlyKey: DerivedStores.RedisDerivedStoreService.BuildUnitFenceKey(tenantId, issuedUnit),
+                    ownedKeyCount: 8, ownershipCheck: ordinary is null ? verifyIssuance : checkProducer + "\n" + verifyIssuance).ConfigureAwait(false) == 1;
                 if (issuedSaved) { return; }
                 continue;
             }
             RedisValue[] args = [(RedisValue)(raw.HasValue ? raw.ToString() : string.Empty), (RedisValue)serialized];
             string? precondition = liveMemoryUnitId is null ? null : "if redis.call('EXISTS',KEYS[2])==1 then return redis.error_reply('failed-retry-output-erased') end";
+            if (ordinary is not null)
+            {
+                RedisValue[] owner = await UnitOwnershipAuthority.ObserveErasureAsync(db, tenantId, ordinary.CaseId, workflow!)
+                    .WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (owner[2].IsNullOrEmpty) { throw new InvalidOperationException("unit-ownership-producer-conflict"); }
+                const string verifyProducer = checkProducer + "\n" + """
+                    if redis.call('GET',KEYS[1])~=ARGV[1] then return 0 end
+                    for i=2,4 do
+                        if (redis.call('GET',KEYS[i]) or '')~=ARGV[i+1] then return 0 end
+                    end
+                    """;
+                long result = (long)await TenantIngestionOwnership.WriteAsync(db, tenantId,
+                    retainProducer + "redis.call('SET',KEYS[1],ARGV[2]) return 1",
+                    [key, UnitOwnershipAuthority.Key(tenantId, workflow!), SourcePublicationVisibility.KeyProvenance(tenantId, workflow!),
+                        UnitOwnershipAuthority.ProducerScopeKey(tenantId, workflow!)],
+                    [raw, unchanged ? raw : serialized, .. owner, .. producerArgs], cancellationToken,
+                    ownedKeyCount: 1, ownershipCheck: verifyProducer).ConfigureAwait(false);
+                if (result == 1) { return; }
+                continue;
+            }
             if (erasureProof is { } evidence)
             {
                 keys = [.. keys, .. evidence.Keys];
@@ -780,44 +995,46 @@ internal sealed class SourceInventoryStore([FromKeyedServices("redis")] IConnect
                     """;
             }
 
-            RedisKey? projectionKey = null;
             if (completedProjection is { } projection)
             {
-                keys = [.. keys, (RedisKey)UnitSourceKey(tenantId, projection.UnitId),
+                // Check the whole visible publication and both terminal fences in the same
+                // Redis turn as the alias and source inventory mutation, including redelivery.
+                keys = [.. keys, UnitSourceKey(tenantId, projection.UnitId)];
+                args = [.. args, sourceUri,
+                    Activities.Ingestion.DedupKeyBuilder.BuildKey(tenantId, projection.CaseId, sourceUri),
+                    SourcePublicationVisibility.Keys(tenantId, projection.UnitId),
                     SourcePublicationVisibility.Tombstone(tenantId, projection.UnitId),
-                    Activities.Ingestion.DedupKeyBuilder.BuildKey(tenantId, projection.CaseId, sourceUri)];
-                args = [.. args, (RedisValue)projection.CaseId, (RedisValue)projection.Version, (RedisValue)sourceUri,
-                    projection.UnitId, projection.Refresh ? "1" : "0", tenantId, projection.RequireWinner ? "1" : "0"];
-                projectionKey = Infrastructure.IndexSchemaDefinitions.BuildSyntacticKey(tenantId, projection.UnitId);
-                precondition = """
-                    -- Recheck duplicate visibility even when the winning unit has its own version.
-                    local scope=redis.call('HMGET',KEYS[7],'caseId','projectionSourceVersion','schemaGeneration','embeddingConfigurationEpoch',
-                        'tenantId','id','sourceUri','publicationVisible')
-                    if redis.call('EXISTS',KEYS[3])==1 or (ARGV[7]=='0' and redis.call('GET',KEYS[4])~=ARGV[6])
-                        or scope[1]~=ARGV[3] or (ARGV[4]~='' and scope[2]~=ARGV[4])
-                        or (scope[2] and (scope[3]~='1' or scope[4]~='1'))
-                        or (ARGV[9]=='1' and (scope[7]~=ARGV[5] or scope[8]~='1'))
-                        or scope[5]~=ARGV[8] or scope[6]~=ARGV[6] then return 2 end
-                    if redis.call('SISMEMBER',KEYS[2],ARGV[5])==0 and redis.call('SCARD',KEYS[2])>=1024 then
+                    Activities.Ingestion.PersistFailedUnitActivity.BuildCaseFenceKey(tenantId, projection.CaseId),
+                    .. RefreshPublicationStore.PublicationArguments(tenantId, projection.CaseId, sourceUri, projection.UnitId,
+                        projection.Revision, projection.Outcome, projection.TokenKey)];
+                precondition = RefreshPublicationStore.CheckOrdinary + "\n" + """
+                    if checkOrdinary({ARGV[4],ARGV[5],ARGV[6],ARGV[7]},{unpack(ARGV,8)})~=1 then return 2 end
+                    if redis.call('SISMEMBER',KEYS[2],ARGV[3])==0 and redis.call('SCARD',KEYS[2])>=1024 then
                         return redis.error_reply('source-inventory-alias-capacity')
                     end
                     """;
                 script = """
                     if (redis.call('GET',KEYS[1]) or '')~=ARGV[1] then return 0 end
-                    redis.call('SADD',KEYS[2],ARGV[5])
+                    redis.call('SADD',KEYS[2],ARGV[3])
                     redis.call('SET',KEYS[1],ARGV[2])
                     return 1
                     """;
             }
 
             long saved = (long)await TenantIngestionOwnership.WriteAsync(db, tenantId, script, keys, args,
-                cancellationToken, precondition, projectionKey).ConfigureAwait(false);
+                cancellationToken, precondition).ConfigureAwait(false);
             if (saved == 2 && completedProjection is not null) { throw new InvalidOperationException("source-inventory-projection-ownership-lost"); }
             if (saved == 1) { return; }
             if (saved == -1) { throw new InvalidOperationException("source-inventory-unscheduled-output-reconciliation-required"); }
         }
         throw new InvalidOperationException("source-inventory-concurrency-exhausted");
     }
+
+    /// <summary>Checks retries retained before admission began storing an independent producer scope.</summary>
+    internal static bool HasConflictingRetry(RedisValue raw, string tenant, string source, string unit, string destination)
+        => (Parse(raw, tenant, source).Entries ?? []).Any(entry => entry.FailedRetryMemoryUnitId == unit
+            && entry.CaseId != destination && !entry.TerminalVerified && entry.State != "Deleted"
+            && (entry.SchedulingState != "Unscheduled" || entry.CandidateMemoryUnitId is not null));
 
     private static SourceInventorySnapshot Parse(RedisValue raw, string tenantId, string sourceUri)
     {

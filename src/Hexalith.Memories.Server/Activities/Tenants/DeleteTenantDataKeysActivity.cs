@@ -9,6 +9,7 @@ using Dapr.Workflow;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore;
+using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.NaturalLanguage;
@@ -93,6 +94,7 @@ public sealed partial class DeleteTenantDataKeysActivity : WorkflowActivity<Tena
     public override async Task<bool> RunAsync(WorkflowActivityContext context, TenantDeletionInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
+        Indexing.TenantIdGuard.Validate(input.TenantId);
         CancellationToken cancellationToken = _hostApplicationLifetime.ApplicationStopping;
         await RetryWorkflowHistory.PurgeTenantAsync(_redis.GetDatabase(), _workflowClient, input.TenantId, _legacySchedulersDrained, cancellationToken).ConfigureAwait(false);
         await TenantIngestionOwnership.PurgeAsync(_redis, input.TenantId, _payloadStore, cancellationToken).ConfigureAwait(false);
@@ -111,6 +113,16 @@ public sealed partial class DeleteTenantDataKeysActivity : WorkflowActivity<Tena
         totalDeleted += await ScanAndDeleteAsync(server, db, IndexSchemaDefinitions.GetSemanticKeyPrefix(input.TenantId) + "*").ConfigureAwait(false);
         totalDeleted += await ScanAndDeleteAsync(server, db, IndexSchemaDefinitions.GetNaturalLanguageSemanticKeyPrefix(input.TenantId) + "*").ConfigureAwait(false);
         totalDeleted += await ScanAndDeleteAsync(server, db, IndexSchemaDefinitions.GetLegacyNaturalLanguageSemanticKeyPrefix(input.TenantId) + "*").ConfigureAwait(false);
+
+        // Retry failure metadata can outlive the public list and the tenant inventory.
+        totalDeleted += await ScanAndDeleteAsync(server, db, PersistFailedUnitActivity.BuildHashKey(input.TenantId, "*")).ConfigureAwait(false);
+        totalDeleted += await ScanAndDeleteAsync(server, db, PersistFailedUnitActivity.BuildDeliveryKey(input.TenantId, "*")).ConfigureAwait(false);
+        totalDeleted += await ScanAndDeleteAsync(server, db, FailedUnitsRegistry.ClaimKey(input.TenantId, "*")).ConfigureAwait(false);
+
+        // A missing tenant inventory must not strand guards, chunk membership or sibling pairs.
+        totalDeleted += await ScanAndDeleteAsync(server, db, IndexSchemaDefinitions.ProjectionRevisionPrefix(input.TenantId) + "*").ConfigureAwait(false);
+        totalDeleted += await ScanAndDeleteAsync(server, db, IndexSchemaDefinitions.ProjectionInventoryPrefix(input.TenantId) + "*").ConfigureAwait(false);
+        totalDeleted += await ScanAndDeleteAsync(server, db, IndexSchemaDefinitions.PairProjectionPrefix(input.TenantId) + "*").ConfigureAwait(false);
 
         await _aggregateCaseMappingStore
             .DeleteAllTenantDataAsync(input.TenantId, cancellationToken)

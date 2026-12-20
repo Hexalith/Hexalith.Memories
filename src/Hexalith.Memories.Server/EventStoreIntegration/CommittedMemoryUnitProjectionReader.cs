@@ -34,20 +34,26 @@ internal sealed class CommittedMemoryUnitProjectionReader(
         RespectRequiredConstructorParameters = true,
     };
 
-    /// <inheritdoc/>
-    public async Task<ProjectionRevision?> ReadAsync(
-        AcceptMemoryUnitIngestionCommand command, string operationId, CancellationToken cancellationToken)
-        => (await ReadCoreAsync(command, operationId, actorId: null, cancellationToken).ConfigureAwait(false)).Revision;
+    /// <summary>Classifies references by the native aggregate constructor, independently of any stream read.</summary>
+    internal static bool IsGraphReference(string tenant, string unit)
+        => ErasureIdentity(tenant, unit) is null;
 
-    /// <inheritdoc/>
-    public Task<(ProjectionRevision? Revision, bool Refused)> ReadForResumeAsync(
-        AcceptMemoryUnitIngestionCommand command, string operationId, string actorId, CancellationToken cancellationToken)
-        => ReadCoreAsync(command, operationId, actorId, cancellationToken);
+    private static AggregateIdentity? ErasureIdentity(string tenant, string unit)
+    {
+        try
+        {
+            return new AggregateIdentity(tenant, MemoriesDomain.MemoryUnits, unit);
+        }
+        catch (ArgumentException error) when (error.ParamName == "aggregateId" && !string.IsNullOrWhiteSpace(unit))
+        {
+            return null;
+        }
+    }
 
     /// <inheritdoc/>
     public async Task<bool> AllowsErasureAsync(string tenant, string caseId, string unit, CancellationToken token)
     {
-        var identity = new AggregateIdentity(tenant, MemoriesDomain.MemoryUnits, unit);
+        if (ErasureIdentity(tenant, unit) is not { } identity) { return false; }
         AuthoritativeEventStream? stream = await ReadVerifiedStreamAsync(identity, token, allowEmpty: true).ConfigureAwait(false);
         if (stream is null)
         {
@@ -109,8 +115,9 @@ internal sealed class CommittedMemoryUnitProjectionReader(
         return stream.Head == 0 || created || deleted;
     }
 
-    private async Task<(ProjectionRevision? Revision, bool Refused)> ReadCoreAsync(
-        AcceptMemoryUnitIngestionCommand command, string operationId, string? actorId, CancellationToken cancellationToken)
+    /// <inheritdoc/>
+    public async Task<(ProjectionRevision? Revision, bool Refused)> ReadAsync(
+        AcceptMemoryUnitIngestionCommand command, string operationId, string actorId, CancellationToken cancellationToken)
     {
         var identity = new AggregateIdentity(command.TenantId, MemoriesDomain.MemoryUnits, command.MemoryUnitId);
         AuthoritativeEventStream? stream = await ReadVerifiedStreamAsync(identity, cancellationToken).ConfigureAwait(false);
@@ -133,7 +140,8 @@ internal sealed class CommittedMemoryUnitProjectionReader(
 
         ITenantConfigurationActor actor = actorProxyFactory.CreateActorProxy<ITenantConfigurationActor>(
             new ActorId(command.TenantId), nameof(TenantConfigurationActor));
-        TenantProjectionPair? pair = await actor.GetProjectionPairAsync(cancellationToken).ConfigureAwait(false);
+        TenantProjectionPair? pair = await actor.GetProjectionPairAsync(cancellationToken)
+            .WaitAsync(TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
         return pair is { SchemaGeneration: > 0, EmbeddingConfigurationEpoch: > 0 }
             ? (new(sequence.Value, pair.SchemaGeneration, pair.EmbeddingConfigurationEpoch), false)
             : (null, false);
@@ -150,7 +158,7 @@ internal sealed class CommittedMemoryUnitProjectionReader(
 
         StreamReadEvent first = stream.Events[0];
         if (!IsEvent<CaseCreatedEvent>(first) || first.SerializationFormat != "json" || first.PayloadVersion is not (null or 1)
-            || stream.Events.Skip(1).Any(item => IsEvent<CaseCreatedEvent>(item) || IsEvent<CaseDeletionRequestedEvent>(item)))
+            || stream.Events.Count != 1)
         {
             return false;
         }
@@ -173,6 +181,8 @@ internal sealed class CommittedMemoryUnitProjectionReader(
             || result.Stream is not { NativeProof: { Erased: false, RetainedFloor: 1 } proof } stream
             || stream.Identity != identity || proof.TenantId != identity.TenantId || proof.Domain != identity.Domain
             || proof.AggregateId != identity.AggregateId || stream.Head != proof.HeadSequence
+            || proof.CodecVersion != 1 || string.IsNullOrWhiteSpace(proof.SourceIncarnation)
+            || string.IsNullOrWhiteSpace(proof.CumulativeDigest) || proof.HeadMessageId != stream.Events.LastOrDefault()?.MessageId
             || (!allowEmpty && stream.Head == 0) || stream.Head != stream.Events.Count)
         {
             return null;
@@ -193,37 +203,37 @@ internal sealed class CommittedMemoryUnitProjectionReader(
         => item.EventTypeName == typeof(TEvent).FullName || item.EventTypeName == typeof(TEvent).Name;
 
     private static (long? Sequence, bool Refused) FindAcceptedSequence(
-        AuthoritativeEventStream stream, AcceptMemoryUnitIngestionCommand command, string operationId, string? actorId, CancellationToken cancellationToken)
+        AuthoritativeEventStream stream, AcceptMemoryUnitIngestionCommand command, string operationId, string actorId, CancellationToken cancellationToken)
     {
         var expected = (MemoryUnitIngestionAcceptedEvent)MemoryUnitAggregate.Handle(command, state: null).Events[0];
-        StreamReadEvent? accepted = null;
-        bool deleted = false;
-        for (int index = 0; index < stream.Events.Count; index++)
+        // Only a new aggregate can accept ingestion. Subsequent conflict
+        // rejections do not change that acceptance or the unit's case.
+        StreamReadEvent accepted = stream.Events[0];
+        if (!IsEvent<MemoryUnitIngestionAcceptedEvent>(accepted))
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            StreamReadEvent item = stream.Events[index];
-            deleted |= IsEvent<MemoryUnitDeletionRequestedEvent>(item);
-
-            if (!IsEvent<MemoryUnitIngestionAcceptedEvent>(item))
-            {
-                continue;
-            }
-
-            if (accepted is not null || item.SerializationFormat != "json" || item.PayloadVersion is not (null or 1))
-            {
-                return (null, false);
-            }
-
-            accepted = item;
-        }
-
-        if (accepted is null)
-        {
-            return (null, false);
+            return (null, IsEvent<MemoryUnitDeletionRequestedEvent>(accepted) || IsEvent<AnnotationRequestedEvent>(accepted));
         }
 
         try
         {
+            foreach (StreamReadEvent item in stream.Events)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (item.SerializationFormat != "json" || item.PayloadVersion is not (null or 1))
+                {
+                    return (null, false);
+                }
+
+                if (item.SequenceNumber == accepted.SequenceNumber) { continue; }
+                if (IsEvent<MemoryUnitDeletionRequestedEvent>(item)) { return (null, true); }
+                if (!IsEvent<MemoryUnitIngestionConflictRejectionEvent>(item)) { return (null, false); }
+                var conflict = JsonSerializer.Deserialize<MemoryUnitIngestionConflictRejectionEvent>(item.Payload, _json);
+                if (conflict?.TenantId != command.TenantId || conflict.MemoryUnitId != command.MemoryUnitId)
+                {
+                    return (null, false);
+                }
+            }
+
             MemoryUnitIngestionAcceptedEvent? actual = JsonSerializer.Deserialize<MemoryUnitIngestionAcceptedEvent>(accepted.Payload, _json);
             if (actual is null)
             {
@@ -231,7 +241,7 @@ internal sealed class CommittedMemoryUnitProjectionReader(
             }
 
             if (accepted.CorrelationId != operationId || actual != expected
-                || deleted || (actorId is not null && accepted.UserId != actorId))
+                || string.IsNullOrWhiteSpace(actorId) || accepted.UserId != actorId)
             {
                 return (null, true);
             }

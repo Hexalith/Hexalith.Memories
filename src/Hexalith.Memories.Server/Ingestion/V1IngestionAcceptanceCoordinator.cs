@@ -12,6 +12,7 @@ using Hexalith.Memories.Contracts.V1.Identifiers;
 using Hexalith.Memories.EventStore;
 using Hexalith.Memories.EventStore.Domain.Commands;
 using Hexalith.Memories.Server.Endpoints;
+using Hexalith.Memories.Server.Telemetry;
 using Hexalith.Memories.Server.Admission;
 using Hexalith.Memories.Server.EventStoreIntegration;
 
@@ -90,7 +91,8 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
     /// <param name="operationScope">The V1 operation scope (<c>ingest-file</c>, <c>ingest-refresh</c>, or <c>ingest-url</c>).</param>
     /// <param name="createAcceptedResult">Builds the <c>202 Accepted</c> response from <c>(instanceId, operationId)</c>.</param>
     /// <param name="onErrorCode">Optional callback recording error codes for endpoint telemetry.</param>
-    /// <param name="onScheduled">Optional callback invoked after workflow scheduling succeeds.</param>
+    /// <param name="tenantTag">Bounded tenant tag for dispatch metrics.</param>
+    /// <param name="urlLogger">The URL endpoint logger, when applicable.</param>
     /// <param name="cancellationToken">Request cancellation token for pre-scheduling steps.</param>
     /// <returns>The HTTP result representing confirmed acceptance+scheduling, rejection, uncertainty, or pending recovery.</returns>
     public async Task<IResult> ExecuteAsync(
@@ -98,8 +100,9 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
         IngestionInput input,
         string operationScope,
         Func<string, string, IResult> createAcceptedResult,
-        Action<string>? onErrorCode = null,
-        Action<string>? onScheduled = null,
+        Action<string>? onErrorCode,
+        string tenantTag,
+        ILogger? urlLogger,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(httpContext);
@@ -241,7 +244,16 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
         {
             try
             {
-                revision = await _revisionReader.ReadAsync(command, confirmedOperationId, CancellationToken.None).ConfigureAwait(false);
+                var proof = await _revisionReader.ReadAsync(command, confirmedOperationId, actorId, CancellationToken.None).ConfigureAwait(false);
+                if (proof.Refused)
+                {
+                    onErrorCode?.Invoke("INGESTION_IDEMPOTENCY_CONFLICT");
+                    return Results.Conflict(new ErrorResponse("INGESTION_IDEMPOTENCY_CONFLICT",
+                        "The committed ingestion is ineligible for this principal, operation or case.",
+                        "Verify the original principal, request and current case and unit before retrying."));
+                }
+
+                revision = proof.Revision;
             }
             catch (Exception ex)
             {
@@ -303,16 +315,16 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
 
         try
         {
-            string instanceId = await (work is not null && _workflowScheduler is DaprIngestionWorkflowScheduler shared
-                ? shared.ScheduleAcceptedAdmittedAsync(memoryUnitId, input, revision, work, CancellationToken.None, ownershipGeneration)
+            (string instanceId, bool dispatched) = await (work is not null
+                ? _workflowScheduler.ScheduleAcceptedAdmittedAsync(memoryUnitId, input, revision, work, CancellationToken.None, ownershipGeneration)
                 : _workflowScheduler.ScheduleAcceptedAsync(memoryUnitId, input, revision, CancellationToken.None, ownershipGeneration))
                 .ConfigureAwait(false);
 
             work = null; // The workflow now owns capacity, even if acknowledgement fails.
+            if (dispatched) { RecordDispatch(input, instanceId, tenantTag, urlLogger); }
             await PromoteHeldReservationAsync(heldReservation, input, operationScope, normalizedToken, instanceId,
                 confirmedOperationId, effectiveScheduledTtl).ConfigureAwait(false);
 
-            onScheduled?.Invoke(instanceId);
             return createAcceptedResult(instanceId, confirmedOperationId);
         }
         catch (Exception ex)
@@ -358,8 +370,8 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
         string operationId,
         Func<string, string, IResult> createAcceptedResult,
         Action<string> onErrorCode,
-        Action<string>? onScheduled,
-        Action onDispatched,
+        string tenantTag,
+        ILogger? urlLogger,
         CancellationToken cancellationToken)
     {
         string? actorId = IngestionAcceptanceIdentity.ResolveResumeActorId(httpContext.User);
@@ -376,7 +388,7 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
         try
         {
             (revision, refused) = await _revisionReader
-                .ReadForResumeAsync(command, operationId, actorId, cancellationToken)
+                .ReadAsync(command, operationId, actorId, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
@@ -440,14 +452,13 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
             }
 
             string? generation = _ownershipConfiguration.OwnershipGeneration;
-            string instanceId = await (_workflowScheduler is DaprIngestionWorkflowScheduler shared
-                ? shared.ScheduleAcceptedAsync(memoryUnitId, verifiedInput, revision, CancellationToken.None, generation, onDispatched)
-                : _workflowScheduler.ScheduleAcceptedAsync(memoryUnitId, verifiedInput, revision, CancellationToken.None, generation))
+            (string instanceId, bool dispatched) = await _workflowScheduler
+                .ScheduleAcceptedAsync(memoryUnitId, verifiedInput, revision, CancellationToken.None, generation)
                 .ConfigureAwait(false);
+            if (dispatched) { RecordDispatch(input, instanceId, tenantTag, urlLogger); }
             await PromoteHeldReservationAsync(heldReservation, input, operationScope, normalizedToken, instanceId,
                 operationId, scheduledTtl).ConfigureAwait(false);
             heldReservation = null;
-            onScheduled?.Invoke(instanceId);
             return createAcceptedResult(instanceId, operationId);
         }
         catch (InvalidOperationException ex) when (IsTerminalOrIdentityInventoryConflict(ex)
@@ -473,6 +484,15 @@ internal sealed partial class V1IngestionAcceptanceCoordinator
         finally
         {
             await ReleaseHeldReservationAsync(heldReservation, input, operationScope, normalizedToken).ConfigureAwait(false);
+        }
+    }
+
+    private static void RecordDispatch(IngestionInput input, string instanceId, string tenantTag, ILogger? urlLogger)
+    {
+        TelemetryMetricsRecorder.RecordIngestSuccess(tenantTag);
+        if (urlLogger is not null)
+        {
+            IngestionEndpointLog.LogUrlIngestionScheduled(urlLogger, input.TenantId, input.CaseId, instanceId);
         }
     }
 

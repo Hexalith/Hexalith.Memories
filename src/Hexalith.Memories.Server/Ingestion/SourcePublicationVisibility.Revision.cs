@@ -14,7 +14,7 @@ using StackExchange.Redis;
 
 internal static partial class SourcePublicationVisibility
 {
-    private const string CheckRevisionWrite = NaturalLanguage.FailedNaturalLanguageEmbeddingRegistry.RetrySyntax + "\n"
+    private const string CheckRevisionWrite = RetrySyntax + "\n"
         + RedisProjectionFence.ValidateRawInventory + "\n" + """
         if not typeMatches(KEYS[2],'set') or not typeMatches(KEYS[4],'set') or not typeMatches(KEYS[5],'set')
             or not typeMatches(KEYS[8],'string') then return -2 end
@@ -28,7 +28,7 @@ internal static partial class SourcePublicationVisibility
         end
         if ARGV[4]=='0' and ARGV[5]=='1' then
             local inventory=redis.call('GET',KEYS[6])
-            if inventory and cjson.decode(inventory).admissionClosed then return 0 end
+            if inventory and cjson.decode(inventory).admissionClosed then return -3 end
         end
         local managed=ARGV[4]=='1' or ARGV[6]=='1' or redis.call('EXISTS',KEYS[9])==1
         local nextDocs={}
@@ -50,7 +50,7 @@ internal static partial class SourcePublicationVisibility
             if not nextDocs[doc] and redis.call('SISMEMBER',KEYS[5],doc)==1 then count=count-1 end
         end
         if duplicate then return 2 end
-        if count>4096 then return 0 end
+        if count>4096 then return -3 end
         """;
 
     private const string ReplaceRevision = """
@@ -193,6 +193,7 @@ internal static partial class SourcePublicationVisibility
             result = await TenantIngestionOwnership.WriteAsync(db, tenant, ReplaceRevision, keys, [.. args],
                 precondition: (migrationAuthority is null ? string.Empty : RecoveryGuard + "\n")
                     + tombstoneCheck + "\nlocal guard=KEYS[1]\n" + RedisProjectionFence.ValidateDocument + "\n" + RedisProjectionFence.Guard + "\n" + CheckRevisionWrite,
+                projectionCase: caseId,
                 readOnlyKey: migrationAuthority is null ? (RedisKey?)null : (RedisKey)EmbeddingMigrationMarkerReader.GetActiveMarkerKey(tenant)).ConfigureAwait(false);
         }
         catch (RedisServerException exception) when (exception.Message.EndsWith("embedding-migration-phase-changed", StringComparison.Ordinal))
@@ -202,7 +203,7 @@ internal static partial class SourcePublicationVisibility
 
         if ((long)result is not (1 or 2))
         {
-            if (expectedRetryPayload is not null)
+            if (expectedRetryPayload is not null && (long)result == 0)
             {
                 throw new NaturalLanguage.RetryPublicationRejectedException();
             }

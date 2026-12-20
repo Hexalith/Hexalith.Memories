@@ -14,7 +14,12 @@ using Dapr.Actors.Client;
 using Dapr.Common.Serialization;
 using Dapr.Workflow;
 
+using Hexalith.EventStore.Client.Queries;
+using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
+using Hexalith.Memories.Server.Activities.Indexing;
+using Hexalith.Memories.Server.Identifiers;
+using Microsoft.AspNetCore.DataProtection;
 using Hexalith.Memories.Server.Actors;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Ingestion;
@@ -424,6 +429,80 @@ public sealed class RetryBackpressureIntegrationTests(RedisStackFixture redis)
         (await registry.GetBacklogCountAsync(corrupt, Token)).ShouldBe(1);
     }
 
+    /// <summary>Drive both hosted selectors through real atomic refusals and two exhausted attempts.</summary>
+    [Theory]
+    [InlineData(true, "closed")]
+    [InlineData(false, "closed")]
+    [InlineData(true, "capacity")]
+    [InlineData(false, "capacity")]
+    [InlineData(true, "structure")]
+    [InlineData(false, "structure")]
+    public async Task PersistentPublicationFailureConsumesTheConfiguredBudget(bool guarded, string mode)
+    {
+        string tenant = "a" + Guid.NewGuid().ToString("N")[..19], control = NewTenant();
+        string unit = CaseAndMemoryUnitIdIssuer.Issue(), caseId = CaseAndMemoryUnitIdIssuer.Issue();
+        const string source = "https://example.test/closed";
+        var db = redis.Connection.GetDatabase();
+        var registry = CreateRegistry();
+        var record = new FailedNaturalLanguageEmbeddingRecord(tenant, unit, "retained", "Event", null, caseId, "provider", "model", 3, 1, 0)
+        { Revision = new(7, 1, 1) };
+        await registry.EnqueueAsync(record, Token);
+        var peer = await EnqueueAsync(registry, control, unit);
+        await db.HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit),
+            [new("tenantId", tenant), new("caseId", caseId), new("id", unit), new("projectionSourceVersion", "7"),
+                new("sourceUri", source), new("schemaGeneration", "1"), new("embeddingConfigurationEpoch", "1")]);
+        string publication = SourcePublicationVisibility.Keys(tenant, unit);
+        if (mode == "closed")
+        {
+            var inventory = new SourceInventoryStore(redis.Connection, new QueryCursorCodec(new EphemeralDataProtectionProvider(), "closed"));
+            await inventory.FenceAsync(tenant, source, true, Token);
+        }
+        else if (mode == "capacity")
+        {
+            await db.StringSetAsync(SourcePublicationVisibility.KeyProvenance(tenant, unit), "owned");
+            await db.SetAddAsync(publication, Enumerable.Range(0, 4096).Select(i => (RedisValue)$"existing-{i}").ToArray());
+        }
+        else
+        {
+            await db.StringSetAsync(publication, "wrong-type");
+        }
+
+        var index = new IndexNaturalLanguageSemanticActivity(redis.Connection, NullLogger<IndexNaturalLanguageSemanticActivity>.Instance,
+            Substitute.For<ITenantIndexReadinessVerifier>());
+        var scheduled = new ConcurrentQueue<NaturalLanguageEmbeddingRetryInput>();
+        var client = CreateRecordingClient(scheduled);
+        string id = NaturalLanguageEmbeddingRetryHostedService.GetRetryWorkflowInstanceId(tenant, unit);
+        int failures = 0;
+        client.WaitForWorkflowCompletionAsync(id, true, Arg.Any<CancellationToken>()).Returns(async _ =>
+        {
+            var read = await FailedNaturalLanguageEmbeddingRegistry.ReadCurrentPayloadAsync(db, tenant, unit);
+            read.Record.ShouldBe(record with { Attempts = failures });
+            var error = await Should.ThrowAsync<InvalidOperationException>(() => index.RunRetryAsync(new NaturalLanguageIndexInput
+            {
+                TenantId = tenant, CaseId = caseId, MemoryUnitId = unit, Revision = record.Revision,
+                EmbeddingVector = [1, 2, 3], EmbeddingProvider = "provider", EmbeddingModel = "model", EmbeddingDimensions = 3,
+                NaturalLanguageDescription = "retry", ConfidenceSource = ConfidenceSource.Constant,
+            }, read.Payload!));
+            error.Message.ShouldBe("source-publication-write-fenced-or-full");
+            failures++;
+            return TerminalPrior(id, read.Record!, failed: true);
+        });
+        var options = new NaturalLanguageDescriptionOptions { RetryBackpressureEnabled = guarded, MaxRetryAttempts = 2 };
+        var worker = CreateWorker(registry, options, client, _ => BusyActor(Healthy), tenant);
+        await worker.TickAsync(options, Token);
+        failures.ShouldBe(1);
+        (await FailedNaturalLanguageEmbeddingRegistry.ReadCurrentAsync(db, tenant, unit)).ShouldBe(record with { Attempts = 1 });
+        if (guarded) { await MakeDueAsync(db, tenant); }
+        await worker.TickAsync(options, Token);
+        failures.ShouldBe(2);
+        (await db.HashGetAsync(FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(tenant), unit)).ToString()
+            .ShouldBe(FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(record with { Attempts = 2 }));
+        (await db.SortedSetScoreAsync(FailedNaturalLanguageEmbeddingRegistry.DeadKey(tenant), unit)).ShouldBe(1d);
+        (await db.SortedSetScoreAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant), unit)).ShouldBeNull();
+        (await db.KeyExistsAsync(IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(tenant, unit))).ShouldBeFalse();
+        (await FailedNaturalLanguageEmbeddingRegistry.ReadCurrentAsync(db, control, unit)).ShouldBe(peer);
+    }
+
     /// <summary>A retired publication leaves the row intact and a later valid attempt can replace the refused execution.</summary>
     [Theory]
     [InlineData(true, "retry-payload-retired")]
@@ -492,17 +571,17 @@ public sealed class RetryBackpressureIntegrationTests(RedisStackFixture redis)
         }
     }
 
-    private static WorkflowState TerminalPrior(string id, FailedNaturalLanguageEmbeddingRecord entry, NaturalLanguageEmbeddingRetryResult? result = null)
+    private static WorkflowState TerminalPrior(string id, FailedNaturalLanguageEmbeddingRecord entry, NaturalLanguageEmbeddingRetryResult? result = null, bool failed = false)
     {
         var serializer = new JsonDaprSerializer();
         Type type = Type.GetType("Dapr.Workflow.Client.WorkflowMetadata, Dapr.Workflow", throwOnError: true)!;
         DateTime created = DateTime.UtcNow;
-        object metadata = Activator.CreateInstance(type, id, "NaturalLanguageEmbeddingRetryWorkflow", WorkflowRuntimeStatus.Completed,
+        object metadata = Activator.CreateInstance(type, id, "NaturalLanguageEmbeddingRetryWorkflow", failed ? WorkflowRuntimeStatus.Failed : WorkflowRuntimeStatus.Completed,
             created, created, serializer)!;
         var input = new NaturalLanguageEmbeddingRetryInput(entry.TenantId, entry.MemoryUnitId, string.Empty, entry.EventType,
             entry.AggregateType, entry.CaseId, entry.EmbeddingProvider, entry.EmbeddingModel, entry.EmbeddingDimensions)
         {
-            PayloadVersion = result is null ? "earlier-version" : FailedNaturalLanguageEmbeddingRegistry.PayloadVersion(entry),
+            PayloadVersion = !failed && result is null ? "earlier-version" : FailedNaturalLanguageEmbeddingRegistry.PayloadVersion(entry),
         };
         type.GetProperty("SerializedInput")!.SetValue(metadata, serializer.Serialize(input));
         if (result is not null) { type.GetProperty("SerializedOutput")!.SetValue(metadata, serializer.Serialize(result)); }
@@ -551,7 +630,8 @@ public sealed class RetryBackpressureIntegrationTests(RedisStackFixture redis)
     private async Task<FailedNaturalLanguageEmbeddingRecord> EnqueueAsync(
         FailedNaturalLanguageEmbeddingRegistry registry, string tenant, string unit, long timestamp = 1)
     {
-        await redis.Connection.GetDatabase().HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit), "memoryUnitId", unit);
+        await redis.Connection.GetDatabase().HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit),
+            [new("tenantId", tenant), new("caseId", "case"), new("id", unit), new("memoryUnitId", unit)]);
         var record = new FailedNaturalLanguageEmbeddingRecord(tenant, unit, "{}", "Event", null, "case", "provider", "model", 3, timestamp, 0);
         await registry.EnqueueAsync(record, Token);
         return record;

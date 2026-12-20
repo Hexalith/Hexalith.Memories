@@ -217,8 +217,10 @@ public class IndexNaturalLanguageSemanticActivityTests
         };
         ActivitySource.AddActivityListener(listener);
         var activity = new IndexNaturalLanguageSemanticActivity(redis, Substitute.For<ILogger<IndexNaturalLanguageSemanticActivity>>());
-        if (fail) await Should.ThrowAsync<Hexalith.Memories.Server.NaturalLanguage.RetryPublicationRejectedException>(() => activity.RunRetryAsync(input, "observed-payload"));
-        else await activity.RunRetryAsync(input, "observed-payload");
+        string payload = Hexalith.Memories.Server.NaturalLanguage.FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(
+            new(input.TenantId, input.MemoryUnitId, "raw", "test", null, input.CaseId, input.EmbeddingProvider, input.EmbeddingModel, input.EmbeddingDimensions, 1, 0));
+        if (fail) await Should.ThrowAsync<Hexalith.Memories.Server.NaturalLanguage.RetryPublicationRejectedException>(() => activity.RunRetryAsync(input, payload));
+        else await activity.RunRetryAsync(input, payload);
         Activity emitted = stopped.ShouldHaveSingleItem();
         emitted.GetTagItem(MemoriesActivitySource.TagOperation).ShouldBe(nameof(IndexNaturalLanguageSemanticActivity));
         emitted.GetTagItem(MemoriesActivitySource.TagOutcome).ShouldBe(fail ? "error" : "ok");

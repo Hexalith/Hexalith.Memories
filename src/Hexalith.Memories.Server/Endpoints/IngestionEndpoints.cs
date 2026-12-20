@@ -73,7 +73,6 @@ internal static class IngestionEndpoints
             HttpContext httpContext,
             IngestionInput? input)
         {
-            long scheduledDocumentCount = httpContext.Request.RouteValues.ContainsKey("operationId") ? 0 : 1;
             using EndpointTelemetryScope scope = CreateEndpointAuditScope(
                 auditLogger,
                 httpContext,
@@ -90,10 +89,6 @@ internal static class IngestionEndpoints
                     if (s.Outcome == AccessTelemetryLog.OutcomeError)
                     {
                         TelemetryMetricsRecorder.RecordIngestFailure(s.TenantIdTag, s.ErrorCode ?? "UNKNOWN_ERROR");
-                    }
-                    else
-                    {
-                        TelemetryMetricsRecorder.RecordIngestSuccess(s.TenantIdTag, scheduledDocumentCount);
                     }
                 });
             System.Diagnostics.Activity? activity = scope.Activity;
@@ -155,7 +150,7 @@ internal static class IngestionEndpoints
                             MemoriesRoutes.IngestStatusLocation(instanceId),
                             new IngestionAcceptedResponse(instanceId, instanceId, operationId));
                     },
-                    scope.MarkValidationError, onScheduled: null, onDispatched: () => TelemetryMetricsRecorder.RecordIngestSuccess(scope.TenantIdTag), httpContext.RequestAborted)
+                    scope.MarkValidationError, scope.TenantIdTag, urlLogger: null, httpContext.RequestAborted)
                     .ConfigureAwait(false);
             }
             catch (InvalidOperationException ex) when (ex.Message == "source-inventory-admission-closed")
@@ -312,7 +307,6 @@ internal static class IngestionEndpoints
             UrlIngestionRequest? request,
             CancellationToken cancellationToken)
         {
-            long scheduledDocumentCount = httpContext.Request.RouteValues.ContainsKey("operationId") ? 0 : 1;
             using EndpointTelemetryScope scope = CreateEndpointAuditScope(
                 auditLogger,
                 httpContext,
@@ -328,10 +322,6 @@ internal static class IngestionEndpoints
                     if (s.Outcome == AccessTelemetryLog.OutcomeError)
                     {
                         TelemetryMetricsRecorder.RecordIngestFailure(s.TenantIdTag, s.ErrorCode ?? "UNKNOWN_ERROR");
-                    }
-                    else
-                    {
-                        TelemetryMetricsRecorder.RecordIngestSuccess(s.TenantIdTag, scheduledDocumentCount);
                     }
                 });
             System.Diagnostics.Activity? activity = scope.Activity;
@@ -401,12 +391,8 @@ internal static class IngestionEndpoints
                             scope.MarkValidationError(code);
                             IngestionEndpointLog.LogUrlIngestionRejected(urlLogger, request.TenantId, request.CaseId, code);
                         },
-                        onScheduled: instanceId => IngestionEndpointLog.LogUrlIngestionScheduled(
-                            urlLogger,
-                            request.TenantId,
-                            request.CaseId,
-                            instanceId),
-                        onDispatched: () => TelemetryMetricsRecorder.RecordIngestSuccess(scope.TenantIdTag),
+                        tenantTag: scope.TenantIdTag,
+                        urlLogger: urlLogger,
                         cancellationToken: cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -836,13 +822,13 @@ internal static class IngestionEndpoints
         string operationScope,
         Func<string, string, IResult> createAcceptedResult,
         Action<string> onErrorCode,
-        Action<string>? onScheduled,
-        Action onDispatched,
+        string tenantTag,
+        ILogger? urlLogger,
         CancellationToken cancellationToken)
     {
         if (context.Request.RouteValues["operationId"] is not string operationId)
         {
-            return await coordinator.ExecuteAsync(context, input, operationScope, createAcceptedResult, onErrorCode, onScheduled, cancellationToken)
+            return await coordinator.ExecuteAsync(context, input, operationScope, createAcceptedResult, onErrorCode, tenantTag, urlLogger, cancellationToken)
                 .ConfigureAwait(false);
         }
 
@@ -853,18 +839,24 @@ internal static class IngestionEndpoints
             return Results.BadRequest(ErrorResults.InvalidInput("Invalid ingestion resume locator.", "Use the original acceptance IDs."));
         }
 
-        Case? target = await cases.ReadCaseRecordAsync(input.TenantId, input.CaseId, requireActiveOwner: true).ConfigureAwait(false);
-        if (target is not { Status: CaseStatus.Active } || target.Id != input.CaseId || target.TenantId != input.TenantId)
+        (bool present, Case? target) = await cases.ReadCaseProjectionAsync(
+            input.TenantId, input.CaseId, requireActiveOwner: true, cancellationToken).ConfigureAwait(false);
+        if (present && (target is not { Status: CaseStatus.Active } || target.Id != input.CaseId || target.TenantId != input.TenantId))
         {
             return V1IngestionAcceptanceCoordinator.RefuseResume(onErrorCode);
         }
 
         return await coordinator.ResumeAsync(context, input, operationScope, memoryUnitId, operationId,
-            createAcceptedResult, onErrorCode, onScheduled, onDispatched, cancellationToken).ConfigureAwait(false);
+            createAcceptedResult, onErrorCode, tenantTag, urlLogger, cancellationToken).ConfigureAwait(false);
     }
 
     private static ErrorResponse? ValidateIngestionRequest(IngestionInput input)
     {
+        if (input.AdmissionFence is not null)
+        {
+            return ErrorResults.InvalidInput("Work reservations are server-owned.", "Remove the admissionFence property.");
+        }
+
         if (input.Revision is not null)
         {
             return ErrorResults.InvalidInput("Projection revisions are server-owned.", "Remove the revision property.");

@@ -2,6 +2,7 @@ namespace Hexalith.Memories.Server.Tests.Cases;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Cases;
+using Hexalith.Memories.Server.Ingestion;
 
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -31,7 +32,7 @@ public class CaseActivityServiceTests
         result.ShouldBeTrue();
         var call = db.ReceivedCalls().Single(call => call.GetMethodInfo().Name == nameof(IDatabase.ScriptEvaluateAsync));
         var keys = (RedisKey[])call.GetArguments()[1]!;
-        keys.ShouldBe(["tenant-1:case:case-001:activity", "tenant-1:case:case-001:activity:summary"]);
+        keys.ShouldBe(["tenant-1:case:case-001:activity", "tenant-1:case:case-001:activity:summary", "tenant-1:case:case-001:failed-units-closed", TenantIngestionOwnership.Fence("tenant-1")]);
         var arguments = (RedisValue[])call.GetArguments()[2]!;
         arguments[0].ShouldBe((RedisValue)CaseActivityOptions.DefaultStreamMaxLength);
         arguments[5..].ShouldBe(["type", "memoryUnitIngested", "actor", "user-123", "description", "Unit indexed", "memoryUnitId", "mu-abc"]);
@@ -288,7 +289,7 @@ public class CaseActivityServiceTests
             Arg.Is<HashEntry[]>(fields => fields.Contains(new HashEntry("failedCount", 2))
                 && fields.Contains(new HashEntry("failedCountReconciled", "1"))),
             Arg.Any<CommandFlags>());
-        await db.Received(1).HashSetAsync(
+        await db.CreateTransaction().Received(1).HashSetAsync(
             "tenant-1:case:case-001:activity:summary",
             "lastActivityUnixMilliseconds",
             "1712345678902",
@@ -398,7 +399,7 @@ public class CaseActivityServiceTests
             Arg.Is<HashEntry[]>(fields => fields.Contains(new HashEntry("failedCount", 0))
                 && fields.Contains(new HashEntry("failedCountReconciled", "1"))),
             Arg.Any<CommandFlags>());
-        await db.Received(1).HashSetAsync(
+        await db.CreateTransaction().Received(1).HashSetAsync(
             "tenant-1:case:case-001:activity:summary",
             "lastActivityUnixMilliseconds",
             "1712345678905",

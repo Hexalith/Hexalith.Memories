@@ -55,7 +55,8 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
             return true;
         }
 
-        await DeleteUnitsAsync(db, falkor, input.TenantId, input.CaseId, [.. input.AnnotationMemoryUnitIds, input.MemoryUnitId])
+        await DeleteUnitsAsync(db, falkor, input.TenantId, input.CaseId, [.. input.AnnotationMemoryUnitIds, input.MemoryUnitId],
+            failureDigests: input.FailureDigests)
             .ConfigureAwait(false);
         return true;
     }
@@ -63,27 +64,66 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
     /// <summary>Refuses known conflicts across the entire request before installing any terminal fences.</summary>
     internal async Task DeleteUnitsAsync(IDatabase db, NFalkorDB.FalkorDB falkor, string tenantId, string caseId,
         IReadOnlyList<string> units, (RedisKey Inventory, RedisValue Snapshot, RedisValue Authority)? unscheduled = null,
-        CancellationToken token = default)
+        CancellationToken token = default, bool caseDeletion = false, IReadOnlyDictionary<string, string>? failureDigests = null)
     {
-        Dictionary<string, (RedisValue[] Retries, RedisValue[] Producer)> observations = new(StringComparer.Ordinal);
-        foreach (string unit in units)
+        Dictionary<string, (RedisValue[] Retries, RedisValue[] Producer, string Failure, bool Reference)> observations = new(StringComparer.Ordinal);
+        var registry = await RedisProjectionFence.ReadCaseRegistryAsync(db, tenantId, units.Count, token).ConfigureAwait(false);
+        async Task<(RedisValue[] Retries, RedisValue[] Producer, string Failure, bool Reference)> ObserveAsync(string unit)
         {
-            if (revisionReader is not null && !await revisionReader.AllowsErasureAsync(tenantId, caseId, unit, token).ConfigureAwait(false))
+            RedisValue[] producer = await UnitOwnershipAuthority.ObserveErasureAsync(db, tenantId, caseId, unit, unscheduled?.Authority ?? default)
+                .WaitAsync(token).ConfigureAwait(false);
+            // Without native reads, independently reconciled compatibility units
+            // (including legacy nl: addresses) retain their ordinary ownership path.
+            bool reference = caseDeletion && (revisionReader is not null || producer[0].IsNullOrEmpty)
+                && CommittedMemoryUnitProjectionReader.IsGraphReference(tenantId, unit);
+            if (!reference && revisionReader is not null && !await revisionReader.AllowsErasureAsync(tenantId, caseId, unit, token).ConfigureAwait(false))
             {
                 throw new InvalidOperationException("projection-committed-owner-unverified");
             }
             RedisValue[] retries = await FailedNaturalLanguageEmbeddingRegistry.ObserveErasureAsync(db, tenantId, caseId, unit, token)
                 .ConfigureAwait(false);
-            RedisValue[] producer = await UnitOwnershipAuthority.ObserveErasureAsync(db, tenantId, caseId, unit, unscheduled?.Authority ?? default)
-                .WaitAsync(token).ConfigureAwait(false);
-            observations[unit] = (retries, producer);
-            await RedisProjectionFence.VerifyInventoryAsync(db, tenantId, caseId, unit, producerProof: producer).WaitAsync(token).ConfigureAwait(false);
-            await CheckGraphAsync(falkor, tenantId, graphQueryBuilder.BuildCheckUnitErasure(caseId, unit, false, unscheduled is not null)).ConfigureAwait(false);
+            var failure = await RedisProjectionFence.VerifyInventoryAsync(db, tenantId, caseId, unit, unscheduled: unscheduled,
+                producerProof: producer, requireStub: reference, observeFailure: true, registry: registry).WaitAsync(token).ConfigureAwait(false);
+            string snapshot = failure.ToString();
+            if (FailedUnitsRegistry.RetainedSources(snapshot, tenantId, caseId, unit).Count != 0 && payloadStore is null)
+            {
+                throw new InvalidOperationException("workflow-payload-store-required");
+            }
+            if (failureDigests is not null)
+            {
+                string? expected = failureDigests.GetValueOrDefault(unit);
+                // Only a prior terminal turn for this case can explain an already
+                // consumed failure. The fence below compares the exact fields again.
+                if (snapshot.Length > 0 ? RedisProjectionFence.FailureDigest(snapshot) != expected
+                    : expected is not null && await db.StringGetAsync(SourcePublicationVisibility.Tombstone(tenantId, unit))
+                        .WaitAsync(token).ConfigureAwait(false) != "case:" + caseId)
+                {
+                    throw new InvalidOperationException("failed-unit-changed-during-erasure");
+                }
+            }
+            await CheckGraphAsync(falkor, tenantId, graphQueryBuilder.BuildCheckUnitErasure(caseId, unit, false, unscheduled is not null, reference))
+                .ConfigureAwait(false);
+            return (retries, producer, snapshot, reference);
         }
 
-        foreach (var (unit, proof) in observations)
+        // Keep individual annotation cascades ordered. Case deletion validates every
+        // unit before the first destructive batch, then rechecks each owner at mutation.
+        int batchSize = caseDeletion ? RedisProjectionFence.ErasureBatchSize : 1;
+        foreach (var batch in units.Chunk(batchSize))
         {
-            await DeleteOneAsync(db, falkor, tenantId, caseId, unit, proof, unscheduled, token).ConfigureAwait(false);
+            var proofs = await Task.WhenAll(batch.Select(ObserveAsync)).ConfigureAwait(false);
+            for (int i = 0; i < batch.Length; i++) { observations[batch[i]] = proofs[i]; }
+        }
+        // An opaque graph endpoint can overlap another unit's payload address.
+        // Settle its exact stub proof first, before any regular unit is fenced.
+        foreach (var (unit, proof) in observations.Where(entry => entry.Value.Reference))
+        {
+            await DeleteOneAsync(db, falkor, tenantId, caseId, unit, proof, unscheduled, token, registry).ConfigureAwait(false);
+        }
+        foreach (var batch in observations.Where(entry => !entry.Value.Reference).Chunk(batchSize))
+        {
+            await Task.WhenAll(batch.Select(entry => DeleteOneAsync(db, falkor, tenantId, caseId, entry.Key,
+                entry.Value, unscheduled, token, registry))).ConfigureAwait(false);
         }
     }
 
@@ -102,13 +142,24 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
     }
 
     private async Task DeleteOneAsync(IDatabase db, NFalkorDB.FalkorDB falkor, string tenantId, string caseId, string memoryUnitId,
-        (RedisValue[] Retries, RedisValue[] Producer) proof, (RedisKey Inventory, RedisValue Snapshot, RedisValue Authority)? unscheduled, CancellationToken token)
+        (RedisValue[] Retries, RedisValue[] Producer, string Failure, bool Reference) proof, (RedisKey Inventory, RedisValue Snapshot, RedisValue Authority)? unscheduled, CancellationToken token,
+        ILookup<string, RedisValue>? registry)
     {
         // Fence both writers with fresh ownership checks before any destructive operation.
         bool history = (long)await RedisProjectionFence.VerifyInventoryAsync(db, tenantId, caseId, memoryUnitId,
-            installFence: true, retryProof: proof.Retries, unscheduled: unscheduled, producerProof: proof.Producer).WaitAsync(token).ConfigureAwait(false) != 0;
-        bool stub = await CheckGraphAsync(falkor, tenantId, graphQueryBuilder.BuildCheckUnitErasure(caseId, memoryUnitId, true, unscheduled is not null))
-            .ConfigureAwait(false);
+            installFence: true, retryProof: proof.Retries, unscheduled: unscheduled, producerProof: proof.Producer,
+            requireStub: proof.Reference, failureProof: proof.Failure, registry: registry).WaitAsync(token).ConfigureAwait(false) != 0;
+        bool stub = await CheckGraphAsync(falkor, tenantId, graphQueryBuilder.BuildCheckUnitErasure(caseId, memoryUnitId, true,
+            unscheduled is not null, proof.Reference)).ConfigureAwait(false);
+        if (proof.Reference)
+        {
+            // Opaque endpoint IDs can overlap compatibility chunk and workflow
+            // addresses. Only the positively identified graph endpoint is erasable.
+            await CheckGraphAsync(falkor, tenantId, graphQueryBuilder.BuildEraseUnitProjections(caseId, memoryUnitId, requireStub: true))
+                .ConfigureAwait(false);
+            return;
+        }
+
         RedisKey[] semanticKeys = unscheduled is not null || (stub && !history)
             ? []
             : await SemanticKeyDiscovery.FindAsync(db, tenantId, memoryUnitId, token).ConfigureAwait(false);
@@ -116,7 +167,16 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
             .ConfigureAwait(false);
         if (payloadStore is not null)
         {
-            await new WorkflowPayloadLedger(redis).PurgeAsync(tenantId, memoryUnitId, payloadStore, token).ConfigureAwait(false);
+            var ledger = new WorkflowPayloadLedger(redis);
+            await ledger.PurgeAsync(tenantId, memoryUnitId, payloadStore, token).ConfigureAwait(false);
+            foreach (var source in FailedUnitsRegistry.RetainedSources(proof.Failure, tenantId, caseId, memoryUnitId))
+            {
+                await ledger.PurgeRetainedSourceAsync(source, payloadStore, token).ConfigureAwait(false);
+            }
+        }
+        else if (await db.KeyExistsAsync(WorkflowPayloadLedger.Key(tenantId, memoryUnitId)).WaitAsync(token).ConfigureAwait(false))
+        {
+            throw new InvalidOperationException("workflow-payload-store-required");
         }
         await RetryWorkflowErasure.PurgeAsync(workflowClient, tenantId, memoryUnitId, token,
             retryOptions?.Value.LegacyRetrySchedulersDrainedForErasure == true).ConfigureAwait(false);
@@ -133,8 +193,14 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
         // membership check. Only then remove any remaining compatibility addresses.
         await CheckGraphAsync(falkor, tenantId, graphQueryBuilder.BuildEraseUnitProjections(caseId, memoryUnitId, unscheduled is not null)).ConfigureAwait(false);
         // An unscheduled producer has no Redis output. The reconciler settles its exact retained admission.
-        if (unscheduled is not null) { return; }
-        await RedisProjectionFence.DeleteAllPairsAsync(db, tenantId, caseId, memoryUnitId, semanticKeys).ConfigureAwait(false);
+        if (unscheduled is not null)
+        {
+            // The installed unit tombstone prevents this producer ever rejoining.
+            await db.SortedSetRemoveAsync(TenantIngestionOwnership.FileCandidates(tenantId),
+                TenantIngestionOwnership.ProjectionPrefix(caseId) + memoryUnitId).WaitAsync(token).ConfigureAwait(false);
+            return;
+        }
+        await RedisProjectionFence.DeleteAllPairsAsync(db, tenantId, caseId, memoryUnitId, semanticKeys, proof.Failure, registry).ConfigureAwait(false);
         if (inventory is not null)
         {
             await inventory.MarkDeletedAsync(tenantId, memoryUnitId, token).ConfigureAwait(false);

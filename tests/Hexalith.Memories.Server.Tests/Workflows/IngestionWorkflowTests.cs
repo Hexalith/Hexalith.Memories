@@ -42,22 +42,69 @@ public class IngestionWorkflowTests
 
     // --- AC1: Full pipeline orchestration ---
 
-    [Fact]
-    public async Task SupersededRefreshRecordsThePhysicallyCompensatedOutputBeforeTerminalReturn()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SupersededRefreshRecordsThePhysicallyCompensatedOutputBeforeTerminalReturn(bool patched)
     {
         IngestionInput input = IngestionInputFactory.Create() with { RefreshExistingSource = true, SourceInventoryTracked = true };
         WorkflowContext context = CreateMockContext();
         SetupHappyPathActivities(context, input);
+        context.IsPatched("memories-explicit-publication-v1").Returns(patched);
         context.CallActivityAsync<bool>(nameof(PublishRefreshActivity), Arg.Any<RefreshPublicationInput>(), Arg.Any<WorkflowTaskOptions>()).Returns(false);
         IngestionResult result = await new IngestionWorkflow().RunAsync(context, input);
         result.ConsistencyNote.ShouldBe("source-refresh-superseded");
+        SourcePublicationOutcome? expected = patched ? SourcePublicationOutcome.CompensatedLoser : null;
         Received.InOrder(() =>
         {
             context.CallActivityAsync<bool>(nameof(Hexalith.Memories.Server.Activities.Cases.DeleteMemoryUnitProjectionActivity),
                 Arg.Any<Hexalith.Memories.Server.Activities.Cases.MemoryUnitDeletionProjectionInput>(), Arg.Any<WorkflowTaskOptions>());
             context.CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity),
-                Arg.Is<SourceInventoryOutputInput>(output => output.MemoryUnitId == result.MemoryUnitId), Arg.Any<WorkflowTaskOptions>());
+                Arg.Is<SourceInventoryOutputInput>(output => output.MemoryUnitId == result.MemoryUnitId && output.Outcome == expected),
+                Arg.Any<WorkflowTaskOptions>());
         });
+    }
+
+    [Theory]
+    [InlineData("ordinary")]
+    [InlineData("early")]
+    [InlineData("post")]
+    [InlineData("superseded")]
+    public async Task ExplicitPublicationCarriesTheSelectedTokenAndOutcome(string branch)
+    {
+        bool superseded = branch == "superseded";
+        IngestionInput input = IngestionInputFactory.Create() with
+        {
+            SourceInventoryTracked = true,
+            IdempotencyToken = "explicit-token",
+            RefreshExistingSource = superseded,
+        };
+        WorkflowContext context = CreateMockContext();
+        SetupHappyPathActivities(context, input);
+        context.IsPatched("memories-explicit-publication-v1").Returns(true);
+        context.IsPatched("memories-confirm-compatibility-publication-v1").Returns(true);
+        context.IsPatched("memories-compatibility-duplicate-winner-v1").Returns(true);
+        if (branch == "early" || superseded)
+        {
+            context.CallActivityAsync<IdempotencyResult>(nameof(CheckIdempotencyActivity), Arg.Any<IdempotencyInput>(), Arg.Any<WorkflowTaskOptions>())
+                .Returns(new IdempotencyResult(true, "winner", superseded) { MatchedToken = !superseded });
+        }
+        else if (branch == "post")
+        {
+            context.CallActivityAsync<DedupKeySaveResult>(nameof(SaveDedupKeyActivity), Arg.Any<DedupKeyInput>(), Arg.Any<WorkflowTaskOptions>())
+                .Returns(call => DedupKeySaveResult.Saved(call.Arg<DedupKeyInput>().MemoryUnitId), _ => DedupKeySaveResult.DuplicateExisting("winner"));
+        }
+
+        context.CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity), Arg.Any<SourceInventoryOutputInput>(), Arg.Any<WorkflowTaskOptions>())
+            .Returns(!superseded);
+        var result = await new IngestionWorkflow().RunAsync(context, input);
+        result.Status.ShouldBe(superseded ? MemoryUnitStatus.Failed : MemoryUnitStatus.Indexed);
+        var expected = superseded ? SourcePublicationOutcome.SupersededRefresh
+            : branch == "ordinary" ? SourcePublicationOutcome.Own : SourcePublicationOutcome.Duplicate;
+        string? token = superseded ? null : DedupKeyBuilder.BuildTokenKey(input.TenantId, input.CaseId, input.IdempotencyToken);
+        await context.Received(1).CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity),
+            Arg.Is<SourceInventoryOutputInput>(output => output.Outcome == expected && output.MemoryUnitId == result.MemoryUnitId
+                && output.WinnerTokenKey == token && !output.RequirePublishedWinner), Arg.Any<WorkflowTaskOptions>());
     }
 
     [Theory]
@@ -95,16 +142,28 @@ public class IngestionWorkflowTests
     [InlineData("early", "confirmed", false)]
     [InlineData("post", "confirmed", false)]
     [InlineData("ordinary", "confirmed", false)]
-    public async Task TrackedPublicationPreservesRetrySourceAndDurableActivityOrder(string branch, string outcome, bool patched)
+    [InlineData("early", "confirmed", true, false)]
+    [InlineData("post", "confirmed", true, false)]
+    [InlineData("early", "confirmed", false, false)]
+    [InlineData("post", "confirmed", false, false)]
+    [InlineData("early", "refused", true, false)]
+    [InlineData("post", "refused", true, false)]
+    [InlineData("ordinary", "refused", true, false)]
+    [InlineData("ordinary", "confirmed", true, false)]
+    [InlineData("ordinary", "confirmed", false, false)]
+    public async Task TrackedPublicationPreservesRetrySourceAndDurableActivityOrder(string branch, string outcome, bool patched, bool revisioned = true)
     {
         WorkflowContext context = CreateMockContext();
         context.IsReplaying.Returns(true);
+        context.IsPatched("memories-scoped-dedup-write-v1").Returns(patched);
+        context.IsPatched("memories-confirm-compatibility-publication-v1").Returns(patched);
+        context.IsPatched("memories-compatibility-duplicate-winner-v1").Returns(patched);
         context.IsPatched("memories-confirm-publication-before-success-v1").Returns(patched);
         context.IsPatched("memories-post-index-duplicate-confirmation-v1").Returns(true);
         context.IsPatched("memories-duplicate-published-winner-v1").Returns(true);
         const string unit = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
         context.InstanceId.Returns(unit);
-        var input = IngestionInputFactory.Create() with { SourceInventoryTracked = true, Revision = new(9, 1, 1) };
+        var input = IngestionInputFactory.Create() with { SourceInventoryTracked = true, Revision = revisioned ? new(9, 1, 1) : null };
         var dapr = Substitute.For<Dapr.Client.DaprClient>();
         WorkflowPayloadStoreEntry? stored = null;
         dapr.SaveStateAsync("statestore", Arg.Any<string>(), Arg.Do<WorkflowPayloadStoreEntry>(entry => stored = entry),
@@ -155,6 +214,20 @@ public class IngestionWorkflowTests
             (await payloads.ReadAsync(input.PayloadReference!, input.TenantId, unit, WorkflowPayloadKind.SourceBytes)).ShouldBe(source);
             await context.DidNotReceive().CallActivityAsync<bool>(nameof(RecordCaseActivityActivity),
                 Arg.Is<CaseActivityInput>(item => item.EventType == CaseActivityEventType.MemoryUnitIngested));
+        }
+
+        if (branch != "ordinary" && !revisioned)
+        {
+            await context.Received(1).CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity),
+                Arg.Is<SourceInventoryOutputInput>(output => output.MemoryUnitId == "winner" && output.RequirePublishedWinner == patched),
+                Arg.Any<WorkflowTaskOptions>());
+        }
+
+        if (branch != "early")
+        {
+            await context.Received(1).CallActivityAsync<DedupKeySaveResult>(nameof(SaveDedupKeyActivity),
+                Arg.Is<DedupKeyInput>(save => save.TenantId == (patched ? input.TenantId : null) && save.CaseId == (patched ? input.CaseId : null)),
+                Arg.Any<WorkflowTaskOptions>());
         }
 
         string bucket = branch == "early" ? "queued" : "indexing";
@@ -1058,8 +1131,10 @@ public class IngestionWorkflowTests
             Arg.Any<WorkflowTaskOptions>());
     }
 
-    [Fact]
-    public async Task RunAsync_RawEmbeddingNonProviderRateLimitFailure_ShouldPersistFailedUnitWithoutDurableProviderTimer()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RunAsync_RawEmbeddingNonProviderRateLimitFailure_ShouldPersistFailedUnitWithoutDurableProviderTimer(bool patched)
     {
         IngestionSettings settings = new()
         {
@@ -1070,11 +1145,13 @@ public class IngestionWorkflowTests
         };
         IngestionInput input = IngestionInputFactory.Create() with
         {
+            FailedRetry = new("prior", "original"),
             WorkflowConfiguration = IngestionWorkflowConfigurationCapture.Create(
                 settings,
                 new NaturalLanguageDescriptionOptions()),
         };
         WorkflowContext context = CreateMockContext();
+        context.IsPatched("memories-failed-unit-lineage-v1").Returns(patched);
         SetupPreIndexActivities(context, input);
         WorkflowTaskFailedException localRateLimitFailure = new(
             "activity failed",
@@ -1101,7 +1178,9 @@ public class IngestionWorkflowTests
         await context.DidNotReceive().CreateTimer(Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>());
         await context.Received().CallActivityAsync<bool>(
             nameof(PersistFailedUnitActivity),
-            Arg.Is<FailedUnitInput>(f => f!.Stage == "embedding"),
+            Arg.Is<FailedUnitInput>(f => f!.Stage == "embedding" && f.MemoryUnitId == "original"
+                && f.WorkflowInstanceId == (patched ? context.InstanceId : null)
+                && f.PreviousWorkflowInstanceId == (patched ? "prior" : null)),
             Arg.Any<WorkflowTaskOptions>());
     }
 

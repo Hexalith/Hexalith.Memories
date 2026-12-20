@@ -396,6 +396,9 @@ public class CaseServiceTests
         IDatabase db = Substitute.For<IDatabase>();
         IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
         redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
+        db.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(),
+            Arg.Is<RedisValue[]>(args => args.Length > 16 && args[16] == "observe"), Arg.Any<CommandFlags>())
+            .Returns(RedisResult.Create(RedisValue.EmptyString));
         db.ScriptEvaluateAsync(Arg.Is<string>(script => script.EndsWith("return observeRetries(ARGV[1])", StringComparison.Ordinal)),
             Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>()).Returns(RedisResult.Create(Array.Empty<RedisResult>()));
         db.HashGetAsync(Arg.Any<RedisKey>(), Arg.Is<RedisValue[]>(fields => fields.Length == 4 && fields[0] == "caseId"),

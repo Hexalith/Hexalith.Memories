@@ -32,6 +32,7 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
     private const string DedupWorkflowInstancePrefix = "dedup:";
     private const string CanonicalIndependentUnitIdPatch = "memories-canonical-independent-unit-id-v1";
     private const string ExtractionRetryClassificationPatch = "memories-extraction-retry-classification-v1";
+    private const string ExplicitPublicationPatch = "memories-explicit-publication-v1";
     private const string ExtractionRetryCount = "ExtractionRetryCount";
     private const string NaturalLanguageUnavailableWrappedRetryPatch = "memories-nl-description-unavailable-wrapped-retry-v1";
 
@@ -62,8 +63,10 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
 
         // Story 6.3 FR10: monotonic transition id used by CaseIngestionCounterActor for replay-idempotency.
         // The sequence is deterministic across replays because the workflow re-executes from the top.
-        bool confirmBeforeSuccess = input.SourceInventoryTracked && input.Revision is not null
-            && context.IsPatched("memories-confirm-publication-before-success-v1");
+        bool confirmBeforeSuccess = input.SourceInventoryTracked && (input.Revision is not null
+            ? context.IsPatched("memories-confirm-publication-before-success-v1")
+            : input.RefreshExistingSource ? context.IsPatched(ExplicitPublicationPatch)
+                : context.IsPatched("memories-confirm-compatibility-publication-v1"));
         int counterSeq = 0;
         Task<bool> UpdateCounter(string previous, string next) =>
             context.CallActivityAsync<bool>(
@@ -86,8 +89,10 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
 
             if (context.IsPatched("memories-ingestion-work-admission-v1"))
             {
-                _ = await WorkflowWorkAdmission.WaitAsync(context, new(input.TenantId, context.InstanceId, WorkKind.Ingestion),
-                    retryInitialRefusal: true);
+                _ = await WorkflowWorkAdmission.WaitAsync(context, new(input.TenantId, context.InstanceId, WorkKind.Ingestion)
+                {
+                    AdmissionFence = input.AdmissionFence,
+                }, retryInitialRefusal: true);
             }
 
             if (input.SourceInventoryTracked)
@@ -126,6 +131,7 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
 
                 if (input.RefreshExistingSource && !idempotency.IsSuperseded)
                 {
+                    if (confirmBeforeSuccess && context.IsPatched(ExplicitPublicationPatch)) { currentStage = "confirming-duplicate"; }
                     bool reconciled = await context.CallActivityAsync<bool>(nameof(ReconcileRefreshPublicationActivity),
                         new RefreshPublicationInput(input, idempotency.ExistingMemoryUnitId!), For(nameof(SaveDedupKeyActivity)));
                     if (!reconciled) { idempotency = idempotency with { IsSuperseded = true }; }
@@ -145,15 +151,11 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
 
                 if (input.SourceInventoryTracked)
                 {
-                    bool confirmed = await context.CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity),
-                        new SourceInventoryOutputInput(input.TenantId, input.SourceUri, context.InstanceId, input.CaseId, idempotency.ExistingMemoryUnitId!)
-                        {
-                            Revision = memoryUnitId == idempotency.ExistingMemoryUnitId ? input.Revision : null,
-                            RequirePublishedWinner = input.Revision is not null && !idempotency.IsSuperseded
-                                && context.IsPatched("memories-duplicate-published-winner-v1"),
-                        },
-                        For(nameof(SaveDedupKeyActivity)));
-                    if (!confirmed && input.Revision is not null && !idempotency.IsSuperseded)
+                    string? selectedToken = (idempotency.MatchedToken || input.RefreshExistingSource) && input.IdempotencyToken is { } token
+                        ? DedupKeyBuilder.BuildTokenKey(input.TenantId, input.CaseId, operationScope, token) : null;
+                    bool confirmed = await ConfirmDuplicateAsync(context, input, memoryUnitId, idempotency.ExistingMemoryUnitId!,
+                        confirmBeforeSuccess, For(nameof(SaveDedupKeyActivity)), selectedToken, idempotency.IsSuperseded);
+                    if (!confirmed && (input.Revision is not null || confirmBeforeSuccess) && !idempotency.IsSuperseded)
                     {
                         throw new InvalidOperationException("source-publication-ownership-lost");
                     }
@@ -546,9 +548,13 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
                 if (!input.RefreshExistingSource)
                 {
                     currentStage = "dedup";
+                    bool scopedDedup = context.IsPatched("memories-scoped-dedup-write-v1");
+                    DedupKeyInput SaveInput(string key) => scopedDedup
+                        ? new(key, memoryUnitId, traceContext) { TenantId = input.TenantId, CaseId = input.CaseId }
+                        : new(key, memoryUnitId, traceContext);
                     DedupKeySaveResult sourceSave = await context.CallActivityAsync<DedupKeySaveResult>(
                         nameof(SaveDedupKeyActivity),
-                        new DedupKeyInput(dedupKey, memoryUnitId, traceContext),
+                        SaveInput(dedupKey),
                         For(nameof(SaveDedupKeyActivity)));
 
                     if (IsDuplicateOwnedByAnother(sourceSave, memoryUnitId))
@@ -575,7 +581,7 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
                         string tokenDedupKey = DedupKeyBuilder.BuildTokenKey(input.TenantId, input.CaseId, operationScope, input.IdempotencyToken);
                         DedupKeySaveResult tokenSave = await context.CallActivityAsync<DedupKeySaveResult>(
                             nameof(SaveDedupKeyActivity),
-                            new DedupKeyInput(tokenDedupKey, memoryUnitId, traceContext),
+                            SaveInput(tokenDedupKey),
                             For(nameof(SaveDedupKeyActivity)));
 
                         if (IsDuplicateOwnedByAnother(tokenSave, memoryUnitId))
@@ -598,7 +604,7 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
                                 transientPayloads,
                                 compensationRetry,
                                 logger,
-                                UpdateCounter, confirmBeforeSuccess, input.SourceInventoryTracked ? input : null);
+                                UpdateCounter, confirmBeforeSuccess, input.SourceInventoryTracked ? input : null, tokenDedupKey);
                         }
                     }
                 }
@@ -674,7 +680,7 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
 
             if (input.RefreshExistingSource)
             {
-                currentStage = "refresh-publication";
+                currentStage = confirmBeforeSuccess && context.IsPatched(ExplicitPublicationPatch) ? "publishing" : "refresh-publication";
                 bool published = await context.CallActivityAsync<bool>(nameof(PublishRefreshActivity),
                     new RefreshPublicationInput(input, memoryUnitId), For(nameof(SaveDedupKeyActivity)));
                 if (!published)
@@ -691,7 +697,11 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
                     if (input.SourceInventoryTracked)
                     {
                         await context.CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity),
-                            new SourceInventoryOutputInput(input.TenantId, input.SourceUri, context.InstanceId, input.CaseId, memoryUnitId) { Revision = input.Revision },
+                            new SourceInventoryOutputInput(input.TenantId, input.SourceUri, context.InstanceId, input.CaseId, memoryUnitId)
+                            {
+                                Revision = input.Revision,
+                                Outcome = context.IsPatched(ExplicitPublicationPatch) ? SourcePublicationOutcome.CompensatedLoser : null,
+                            },
                             For(nameof(SaveDedupKeyActivity)));
                     }
                     context.SetCustomStatus("superseded");
@@ -702,8 +712,15 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
 
             async Task ConfirmPublicationAsync()
             {
+                bool explicitOutcome = context.IsPatched(ExplicitPublicationPatch);
                 bool committed = await context.CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity),
-                    new SourceInventoryOutputInput(input.TenantId, input.SourceUri, context.InstanceId, input.CaseId, memoryUnitId) { Revision = input.Revision },
+                    new SourceInventoryOutputInput(input.TenantId, input.SourceUri, context.InstanceId, input.CaseId, memoryUnitId)
+                    {
+                        Revision = input.Revision,
+                        Outcome = explicitOutcome ? SourcePublicationOutcome.Own : null,
+                        WinnerTokenKey = explicitOutcome && !string.IsNullOrWhiteSpace(input.IdempotencyToken)
+                            ? DedupKeyBuilder.BuildTokenKey(input.TenantId, input.CaseId, operationScope, input.IdempotencyToken) : null,
+                    },
                     For(nameof(SaveDedupKeyActivity)));
                 if (!committed)
                 {
@@ -748,7 +765,7 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
             context.SetCustomStatus("indexed");
             await CleanupTransientPayloadsAsync(context, input.TenantId, memoryUnitId, transientPayloads, compensationRetry, traceContext: traceContext);
 
-            if (input.SourceInventoryTracked && input.Revision is null)
+            if (!confirmBeforeSuccess && input.SourceInventoryTracked && input.Revision is null)
             {
                 await context.CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity),
                     new SourceInventoryOutputInput(input.TenantId, input.SourceUri, context.InstanceId, input.CaseId, memoryUnitId) { Revision = input.Revision },
@@ -1117,6 +1134,23 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
         => result.Status == DedupKeySaveStatus.DuplicateExisting
             && !string.Equals(result.MemoryUnitId, memoryUnitId, StringComparison.Ordinal);
 
+    private static Task<bool> ConfirmDuplicateAsync(WorkflowContext context, IngestionInput input, string candidate, string winner,
+        bool confirmBeforeSuccess, WorkflowTaskOptions retry, string? selectedToken, bool superseded = false)
+    {
+        bool requireWinner = !superseded && (input.Revision is not null
+            ? context.IsPatched("memories-duplicate-published-winner-v1")
+            : confirmBeforeSuccess && context.IsPatched("memories-compatibility-duplicate-winner-v1"));
+        bool explicitOutcome = context.IsPatched(ExplicitPublicationPatch);
+        return context.CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity),
+            new SourceInventoryOutputInput(input.TenantId, input.SourceUri, context.InstanceId, input.CaseId, winner)
+            {
+                Revision = candidate == winner ? input.Revision : null,
+                Outcome = !explicitOutcome ? null : superseded ? SourcePublicationOutcome.SupersededRefresh : SourcePublicationOutcome.Duplicate,
+                RequirePublishedWinner = !explicitOutcome && requireWinner,
+                WinnerTokenKey = !superseded && (explicitOutcome || (requireWinner && !input.RefreshExistingSource)) ? selectedToken : null,
+            }, retry);
+    }
+
     private static async Task<IngestionResult> CompletePostIndexDuplicateAsync(
         WorkflowContext context,
         string loserMemoryUnitId,
@@ -1128,7 +1162,8 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
         ILogger logger,
         Func<string, string, Task<bool>> updateCounter,
         bool confirmBeforeSuccess,
-        IngestionInput? trackedInput = null)
+        IngestionInput? trackedInput = null,
+        string? tokenDedupKey = null)
     {
         HashSet<string> postIndexBackends = new(StringComparer.OrdinalIgnoreCase) { "syntactic", "semantic", "graph" };
         if (nlSemanticTask is { IsCompletedSuccessfully: true })
@@ -1150,13 +1185,10 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
 
         async Task RecordWinnerAsync(IngestionInput trackedInput)
         {
-            bool confirmed = await context.CallActivityAsync<bool>(nameof(RecordSourceInventoryOutputActivity),
-                new SourceInventoryOutputInput(trackedInput.TenantId, trackedInput.SourceUri, context.InstanceId, trackedInput.CaseId, winnerMemoryUnitId)
-                {
-                    RequirePublishedWinner = trackedInput.Revision is not null && context.IsPatched("memories-duplicate-published-winner-v1"),
-                },
-                compensationRetry);
-            if (!confirmed && trackedInput.Revision is not null && context.IsPatched("memories-post-index-duplicate-confirmation-v1"))
+            bool confirmed = await ConfirmDuplicateAsync(context, trackedInput, loserMemoryUnitId, winnerMemoryUnitId,
+                confirmBeforeSuccess, compensationRetry, tokenDedupKey);
+            if (!confirmed && (trackedInput.Revision is null ? confirmBeforeSuccess
+                : context.IsPatched("memories-post-index-duplicate-confirmation-v1")))
             {
                 if (confirmBeforeSuccess) { throw new InvalidOperationException("source-publication-ownership-lost"); }
 
@@ -1345,6 +1377,14 @@ public partial class IngestionWorkflow : Workflow<IngestionInput, IngestionResul
                 input.CausationId,
                 input.CorrelationId,
                 input.TraceContext);
+            if (context.IsPatched("memories-failed-unit-lineage-v1"))
+            {
+                failedInput = failedInput with
+                {
+                    WorkflowInstanceId = context.InstanceId,
+                    PreviousWorkflowInstanceId = input.FailedRetry?.PreviousWorkflowInstanceId,
+                };
+            }
             await context.CallActivityAsync<bool>(nameof(PersistFailedUnitActivity), failedInput, retry);
         }
         catch (Exception persistEx)

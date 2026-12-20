@@ -73,9 +73,11 @@ public sealed partial class GraphQueryBuilder
             OPTIONAL MATCH (old)-[r]->(m)
             WHERE ((r.projectionKey=$projectionKey OR
                     ($initialPair AND r.projectionKey IS NULL AND (r.origin IS NULL OR r.origin=$origin))) AND
-                ((type(r)='CONTAINS' AND old.id<>$caseId) OR
-                 (type(r)='CAUSED_BY' AND old.id<>$causationId) OR
+                ((type(r)='CAUSED_BY' AND old.id<>$causationId) OR
                  (type(r)='CORRELATED_WITH' AND old.id<>$correlationId)))
+                OR (type(r)='CONTAINS' AND (NOT old:{{caseLabel}} OR coalesce(old.id,'')<>$caseId
+                    OR (NOT $initialPair AND (coalesce(old.schemaGeneration,0)<>$schemaGeneration
+                        OR coalesce(old.embeddingConfigurationEpoch,0)<>$embeddingConfigurationEpoch))))
                 OR (type(r) IN ['CAUSED_BY','CORRELATED_WITH','REFERENCES','ANNOTATES'] AND coalesce(old.caseId,'')<>$caseId)
             DELETE r
             WITH DISTINCT m, previousIsStub, stubCreatedAt
@@ -87,7 +89,11 @@ public sealed partial class GraphQueryBuilder
             MERGE (c)-[contains:CONTAINS]->(m)
             SET contains.projectionKey=$projectionKey, contains.sourceVersion=$sourceVersion, contains.confidence=$containsConfidence,
                 contains.origin=$origin, contains.createdAt=coalesce(contains.createdAt,$projectedAt)
-            WITH m, previousIsStub, stubCreatedAt
+            WITH m, previousIsStub, stubCreatedAt, min(id(contains)) AS retained
+            OPTIONAL MATCH ()-[duplicate:CONTAINS]->(m)
+            WHERE id(duplicate)<>retained
+            DELETE duplicate
+            WITH DISTINCT m, previousIsStub, stubCreatedAt
             OPTIONAL MATCH (erasedCause:MemoryUnitTombstone {id:$causationId})
             OPTIONAL MATCH (causeConflict {id:$causationId})
             WHERE (causeConflict:MemoryUnit OR causeConflict:MemoryUnitProjection OR causeConflict:MemoryUnitProjectionFence)
@@ -158,16 +164,22 @@ public sealed partial class GraphQueryBuilder
         string query = $$"""
             OPTIONAL MATCH (t:MemoryUnitTombstone {id:$id})
             OPTIONAL MATCH (m:{{label}} {id:$id{{pair}}})
-            WITH t, m
+            OPTIONAL MATCH (owner)-[:CONTAINS]->(m)
+            WITH t, m, count(owner) AS owners,
+                sum(CASE WHEN owner:{{(revision.IsInitialPair ? "Case" : "CaseProjection")}} AND owner.id=$caseId
+                    AND ($initial OR (owner.schemaGeneration=$schema AND owner.embeddingConfigurationEpoch=$epoch))
+                    THEN 1 ELSE 0 END) AS scoped
             MATCH (f:MemoryUnitProjectionFence {documentKey:$key,caseId:$caseId})
             WHERE t IS NULL AND (m.caseId IS NULL OR m.caseId=$caseId)
                 AND (m.projectionKey IS NULL OR m.projectionKey=$key)
-                AND (f.sourceVersion>$version OR m.sourceVersion>=$version)
+                AND (f.sourceVersion>$version OR m.sourceVersion>$version
+                    OR (m.sourceVersion=$version AND m.caseId=$caseId AND m.projectionKey=$key AND owners=1 AND scoped=1))
             RETURN f.id
             """;
         return (query, new Dictionary<string, object>(StringComparer.Ordinal)
         {
             ["key"] = GetProjectionKey(input.TenantId, input.CaseId, input.MemoryUnitId, revision),
+            ["initial"] = revision.IsInitialPair,
             ["id"] = input.MemoryUnitId, ["caseId"] = input.CaseId, ["version"] = revision.SourceVersion,
             ["schema"] = revision.SchemaGeneration, ["epoch"] = revision.EmbeddingConfigurationEpoch,
         });
@@ -234,8 +246,8 @@ public sealed partial class GraphQueryBuilder
     }
 
     /// <inheritdoc/>
-    public (string Query, IDictionary<string, object> Parameters) BuildCheckUnitErasure(string caseId, string memoryUnitId, bool installFence, bool unscheduled = false)
-        => UnitErasure(caseId, memoryUnitId, unscheduled, installFence
+    public (string Query, IDictionary<string, object> Parameters) BuildCheckUnitErasure(string caseId, string memoryUnitId, bool installFence, bool unscheduled = false, bool requireStub = false)
+        => UnitErasure(caseId, memoryUnitId, unscheduled, requireStub, installFence
             ? """
               MERGE (tombstone:MemoryUnitTombstone {id:$id})
               SET tombstone.caseId=$caseId, tombstone.stubOnly=stubOnly
@@ -243,13 +255,13 @@ public sealed partial class GraphQueryBuilder
             : string.Empty);
 
     /// <inheritdoc/>
-    public (string Query, IDictionary<string, object> Parameters) BuildEraseUnitProjections(string caseId, string memoryUnitId, bool unscheduled = false)
-        => UnitErasure(caseId, memoryUnitId, unscheduled, """
+    public (string Query, IDictionary<string, object> Parameters) BuildEraseUnitProjections(string caseId, string memoryUnitId, bool unscheduled = false, bool requireStub = false)
+        => UnitErasure(caseId, memoryUnitId, unscheduled, requireStub, """
             WITH nodes, stubOnly, t WHERE t.caseId=$caseId AND t.stubOnly=stubOnly
             FOREACH (node IN nodes | DETACH DELETE node)
             """);
 
-    private static (string Query, IDictionary<string, object> Parameters) UnitErasure(string caseId, string unit, bool unscheduled, string mutation)
+    private static (string Query, IDictionary<string, object> Parameters) UnitErasure(string caseId, string unit, bool unscheduled, bool requireStub, string mutation)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(caseId);
         ArgumentException.ThrowIfNullOrWhiteSpace(unit);
@@ -268,14 +280,16 @@ public sealed partial class GraphQueryBuilder
                     THEN 1 ELSE 0 END) AS conflicts,
                 sum(CASE WHEN m IS NULL OR ((m.projectionStub=true OR m.annotationStub=true) AND m.isStub=true AND m.caseId=$caseId
                     AND m.sourceVersion IS NULL AND m.content IS NULL AND m.projectionKey IS NULL
+                    AND m.contentHash IS NULL AND m.sourceUri IS NULL AND m.indexedAt IS NULL AND m.metadataJson IS NULL
                     AND m.stubCreatedAt IS NOT NULL AND c IS NULL AND NOT m:MemoryUnitProjectionFence)
                     THEN 0 ELSE 1 END) AS materialized
-            WITH t, nodes, materialized=0 AND (size(nodes)>0 OR coalesce(t.stubOnly,false)) AS stubOnly
+            WITH t, nodes, conflicts, materialized, materialized=0 AND (size(nodes)>0 OR coalesce(t.stubOnly,false)) AS stubOnly
             WHERE conflicts=0 AND (t.caseId IS NULL OR t.caseId=$caseId)
                 AND (NOT $unscheduled OR materialized=0)
+                AND (NOT $requireStub OR (stubOnly AND (t IS NULL OR (t.caseId=$caseId AND t.stubOnly=true))))
             """;
         return (check + "\n" + mutation + "\nRETURN CASE WHEN stubOnly THEN 'stub' ELSE 'unit' END AS scope",
-            new Dictionary<string, object>(StringComparer.Ordinal) { ["id"] = unit, ["caseId"] = caseId, ["unscheduled"] = unscheduled });
+            new Dictionary<string, object>(StringComparer.Ordinal) { ["id"] = unit, ["caseId"] = caseId, ["unscheduled"] = unscheduled, ["requireStub"] = requireStub });
     }
 
     private static string GetProjectionKey(string tenantId, string caseId, string memoryUnitId, ProjectionRevision revision)

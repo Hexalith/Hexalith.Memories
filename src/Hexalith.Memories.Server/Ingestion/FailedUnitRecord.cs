@@ -28,6 +28,9 @@ internal sealed record FailedUnitRecord(
     string? CausationId = null,
     string? CorrelationId = null)
 {
+    /// <summary>Unique retry identity bound to a successful claim before admission.</summary>
+    internal string? RetryAttemptId { get; init; }
+
     /// <summary>Exact hash observed before source validation, including optional and legacy fields.</summary>
     internal StackExchange.Redis.HashEntry[]? ObservedFields { get; init; }
 }

@@ -38,7 +38,7 @@ internal sealed class StartAdmittedWorkBatchActivity(WorkAdmission admission)
         {
             WorkAdmissionInput input = inputs[i];
             WorkReservation? work = input.Existing
-                ?? await admission.ReserveAsync(input.TenantId, input.WorkId, input.Kind, context.InstanceId, CancellationToken.None)
+                ?? await admission.ReserveExecutingAsync(input.TenantId, input.WorkId, input.Kind, context.InstanceId)
                     .ConfigureAwait(false);
             if (work is null)
             {

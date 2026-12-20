@@ -118,7 +118,7 @@ public sealed class RefreshPublicationIntegrationTests(RedisStackFixture redis, 
         var publication = new RefreshPublicationStore(redis.Connection, inventory, graph.Connection);
         ProjectionRevision? revision = revisioned ? new(2, 1, 1) : null;
         Task<bool> PublishAsync() => publication.CommitOrdinaryAsync(tenant, caseId, source, unit, token, revision);
-        Task<bool> DuplicateAsync() => publication.CommitOrdinaryAsync(tenant, caseId, source, unit, token, requirePublishedWinner: true);
+        Task<bool> DuplicateAsync() => publication.CommitOrdinaryAsync(tenant, caseId, source, unit, token, outcome: SourcePublicationOutcome.Duplicate);
         string set = SourcePublicationVisibility.Keys(tenant, unit);
         string syntax = IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit);
         string vector = IndexSchemaDefinitions.BuildSemanticKey(tenant, unit);
@@ -169,7 +169,7 @@ public sealed class RefreshPublicationIntegrationTests(RedisStackFixture redis, 
         (await DuplicateAsync()).ShouldBeFalse();
         (await db.HashGetAsync(syntax, SourcePublicationVisibility.Field)).ToString().ShouldBe("0");
         (await PublishAsync()).ShouldBeTrue();
-        (await publication.CommitOrdinaryAsync(tenant, caseId, source, unit, token)).ShouldBeTrue();
+        (await publication.CommitOrdinaryAsync(tenant, caseId, source, unit, token, outcome: SourcePublicationOutcome.Duplicate)).ShouldBeTrue();
         (await db.HashGetAsync(syntax, SourcePublicationVisibility.Field)).ToString().ShouldBe("1");
         (await db.HashGetAsync(vector, SourcePublicationVisibility.Field)).ToString().ShouldBe("1");
         (await DuplicateAsync()).ShouldBeTrue();
@@ -186,7 +186,15 @@ public sealed class RefreshPublicationIntegrationTests(RedisStackFixture redis, 
         }
         await db.StringSetAsync(SourcePublicationVisibility.Tombstone(tenant, unit), "1");
         (await DuplicateAsync()).ShouldBeFalse();
-        (await publication.CommitOrdinaryAsync(tenant, caseId, source, unit, token)).ShouldBeTrue();
+        (await publication.CommitOrdinaryAsync(tenant, caseId, source, unit, token)).ShouldBeFalse();
+        var output = new RecordSourceInventoryOutputActivity(inventory, publication);
+        (await output.RunAsync(null!, new(tenant, source, unit, caseId, unit) { Revision = revision })).ShouldBeFalse();
+        (await db.StringGetAsync(pointer)).ToString().ShouldBe(unit);
+        // A compensated compatibility loser no longer owns the pointer. Only
+        // explicit loser provenance may be recorded and never as a publication.
+        await db.StringSetAsync(pointer, "live-winner");
+        (await publication.CommitOrdinaryAsync(tenant, caseId, source, unit, token)).ShouldBeFalse();
+        (await db.StringGetAsync(pointer)).ToString().ShouldBe("live-winner");
     }
 
     [Theory]
@@ -235,7 +243,7 @@ public sealed class RefreshPublicationIntegrationTests(RedisStackFixture redis, 
 
         await db.SetAddAsync(set, omitted);
         (await publication.CommitOrdinaryAsync(tenant, caseId, source, unit, token, revision)).ShouldBeTrue();
-        (await publication.CommitOrdinaryAsync(tenant, caseId, source, unit, token)).ShouldBeTrue();
+        (await publication.CommitOrdinaryAsync(tenant, caseId, source, unit, token, outcome: SourcePublicationOutcome.Duplicate)).ShouldBeTrue();
         foreach (string key in documents)
         {
             (await db.HashGetAsync(key, SourcePublicationVisibility.Field)).ToString().ShouldBe("1");
@@ -243,6 +251,223 @@ public sealed class RefreshPublicationIntegrationTests(RedisStackFixture redis, 
 
         await db.SetRemoveAsync(set, omitted);
         (await publication.CommitOrdinaryAsync(tenant, caseId, source, unit, token)).ShouldBeFalse();
+    }
+
+    /// <summary>Own output requires the source pointer before visibility and through the final inventory CAS.</summary>
+    [Theory]
+    [InlineData("removed", false)]
+    [InlineData("replaced", false)]
+    [InlineData("missing-syntax", false)]
+    [InlineData("live", true)]
+    [InlineData("removed", true)]
+    [InlineData("replaced", true)]
+    [InlineData("token", true)]
+    [InlineData("hidden", true)]
+    [InlineData("missing-syntax", true)]
+    [InlineData("foreign", true)]
+    [InlineData("erased", true)]
+    [InlineData("case", true)]
+    [InlineData("tenant", true)]
+    public async Task OwnOutputRequiresCurrentVisiblePublication(string fault, bool final)
+    {
+        string tenant = "a" + Guid.NewGuid().ToString("N")[..19];
+        const string caseId = "case", source = "urn:fixture:source", unit = "producer";
+        var token = TestContext.Current.CancellationToken;
+        var db = redis.Connection.GetDatabase();
+        var codec = new QueryCursorCodec(new EphemeralDataProtectionProvider(), "own");
+        var store = new SourceInventoryStore(redis.Connection, codec);
+        var input = IngestionInputFactory.Create(tenant, caseId, source) with { IdempotencyToken = final ? "token" : null };
+        await store.AdmitAsync(unit, input, token);
+        await store.RecordCandidateAsync(tenant, source, unit, unit, token);
+        string syntax = IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit);
+        await SourcePublicationVisibility.WriteAsync(db, tenant, unit, syntax,
+            [new("tenantId", tenant), new("caseId", caseId), new("id", unit), new("sourceUri", source)], true, caseId, source);
+        string pointer = DedupKeyBuilder.BuildKey(tenant, caseId, source);
+        string tokenKey = DedupKeyBuilder.BuildTokenKey(tenant, caseId, "token");
+        var save = new SaveDedupKeyActivity(redis.Connection);
+        foreach (string key in final ? new[] { pointer, tokenKey } : new[] { pointer })
+        {
+            (await save.RunAsync(null!, new(key, unit) { TenantId = tenant, CaseId = caseId })).MemoryUnitId.ShouldBe(unit);
+        }
+        var publication = new RefreshPublicationStore(redis.Connection, store, graph.Connection);
+        async Task InterleaveAsync()
+        {
+            switch (fault)
+            {
+                case "removed": await db.KeyDeleteAsync(pointer); break;
+                case "replaced": await db.StringSetAsync(pointer, "other"); break;
+                case "token": await db.StringSetAsync(tokenKey, "other"); break;
+                case "hidden": await db.HashSetAsync(syntax, SourcePublicationVisibility.Field, "0"); break;
+                case "missing-syntax": await db.KeyDeleteAsync(syntax); break;
+                case "foreign": await db.HashSetAsync(syntax, "tenantId", "b" + tenant[1..]); break;
+                case "erased": await db.StringSetAsync(SourcePublicationVisibility.Tombstone(tenant, unit), "1"); break;
+                case "case": await db.StringSetAsync(PersistFailedUnitActivity.BuildCaseFenceKey(tenant, caseId), "1"); break;
+                case "tenant": await db.StringSetAsync(TenantIngestionOwnership.Fence(tenant), "1"); break;
+            }
+        }
+
+        if (final)
+        {
+            var connection = Substitute.For<IConnectionMultiplexer>();
+            connection.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(RetryDatabaseInterception.Create(db,
+                (script, _) => script.Contains("source-inventory-alias-capacity", StringComparison.Ordinal), InterleaveAsync));
+            store = new SourceInventoryStore(connection, codec);
+        }
+        else { await InterleaveAsync(); }
+        var activity = new RecordSourceInventoryOutputActivity(store, publication);
+        var output = new SourceInventoryOutputInput(tenant, source, unit, caseId, unit)
+        {
+            Outcome = final ? SourcePublicationOutcome.Own : null,
+            WinnerTokenKey = final ? tokenKey : null,
+        };
+        if (final && fault != "live")
+        {
+            await Should.ThrowAsync<InvalidOperationException>(() => activity.RunAsync(null!, output));
+        }
+        else { (await activity.RunAsync(null!, output)).ShouldBe(fault == "live"); }
+
+        var retained = (await store.ReadAsync(tenant, source, null, 100, token)).Entries.ShouldHaveSingleItem();
+        retained.State.ShouldBe(fault == "live" ? "Completed" : "Admitted");
+        retained.MemoryUnitId.ShouldBe(fault == "live" ? unit : null);
+        if (fault == "live")
+        {
+            (await activity.RunAsync(null!, output)).ShouldBeTrue();
+            await db.KeyDeleteAsync(tokenKey);
+            (await activity.RunAsync(null!, output)).ShouldBeFalse();
+        }
+        if (fault == "removed") { (await db.KeyExistsAsync(pointer)).ShouldBeFalse(); }
+        if (fault == "replaced") { (await db.StringGetAsync(pointer)).ToString().ShouldBe("other"); }
+        if (fault == "token") { (await db.StringGetAsync(tokenKey)).ToString().ShouldBe("other"); }
+        if (fault == "missing-syntax") { (await db.KeyExistsAsync(syntax)).ShouldBeFalse(); }
+        else if (!final || fault == "hidden") { (await db.HashGetAsync(syntax, SourcePublicationVisibility.Field)).ToString().ShouldBe("0"); }
+    }
+
+    /// <summary>Publication alone cannot acknowledge a refresh after its token or visibility changes.</summary>
+    [Theory]
+    [InlineData("token")]
+    [InlineData("hidden")]
+    public async Task RefreshConfirmationRetainsAnIncompleteCandidateUntilVisible(string fault)
+    {
+        string tenant = "a" + Guid.NewGuid().ToString("N")[..19];
+        const string caseId = "case", source = "urn:fixture:refresh", unit = "candidate";
+        var token = TestContext.Current.CancellationToken;
+        var db = redis.Connection.GetDatabase();
+        var codec = new QueryCursorCodec(new EphemeralDataProtectionProvider(), "refresh");
+        var inventory = new SourceInventoryStore(redis.Connection, codec);
+        var publication = new RefreshPublicationStore(redis.Connection, inventory, graph.Connection);
+        var input = Input(tenant, caseId, source, "next", "refresh", 1, null);
+        input = input with { RefreshIdentityDigest = await publication.PrepareAsync(input, token) };
+        await inventory.AdmitAsync(unit, input, token);
+        await inventory.RecordCandidateAsync(tenant, source, unit, unit, token);
+        string syntax = IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit);
+        await SourcePublicationVisibility.WriteAsync(db, tenant, unit, syntax,
+            [new("tenantId", tenant), new("caseId", caseId), new("id", unit), new("sourceUri", source)], true, caseId, source);
+        string tokenKey = DedupKeyBuilder.BuildTokenKey(tenant, caseId, IngestionAcceptanceIdentity.OperationIngestRefresh, "refresh");
+        var connection = Substitute.For<IConnectionMultiplexer>();
+        connection.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(RetryDatabaseInterception.Create(db,
+            (script, _) => script.Contains("source-inventory-alias-capacity", StringComparison.Ordinal),
+            () => fault == "token" ? db.StringSetAsync(tokenKey, "other") : db.HashSetAsync(syntax, SourcePublicationVisibility.Field, "0")));
+        var activity = new PublishRefreshActivity(publication, new SourceInventoryStore(connection, codec));
+        await Should.ThrowAsync<InvalidOperationException>(() => activity.RunAsync(null!, new(input, unit)));
+        (await inventory.ReadAsync(tenant, source, null, 100, token)).Entries.ShouldHaveSingleItem().State.ShouldBe("Admitted");
+        (await db.StringGetAsync(DedupKeyBuilder.BuildKey(tenant, caseId, source))).ToString().ShouldBe(unit);
+
+        var restarted = new PublishRefreshActivity(publication, inventory);
+        await Should.ThrowAsync<InvalidOperationException>(() => restarted.RunAsync(null!, new(input, unit)));
+        (await inventory.ReadAsync(tenant, source, null, 100, token)).Entries.ShouldHaveSingleItem().State.ShouldBe("Admitted");
+        await db.StringSetAsync(tokenKey, unit);
+        await db.HashSetAsync(syntax, SourcePublicationVisibility.Field, "1");
+        (await restarted.RunAsync(null!, new(input, unit))).ShouldBeTrue();
+        (await inventory.ReadAsync(tenant, source, null, 100, token)).Entries.ShouldHaveSingleItem().State.ShouldBe("Completed");
+    }
+
+    /// <summary>Both duplicate paths must still own a visible winner when inventory commits.</summary>
+    [Theory]
+    [InlineData("live", false)]
+    [InlineData("live", true)]
+    [InlineData("removed", false)]
+    [InlineData("replaced", false)]
+    [InlineData("erased", false)]
+    [InlineData("case", false)]
+    [InlineData("tenant", false)]
+    [InlineData("token", false)]
+    [InlineData("removed", true)]
+    [InlineData("replaced", true)]
+    [InlineData("erased", true)]
+    [InlineData("case", true)]
+    [InlineData("token", true)]
+    [InlineData("hidden", true)]
+    public async Task CompatibilityWinnerIsCheckedThroughFinalCompletion(string mode, bool postIndex)
+    {
+        string tenant = "a" + Guid.NewGuid().ToString("N")[..19];
+        const string caseId = "case", source = "urn:fixture:source", winner = "winner", loser = "loser";
+        var token = TestContext.Current.CancellationToken;
+        var db = redis.Connection.GetDatabase();
+        var codec = new QueryCursorCodec(new EphemeralDataProtectionProvider(), "winner");
+        var store = new SourceInventoryStore(redis.Connection, codec);
+        await store.AdmitAsync(loser, IngestionInputFactory.Create(tenant, caseId, source), token);
+        await store.RecordCandidateAsync(tenant, source, loser, loser, token);
+        string syntax = IndexSchemaDefinitions.BuildSyntacticKey(tenant, winner);
+        await SourcePublicationVisibility.WriteAsync(db, tenant, winner, syntax,
+            [new("tenantId", tenant), new("caseId", caseId), new("id", winner), new("sourceUri", source)], true, caseId, source);
+        string pointer = DedupKeyBuilder.BuildKey(tenant, caseId, source);
+        string selected = mode == "token" ? DedupKeyBuilder.BuildTokenKey(tenant, caseId, "ingest-file", "token") : pointer;
+        await db.StringSetAsync(pointer, winner);
+        await db.StringSetAsync(selected, winner);
+        var publication = new RefreshPublicationStore(redis.Connection, store, graph.Connection);
+        (await publication.CommitOrdinaryAsync(tenant, caseId, source, winner, token)).ShouldBeTrue();
+        string observed;
+        if (postIndex)
+        {
+            observed = (await new SaveDedupKeyActivity(redis.Connection).RunAsync(null!, new(selected, loser)
+                { TenantId = tenant, CaseId = caseId })).MemoryUnitId;
+        }
+        else
+        {
+            var result = await new CheckIdempotencyActivity(redis.Connection).RunAsync(null!,
+                new(source, tenant, caseId, mode == "token" ? "token" : null));
+            result.MatchedToken.ShouldBe(mode == "token");
+            observed = result.ExistingMemoryUnitId!;
+        }
+        observed.ShouldBe(winner);
+        async Task InterleaveAsync()
+        {
+            switch (mode)
+            {
+                case "removed": await db.KeyDeleteAsync(pointer); break;
+                case "token":
+                case "replaced": await db.StringSetAsync(selected, "other"); break;
+                case "erased": await db.StringSetAsync(SourcePublicationVisibility.Tombstone(tenant, winner), "1"); break;
+                case "case": await db.StringSetAsync(PersistFailedUnitActivity.BuildCaseFenceKey(tenant, caseId), "1"); break;
+                case "tenant": await db.StringSetAsync(TenantIngestionOwnership.Fence(tenant), "1"); break;
+                case "hidden": await db.HashSetAsync(syntax, SourcePublicationVisibility.Field, "0"); break;
+            }
+        }
+        if (postIndex)
+        {
+            var connection = Substitute.For<IConnectionMultiplexer>();
+            connection.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(RetryDatabaseInterception.Create(db,
+                (script, _) => script.Contains("source-inventory-alias-capacity", StringComparison.Ordinal), InterleaveAsync));
+            store = new SourceInventoryStore(connection, codec);
+        }
+        else { await InterleaveAsync(); }
+        var activity = new RecordSourceInventoryOutputActivity(store, publication);
+        var output = new SourceInventoryOutputInput(tenant, source, loser, caseId, observed)
+        {
+            RequirePublishedWinner = postIndex || mode == "token",
+            WinnerTokenKey = mode == "token" ? selected : null,
+        };
+        if (postIndex && mode != "live")
+        {
+            (await Should.ThrowAsync<InvalidOperationException>(() => activity.RunAsync(null!, output)))
+                .Message.ShouldBe("source-inventory-projection-ownership-lost");
+        }
+        else { (await activity.RunAsync(null!, output)).ShouldBe(mode == "live"); }
+        (await activity.RunAsync(null!, output)).ShouldBe(mode == "live");
+        (await store.ReadAsync(tenant, source, null, 100, token)).Entries.ShouldHaveSingleItem().MemoryUnitId
+            .ShouldBe(mode == "live" ? winner : null);
+        (await db.HashGetAsync(syntax, SourcePublicationVisibility.Field)).ToString().ShouldBe(mode == "hidden" ? "0" : "1");
+        if (mode is "replaced" or "token") { (await db.StringGetAsync(selected)).ToString().ShouldBe("other"); }
     }
 
     [Fact]
@@ -268,10 +493,10 @@ public sealed class RefreshPublicationIntegrationTests(RedisStackFixture redis, 
         var output = new SourceInventoryOutputInput(tenant, source, unit, caseId, unit) { Revision = new(1, 1, 1) };
         (await activity.RunAsync(null!, output)).ShouldBeFalse();
         (await Should.ThrowAsync<InvalidOperationException>(() =>
-            inventory.CompleteAsync(tenant, source, unit, caseId, unit, token, output.Revision)))
+            inventory.CompleteAsync(tenant, source, unit, caseId, unit, token, SourcePublicationOutcome.Own, output.Revision)))
             .Message.ShouldBe("source-inventory-projection-ownership-lost");
         await Should.ThrowAsync<InvalidOperationException>(() =>
-            inventory.CompleteAsync(tenant, source, unit, caseId, unit, token, requirePublishedWinner: true));
+            inventory.CompleteAsync(tenant, source, unit, caseId, unit, token, outcome: SourcePublicationOutcome.Duplicate));
         (await database.StringGetAsync(inventoryKey)).ShouldBe(prior);
         (await database.HashGetAsync(document, SourcePublicationVisibility.Field)).ShouldBe((RedisValue)"0");
 
@@ -289,12 +514,12 @@ public sealed class RefreshPublicationIntegrationTests(RedisStackFixture redis, 
             [(member, [new("tenantId", tenant), new("caseId", caseId), new("memoryUnitId", unit)])], true, source);
         string pointer = DedupKeyBuilder.BuildKey(tenant, caseId, source);
         await database.KeyDeleteAsync(pointer);
-        await Should.ThrowAsync<InvalidOperationException>(() => inventory.CompleteAsync(tenant, source, unit, caseId, unit, token, current.Revision));
-        await Should.ThrowAsync<InvalidOperationException>(() => inventory.CompleteAsync(tenant, source, unit, caseId, unit, token, requirePublishedWinner: true));
+        await Should.ThrowAsync<InvalidOperationException>(() => inventory.CompleteAsync(tenant, source, unit, caseId, unit, token, SourcePublicationOutcome.Own, current.Revision));
+        await Should.ThrowAsync<InvalidOperationException>(() => inventory.CompleteAsync(tenant, source, unit, caseId, unit, token, outcome: SourcePublicationOutcome.Duplicate));
         await database.StringSetAsync(pointer, unit);
         string tombstone = SourcePublicationVisibility.Tombstone(tenant, unit);
         await database.StringSetAsync(tombstone, "1");
-        await Should.ThrowAsync<InvalidOperationException>(() => inventory.CompleteAsync(tenant, source, unit, caseId, unit, token, current.Revision));
+        await Should.ThrowAsync<InvalidOperationException>(() => inventory.CompleteAsync(tenant, source, unit, caseId, unit, token, SourcePublicationOutcome.Own, current.Revision));
         (await database.StringGetAsync(inventoryKey)).ShouldBe(prior);
         await database.KeyDeleteAsync(tombstone);
         (await activity.RunAsync(null!, output with { Revision = new(2, 1, 1) })).ShouldBeTrue();

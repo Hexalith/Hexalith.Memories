@@ -5,6 +5,7 @@ using Dapr.Workflow;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Cases;
+using Hexalith.Memories.Server.Ingestion;
 
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -41,7 +42,12 @@ public class RecordCaseActivityActivityTests
         result.ShouldBeTrue();
         var call = db.ReceivedCalls().Single(call => call.GetMethodInfo().Name == nameof(IDatabase.ScriptEvaluateAsync));
         var keys = (RedisKey[])call.GetArguments()[1]!;
-        keys.ShouldBe(["tenant-1:case:case-001:activity", "tenant-1:case:case-001:activity:summary"]);
+        keys.ShouldBe([
+            "tenant-1:case:case-001:activity",
+            "tenant-1:case:case-001:activity:summary",
+            "tenant-1:case:case-001:failed-units-closed",
+            TenantIngestionOwnership.Fence("tenant-1"),
+        ]);
     }
 
     [Fact]

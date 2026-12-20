@@ -116,10 +116,14 @@ public sealed class MemoryUnitIdStabilityContractTests
     [Fact]
     public void TtlLessDedupWrite_IsTiedToCodeAndDoc()
     {
-        // Doc <-> code tie: SaveDedupKeyActivity must keep writing the source-URI record with expiry: null.
+        // The atomic script must return the live winner before writing a permanent pointer.
+        // DedupExcludesTerminalWinners exercises both key types and checks the actual Redis TTL.
         string activity = ReadRepoFile("src", "Hexalith.Memories.Server", "Activities", "Ingestion", "SaveDedupKeyActivity.cs");
-        activity.ShouldContain("expiry: null", Case.Sensitive, "SaveDedupKeyActivity must keep writing the permanent dedup record with expiry: null — a non-null TTL would silently weaken the MemoryUnitId stability guarantee.");
-        activity.ShouldContain("When.NotExists", Case.Sensitive, "SaveDedupKeyActivity must keep the permanent dedup record first-writer-wins so a race loser cannot overwrite the winning MemoryUnitId.");
+        activity.ShouldContain("local current=redis.call('GET',KEYS[1])", Case.Sensitive);
+        activity.ShouldContain("current~=ARGV[1] and redis.call('EXISTS',ARGV[3]..current)==0", Case.Sensitive);
+        activity.ShouldContain("return 'winner:'..current", Case.Sensitive);
+        activity.ShouldContain("redis.call('SET',KEYS[1],ARGV[2])", Case.Sensitive);
+        activity.ShouldContain("ownershipCheck: CheckSave", Case.Sensitive);
 
         string guarantee = ReadDocument().GetSection("2. The stability guarantee");
         guarantee.ShouldContain("expiry: null", Case.Sensitive);

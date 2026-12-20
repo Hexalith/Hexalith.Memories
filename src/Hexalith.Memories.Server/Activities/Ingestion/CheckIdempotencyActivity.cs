@@ -10,6 +10,7 @@ using Hexalith.Memories.Server.Activities;
 using Dapr.Workflow;
 
 using Hexalith.Memories.EventStore;
+using Hexalith.Memories.Server.Ingestion;
 
 using StackExchange.Redis;
 
@@ -46,14 +47,14 @@ public sealed class CheckIdempotencyActivity : WorkflowTraceLinkedActivity<Idemp
                 : Hexalith.Memories.Server.Ingestion.IngestionAcceptanceIdentity.OperationIngestFile;
             (string operationScope, string rawToken) = DedupKeyBuilder.DecodeScopedToken(input.IdempotencyToken, defaultScope);
             string tokenKey = DedupKeyBuilder.BuildTokenKey(input.TenantId, input.CaseId, operationScope, rawToken);
-            IdempotencyResult tokenResult = await CheckKeyAsync(db, tokenKey).ConfigureAwait(false);
+            IdempotencyResult tokenResult = await CheckKeyAsync(db, tokenKey, input).ConfigureAwait(false);
             if (!tokenResult.IsDuplicate && input.RefreshExistingSource)
             {
                 string legacyTokenKey = DedupKeyBuilder.BuildTokenKey(input.TenantId, input.CaseId, rawToken);
                 if (!string.Equals(legacyTokenKey, tokenKey, StringComparison.Ordinal)
                     && await db.KeyExistsAsync("refresh-token-binding:" + legacyTokenKey).ConfigureAwait(false))
                 {
-                    tokenResult = await CheckKeyAsync(db, legacyTokenKey).ConfigureAwait(false);
+                    tokenResult = await CheckKeyAsync(db, legacyTokenKey, input).ConfigureAwait(false);
                 }
             }
 
@@ -66,16 +67,16 @@ public sealed class CheckIdempotencyActivity : WorkflowTraceLinkedActivity<Idemp
                         input.TenantId, tokenResult.ExistingMemoryUnitId!)).ConfigureAwait(false);
                     return tokenResult with { IsSuperseded = erased || current.ToString() != tokenResult.ExistingMemoryUnitId };
                 }
-                return tokenResult;
+                return tokenResult with { MatchedToken = true };
             }
         }
 
         if (input.RefreshExistingSource) { return new IdempotencyResult(false, null); }
         string sourceKey = DedupKeyBuilder.BuildKey(input.TenantId, input.CaseId, input.SourceUri);
-        return await CheckKeyAsync(db, sourceKey).ConfigureAwait(false);
+        return await CheckKeyAsync(db, sourceKey, input).ConfigureAwait(false);
     }
 
-    private static async Task<IdempotencyResult> CheckKeyAsync(IDatabase db, string dedupKey)
+    private static async Task<IdempotencyResult> CheckKeyAsync(IDatabase db, string dedupKey, IdempotencyInput input)
     {
         RedisValue existing = await db.StringGetAsync(dedupKey).ConfigureAwait(false);
 
@@ -84,8 +85,21 @@ public sealed class CheckIdempotencyActivity : WorkflowTraceLinkedActivity<Idemp
             return new IdempotencyResult(false, null);
         }
 
-        return existing.HasValue
-            ? new IdempotencyResult(true, existing.ToString())
-            : new IdempotencyResult(false, null);
+        // Refresh tokens retain the explicit superseded result above. Ordinary
+        // duplicates need a live winner at the exact pointer observed here.
+        if (existing.IsNullOrEmpty) { return new(false, null); }
+        if (!input.RefreshExistingSource)
+        {
+            const string check = """
+                if redis.call('GET',KEYS[1])~=ARGV[1] then return 0 end
+                return redis.call('EXISTS',KEYS[2],KEYS[3],KEYS[4])==0 and 1 or 0
+                """;
+            RedisResult live = await db.ScriptEvaluateAsync(check,
+                [dedupKey, TenantIngestionOwnership.Fence(input.TenantId), PersistFailedUnitActivity.BuildCaseFenceKey(input.TenantId, input.CaseId),
+                    SourcePublicationVisibility.Tombstone(input.TenantId, existing.ToString())], [existing]).ConfigureAwait(false);
+            if ((long)live != 1) { return new(false, null); }
+        }
+
+        return new(true, existing.ToString());
     }
 }

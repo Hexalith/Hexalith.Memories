@@ -28,6 +28,20 @@ using StackExchange.Redis;
 public class DeleteTenantDataKeysActivityTests
 {
     [Fact]
+    public async Task RunAsync_ShouldRefuseWildcardTenantBeforeAccessingRedis()
+    {
+        IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
+        DeleteTenantDataKeysActivity activity = new(
+            redis, Substitute.For<IAggregateCaseMappingStore>(), Substitute.For<IObservedEventTypeStore>(),
+            CreateLifetime(), NullLogger<DeleteTenantDataKeysActivity>.Instance, null,
+            Substitute.For<IDaprWorkflowClient>(), Options.Create(new NaturalLanguageDescriptionOptions()));
+
+        await Should.ThrowAsync<ArgumentException>(() => activity.RunAsync(null!, new TenantDeletionInput("tenant-*")));
+
+        redis.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Fact]
     public async Task RunAsync_ShouldDeleteAllTenantDataKeysUsingExpectedPrefixes()
     {
         IDatabase db = Substitute.For<IDatabase>();
@@ -59,7 +73,17 @@ public class DeleteTenantDataKeysActivityTests
         bool result = await activity.RunAsync(context, new TenantDeletionInput("tenant-1"));
 
         result.ShouldBeTrue();
-        await db.Received(patterns.Count + 1).KeyDeleteAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>());
+        RedisKey[] retries =
+        [
+            FailedNaturalLanguageEmbeddingRegistry.LiveKey("tenant-1"),
+            FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey("tenant-1"),
+            FailedNaturalLanguageEmbeddingRegistry.DeadKey("tenant-1"),
+            FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey("tenant-1"),
+        ];
+        RedisKey[] producers = [TenantIngestionOwnership.FileCandidates("tenant-1"), TenantIngestionOwnership.SourceFences("tenant-1")];
+        await db.Received(patterns.Count + 2).KeyDeleteAsync(Arg.Any<RedisKey[]>(), Arg.Any<CommandFlags>());
+        await db.Received(1).KeyDeleteAsync(Arg.Is<RedisKey[]>(keys => keys!.SequenceEqual(retries)), Arg.Any<CommandFlags>());
+        await db.Received(1).KeyDeleteAsync(Arg.Is<RedisKey[]>(keys => keys!.SequenceEqual(producers)), Arg.Any<CommandFlags>());
         foreach (KeyValuePair<string, string> pattern in patterns)
         {
             _ = server.Received(1).KeysAsync(0, pattern.Key, 1000, Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CommandFlags>());
@@ -273,6 +297,12 @@ public class DeleteTenantDataKeysActivityTests
             [$"dedup:{tenantId}:*"] = $"dedup:{tenantId}:case-1:hash",
             [$"{tenantId}:eventstore:*"] = $"{tenantId}:eventstore:aggregate-case-map",
             [$"{tenantId}:embedding-migration:*"] = $"{tenantId}:embedding-migration:active",
+            [$"{tenantId}:failed-unit:*"] = $"{tenantId}:failed-unit:unit",
+            [$"{tenantId}:failed-unit-delivery:*"] = $"{tenantId}:failed-unit-delivery:unit",
+            [$"{tenantId}:failed-unit-claim:*"] = $"{tenantId}:failed-unit-claim:unit",
+            [$"{tenantId}:memories:projection-revision:*"] = $"{tenantId}:memories:projection-revision:spv1:unit",
+            [$"{tenantId}:memories:projection-keys:*"] = $"{tenantId}:memories:projection-keys:unit",
+            [$"{tenantId}:memories:projection:*"] = $"{tenantId}:memories:projection:pair:revision",
             [IndexSchemaDefinitions.GetSyntacticKeyPrefix(tenantId) + "*"] = IndexSchemaDefinitions.BuildSyntacticKey(tenantId, "mu-1"),
             [IndexSchemaDefinitions.GetSemanticKeyPrefix(tenantId) + "*"] = IndexSchemaDefinitions.BuildSemanticKey(tenantId, "mu-1"),
             [IndexSchemaDefinitions.GetNaturalLanguageSemanticKeyPrefix(tenantId) + "*"] = IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(tenantId, "mu-1"),

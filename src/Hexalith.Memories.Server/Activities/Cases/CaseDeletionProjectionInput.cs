@@ -6,4 +6,8 @@
 namespace Hexalith.Memories.Server.Activities.Cases;
 
 /// <summary>Input for case deletion projection cleanup.</summary>
-internal sealed record CaseDeletionProjectionInput(string TenantId, string CaseId, IReadOnlyList<string> MemoryUnitIds);
+internal sealed record CaseDeletionProjectionInput(string TenantId, string CaseId, IReadOnlyList<string> MemoryUnitIds)
+{
+    /// <summary>Gets the accepted failure digests. Null preserves earlier workflow histories.</summary>
+    public Dictionary<string, string>? FailureDigests { get; init; }
+}

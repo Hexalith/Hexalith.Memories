@@ -42,6 +42,7 @@ public sealed class DirectoryIngestionEndpointE2ETests : IDisposable
     {
         _factory.WorkflowPayloadStoreOverride = _payloadStore;
         _factory.IngestionWorkflowSchedulerOverride = _scheduler;
+        V1IngestionEventStoreAcceptanceTests.ConfigureInMemoryDatabase(_factory.RedisDatabase, new(StringComparer.Ordinal));
     }
 
     [Fact]

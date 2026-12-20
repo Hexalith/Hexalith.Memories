@@ -18,6 +18,7 @@ using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Ingestion;
+using Hexalith.Memories.Server.NaturalLanguage;
 
 using NFalkorDB;
 
@@ -170,8 +171,8 @@ internal sealed class RedisDerivedStoreService(
                 SourcePublicationVisibility.Tombstone(artifact.TenantId, artifact.MemoryUnitId), document,
                 revision is null ? "__unused-inventory" : RedisProjectionFence.UnitInventory(artifact.TenantId, artifact.MemoryUnitId)],
             [version, artifact.CaseId, json, artifact.TenantId, artifact.MemoryUnitId, identity ?? string.Empty], cancellationToken,
-            tombstoneCheck + "\nlocal guard=KEYS[8]\n" + RedisProjectionFence.ValidateDocument + "\n" + RedisProjectionFence.Guard + "\n" + verify,
-            readOnlyKey: guard).ConfigureAwait(false);
+            tombstoneCheck + "\nlocal guard=KEYS[#KEYS]\n" + RedisProjectionFence.ValidateDocument + "\n" + RedisProjectionFence.Guard + "\n" + verify,
+            readOnlyKey: guard, projectionCase: artifact.CaseId).ConfigureAwait(false);
         if ((long)saved == 0)
         {
             throw new DerivedStoreStateException("SOURCE_ERASED", "The memory unit was deleted and cannot retain new source content.");
@@ -496,6 +497,16 @@ internal sealed class RedisDerivedStoreService(
                     cancellationToken).ConfigureAwait(false);
             }
 
+            // A producer binding outlives its projections. Check every entry before
+            // claiming or regenerating any part of a cross-case correction.
+            if (status.PriorCaseId != status.CorrectedCaseId)
+            {
+                foreach (DerivedStoreBindingEntry entry in binding.Entries)
+                {
+                    await RequireMovableOwnerAsync(database, tenantId, status, entry.MemoryUnitId, cancellationToken).ConfigureAwait(false);
+                }
+            }
+
             foreach (DerivedStoreBindingEntry entry in binding.Entries.OrderBy(static entry => entry.Ordinal))
             {
                 _ = await MigrateUnitAsync(
@@ -590,6 +601,23 @@ internal sealed class RedisDerivedStoreService(
         => revision is null or { IsInitialPair: true }
             ? BuildSourceArtifactKey(tenant, unit) : IndexSchemaDefinitions.BuildPairProjectionKey(tenant, caseId, unit, revision, KeyFamily.SourceArtifact);
 
+    private static async Task<RedisValue[]> RequireMovableOwnerAsync(IDatabase database, string tenantId,
+        DerivedStoreCorrectionStatus status, string unit, CancellationToken token)
+    {
+        try
+        {
+            // Historical reconciliation without a producer is compatible. An issued
+            // owner must already be valid in the destination case.
+            return await UnitOwnershipAuthority.ObserveErasureAsync(database, tenantId, status.CorrectedCaseId, unit)
+                .WaitAsync(token).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException)
+        {
+            throw new DerivedStoreStateException("CORRECTION_PRODUCER_CONFLICT",
+                "The MemoryUnit producer cannot be reassigned by projection correction.");
+        }
+    }
+
     private async Task<bool> MigrateUnitAsync(
         IDatabase database,
         string tenantId,
@@ -606,24 +634,6 @@ internal sealed class RedisDerivedStoreService(
         }
 
         string claim = BuildUnitFenceClaim(status);
-        if (!string.Equals(observedFence.ToString(), claim, StringComparison.Ordinal))
-        {
-            if (IsActiveForeignClaim(observedFence, status, _timeProvider.GetUtcNow()))
-            {
-                throw new DerivedStoreStateException("CORRECTION_UNIT_FENCE_OWNED", "A MemoryUnit correction fence is owned by another active operation.");
-            }
-
-            ITransaction claimTransaction = database.CreateTransaction();
-            claimTransaction.AddCondition(observedFence.HasValue
-                ? Condition.StringEqual(unitFenceKey, observedFence)
-                : Condition.KeyNotExists(unitFenceKey));
-            _ = claimTransaction.StringSetAsync(unitFenceKey, claim);
-            if (!await claimTransaction.ExecuteAsync().WaitAsync(cancellationToken).ConfigureAwait(false))
-            {
-                throw new DerivedStoreStateException("CORRECTION_UNIT_FENCE_CONFLICT", "A MemoryUnit correction fence changed concurrently; retry the operation.");
-            }
-        }
-
         string artifactKey = BuildSourceArtifactKey(tenantId, memoryUnitId);
         RedisValue artifactValue = await database.StringGetAsync(artifactKey)
             .WaitAsync(cancellationToken)
@@ -668,33 +678,147 @@ internal sealed class RedisDerivedStoreService(
             throw new DerivedStoreStateException("CORRECTION_MEMORY_UNIT_CASE_MISMATCH", "A MemoryUnit is absent or belongs to an unexpected case.");
         }
 
-        await regenerateAsync(artifact, status, cancellationToken).ConfigureAwait(false);
-        await MigrateGraphAsync(tenantId, memoryUnitId, status.PriorCaseId, status.CorrectedCaseId, cancellationToken).ConfigureAwait(false);
-        await MigrateDedupKeyAsync(database, tenantId, memoryUnitId, artifact.SourceUri, status.PriorCaseId, status.CorrectedCaseId, cancellationToken)
-            .ConfigureAwait(false);
-
-        ITransaction completionTransaction = database.CreateTransaction();
-#pragma warning disable SER301 // The deployed Redis compatibility floor does not guarantee the Redis 8.4 conditional-set command.
-        completionTransaction.AddCondition(Condition.StringEqual(unitFenceKey, claim));
-        completionTransaction.AddCondition(Condition.StringEqual(artifactKey, artifactValue));
-        completionTransaction.AddCondition(Condition.KeyNotExists(SourcePublicationVisibility.Tombstone(tenantId, memoryUnitId)));
-        _ = completionTransaction.StringSetAsync(
-            artifactKey,
-            JsonSerializer.Serialize(
-                artifact with { CaseId = status.CorrectedCaseId },
-                MemoriesJsonContext.Options));
-        _ = completionTransaction.StringSetAsync(unitFenceKey, status.SourceVersion.ToString(CultureInfo.InvariantCulture));
-#pragma warning restore SER301
-        if (!await completionTransaction.ExecuteAsync().WaitAsync(cancellationToken).ConfigureAwait(false))
+        RedisValue[]? owner = status.PriorCaseId != status.CorrectedCaseId
+            ? await RequireMovableOwnerAsync(database, tenantId, status, memoryUnitId, cancellationToken).ConfigureAwait(false)
+            : null;
+        // Historical retries may have passed candidate registration before producer
+        // scopes were retained. Include their exact source snapshot in the move.
+        string inventoryKey = SourceInventoryStore.BuildKey(tenantId, artifact.SourceUri);
+        async Task<RedisValue> ObserveInventoryAsync()
         {
-            RedisValue completedFence = await database.StringGetAsync(unitFenceKey).WaitAsync(cancellationToken).ConfigureAwait(false);
-            if (!IsCompletedFenceAtOrAbove(completedFence, status.SourceVersion))
+            if (owner is null) { return RedisValue.Null; }
+            RedisValue observed = await database.StringGetAsync(inventoryKey).WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (SourceInventoryStore.HasConflictingRetry(observed, tenantId, artifact.SourceUri, memoryUnitId, status.CorrectedCaseId))
             {
-                throw new DerivedStoreStateException("CORRECTION_UNIT_FENCE_COMMIT_FAILED", "A regenerated MemoryUnit could not commit its durable version fence.");
+                throw new DerivedStoreStateException("CORRECTION_PRODUCER_CONFLICT",
+                    "An outstanding failed retry belongs to a different case.");
+            }
+            return observed;
+        }
+
+        RedisValue inventory = await ObserveInventoryAsync().ConfigureAwait(false);
+
+        if (IsActiveForeignClaim(observedFence, status, _timeProvider.GetUtcNow()))
+        {
+            throw new DerivedStoreStateException("CORRECTION_UNIT_FENCE_OWNED", "A MemoryUnit correction fence is owned by another active operation.");
+        }
+
+        // A queue row is attributable only to this unversioned source. Preserve
+        // destination work and compare the entire observation again at commit.
+        RedisValue[] retries = [];
+        List<RedisValue> retire = [];
+        Dictionary<string, (int Attempts, string Payload)> priorLineages = new(StringComparer.Ordinal);
+        async Task ObserveRetriesAsync(bool initial)
+        {
+            if (owner is null) { return; }
+            retire.Clear();
+            try
+            {
+                retries = await FailedNaturalLanguageEmbeddingRegistry.ObserveErasureAsync(database, tenantId,
+                    status.PriorCaseId, memoryUnitId, cancellationToken, status.CorrectedCaseId).ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is InvalidOperationException or RedisServerException)
+            {
+                throw new DerivedStoreStateException("CORRECTION_PRODUCER_CONFLICT", "The retry owner cannot be verified.");
+            }
+
+            for (int i = 0; i < retries.Length; i += 4)
+            {
+                string payload = retries[i + 1] == memoryUnitId ? retries[i + 2].ToString() : retries[i + 1].ToString();
+                var retry = FailedNaturalLanguageEmbeddingRegistry.TryDeserialize(payload)!;
+                if (retry.CaseId == status.PriorCaseId)
+                {
+                    string lineage = FailedNaturalLanguageEmbeddingRegistry.Lineage(retry);
+                    string identity = retries[i].ToString() + ":" + lineage;
+                    if (initial) { priorLineages[identity] = (retry.Attempts, payload); }
+                    else if ((!priorLineages.TryGetValue(identity, out var prior)
+                            && !priorLineages.TryGetValue("1:" + lineage, out prior))
+                        || (payload != prior.Payload && (retry.Attempts <= prior.Attempts
+                            || payload != FailedNaturalLanguageEmbeddingRegistry.SerializeRecord(retry))))
+                    {
+                        throw new DerivedStoreStateException("CORRECTION_PRODUCER_CONFLICT", "The original retry has been replaced.");
+                    }
+                    retire.Add(i);
+                }
             }
         }
 
-        return true;
+        await ObserveRetriesAsync(initial: true).ConfigureAwait(false);
+
+        // Admission and candidate registration test this claim. Compare the
+        // whole source only on acquisition so unrelated producers can advance.
+        const string move = FailedNaturalLanguageEmbeddingRegistry.RetryErasureProof + "\n" + """
+            local unit,phase=ARGV[1],ARGV[2]
+            if redis.call('EXISTS',KEYS[3],KEYS[4],KEYS[5],KEYS[6])~=0
+                or redis.call('GET',KEYS[1])~=ARGV[3] or (redis.call('GET',KEYS[2]) or '')~=ARGV[4] then return 0 end
+            if ARGV[6]=='1' then
+                for i=7,9 do
+                    local actual=redis.call('GET',KEYS[i])
+                    if (actual or '')~=ARGV[i] or actual=='' then return 0 end
+                end
+                local scope=redis.call('HMGET',KEYS[11],'tenantId','id','memoryUnitId','caseId','projectionSourceVersion')
+                if scope[1]~=ARGV[10] or (scope[2] or scope[3])~=unit or (scope[3] and scope[3]~=unit) or scope[5]
+                    or (scope[4]~=ARGV[12] and (phase=='commit' or scope[4]~=ARGV[11])) then return 0 end
+                local prior,destination=redis.call('GET',KEYS[12]),redis.call('GET',KEYS[13])
+                if (prior and prior~=unit) or (destination and destination~=unit) then return 0 end
+                local count=tonumber(ARGV[15])
+                local start=16+count
+                if not retriesMatch(unit,start) then return -1 end
+                if phase=='claim' then
+                    if (redis.call('GET',KEYS[10]) or '')~=ARGV[13] then return 0 end
+                else
+                    for i=16,start-1 do
+                        local offset=start+tonumber(ARGV[i])
+                        local index=13+tonumber(ARGV[offset])
+                        redis.call('ZREM',KEYS[index],ARGV[offset+1])
+                        redis.call('HDEL',KEYS[index+1],ARGV[offset+1])
+                    end
+                    redis.call('SET',KEYS[13],unit)
+                    redis.call('DEL',KEYS[12])
+                end
+            end
+            if phase=='commit' then redis.call('SET',KEYS[1],ARGV[14]) end
+            redis.call('SET',KEYS[2],ARGV[5])
+            return 1
+            """;
+
+        RedisKey[] keys = [artifactKey, unitFenceKey, SourcePublicationVisibility.Tombstone(tenantId, memoryUnitId),
+            TenantIngestionOwnership.Fence(tenantId), PersistFailedUnitActivity.BuildCaseFenceKey(tenantId, status.PriorCaseId),
+            PersistFailedUnitActivity.BuildCaseFenceKey(tenantId, status.CorrectedCaseId),
+            UnitOwnershipAuthority.Key(tenantId, memoryUnitId), SourcePublicationVisibility.KeyProvenance(tenantId, memoryUnitId),
+            UnitOwnershipAuthority.ProducerScopeKey(tenantId, memoryUnitId), inventoryKey, syntacticKey,
+            DedupKeyBuilder.BuildKey(tenantId, status.PriorCaseId, artifact.SourceUri),
+            DedupKeyBuilder.BuildKey(tenantId, status.CorrectedCaseId, artifact.SourceUri),
+            .. FailedNaturalLanguageEmbeddingRegistry.RetryKeys(tenantId)];
+        string updatedArtifact = JsonSerializer.Serialize(artifact with { CaseId = status.CorrectedCaseId }, MemoriesJsonContext.Options);
+        async Task<long> CompareAndMoveAsync(string phase, RedisValue expected, string next)
+            => (long)await database.ScriptEvaluateAsync(move, keys,
+                [memoryUnitId, phase, artifactValue, expected.HasValue ? expected : RedisValue.EmptyString, next,
+                    owner is null ? "0" : "1", .. owner ?? [RedisValue.EmptyString, RedisValue.EmptyString, RedisValue.EmptyString],
+                    tenantId, status.PriorCaseId, status.CorrectedCaseId, inventory.HasValue ? inventory : RedisValue.EmptyString,
+                    updatedArtifact, retire.Count, .. retire, .. retries]).WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        if (await CompareAndMoveAsync("claim", observedFence, claim).ConfigureAwait(false) != 1)
+        {
+            throw new DerivedStoreStateException("CORRECTION_UNIT_FENCE_CONFLICT", "A MemoryUnit correction fence changed concurrently.");
+        }
+
+        await regenerateAsync(artifact, status, cancellationToken).ConfigureAwait(false);
+        await MigrateGraphAsync(tenantId, memoryUnitId, status.PriorCaseId, status.CorrectedCaseId, cancellationToken).ConfigureAwait(false);
+        _ = await ObserveInventoryAsync().ConfigureAwait(false);
+        // A hosted worker can complete, increment or dead-letter the original
+        // admission. Refresh just that proof, without repeating regeneration.
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            long moved = await CompareAndMoveAsync("commit", claim, status.SourceVersion.ToString(CultureInfo.InvariantCulture)).ConfigureAwait(false);
+            if (moved == 1) { return true; }
+            if (moved != -1) { break; }
+            await ObserveRetriesAsync(initial: false).ConfigureAwait(false);
+        }
+
+        RedisValue completedFence = await database.StringGetAsync(unitFenceKey).WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (IsCompletedFenceAtOrAbove(completedFence, status.SourceVersion)) { return true; }
+        throw new DerivedStoreStateException("CORRECTION_UNIT_FENCE_COMMIT_FAILED", "A regenerated MemoryUnit could not commit its durable version fence.");
     }
 
     private async Task MigrateGraphAsync(
@@ -723,43 +847,6 @@ internal sealed class RedisDerivedStoreService(
             throw new DerivedStoreStateException(
                 "CORRECTION_GRAPH_CASE_MISSING",
                 "The corrected case graph node is absent; MemoryUnit containment was not migrated.");
-        }
-    }
-
-    private static async Task MigrateDedupKeyAsync(
-        IDatabase database,
-        string tenantId,
-        string memoryUnitId,
-        string sourceUri,
-        string priorCaseId,
-        string correctedCaseId,
-        CancellationToken cancellationToken)
-    {
-        string priorKey = DedupKeyBuilder.BuildKey(tenantId, priorCaseId, sourceUri);
-        string correctedKey = DedupKeyBuilder.BuildKey(tenantId, correctedCaseId, sourceUri);
-        if (string.Equals(priorKey, correctedKey, StringComparison.Ordinal))
-        {
-            return;
-        }
-
-        RedisValue correctedValue = await database.StringGetAsync(correctedKey).WaitAsync(cancellationToken).ConfigureAwait(false);
-        if (correctedValue.HasValue && !string.Equals(correctedValue.ToString(), memoryUnitId, StringComparison.Ordinal))
-        {
-            throw new DerivedStoreStateException("CORRECTION_DEDUP_CONFLICT", "The corrected-case source mapping is already owned by another MemoryUnit.");
-        }
-
-        RedisValue priorValue = await database.StringGetAsync(priorKey).WaitAsync(cancellationToken).ConfigureAwait(false);
-        if (priorValue.HasValue && !string.Equals(priorValue.ToString(), memoryUnitId, StringComparison.Ordinal))
-        {
-            throw new DerivedStoreStateException("CORRECTION_DEDUP_PRIOR_MISMATCH", "The prior-case source mapping is owned by another MemoryUnit.");
-        }
-
-        _ = await database.StringSetAsync(correctedKey, memoryUnitId, when: When.NotExists)
-            .WaitAsync(cancellationToken)
-            .ConfigureAwait(false);
-        if (priorValue.HasValue)
-        {
-            _ = await database.KeyDeleteAsync(priorKey).WaitAsync(cancellationToken).ConfigureAwait(false);
         }
     }
 

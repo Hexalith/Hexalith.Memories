@@ -61,6 +61,18 @@ internal sealed class SourceInventoryFailureReconciler(
     {
         string candidate = entry.CandidateMemoryUnitId ?? entry.FailedRetryMemoryUnitId ?? entry.WorkflowInstanceId
             ?? throw new InvalidOperationException("source-inventory-failed-candidate-missing");
+        // An event workflow ID can identify a shared dedup address. Never
+        // authorize a whole-ledger purge from a missing or mismatched unit.
+        string alias = DedupKeyBuilder.BuildKey(tenant, entry.CaseId, source);
+        if (candidate.StartsWith("dedup:", StringComparison.Ordinal)
+            || (entry.WorkflowInstanceId is { } id && id.StartsWith("dedup:", StringComparison.Ordinal) && id != alias)
+            || (entry.SourcePayloadReference is { } retained
+                && (retained.TenantId != tenant || retained.ContentKind != WorkflowPayloadKind.SourceBytes
+                    || (retained.MemoryUnitId != candidate && retained.MemoryUnitId != entry.WorkflowInstanceId && retained.MemoryUnitId != alias))))
+        {
+            throw new InvalidOperationException("source-inventory-failed-payload-scope");
+        }
+
         var deletion = new DeleteMemoryUnitProjectionActivity(redis, graph, queries, inventory, payloadStore: payloads,
             workflowClient: workflowClient, retryOptions: retryOptions, revisionReader: revisionReader);
         if (entry.SchedulingState == "Unscheduled")
@@ -78,19 +90,16 @@ internal sealed class SourceInventoryFailureReconciler(
         {
             await deletion.RunAsync(null!, new(tenant, entry.CaseId, candidate, [])).WaitAsync(token).ConfigureAwait(false);
         }
-        if (entry.WorkflowInstanceId is { } workflow && workflow != candidate)
+        if (entry.WorkflowInstanceId is { } workflow && workflow != candidate && workflow != alias)
         {
             await new WorkflowPayloadLedger(redis).PurgeAsync(tenant, workflow, payloads, token).ConfigureAwait(false);
         }
         if (entry.SourcePayloadReference is { } payload)
         {
-            if (payload.TenantId != tenant || (payload.MemoryUnitId != candidate && payload.MemoryUnitId != entry.WorkflowInstanceId && payload.MemoryUnitId != DedupKeyBuilder.BuildKey(tenant, entry.CaseId, source)))
+            if (payload.MemoryUnitId == alias)
             {
-                throw new InvalidOperationException("source-inventory-failed-payload-scope");
-            }
-            if (payload.MemoryUnitId != candidate && payload.MemoryUnitId != entry.WorkflowInstanceId)
-            {
-                await new WorkflowPayloadLedger(redis).PurgeAsync(tenant, payload.MemoryUnitId, payloads, token).ConfigureAwait(false);
+                await new WorkflowPayloadLedger(redis).PurgeRetainedSourceAsync(payload, payloads, token).ConfigureAwait(false);
+                return;
             }
             await payloads.DeleteAsync(payload, token).ConfigureAwait(false);
             try
@@ -102,8 +111,5 @@ internal sealed class SourceInventoryFailureReconciler(
             {
             }
         }
-        IDatabase db = redis.GetDatabase();
-        await db.KeyDeleteAsync(PersistFailedUnitActivity.BuildHashKey(tenant, candidate)).WaitAsync(token).ConfigureAwait(false);
-        await db.SortedSetRemoveAsync(PersistFailedUnitActivity.BuildSortedSetKey(tenant, entry.CaseId), candidate).WaitAsync(token).ConfigureAwait(false);
     }
 }

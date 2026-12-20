@@ -43,7 +43,7 @@ dedup:{tenantId}:{caseId}:{sha256(sourceUri)}  ->  MemoryUnitId
 
 `CheckIdempotencyActivity` reads the stored value from the dedup record. The `IngestionWorkflow` duplicate short-circuit returns that `MemoryUnitId` **without re-indexing**, so a duplicate or out-of-order re-ingest resolves to the same unit.
 
-This record is **permanent (TTL-less)** and first-writer-wins: `SaveDedupKeyActivity` writes it with `expiry: null` and `When.NotExists`. The stability guarantee is therefore exactly as durable as that record — no more, no less.
+This record is **permanent (TTL-less)** and first-writer-wins. In one Redis script, `SaveDedupKeyActivity` checks the tenant, case and unit fences and returns an existing live winner. It can replace a reservation or a tombstoned winner. A new pointer uses `SET` without a TTL, equivalent to `expiry: null`. The live-winner check preserves the `When.NotExists` guarantee for committed live records.
 
 ### Lifetime dependency (the load-bearing invariant)
 
@@ -111,7 +111,7 @@ A structure-aware drift-guard test protects this contract:
 [`tests/Hexalith.Memories.Server.Tests/Ingestion/MemoryUnitIdStabilityContractTests.cs`](../../tests/Hexalith.Memories.Server.Tests/Ingestion/MemoryUnitIdStabilityContractTests.cs). It runs on every build (plain `[Fact]`s, no Docker/fixture, repo-root marker walk) and enforces:
 
 - **Exact rows and sections:** the four-row identity table covers opaque use, new and historical formats, ordering, and source lookup. Lifetime, failure, token, lookup, and D1 claims stay in their owning sections. The companion `ingest-contract.md` guarantees use the same section boundaries.
-- **Doc ↔ code tie (the anti-drift guard):** `SaveDedupKeyActivity.cs` still writes `expiry: null` with `When.NotExists`; `DedupKeyBuilder.cs` still builds `dedup:{tenantId}:{caseId}:` for the source-URI key and keeps the `:tok:` namespace for the token key; `SourceUriMemoryUnitLookup.cs` still resolves via `DedupKeyBuilder.BuildKey`. A code-side change to any of these fails the build unless this document is reconciled.
+- **Doc ↔ code tie (the anti-drift guard):** `SaveDedupKeyActivity.cs` preserves the live winner and sets a permanent pointer. `DedupKeyBuilder.cs` still builds `dedup:{tenantId}:{caseId}:` for the source-URI key and keeps the `:tok:` namespace for the token key; `SourceUriMemoryUnitLookup.cs` still resolves via `DedupKeyBuilder.BuildKey`. A code-side change to any of these fails the build unless this document is reconciled.
 - **D1 clarification tie:** this document keeps the statement that Parties "decision D1" is **not** Memories Architecture Decision D1 (FalkorDB for MVP).
 - **Anti-corruption check:** both this document and `ingest-contract.md` reject leaked `content`, `invoke`, `parameter`, or `tool_call` markup through the shared assertion-neutral helper.
 
@@ -128,6 +128,6 @@ The id-generation, duplicate short-circuit, and dual permanent-record behaviors 
 - `src/Hexalith.Memories.Server/Workflows/IngestionWorkflow.cs` — `ResolveMemoryUnitId`; duplicate short-circuit; permanent source-URI and token-keyed dedup writes.
 - `src/Hexalith.Memories.Server/Activities/Ingestion/DedupKeyBuilder.cs` — `BuildKey` (`dedup:{tenantId}:{caseId}:{sha256(sourceUri)}`) and `BuildTokenKey` (`:tok:`).
 - `src/Hexalith.Memories.Server/Activities/Ingestion/CheckIdempotencyActivity.cs` — token precedence, source-URI fallback, transient-reservation exclusion.
-- `src/Hexalith.Memories.Server/Activities/Ingestion/SaveDedupKeyActivity.cs` — the TTL-less first-writer-wins permanent dedup write (`expiry: null`, `When.NotExists`).
+- `src/Hexalith.Memories.Server/Activities/Ingestion/SaveDedupKeyActivity.cs` — the atomic TTL-less write and live-winner check.
 - `src/Hexalith.Memories.Server/Ingestion/SourceUriMemoryUnitLookup.cs` — exact source-URI lookup over the permanent dedup record.
 - `src/Hexalith.Memories.Client.Rest/MemoriesClient.cs` — `LookupMemoryUnitIdBySourceUriAsync`, the consumer-facing resolution path.

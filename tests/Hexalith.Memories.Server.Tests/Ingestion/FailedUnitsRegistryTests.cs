@@ -177,7 +177,12 @@ public class FailedUnitsRegistryTests
         ((string)call.GetArguments()[0]!).ShouldContain("EXISTS");
         ((string)call.GetArguments()[0]!).ShouldContain("ZREM");
         RedisKey[] keys = (RedisKey[])call.GetArguments()[1]!;
-        keys.Length.ShouldBe(3);
+        keys.Length.ShouldBe(8);
+        keys[3].ToString().ShouldBe(PersistFailedUnitActivity.BuildDeliveryKey("t", "m"));
+        keys[4].ToString().ShouldBe(TenantIngestionOwnership.Key("t"));
+        keys[5].ToString().ShouldBe(TenantIngestionOwnership.Fence("t"));
+        keys[6].ToString().ShouldBe(SourcePublicationVisibility.Tombstone("t", "m"));
+        keys[7].ToString().ShouldBe(PersistFailedUnitActivity.BuildCaseFenceKey("t", "c"));
         keys[2].ToString().ShouldStartWith("dedup:t:c:");
     }
 
@@ -235,7 +240,9 @@ public class FailedUnitsRegistryTests
         RedisKey[] keys = (RedisKey[])call.GetArguments()[1]!;
         keys.ShouldBe(new RedisKey[] { PersistFailedUnitActivity.BuildHashKey(record.TenantId, record.MemoryUnitId),
             PersistFailedUnitActivity.BuildSortedSetKey(record.TenantId, record.CaseId),
+            PersistFailedUnitActivity.BuildDeliveryKey(record.TenantId, record.MemoryUnitId),
             SourcePublicationVisibility.Tombstone(record.TenantId, record.MemoryUnitId),
+            PersistFailedUnitActivity.BuildCaseFenceKey(record.TenantId, record.CaseId),
             TenantIngestionOwnership.Key(record.TenantId), TenantIngestionOwnership.Fence(record.TenantId) });
         ((string)call.GetArguments()[0]!).ShouldContain("tenant-ingestion-erased");
         RedisValue[] argv = (RedisValue[])call.GetArguments()[2]!;

@@ -31,9 +31,9 @@ public class SaveDedupKeyActivityTests
             Substitute.For<WorkflowActivityContext>(),
             new DedupKeyInput("dedup:tenant-1:case-1:abc123", "mu-001"));
 
-        var call = db.ReceivedCalls().Single(x => x.GetMethodInfo().Name == nameof(IDatabase.StringSetAsync));
-        call.GetArguments()[0].ShouldBe((RedisKey)"dedup:tenant-1:case-1:abc123");
-        call.GetArguments()[1].ShouldBe((RedisValue)"mu-001");
+        var call = db.ReceivedCalls().Single(x => x.GetMethodInfo().Name == nameof(IDatabase.ScriptEvaluateAsync));
+        ((RedisKey[])call.GetArguments()[1]!)[0].ShouldBe((RedisKey)"dedup:tenant-1:case-1:abc123");
+        ((RedisValue[])call.GetArguments()[2]!)[1].ShouldBe((RedisValue)"mu-001");
     }
 
     [Fact]
@@ -49,9 +49,8 @@ public class SaveDedupKeyActivityTests
             Substitute.For<WorkflowActivityContext>(),
             new DedupKeyInput("dedup:tenant-1:case-1:abc123", "mu-001"));
 
-        var call = db.ReceivedCalls().Single(x => x.GetMethodInfo().Name == nameof(IDatabase.StringSetAsync));
-        call.GetArguments()[2].ShouldBeNull("the permanent dedup record must be written with expiry: null (TTL-less).");
-        call.GetArguments()[3].ShouldBe(When.NotExists);
+        var call = db.ReceivedCalls().Single(x => x.GetMethodInfo().Name == nameof(IDatabase.ScriptEvaluateAsync));
+        ((string)call.GetArguments()[0]!).ShouldContain("redis.call('SET',KEYS[1],ARGV[2])");
     }
 
     [Fact]
@@ -72,10 +71,7 @@ public class SaveDedupKeyActivityTests
     public async Task RunAsync_DuplicateExisting_ShouldReturnWinnerIdWithoutOverwrite()
     {
         (IDatabase db, IConnectionMultiplexer redis) = CreateRedis();
-        db.StringSetAsync(default, default, default, default, default)
-            .ReturnsForAnyArgs(Task.FromResult(false));
-        db.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
-            .Returns((RedisValue)"mu-winner");
+        Respond(db, "winner:mu-winner");
         SaveDedupKeyActivity activity = new(redis);
 
         DedupKeySaveResult result = await activity.RunAsync(
@@ -84,22 +80,15 @@ public class SaveDedupKeyActivityTests
 
         result.Status.ShouldBe(DedupKeySaveStatus.DuplicateExisting);
         result.MemoryUnitId.ShouldBe("mu-winner");
-        var call = db.ReceivedCalls().Single(x => x.GetMethodInfo().Name == nameof(IDatabase.StringSetAsync));
-        call.GetArguments()[1].ShouldBe((RedisValue)"mu-loser");
-        call.GetArguments()[3].ShouldBe(When.NotExists);
+        var call = db.ReceivedCalls().Single(x => x.GetMethodInfo().Name == nameof(IDatabase.ScriptEvaluateAsync));
+        ((RedisValue[])call.GetArguments()[2]!)[1].ShouldBe((RedisValue)"mu-loser");
+        ((string)call.GetArguments()[0]!).ShouldContain("return 'winner:'");
     }
 
     [Fact]
     public async Task RunAsync_PreflightReservation_ShouldAtomicallyPromoteToPermanentMemoryUnitId()
     {
         (IDatabase db, IConnectionMultiplexer redis) = CreateRedis();
-        db.StringSetAsync(default, default, default, default, default)
-            .ReturnsForAnyArgs(Task.FromResult(false));
-        db.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
-            .Returns((RedisValue)PreflightDedupReservation.ReservedValue);
-        db.ScriptEvaluateAsync(
-                Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
-            .Returns(RedisResult.Create((RedisValue)1L));
         SaveDedupKeyActivity activity = new(redis);
 
         DedupKeySaveResult result = await activity.RunAsync(
@@ -119,20 +108,8 @@ public class SaveDedupKeyActivityTests
     [Fact]
     public async Task RunAsync_PreflightReservationLosesPromotionRace_ShouldReturnWinnerId()
     {
-        // Story 25.4 review: the promotion CAS can lose to a concurrent writer (ScriptEvaluateAsync returns 0).
-        // The activity must re-read the key and surface the winner's permanent id as DuplicateExisting so the
-        // ingestion workflow treats this unit as a duplicate rather than a fresh save.
         (IDatabase db, IConnectionMultiplexer redis) = CreateRedis();
-        db.StringSetAsync(default, default, default, default, default)
-            .ReturnsForAnyArgs(Task.FromResult(false));
-
-        // First read observes the transient reservation (enters the promotion block); after the CAS loses, the
-        // re-read returns the winner's permanent id.
-        db.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
-            .Returns((RedisValue)PreflightDedupReservation.ReservedValue, (RedisValue)"mu-winner");
-        db.ScriptEvaluateAsync(
-                Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
-            .Returns(RedisResult.Create((RedisValue)0L));
+        Respond(db, "winner:mu-winner");
         SaveDedupKeyActivity activity = new(redis);
 
         DedupKeySaveResult result = await activity.RunAsync(
@@ -144,18 +121,10 @@ public class SaveDedupKeyActivityTests
     }
 
     [Fact]
-    public async Task RunAsync_PreflightReservationVanishesDuringPromotion_ShouldThrow()
+    public async Task RunAsync_ClosedDuringPromotion_ShouldThrow()
     {
-        // Story 25.4 review: if the CAS loses AND the re-read finds no value (the key vanished mid-promotion),
-        // the activity must throw rather than fabricate a result for the ingestion workflow.
         (IDatabase db, IConnectionMultiplexer redis) = CreateRedis();
-        db.StringSetAsync(default, default, default, default, default)
-            .ReturnsForAnyArgs(Task.FromResult(false));
-        db.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
-            .Returns((RedisValue)PreflightDedupReservation.ReservedValue, RedisValue.Null);
-        db.ScriptEvaluateAsync(
-                Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
-            .Returns(RedisResult.Create((RedisValue)0L));
+        Respond(db, "closed");
         SaveDedupKeyActivity activity = new(redis);
 
         await Should.ThrowAsync<InvalidOperationException>(
@@ -168,11 +137,8 @@ public class SaveDedupKeyActivityTests
     public async Task RunAsync_RedisUnavailable_ShouldPropagateException()
     {
         (IDatabase db, IConnectionMultiplexer redis) = CreateRedis();
-        Task<bool> failure = Task.FromException<bool>(new InvalidOperationException("Redis unavailable"));
-        db.StringSetAsync(default, default, default, default, default)
-            .ReturnsForAnyArgs(failure);
-        db.StringSetAsync(default, default, default, default, default, default)
-            .ReturnsForAnyArgs(failure);
+        db.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .ThrowsAsync(new InvalidOperationException("Redis unavailable"));
         SaveDedupKeyActivity activity = new(redis);
 
         await Should.ThrowAsync<InvalidOperationException>(
@@ -184,13 +150,14 @@ public class SaveDedupKeyActivityTests
     private static (IDatabase Db, IConnectionMultiplexer Redis) CreateRedis()
     {
         IDatabase db = Substitute.For<IDatabase>();
-        db.StringSetAsync(default, default, default, default, default)
-            .ReturnsForAnyArgs(Task.FromResult(true));
-        db.StringSetAsync(default, default, default, default, default, default)
-            .ReturnsForAnyArgs(Task.FromResult(true));
+        Respond(db, "saved");
         IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
         redis.GetDatabase().Returns(db);
         redis.GetDatabase(Arg.Any<int>(), Arg.Is<object?>(value => value == null)).Returns(db);
         return (db, redis);
     }
+
+    private static void Respond(IDatabase db, string result)
+        => db.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(RedisResult.Create((RedisValue)result));
 }

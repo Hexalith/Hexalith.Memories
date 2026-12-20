@@ -27,11 +27,15 @@ public class IngestionInputSerializationTests
     public void ProjectionRevisionRoundTripsExactlyAndCanBeAbsentFromHistory()
     {
         ProjectionRevision revision = new(9_007_199_254_740_993L, 2, 3);
-        IngestionInput input = CreateFullInput() with { Revision = revision };
+        IngestionInput input = CreateFullInput() with { Revision = revision, AdmissionFence = "execution" };
         string json = JsonSerializer.Serialize(input, MemoriesJsonContext.Options);
         JsonSerializer.Deserialize<IngestionInput>(json, MemoriesJsonContext.Options)!.Revision.ShouldBe(revision);
         json.ShouldContain("\"sourceVersion\":9007199254740993");
         string legacyJson = JsonSerializer.Serialize(CreateFullInput(), MemoriesJsonContext.Options);
+        JsonSerializer.Deserialize<IngestionInput>(json, MemoriesJsonContext.Options)!.AdmissionFence.ShouldBe("execution");
+        var historical = System.Text.Json.Nodes.JsonNode.Parse(legacyJson)!.AsObject();
+        historical.Remove("admissionFence").ShouldBeTrue();
+        JsonSerializer.Deserialize<IngestionInput>(historical.ToJsonString(), MemoriesJsonContext.Options)!.AdmissionFence.ShouldBeNull();
         legacyJson.ShouldNotContain("\"revision\"");
         JsonSerializer.Deserialize<IngestionInput>(legacyJson, MemoriesJsonContext.Options)!.Revision.ShouldBeNull();
     }

@@ -124,9 +124,12 @@ internal sealed partial class WorkAdmissionReconciler(
         string? tenantId = work.Kind switch
         {
             WorkKind.Ingestion or WorkKind.Batch when state.WorkflowName == nameof(IngestionWorkflow)
-                && work.WorkflowId == work.WorkId && (work.Running || (!work.DeploymentPending && !work.ExclusivePending
-                    && work.PendingClaim is null && work.AdditionalClaims is null))
-                => state.ReadInputAs<IngestionInput>()?.TenantId,
+                && work.WorkflowId == work.WorkId && !work.DeploymentPending
+                && state.ReadInputAs<IngestionInput>() is { } input
+                && (input.AdmissionFence is { } fence
+                    ? work.Kind == WorkKind.Ingestion && fence == work.Fence
+                    : work.Running || (!work.ExclusivePending && work.PendingClaim is null && work.AdditionalClaims is null))
+                => input.TenantId,
             WorkKind.Repair when state.WorkflowName == nameof(ConsistencyRepairWorkflow)
                 => state.ReadInputAs<ConsistencyRepairInput>()?.TenantId,
             WorkKind.Recovery when state.WorkflowName == nameof(RestoreWorkflow)

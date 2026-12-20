@@ -36,6 +36,49 @@ using StackExchange.Redis;
 public sealed class TenantIngestionLifecycleIntegrationTests(RedisStackFixture redis, DaprStateSidecarFixture state, FalkorDbFixture graph)
     : IClassFixture<DaprStateSidecarFixture>, IClassFixture<FalkorDbFixture>
 {
+    /// <summary>Tenant erasure finds orphaned guard and sibling keys even after the ownership set is lost.</summary>
+    [Fact]
+    public async Task TenantCleanupFindsUnregisteredProjectionKeysAndPreservesTheOtherTenant()
+    {
+        IDatabase db = redis.Connection.GetDatabase();
+        string tenant = "purge-" + Guid.NewGuid().ToString("N");
+        string other = tenant + "-peer";
+        string[] suffixes =
+        [
+            ":failed-unit:unit",
+            ":failed-unit-delivery:unit",
+            ":failed-unit-claim:unit",
+            ":case:case:failed-units-closed",
+            ":memories:projection-revision:rvv1:unit",
+            ":memories:projection-revision:rvv1:unit:documents",
+            ":memories:projection-keys:unit",
+            ":memories:projection:pair:revision",
+            ":memories:projection:pair:0",
+        ];
+        foreach (string suffix in suffixes)
+        {
+            await db.StringSetAsync(tenant + suffix, "target");
+            await db.StringSetAsync(other + suffix, "survivor");
+        }
+
+        await db.StringSetAsync(RetryWorkflowHistory.Coverage(tenant), RetryWorkflowHistory.ReconciledCoverage);
+        await db.SortedSetAddAsync(TenantIngestionOwnership.FileCandidates(tenant), "candidate", 0);
+        await db.SetAddAsync(TenantIngestionOwnership.SourceFences(tenant), "fence");
+        await db.SortedSetAddAsync(TenantIngestionOwnership.FileCandidates(other), "candidate", 0);
+        await db.SetAddAsync(TenantIngestionOwnership.SourceFences(other), "fence");
+        (await db.KeyExistsAsync(TenantIngestionOwnership.Key(tenant))).ShouldBeFalse();
+        (await Cleanup(redis.Connection, null).RunAsync(null!, new(tenant))).ShouldBeTrue();
+        (await db.KeyExistsAsync(TenantIngestionOwnership.FileCandidates(tenant))).ShouldBeFalse();
+        (await db.KeyExistsAsync(TenantIngestionOwnership.SourceFences(tenant))).ShouldBeFalse();
+        (await db.SortedSetLengthAsync(TenantIngestionOwnership.FileCandidates(other))).ShouldBe(1);
+        (await db.SetContainsAsync(TenantIngestionOwnership.SourceFences(other), "fence")).ShouldBeTrue();
+        foreach (string suffix in suffixes)
+        {
+            (await db.KeyExistsAsync(tenant + suffix)).ShouldBeFalse(suffix);
+            (await db.StringGetAsync(other + suffix)).ToString().ShouldBe("survivor");
+        }
+    }
+
     [Fact]
     public async Task ActualTenantCleanupRemovesHashedOwnershipAndPayloadsAcrossRestartWhileOtherTenantSurvives()
     {
@@ -151,37 +194,38 @@ public sealed class TenantIngestionLifecycleIntegrationTests(RedisStackFixture r
         await redis.Connection.GetDatabase().StringSetAsync(RetryWorkflowHistory.Coverage(tenant), RetryWorkflowHistory.ReconciledCoverage);
         var input = Hexalith.Memories.TestHelpers.Factories.IndexInputFactory.Create(tenantId: tenant, memoryUnitId: "same-unit", caseId: "case",
             sourceUri: "urn:synthetic:overlap", content: "synthetic overlapping producer") with { CausationId = null, CorrelationId = null };
-        var native = new GraphQueryBuilder();
-        var builder = Substitute.For<IGraphQueryBuilder>();
-        using var firstRelease = new ManualResetEventSlim(); using var secondRelease = new ManualResetEventSlim();
+        var firstRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var bothEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int started = 0;
-        builder.BuildMergeCaseNode("case").Returns(_ =>
-        {
-            int order = Interlocked.Increment(ref started);
-            if (order == 2) { bothEntered.SetResult(); }
-            (order == 1 ? firstRelease : secondRelease).Wait(token);
-            return native.BuildMergeCaseNode("case");
-        });
-        builder.BuildMergeMemoryUnitNode(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
-            Arg.Any<SourceType>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<int>(), Arg.Any<string>(), Arg.Any<DateTimeOffset>(), Arg.Any<string>())
-            .Returns(_ => native.BuildMergeMemoryUnitNode(input.MemoryUnitId, input.CaseId, input.Content, input.ContentHash, input.SourceUri,
-                input.SourceType, input.EmbeddingProvider, input.EmbeddingModel, input.EmbeddingDimensions, input.IngestedBy, input.IngestedAt, "{}"));
-        builder.BuildMergeEdge(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<EdgeType>(), Arg.Any<float>(), Arg.Any<EdgeOrigin>())
-            .Returns(_ => native.BuildMergeEdge("case", "same-unit", EdgeType.Contains, 1, EdgeOrigin.Explicit));
-        var activity = new Hexalith.Memories.Server.Activities.Indexing.IndexGraphActivity(graph.Connection, builder,
-            NullLogger<Hexalith.Memories.Server.Activities.Indexing.IndexGraphActivity>.Instance, payloadStore: null, redis: redis.Connection);
-        Task first = Task.Run(() => activity.RunAsync(null!, input), token);
-        Task second = Task.Run(() => activity.RunAsync(null!, input), token);
+        // Command construction happens before admission. Pause after Redis has
+        // granted each operation so cleanup observes two independent writers.
+        IDatabase db = redis.Connection.GetDatabase();
+        IDatabase paused = RetryDatabaseInterception.Create(db,
+            (script, _) => script.Contains("tenant-ingestion-operation-capacity", StringComparison.Ordinal),
+            () => Task.CompletedTask,
+            after: async () =>
+            {
+                int order = Interlocked.Increment(ref started);
+                if (order == 2) { bothEntered.TrySetResult(); }
+                await (order == 1 ? firstRelease : secondRelease).Task.WaitAsync(token);
+            });
+        var ownership = Substitute.For<IConnectionMultiplexer>();
+        ownership.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(paused);
+        var activity = new IndexGraphActivity(graph.Connection, new GraphQueryBuilder(),
+            NullLogger<IndexGraphActivity>.Instance, payloadStore: null, redis: ownership);
+        Task first = activity.RunAsync(null!, input);
+        Task second = activity.RunAsync(null!, input);
         try
         {
             await bothEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
-            firstRelease.Set();
+            (await db.SetLengthAsync(TenantIngestionOwnership.Operations(tenant))).ShouldBe(2);
+            firstRelease.SetResult();
             await (await Task.WhenAny(first, second)).WaitAsync(token);
             await Should.ThrowAsync<InvalidOperationException>(() => Cleanup(redis.Connection, null).RunAsync(null!, new(tenant)));
             using IConnectionMultiplexer restarted = await ConnectionMultiplexer.ConnectAsync(redis.ConnectionString);
             (await restarted.GetDatabase().SetLengthAsync(TenantIngestionOwnership.Operations(tenant))).ShouldBe(1);
-            secondRelease.Set(); await Task.WhenAll(first, second);
+            secondRelease.TrySetResult(); await Task.WhenAll(first, second);
             (await Cleanup(restarted, null).RunAsync(null!, new(tenant))).ShouldBeTrue();
             (await graph.Connection.GetDatabase().KeyExistsAsync(tenant)).ShouldBeTrue();
             await new DeleteFalkorDbGraphFinalizerActivity(graph.Connection, NullLogger<DeleteFalkorDbGraphFinalizerActivity>.Instance).RunAsync(null!, new(tenant));
@@ -189,7 +233,7 @@ public sealed class TenantIngestionLifecycleIntegrationTests(RedisStackFixture r
             await Should.ThrowAsync<InvalidOperationException>(() => activity.RunAsync(null!, input));
             (await graph.Connection.GetDatabase().KeyExistsAsync(tenant)).ShouldBeFalse();
         }
-        finally { firstRelease.Set(); secondRelease.Set(); await Task.WhenAll(first, second); }
+        finally { firstRelease.TrySetResult(); secondRelease.TrySetResult(); await Task.WhenAll(first, second); }
     }
 
     [Theory]

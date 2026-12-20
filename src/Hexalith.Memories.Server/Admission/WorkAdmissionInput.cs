@@ -10,4 +10,9 @@ namespace Hexalith.Memories.Server.Admission;
 /// <param name="WorkId">The unit execution's stable identity.</param>
 /// <param name="Kind">Its admission class.</param>
 /// <param name="Existing">The previously confirmed reservation for a durable capacity poll.</param>
-internal sealed record WorkAdmissionInput(string TenantId, string WorkId, WorkKind Kind, WorkReservation? Existing = null);
+internal sealed record WorkAdmissionInput(string TenantId, string WorkId, WorkKind Kind, WorkReservation? Existing = null)
+{
+    /// <summary>Gets the scheduler-issued fence from the durable workflow input, when present.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? AdmissionFence { get; init; }
+}

@@ -15,14 +15,36 @@ internal sealed class RecordSourceInventoryOutputActivity(SourceInventoryStore i
             throw new InvalidOperationException("source-inventory-non-initial-pair-unsupported");
         }
 
-        if (!await publication.CommitOrdinaryAsync(input.TenantId, input.CaseId, input.SourceUri, input.MemoryUnitId, CancellationToken.None,
-            input.Revision, input.RequirePublishedWinner).ConfigureAwait(false))
+        // Older activity payloads have no outcome. Only the durable candidate can
+        // distinguish an ordinary duplicate from a retry writing its own unit.
+        SourcePublicationOutcome outcome = input.Outcome ?? (input.RequirePublishedWinner
+            || (input.Revision is null && input.WorkflowInstanceId != input.MemoryUnitId
+                && await inventory.IsOrdinaryDuplicateAsync(input, CancellationToken.None).ConfigureAwait(false))
+            ? SourcePublicationOutcome.Duplicate : SourcePublicationOutcome.Own);
+        if (!Enum.IsDefined(outcome) || (input.RequirePublishedWinner && outcome != SourcePublicationOutcome.Duplicate)
+            || (input.WinnerTokenKey is { } tokenKey && !tokenKey.StartsWith($"dedup:{input.TenantId}:{input.CaseId}:tok:", StringComparison.Ordinal)))
         {
             return false;
         }
 
+        bool published = outcome is SourcePublicationOutcome.Own or SourcePublicationOutcome.Duplicate;
+        if (published && !await publication.CommitOrdinaryAsync(input.TenantId, input.CaseId, input.SourceUri, input.MemoryUnitId,
+            CancellationToken.None, input.Revision, outcome, input.WinnerTokenKey).ConfigureAwait(false))
+        {
+            // A historical compensated candidate can still reconcile a physical
+            // deletion receipt. Pointer absence alone never proves compensation.
+            if (input.Outcome is not null || outcome != SourcePublicationOutcome.Own
+                || !await inventory.HasDeletionReceiptAsync(input.TenantId, input.MemoryUnitId).ConfigureAwait(false))
+            {
+                return false;
+            }
+            outcome = SourcePublicationOutcome.CompensatedLoser;
+            published = false;
+        }
+
         await inventory.CompleteAsync(input.TenantId, input.SourceUri, input.WorkflowInstanceId, input.CaseId, input.MemoryUnitId,
-            CancellationToken.None, input.Revision, requirePublishedWinner: input.RequirePublishedWinner).ConfigureAwait(false);
+            CancellationToken.None, outcome, input.Revision, input.WinnerTokenKey).ConfigureAwait(false);
+        if (!published) { return false; }
         if (environment?.IsProduction() == false && configuration?.GetValue("Memories:Testing:EnableSourceInventoryQualification", false) == true
             && configuration.GetValue("Memories:Testing:UseFakeEmbedding", false))
         {

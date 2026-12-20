@@ -52,6 +52,7 @@ public sealed class DaprIngestionWorkflowSchedulerTests
         await Should.ThrowAsync<ArgumentException>(() => scheduler.ScheduleAcceptedAsync("ordinary", ordinary with { Revision = valid }, valid, default, null));
         await Should.ThrowAsync<ArgumentException>(() => scheduler.ScheduleAsync("ordinary", ordinary with { Revision = valid }));
         await Should.ThrowAsync<ArgumentException>(() => scheduler.ScheduleAsync("ordinary", input));
+        await Should.ThrowAsync<ArgumentException>(() => scheduler.ScheduleAsync("ordinary", ordinary with { AdmissionFence = "caller" }));
         workflow.ReceivedCalls().ShouldBeEmpty();
         payloads.ReceivedCalls().ShouldBeEmpty();
     }
@@ -157,7 +158,7 @@ public sealed class DaprIngestionWorkflowSchedulerTests
         ProjectionRevision? revision = confirmedAcceptance ? new(9_007_199_254_740_993L, 1, 1) : null;
         string result = revision is null
             ? await scheduler.ScheduleAsync("instance-claim-check", input, cancellationToken)
-            : await scheduler.ScheduleAcceptedAsync("instance-claim-check", input, revision, cancellationToken, null);
+            : (await scheduler.ScheduleAcceptedAsync("instance-claim-check", input, revision, cancellationToken, null)).InstanceId;
 
         result.ShouldBe("instance-claim-check");
         await workflowClient.Received(1).ScheduleNewWorkflowAsync(
@@ -279,8 +280,8 @@ public sealed class DaprIngestionWorkflowSchedulerTests
             refresh: new RefreshPublicationStore(redis, inventory, redis));
         var pending = new WorkReservation(unit, "deployment", WorkKind.Ingestion, unit, DateTimeOffset.UtcNow) { PendingClaim = "mine" };
         var token = TestContext.Current.CancellationToken;
-        (await scheduler.ScheduleAcceptedAdmittedAsync(unit, request, revision, pending, token, null)).ShouldBe(unit);
-        (await scheduler.ScheduleAcceptedAsync(unit, request, revision, token, null)).ShouldBe(unit);
+        (await scheduler.ScheduleAcceptedAdmittedAsync(unit, request, revision, pending, token, null)).ShouldBe((unit, false));
+        (await scheduler.ScheduleAcceptedAsync(unit, request, revision, token, null)).ShouldBe((unit, false));
         await owner.Received(1).ReleaseUndispatchedAsync(unit, "mine");
         await owner.DidNotReceive().FindAsync(unit);
         await owner.DidNotReceiveWithAnyArgs().ReleaseAsync(default!, default!);
@@ -313,12 +314,66 @@ public sealed class DaprIngestionWorkflowSchedulerTests
             new SourceInventorySnapshot(input.TenantId, input.SourceUri, "version", Entries: [item]), JsonSerializerOptions.Web);
         db.StringGetAsync(SourceInventoryStore.BuildKey(input.TenantId, input.SourceUri)).Returns(
             Snapshot(entry), Snapshot(completed ? entry with { State = "Completed", MemoryUnitId = unit } : entry));
+        db.StringGetAsync(UnitOwnershipAuthority.ProducerScopeKey(input.TenantId, unit))
+            .Returns(UnitOwnershipAuthority.ProducerScope(input.TenantId, unit, input.CaseId, string.Empty));
+        db.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(RedisResult.Create((RedisValue)1));
         var active = Workflow(unit, input with { SourceInventoryTracked = true, Revision = revision }, WorkflowRuntimeStatus.Running);
         client.GetWorkflowStateAsync(unit, true, Arg.Any<CancellationToken>()).Returns(Task.FromResult<WorkflowState>(null!), Task.FromResult(active));
         var scheduler = CreateScheduler(client, Substitute.For<IIngestionWorkflowInFlightRegistry>(), inventory: inventory, admission: admission);
-        (await scheduler.ScheduleAcceptedAsync(unit, input, revision, TestContext.Current.CancellationToken, null)).ShouldBe(unit);
+        (await scheduler.ScheduleAcceptedAsync(unit, input, revision, TestContext.Current.CancellationToken, null)).ShouldBe((unit, false));
         await owner.Received(completed ? 1 : 0).ReleaseUndispatchedAsync(unit, "mine");
         await owner.Received(completed ? 0 : 1).ConfirmIngestionDispatchAsync(unit, "deployment");
+        await client.DidNotReceiveWithAnyArgs().ScheduleNewWorkflowAsync(default!, default!, default!, default, default);
+    }
+
+    /// <summary>A reloaded scheduler can repair a stopped producer using only the captured live execution.</summary>
+    [Theory]
+    [InlineData("matching")]
+    [InlineData("intent")]
+    [InlineData("foreign")]
+    [InlineData("replaced")]
+    [InlineData("missing")]
+    public async Task ConvergenceRequiresTheExactInterruptedReservation(string scenario)
+    {
+        const string unit = "instance-1";
+        var token = TestContext.Current.CancellationToken;
+        var (owner, control, _) = WorkAdmissionQuotaTests.CreateOwners();
+        var original = (await owner.ReserveAsync(unit, WorkKind.Ingestion, unit)).ShouldNotBeNull();
+        var unrelated = (await control.ReserveAsync(unit, WorkKind.Ingestion, unit)).ShouldNotBeNull();
+        if (scenario == "replaced")
+        {
+            (await owner.ReleaseUndispatchedAsync(unit, original.PendingClaim!)).ShouldBeTrue();
+            (await owner.ReserveAsync(unit, WorkKind.Ingestion, unit)).ShouldNotBeNull().Fence.ShouldNotBe(original.Fence);
+        }
+
+        var live = (await owner.FindAsync(unit)).ShouldNotBeNull();
+        var input = CreateInput() with { Revision = new(7, 1, 1), SourceInventoryTracked = true };
+        var client = Substitute.For<IDaprWorkflowClient>();
+        var durable = input with
+        {
+            IngestedBy = scenario == "intent" ? "another-operator" : input.IngestedBy,
+            AdmissionFence = scenario switch { "foreign" => unrelated.Fence, "missing" => null, _ => original.Fence },
+        };
+        client.GetWorkflowStateAsync(unit, true, token).Returns(Workflow(unit, durable, WorkflowRuntimeStatus.Running));
+        var proxies = Substitute.For<IActorProxyFactory>();
+        proxies.CreateActorProxy<ITenantWorkQuotaActor>(new ActorId(WorkAdmission.Partition(input.TenantId)), nameof(TenantWorkQuotaActor),
+            Arg.Any<ActorProxyOptions?>()).Returns(owner);
+        var registry = Substitute.For<IIngestionWorkflowInFlightRegistry>();
+        var scheduler = CreateScheduler(client, registry, admission: new WorkAdmission(proxies));
+        if (scenario == "matching")
+        {
+            (await scheduler.TryConvergeExistingWorkflowAsync(unit, input, token)).ShouldBeTrue();
+            (await owner.FindAsync(unit)).ShouldNotBeNull().PendingClaim.ShouldBeNull();
+            (await owner.ReserveExecutingIngestionAsync(unit)).ShouldNotBeNull().Fence.ShouldBe(original.Fence);
+        }
+        else
+        {
+            await Should.ThrowAsync<InvalidOperationException>(() => scheduler.TryConvergeExistingWorkflowAsync(unit, input, token));
+            (await owner.FindAsync(unit)).ShouldBe(live);
+            registry.ReceivedCalls().ShouldBeEmpty();
+        }
+        (await control.FindAsync(unit)).ShouldBe(unrelated);
         await client.DidNotReceiveWithAnyArgs().ScheduleNewWorkflowAsync(default!, default!, default!, default, default);
     }
 
@@ -491,7 +546,7 @@ public sealed class DaprIngestionWorkflowSchedulerTests
         client.ScheduleNewWorkflowAsync(nameof(IngestionWorkflow), unit, Arg.Any<IngestionInput>(), null, Arg.Any<CancellationToken>())
             .Returns(_ => ++attempts <= 64 ? Task.FromException<string>(new OperationCanceledException()) : Task.FromResult(unit));
         var scheduler = CreateScheduler(client, Substitute.For<IIngestionWorkflowInFlightRegistry>(), admission: admission);
-        Task<string> ScheduleAsync() => scheduler.ScheduleAcceptedAsync(unit, CreateInput(), new(3, 1, 1), TestContext.Current.CancellationToken, null);
+        Task<(string, bool)> ScheduleAsync() => scheduler.ScheduleAcceptedAsync(unit, CreateInput(), new(3, 1, 1), TestContext.Current.CancellationToken, null);
         string? fence = null;
         for (int i = 0; i < 64; i++)
         {
@@ -514,7 +569,7 @@ public sealed class DaprIngestionWorkflowSchedulerTests
             (await owner.ReserveAsync("other", WorkKind.Ingestion, "other")).ShouldBeNull();
         }
 
-        (await ScheduleAsync()).ShouldBe(unit);
+        (await ScheduleAsync()).ShouldBe((unit, true));
         attempts.ShouldBe(65);
         (await owner.TryStartAsync(unit, fence!)).ShouldBeTrue();
     }

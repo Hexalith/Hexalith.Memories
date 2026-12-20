@@ -21,6 +21,12 @@
         content.MapGet("/story34", () => Results.Text("Native EventStore URL resume fixture document.", "text/plain"));
         await content.StartAsync(ct);
 
+        string issuer = AspireIngestionPipelineFixture.ServerDevIssuer;
+        string subject = $"integration-test-{tenant}";
+        string actor = "v1-sub-" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes($"{issuer.Length}:{issuer}|{subject.Length}:{subject}")));
+        bool interrupt = Environment.GetEnvironmentVariable("MEMORIES_RESUME_VARIANT") == "interrupt";
+        var starts = new List<string>();
         foreach (bool url in new[] { false, true })
         {
             JsonElement request = url
@@ -38,32 +44,49 @@
             await File.WriteAllTextAsync(fault, "block memory-unit readback", ct);
             using HttpResponseMessage pending = await fixture.MemoriesClient.PostAsJsonAsync(submission, request, ct);
             (await pending.Content.ReadAsStringAsync(ct)).ShouldContain("INGESTION_SCHEDULING_PENDING_RECOVERY");
-            pending.Headers.RetryAfter?.Delta.ShouldBe(TimeSpan.FromSeconds(5));
+            pending.Headers.RetryAfter.ShouldNotBeNull().Delta.ShouldBe(TimeSpan.FromSeconds(5));
             pending.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
             string unit = pending.Headers.GetValues("X-Memories-Memory-Unit-Id").Single();
             string operation = pending.Headers.GetValues("X-Memories-Operation-Id").Single();
             string resume = url ? MemoriesRoutes.ResumeIngestUrlPath(unit, operation) : MemoriesRoutes.ResumeIngestPath(unit, operation);
 
             using HttpResponseMessage blocked = await fixture.MemoriesClient.PostAsJsonAsync(resume, request, ct);
-            blocked.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
-            blocked.Headers.GetValues("X-Memories-Memory-Unit-Id").Single().ShouldBe(unit);
-            blocked.Headers.GetValues("X-Memories-Operation-Id").Single().ShouldBe(operation);
-            (await blocked.Content.ReadAsStringAsync(ct)).ShouldContain("INGESTION_SCHEDULING_PENDING_RECOVERY");
+            async Task AssertPendingAsync(HttpResponseMessage response)
+            {
+                response.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable, await response.Content.ReadAsStringAsync(ct));
+                response.Headers.RetryAfter.ShouldNotBeNull().Delta.ShouldBe(TimeSpan.FromSeconds(5));
+                response.Headers.GetValues("X-Memories-Memory-Unit-Id").Single().ShouldBe(unit);
+                response.Headers.GetValues("X-Memories-Operation-Id").Single().ShouldBe(operation);
+                var error = (await response.Content.ReadFromJsonAsync<ErrorResponse>(ct)).ShouldNotBeNull();
+                error.Code.ShouldBe("INGESTION_SCHEDULING_PENDING_RECOVERY");
+                error.Suggestion.ShouldContain("resume");
+            }
+
+            await AssertPendingAsync(pending);
+            await AssertPendingAsync(blocked);
             (await AspireIngestionPipelineFixture.SnapshotWorkflowIdsAsync(workflows, ct)).ShouldBe(before);
-            if (File.Exists(fault + ".dispatch"))
-                (await File.ReadAllLinesAsync(fault + ".dispatch", ct)).ShouldNotContain(unit);
+            string[] attempts = File.Exists(fault + ".dispatch") ? await File.ReadAllLinesAsync(fault + ".dispatch", ct) : [];
+            attempts.ShouldBe(starts.ToArray());
             string[] receipts = await File.ReadAllLinesAsync(fault + ".proof", ct);
-            string prefix = $"{unit}|blocked|1|1:{operation}:";
+            string expected = $"{unit}|blocked|1|1:{operation}:{actor}";
             string[] blockedReceipts = receipts.Where(line => line.StartsWith(unit + "|blocked|", StringComparison.Ordinal)).ToArray();
             blockedReceipts.Length.ShouldBeGreaterThanOrEqualTo(2);
-            blockedReceipts.ShouldAllBe(line => line.StartsWith(prefix, StringComparison.Ordinal));
+            blockedReceipts.ShouldAllBe(line => line == expected);
 
             File.Delete(fault);
             await File.WriteAllTextAsync(fault + ".lose", "lose dispatch acknowledgement", ct);
+            if (interrupt) { await File.WriteAllTextAsync(fault + ".beforeConfirmation", "fail first quota confirmation", ct); }
             using HttpResponseMessage ambiguous = await fixture.MemoriesClient.PostAsJsonAsync(resume, request, ct);
-            ambiguous.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable, await ambiguous.Content.ReadAsStringAsync(ct));
+            await AssertPendingAsync(ambiguous);
             File.Exists(fault + ".lose").ShouldBeFalse();
+            File.Exists(fault + ".beforeConfirmation").ShouldBeFalse();
             await fixture.RestartMemoriesWorkerAsync(ct);
+            if (interrupt)
+            {
+                using HttpResponseMessage recovery = await RetryAsync();
+                recovery.StatusCode.ShouldBe(HttpStatusCode.Accepted, await recovery.Content.ReadAsStringAsync(ct));
+                TestContext.Current.TestOutputHelper?.WriteLine("Quota confirmation interrupted. Resume accepted after restart.");
+            }
             WorkflowState completed = await workflows.WaitForWorkflowCompletionAsync(unit, getInputsAndOutputs: true, ct);
             completed.RuntimeStatus.ShouldBe(WorkflowRuntimeStatus.Completed, completed.FailureDetails?.ErrorMessage);
             completed.ReadInputAs<IngestionInput>().ShouldNotBeNull().Revision.ShouldBe(new ProjectionRevision(1, 1, 1));
@@ -90,13 +113,13 @@
             (await AspireIngestionPipelineFixture.SnapshotWorkflowIdsAsync(workflows, ct)).Except(before).ShouldBe([unit]);
             (await workflows.GetInstanceHistoryAsync(unit, ct))
                 .Count(item => item.EventType == WorkflowHistoryEventType.ExecutionStarted).ShouldBe(1);
-            (await File.ReadAllLinesAsync(fault + ".dispatch", ct)).Count(id => id == unit).ShouldBe(1);
+            starts.Add($"{unit}|{tenant}|{target.Id}|1|1|1");
+            (await File.ReadAllLinesAsync(fault + ".dispatch", ct)).ShouldBe(starts.ToArray());
             string[] after = await File.ReadAllLinesAsync(fault + ".proof", ct);
             string[] recovered = after.Where(line => line.StartsWith(unit + "|restored|", StringComparison.Ordinal)).ToArray();
             recovered.Length.ShouldBeGreaterThanOrEqualTo(2);
-            recovered.ShouldAllBe(line => line.StartsWith($"{unit}|restored|1|1:{operation}:", StringComparison.Ordinal));
+            recovered.ShouldAllBe(line => line == $"{unit}|restored|1|1:{operation}:{actor}");
             TestContext.Current.TestOutputHelper?.WriteLine(
                 $"{(url ? "url" : "file")}: unit={unit}; operation={operation}; original acceptance=1; workflow starts during outage=0; workflow starts after recovery=1");
         }
     }
-

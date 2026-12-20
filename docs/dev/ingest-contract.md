@@ -54,7 +54,9 @@ workflow:
 If scheduling fails after a successful reservation, the reservation is released (`ReleaseAsync`); the
 reservation TTL is the backstop. The reservation key namespace is **distinct** from the permanent `dedup:`
 record. `CheckIdempotencyActivity` remains the authoritative read path, and `SaveDedupKeyActivity` commits
-permanent records as TTL-less first-writer-wins writes (`expiry: null`, `When.NotExists`).
+permanent records as TTL-less first-writer-wins writes. Its atomic script returns any live winner
+(the `When.NotExists` guarantee) and writes without a TTL (equivalent to `expiry: null`). A reservation
+or tombstoned winner may be replaced after the tenant, case and incoming unit pass their fence checks.
 
 ## 4. Idempotent under at-least-once, unordered delivery (AC4)
 

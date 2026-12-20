@@ -313,7 +313,9 @@ internal static class MemoriesServerServiceCollectionExtensions
         builder.Services.AddSingleton<PerTenantConcurrencyGate>();
         builder.Services.AddSingleton<IJitterSource, ThreadSafeRandomJitterSource>();
         builder.Services.AddSingleton<CaseIngestionCounterLogic>();
-        builder.Services.AddSingleton<FailedUnitsRegistry>();
+        builder.Services.AddSingleton(sp => new FailedUnitsRegistry(
+            sp.GetRequiredKeyedService<StackExchange.Redis.IConnectionMultiplexer>("redis"),
+            sp.GetRequiredService<ILogger<FailedUnitsRegistry>>(), sp.GetRequiredService<IIngestionWorkflowScheduler>()));
         builder.Services.AddSingleton<IFailedUnitsRegistry>(sp => sp.GetRequiredService<FailedUnitsRegistry>());
         builder.Services.AddSingleton<IngestionWorkflowConfigurationCapture>();
         builder.Services.AddSingleton<WorkflowTraceContextCapture>();

@@ -78,7 +78,6 @@ public sealed class CaseAndMemoryUnitIdIssuanceTests
                 "Ingestion/V1IngestionAcceptanceCoordinator.cs:ScheduleAcceptedAdmittedAsync:memoryUnitId",
                 "Ingestion/V1IngestionAcceptanceCoordinator.cs:ScheduleAcceptedAsync:memoryUnitId",
                 "Ingestion/V1IngestionAcceptanceCoordinator.cs:ScheduleAcceptedAsync:memoryUnitId",
-                "Ingestion/V1IngestionAcceptanceCoordinator.cs:ScheduleAcceptedAsync:memoryUnitId",
             ]);
 
         void AssertHandoff(string file, string methodName, params string[] identifiers)

@@ -7,6 +7,7 @@ namespace Hexalith.Memories.Server.Activities.Ingestion;
 
 using Hexalith.Memories.Server.Activities;
 using Hexalith.Memories.EventStore;
+using Hexalith.Memories.Server.Ingestion;
 
 using Dapr.Workflow;
 
@@ -15,12 +16,19 @@ using StackExchange.Redis;
 /// <summary>DAPR Workflow activity that persists a dedup key to Redis after successful ingestion.</summary>
 public sealed class SaveDedupKeyActivity : WorkflowTraceLinkedActivity<DedupKeyInput, DedupKeySaveResult>
 {
-    private const string PromotePreflightReservationScript = """
-        if redis.call('GET', KEYS[1]) == ARGV[1] then
-            redis.call('SET', KEYS[1], ARGV[2])
-            return 1
+    // Reading the pointer, testing both units and promoting a preflight
+    // reservation must share one Redis turn with no unguarded fallback.
+    private const string CheckSave = """
+        if redis.call('EXISTS',unpack(KEYS,2,#KEYS-2))~=0 then return 'closed' end
+        local current=redis.call('GET',KEYS[1])
+        if current and current~=ARGV[1] and redis.call('EXISTS',ARGV[3]..current)==0 then
+            return 'winner:'..current
         end
-        return 0
+        """;
+
+    private const string SaveScript = """
+        redis.call('SET',KEYS[1],ARGV[2])
+        return 'saved'
         """;
 
     private readonly IConnectionMultiplexer _redis;
@@ -39,43 +47,42 @@ public sealed class SaveDedupKeyActivity : WorkflowTraceLinkedActivity<DedupKeyI
         ArgumentException.ThrowIfNullOrWhiteSpace(input.DedupKey);
         ArgumentException.ThrowIfNullOrWhiteSpace(input.MemoryUnitId);
 
-        IDatabase db = _redis.GetDatabase();
-        bool saved = await db.StringSetAsync(
-            input.DedupKey,
-            input.MemoryUnitId,
-            expiry: null,
-            when: When.NotExists,
-            flags: CommandFlags.None).ConfigureAwait(false);
-
-        if (saved)
+        // A historical source key can be indistinguishable from a token key
+        // for a shorter case ending before ":tok". Require every possible case
+        // to be open. New inputs carry and verify their exact owner.
+        string[] parts = input.DedupKey.Split(':');
+        if (parts.Length < 4 || parts[0] != "dedup" || string.IsNullOrWhiteSpace(parts[1]) || string.IsNullOrWhiteSpace(parts[^1]))
         {
-            return DedupKeySaveResult.Saved(input.MemoryUnitId);
+            throw new InvalidOperationException("dedup-scope-invalid");
         }
 
-        RedisValue existing = await db.StringGetAsync(input.DedupKey).ConfigureAwait(false);
-        if (!existing.HasValue)
+        string tenant = parts[1];
+        List<string> cases = [string.Join(':', parts[2..^1])];
+        if (parts.Length >= 5 && parts[^2] == "tok") { cases.Add(string.Join(':', parts[2..^2])); }
+        if (parts.Length >= 6 && parts[^3] == "tok") { cases.Add(string.Join(':', parts[2..^3])); }
+        if (input.TenantId is not null || input.CaseId is not null)
         {
-            throw new InvalidOperationException($"Dedup key '{input.DedupKey}' already existed but no winner value could be read.");
-        }
-
-        if (PreflightDedupReservation.IsTransientReservation(existing.ToString()))
-        {
-            RedisResult promoted = await db.ScriptEvaluateAsync(
-                PromotePreflightReservationScript,
-                [(RedisKey)input.DedupKey],
-                [(RedisValue)PreflightDedupReservation.ReservedValue, (RedisValue)input.MemoryUnitId]).ConfigureAwait(false);
-            if ((long)promoted == 1L)
+            if (input.TenantId != tenant || input.CaseId is null || !cases.Contains(input.CaseId, StringComparer.Ordinal))
             {
-                return DedupKeySaveResult.Saved(input.MemoryUnitId);
+                throw new InvalidOperationException("dedup-scope-invalid");
             }
-
-            existing = await db.StringGetAsync(input.DedupKey).ConfigureAwait(false);
-            if (!existing.HasValue)
-            {
-                throw new InvalidOperationException($"Dedup key '{input.DedupKey}' changed while its preflight reservation was being promoted.");
-            }
+            cases = [input.CaseId];
         }
 
-        return DedupKeySaveResult.DuplicateExisting(existing.ToString());
+        foreach (string caseId in cases) { IngestionIdentityGuard.Handle(caseId); }
+        RedisResult result = await TenantIngestionOwnership.WriteAsync(_redis.GetDatabase(), tenant, SaveScript,
+            [input.DedupKey, SourcePublicationVisibility.Tombstone(tenant, input.MemoryUnitId),
+                .. cases.Select(caseId => (RedisKey)PersistFailedUnitActivity.BuildCaseFenceKey(tenant, caseId))],
+            [PreflightDedupReservation.ReservedValue, input.MemoryUnitId, SourcePublicationVisibility.Tombstone(tenant, string.Empty)],
+            ownedKeyCount: 1, ownershipCheck: CheckSave)
+            .ConfigureAwait(false);
+        string outcome = result.ToString();
+        if (outcome == "saved") { return DedupKeySaveResult.Saved(input.MemoryUnitId); }
+        if (outcome.StartsWith("winner:", StringComparison.Ordinal) && outcome.Length > 7)
+        {
+            return DedupKeySaveResult.DuplicateExisting(outcome[7..]);
+        }
+
+        throw new InvalidOperationException("dedup-publication-refused");
     }
 }
