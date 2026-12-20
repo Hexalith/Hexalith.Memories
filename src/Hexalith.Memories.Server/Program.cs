@@ -22,9 +22,30 @@ builder.AddServiceDefaults();
 builder.AddMemoriesServerServices();
 #if HEXALITH_DEVELOPMENT_CATALOG_SOURCE
 Hexalith.EventStore.ServiceDefaults.Routing.DevelopmentRouteCatalogBootstrap.AddEventStoreDevelopmentRouteCatalogBootstrap(
-    builder.Services, builder.Configuration, (_, token) =>
-        Hexalith.EventStore.ServiceDefaults.Routing.DevelopmentRouteCatalogInputs.CaptureAsync(
-            builder.Configuration, builder.Configuration["EventStore:DomainService:AppId"] ?? "memories", [], [], [], [], [], token));
+    builder.Services, builder.Configuration, async (services, token) =>
+    {
+        var actual = await Hexalith.EventStore.ServiceDefaults.Routing.DevelopmentRouteCatalogInputs.CaptureAsync(
+            builder.Configuration, builder.Configuration["EventStore:DomainService:AppId"] ?? "memories", [], [], [], [], [], token)
+            .ConfigureAwait(false);
+        if (actual.DeclaredInvocations is not { Count: > 0 })
+        {
+            return actual;
+        }
+
+        // Observe the mapped probe independently of the requested ACL. No SDK operations are enrolled.
+        var probes = services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>()
+            .Where(endpoint => string.Equals(endpoint.RoutePattern.RawText, Hexalith.Memories.ServiceDefaults.Health.HealthEndpointPaths.DaprApiHealth, StringComparison.OrdinalIgnoreCase))
+            .Select(endpoint => new Hexalith.EventStore.Contracts.Routing.RouteCatalogReceiverEndpoint(
+                endpoint.RoutePattern.RawText!,
+                endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods ?? [],
+                null,
+                endpoint.Metadata.GetOrderedMetadata<Microsoft.AspNetCore.Authorization.IAuthorizeData>().Select(data => data.Policy ?? string.Empty).ToArray(),
+                endpoint.Metadata.GetMetadata<Microsoft.AspNetCore.Authorization.IAllowAnonymous>() is not null,
+                endpoint.RoutePattern.Parameters.Count > 0,
+                false))
+            .ToArray();
+        return actual with { ReceiverSurface = new("development-health-v1", probes) };
+    });
 #endif
 
 WebApplication app = builder.Build();
