@@ -126,7 +126,7 @@ public partial class GraphNodeMerger : IGraphNodeMerger
             metadataJson);
         ResultSet merged = await falkor.SelectGraph(tenantId).QueryAsync(query, parameters)
             .WaitAsync(GraphOperationTimeout, ct).ConfigureAwait(false);
-        if (merged.Statistics.PropertiesSet <= 0)
+        if (!GraphQueryBuilder.WasMergeApplied(merged))
         {
             throw new InvalidOperationException("repair-graph-projection-write-refused");
         }
@@ -141,7 +141,7 @@ public partial class GraphNodeMerger : IGraphNodeMerger
             EdgeTypeDefaults.Contains,
             EdgeOrigin.Explicit);
         ResultSet edge = await falkor.SelectGraph(tenantId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout, ct).ConfigureAwait(false);
-        if (edge.Statistics.PropertiesSet <= 0)
+        if (!GraphQueryBuilder.WasMergeApplied(edge))
         {
             throw new InvalidOperationException("repair-graph-projection-write-refused");
         }

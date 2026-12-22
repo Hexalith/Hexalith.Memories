@@ -441,7 +441,7 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
         NFalkorDB.ResultSet? result = null;
         await TenantIngestionOwnership.GraphWriteAsync(db, tenantId,
             async () => { result = await write().ConfigureAwait(false); }, token, restoreRelationship).ConfigureAwait(false);
-        if (result is null || result.Statistics.PropertiesSet <= 0)
+        if (!GraphQueryBuilder.WasMergeApplied(result))
         {
             throw new InvalidOperationException("restore-graph-projection-write-refused");
         }

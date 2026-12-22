@@ -86,6 +86,7 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
     private DistributedApplication? _app;
     private IDistributedApplicationTestingBuilder? _builder;
     private string _daprAppId = string.Empty;
+    private readonly string _ownershipGeneration = Guid.NewGuid().ToString("N");
     private string _redisVolumeName = string.Empty;
     private string _falkorVolumeName = string.Empty;
     private string _eventStoreMappedTenantId = string.Empty;
@@ -2009,6 +2010,9 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
     /// <summary>Default wait budget for a tenant to reach <see cref="TenantStatus.Active"/>.</summary>
     public static readonly TimeSpan DefaultTenantActivationTimeout = TimeSpan.FromMinutes(2);
 
+    /// <summary>Creates a unique V1 tenant identifier for provisioning and authenticated requests.</summary>
+    internal static string NewTenantId() => "a" + Guid.NewGuid().ToString("N")[..19];
+
     /// <summary>
     /// Provisions a new tenant via <c>POST /api/v1/tenants</c> and waits for it to reach
     /// <see cref="TenantStatus.Active"/>. Use in tests that need a tenant in place before
@@ -2029,7 +2033,7 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
         CancellationToken cancellationToken = default)
     {
         int logStartIndex = _logProvider.Count;
-        string id = tenantId ?? $"tenant-it-{Guid.NewGuid():N}";
+        string id = tenantId ?? NewTenantId();
         string name = displayName ?? $"Tenant {id}";
 
         TenantProvisioningInput payload = new(id, name);
@@ -2828,6 +2832,9 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
 
         memories.Annotations.Add(new EnvironmentCallbackAnnotation(context =>
         {
+            // This topology owns a fresh Redis volume. Retain the same issuance evidence across worker restarts.
+            context.EnvironmentVariables["Ingestion__OwnershipGeneration"] = _ownershipGeneration;
+            context.EnvironmentVariables["Ingestion__OwnershipWriterExclusionEvidenceId"] = _redisVolumeName;
             context.EnvironmentVariables["Ingestion__UrlFetcher__AllowPrivateHosts"] = _allowPrivateHosts ? "true" : "false";
             if (AdmissionProfileRequested)
             {
@@ -3003,6 +3010,8 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
         Uri falkorEndpoint = _app.GetEndpoint("memories-graphs", "falkordb");
 
         RedisConnection = await ConnectionMultiplexer.ConnectAsync(redisEndpoint.Authority).ConfigureAwait(false);
+        // Complete case discovery requires the server to reject timed-out queries instead of returning partial pages.
+        await RedisConnection.GetDatabase().ExecuteAsync("FT.CONFIG", "SET", "ON_TIMEOUT", "FAIL").ConfigureAwait(false);
         FalkorDbConnection = await ConnectionMultiplexer.ConnectAsync(falkorEndpoint.Authority).ConfigureAwait(false);
 
         await WaitForEndpointAsync(

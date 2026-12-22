@@ -30,7 +30,7 @@ public sealed class TenantWorkAdmissionIntegrationTests(AspireIngestionPipelineF
         CancellationToken token = TestContext.Current.CancellationToken;
         IngestionIntegrationTestDriver driver = new(fixture);
         string suffix = Guid.NewGuid().ToString("N")[..10];
-        string tenant = $"tenant-admission-{suffix}";
+        string tenant = AspireIngestionPipelineFixture.NewTenantId();
         string source = $"file:///admission-{suffix}.txt";
         string caseId = await driver.CreateTenantAndCaseAsync(tenant);
         string workflowId = await driver.PostInlineIngestionAsync(tenant, caseId, source, "Work admission canary", token);

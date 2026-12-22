@@ -19,6 +19,7 @@ using Hexalith.Memories.Server.Graph;
 using Hexalith.Memories.Server.Import;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Ingestion;
+using Hexalith.Memories.Server.Tests.Activities.Indexing;
 using Hexalith.Memories.Server.Workflows.Contracts;
 
 using Microsoft.Extensions.Logging;
@@ -369,20 +370,7 @@ public class RestoreDataPlaneActivityTests
             falkorDb.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
             Hexalith.Memories.Server.Tests.Infrastructure.AtomicPublicationWriteFixture.Configure(db);
 
-            // FalkorDB.QueryAsync calls db.ExecuteAsync("GRAPH.QUERY", ...); it must return a 3-element array.
-            RedisResult fakeGraphResult = RedisResult.Create(
-            [
-                RedisResult.Create(Array.Empty<RedisResult>()),
-                RedisResult.Create(Array.Empty<RedisResult>()),
-                RedisResult.Create(
-                [
-                    RedisResult.Create(new RedisValue("Properties set: 1")),
-                    RedisResult.Create(new RedisValue("Nodes created: 0")),
-                    RedisResult.Create(new RedisValue("Relationships created: 0")),
-                    RedisResult.Create(new RedisValue("Cached execution: 0")),
-                    RedisResult.Create(new RedisValue("Query internal execution time: 0.1 milliseconds")),
-                ]),
-            ]);
+            RedisResult fakeGraphResult = VerifyConsistencyActivityTestsFactory.BuildScalarResponse(1, "applied");
 
             db.ExecuteAsync(Arg.Any<string>(), Arg.Any<object[]>()).Returns(fakeGraphResult);
             db.ExecuteAsync(Arg.Any<string>(), Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>()).Returns(fakeGraphResult);

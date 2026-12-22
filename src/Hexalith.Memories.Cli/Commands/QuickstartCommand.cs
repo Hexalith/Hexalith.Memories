@@ -45,7 +45,7 @@ Guided quickstart: verify prerequisites, print the stack boot command, probe ser
 
 Examples:
     memories quickstart
-    memories quickstart --tenant acme-quickstart
+    memories quickstart --tenant acme0000000000000001
     memories quickstart --dry-run --format json
     memories quickstart --skip-prereq-check --skip-boot-check
     memories quickstart --tenant-timeout-seconds 120
@@ -74,7 +74,7 @@ Examples:
 
         var tenantOption = new Option<string?>("--tenant")
         {
-            Description = "Tenant identifier for the sample (default: 'quickstart-YYYYMMDD' in UTC — collides across runs on the same day by design for idempotent rerun per ADR-7.4-004; pass a unique id if running against a shared endpoint).",
+            Description = "Use an authorized 20-character V1 tenant ID on shared endpoints. Local runs reuse 'qckstarttestYYYYMMDD' for the UTC day by default.",
             CustomParser = result =>
             {
                 if (result.Tokens.Count == 0)
@@ -85,7 +85,7 @@ Examples:
                 string raw = result.Tokens[0].Value;
                 if (string.IsNullOrWhiteSpace(raw))
                 {
-                    result.AddError("--tenant must be a non-empty identifier (omit the flag to use the default 'quickstart-YYYYMMDD').");
+                    result.AddError("--tenant must be a non-empty identifier (omit the flag to use the default 'qckstarttestYYYYMMDD').");
                     return null;
                 }
 
@@ -166,7 +166,7 @@ Examples:
             QuickstartTenantProvisioner provisioner = services.GetRequiredService<QuickstartTenantProvisioner>();
             QuickstartSampleFlow sampleFlow = services.GetRequiredService<QuickstartSampleFlow>();
 
-            string tenantId = options.TenantId ?? $"quickstart-{DateTime.UtcNow.ToString("yyyyMMdd", CultureInfo.InvariantCulture)}";
+            string tenantId = options.TenantId ?? $"qckstarttest{DateTime.UtcNow.ToString("yyyyMMdd", CultureInfo.InvariantCulture)}";
 
             long startTimestamp = Stopwatch.GetTimestamp();
             var results = new List<QuickstartStepResult>(TotalSteps);

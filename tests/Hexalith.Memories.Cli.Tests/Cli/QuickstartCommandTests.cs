@@ -5,6 +5,7 @@
 
 namespace Hexalith.Memories.Cli.Tests.Cli;
 
+using System.Globalization;
 using System.Net.Sockets;
 using System.Text.Json;
 
@@ -15,6 +16,7 @@ using Hexalith.Memories.Cli.Output;
 using Hexalith.Memories.Cli.Quickstart;
 using Hexalith.Memories.Client.Rest;
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Contracts.V1.Identifiers;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -92,6 +94,22 @@ public sealed class QuickstartCommandTests
         output.ShouldContain("[3/6] SKIP:");
     }
 
+    /// <summary>The daily sample tenant must be admissible on the V1 ingestion route.</summary>
+    [Fact]
+    public async Task Execute_DefaultTenant_UsesValidUtcDailyIdentifier()
+    {
+        using var harness = new Harness();
+        harness.Client.AlwaysHealthy = true;
+        string before = DateTime.UtcNow.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+        int exitCode = await harness.RunAsync(new QuickstartOptions(null, SkipBootCheck: true, SkipPrereqCheck: true, DryRun: false));
+        string after = DateTime.UtcNow.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+
+        exitCode.ShouldBe(CliExitCodes.Success);
+        string tenant = harness.Client.IngestTenantId.ShouldNotBeNull();
+        TenantIdentifierValidator.IsValid(tenant).ShouldBeTrue();
+        new[] { "qckstarttest" + before, "qckstarttest" + after }.ShouldContain(tenant);
+    }
+
     [Fact]
     public async Task Execute_HappyPath_ReturnsOkWithAllSteps()
     {
@@ -105,6 +123,7 @@ public sealed class QuickstartCommandTests
 
         exitCode.ShouldBe(CliExitCodes.Success);
         harness.Client.IngestCalls.ShouldBe(1);
+        harness.Client.IngestTenantId.ShouldBe("unit-test-tenant");
         harness.Client.HybridCalls.ShouldBeGreaterThanOrEqualTo(1); // positive validation
         harness.Client.SearchCalls.ShouldBeGreaterThanOrEqualTo(1); // syntactic canary
     }
@@ -243,6 +262,9 @@ public sealed class QuickstartCommandTests
 
         public int CreateTenantCalls { get; private set; }
 
+        /// <summary>Gets the tenant actually supplied to sample ingestion.</summary>
+        public string? IngestTenantId { get; private set; }
+
         public string? LastRunToken { get; private set; }
 
         public Exception? IngestException { get; set; }
@@ -295,6 +317,7 @@ public sealed class QuickstartCommandTests
             CancellationToken ct)
         {
             IngestCalls++;
+            IngestTenantId = tenantId;
             if (IngestException is not null)
             {
                 throw IngestException;

@@ -308,15 +308,17 @@ internal sealed partial class CaseService
         string? exactName = null)
     {
         IDatabase db = _redis.GetDatabase();
-        string pattern = $"{tenantId}:case:*";
+        string prefix = $"{tenantId}:case:";
         List<Case> candidateCases = [];
 
         IServer server = db.Multiplexer.GetServer(db.Multiplexer.GetEndPoints()[0]);
-        foreach (RedisKey key in server.Keys(pattern: pattern, pageSize: maxResults))
+        foreach (RedisKey key in server.Keys(pattern: prefix + "*", pageSize: maxResults))
         {
             string keyStr = key.ToString();
-            if (keyStr.EndsWith(":activity", StringComparison.Ordinal) ||
-                keyStr.EndsWith(":members", StringComparison.Ordinal))
+            // Case hashes have exactly one ID after the prefix. Nested keys include streams,
+            // failure indexes, retry candidates and the retained deletion fence.
+            if (!keyStr.StartsWith(prefix, StringComparison.Ordinal) || keyStr.Length == prefix.Length
+                || keyStr.AsSpan(prefix.Length).Contains(':'))
             {
                 continue;
             }

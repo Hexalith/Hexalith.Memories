@@ -37,7 +37,7 @@ public sealed class ExportWorkflowIntegrationTests
     [Fact]
     public async Task IngestThreeUnits_ExportCase_RoundTripsThroughStream()
     {
-        string tenantId = await _fixture.ProvisionActiveTenantAsync($"tenant-export-case-{Guid.NewGuid():N}");
+        string tenantId = await _fixture.ProvisionActiveTenantAsync();
         string caseId = await CreateCaseAsync(tenantId, "Case export integration");
 
         await IngestMemoryUnitAsync(tenantId, caseId, "case export first memory");
@@ -78,7 +78,7 @@ public sealed class ExportWorkflowIntegrationTests
     [Fact]
     public async Task IngestTwoCases_ExportTenant_ReturnsEverything()
     {
-        string tenantId = await _fixture.ProvisionActiveTenantAsync($"tenant-export-all-{Guid.NewGuid():N}");
+        string tenantId = await _fixture.ProvisionActiveTenantAsync();
         string firstCaseId = await CreateCaseAsync(tenantId, "Tenant export first case");
         string secondCaseId = await CreateCaseAsync(tenantId, "Tenant export second case");
 

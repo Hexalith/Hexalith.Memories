@@ -13,6 +13,7 @@ using System.Text.RegularExpressions;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
+using Hexalith.Memories.Server.Ingestion;
 
 using NFalkorDB;
 
@@ -739,8 +740,7 @@ public sealed partial class CaseEndpointIntegrationTests
         IDatabase redisDb = _fixture.RedisConnection.GetDatabase();
         (await redisDb.KeyExistsAsync($"{tenantId}:mu:{muId}")).ShouldBeTrue();
 
-        // Delete MU
-        await OwnedSemanticInventory.ReconcileAsync(redisDb, tenantId, muId);
+        await AssertIssuedOwnershipAsync(tenantId, createdCase.Id, muId);
         using HttpResponseMessage deleteResponse = await _fixture.MemoriesClient.DeleteAsync(
             $"/api/v1/tenants/{tenantId}/cases/{createdCase.Id}/memory-units/{muId}");
         deleteResponse.StatusCode.ShouldBe(HttpStatusCode.NoContent);
@@ -753,6 +753,18 @@ public sealed partial class CaseEndpointIntegrationTests
         SearchResult searchAfter = await WaitForSearchWithoutMemoryUnitAsync(tenantId, createdCase.Id, searchToken, muId);
         searchAfter.TotalCount.ShouldBe(0);
         searchAfter.Results.ShouldNotContain(r => r.MemoryUnitId == muId);
+    }
+
+    private async Task AssertIssuedOwnershipAsync(string tenantId, string caseId, string unitId)
+    {
+        IDatabase db = _fixture.RedisConnection.GetDatabase();
+        RedisValue authority = await db.StringGetAsync(UnitOwnershipAuthority.Key(tenantId, unitId));
+        RedisValue provenance = await db.StringGetAsync(SourcePublicationVisibility.KeyProvenance(tenantId, unitId));
+        UnitOwnershipAuthority.IsComplete(provenance, authority, tenantId, unitId).ShouldBeTrue();
+        UnitOwnershipRecord owner = JsonSerializer.Deserialize<UnitOwnershipRecord>(authority.ToString()).ShouldNotBeNull();
+        owner.Kind.ShouldBe(UnitOwnershipAuthority.CanonicalRecordKind);
+        (await db.StringGetAsync(UnitOwnershipAuthority.ProducerScopeKey(tenantId, unitId))).ToString()
+            .ShouldBe(UnitOwnershipAuthority.ProducerScope(tenantId, unitId, caseId, owner.ProducerBinding));
     }
 
     [Fact]
@@ -973,7 +985,7 @@ public sealed partial class CaseEndpointIntegrationTests
         await WaitForContainsEdgeAsync(tenantId, createdCase.Id);
         string muId = await GetFirstMemoryUnitIdAsync(tenantId, createdCase.Id);
 
-        await OwnedSemanticInventory.ReconcileAsync(_fixture.RedisConnection.GetDatabase(), tenantId, muId);
+        await AssertIssuedOwnershipAsync(tenantId, createdCase.Id, muId);
         using HttpResponseMessage deleteResponse = await _fixture.MemoriesClient.DeleteAsync(
             $"/api/v1/tenants/{tenantId}/cases/{createdCase.Id}");
         deleteResponse.StatusCode.ShouldBe(HttpStatusCode.NoContent);

@@ -148,7 +148,6 @@ public sealed partial class AuditLogStreamIntegrationTests
 
     private Task<string> EnsureProvisionedTenantAsync(CancellationToken cancellationToken = default)
         => _fixture.ProvisionActiveTenantAsync(
-            tenantId: $"tenant-telemetry-audit-{Guid.NewGuid():N}",
             cancellationToken: cancellationToken);
 
     private async Task<string> CreateCaseAsync(string tenantId)

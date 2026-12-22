@@ -169,7 +169,7 @@ public sealed partial class IndexGraphActivity : WorkflowTraceLinkedActivity<Ind
         {
             await ExecuteAsync(caseCommand).ConfigureAwait(false);
             NFalkorDB.ResultSet mergeResult = await ExecuteAsync(unitCommand).ConfigureAwait(false);
-            if (mergeResult.Statistics.PropertiesSet > 0)
+            if (GraphQueryBuilder.WasMergeApplied(mergeResult))
             {
                 TryEmitStubResolvedTelemetry(mergeResult, input, nowUtc);
                 foreach (var edge in edges) { await ExecuteAsync(edge).ConfigureAwait(false); }
@@ -204,7 +204,7 @@ public sealed partial class IndexGraphActivity : WorkflowTraceLinkedActivity<Ind
 
     private void TryEmitStubResolvedTelemetry(NFalkorDB.ResultSet mergeResult, IndexInput input, DateTimeOffset resolvedAt)
     {
-        // mergeResult has rows with columns [previousIsStub, stubCreatedAt]. When previousIsStub is
+        // The merge returns previousIsStub, stubCreatedAt and applied. When previousIsStub is
         // true, the MERGE transitioned a pre-existing stub to a full node (out-of-order resolution).
         if (mergeResult is null || mergeResult.Count == 0)
         {

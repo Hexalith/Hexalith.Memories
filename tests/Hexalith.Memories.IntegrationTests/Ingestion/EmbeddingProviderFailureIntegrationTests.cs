@@ -76,7 +76,7 @@ public sealed class EmbeddingProviderFailureIntegrationTests : IAsyncLifetime
         OllamaOidcFakeServer fake = _fakeServer!;
         IngestionIntegrationTestDriver driver = new(fixture);
         string unique = Guid.NewGuid().ToString("N");
-        string tenantId = $"tenant-retry-{unique[..10]}";
+        string tenantId = AspireIngestionPipelineFixture.NewTenantId();
         string sourceUri = $"file:///{unique}-provider-retry.txt";
         string caseId = await driver.CreateTenantAndCaseAsync(
             tenantId,
@@ -127,7 +127,7 @@ public sealed class EmbeddingProviderFailureIntegrationTests : IAsyncLifetime
         OllamaOidcFakeServer fake = _fakeServer!;
         IngestionIntegrationTestDriver driver = new(fixture);
         string unique = Guid.NewGuid().ToString("N");
-        string tenantId = $"tenant-provider500-{unique[..10]}";
+        string tenantId = AspireIngestionPipelineFixture.NewTenantId();
         string sourceUri = $"file:///{unique}-provider500.txt";
         string caseId = await driver.CreateTenantAndCaseAsync(
             tenantId,
@@ -189,7 +189,7 @@ public sealed class EmbeddingProviderFailureIntegrationTests : IAsyncLifetime
         OllamaOidcFakeServer fake = _fakeServer!;
         IngestionIntegrationTestDriver driver = new(fixture);
         string unique = Guid.NewGuid().ToString("N");
-        string tenantId = $"tenant-provider429-{unique[..10]}";
+        string tenantId = AspireIngestionPipelineFixture.NewTenantId();
         string sourceUri = $"file:///{unique}-provider429.txt";
         string caseId = await driver.CreateTenantAndCaseAsync(
             tenantId,
@@ -251,8 +251,8 @@ public sealed class EmbeddingProviderFailureIntegrationTests : IAsyncLifetime
         IngestionIntegrationTestDriver driver = new(fixture);
         CancellationToken token = TestContext.Current.CancellationToken;
         string unique = Guid.NewGuid().ToString("N")[..10];
-        string tenant = $"tenant-deadline-{unique}";
-        string control = $"tenant-deadline-control-{unique}";
+        string tenant = AspireIngestionPipelineFixture.NewTenantId();
+        string control = AspireIngestionPipelineFixture.NewTenantId();
         string caseId = await driver.CreateTenantAndCaseAsync(tenant, OllamaOidcFakeServer.OllamaDimensions);
         string controlCase = await driver.CreateTenantAndCaseAsync(control, OllamaOidcFakeServer.OllamaDimensions);
         await ConfigureOllamaTenantAsync(fixture, fake, tenant);
@@ -316,7 +316,7 @@ public sealed class EmbeddingProviderFailureIntegrationTests : IAsyncLifetime
         IngestionIntegrationTestDriver driver = new(fixture);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         string unique = Guid.NewGuid().ToString("N");
-        string tenantId = $"tenant-search-fault-{unique[..10]}";
+        string tenantId = AspireIngestionPipelineFixture.NewTenantId();
         string sourceUri = $"file:///{unique}-semantic-fault.txt";
         string faultQuery = $"semanticfault{unique}";
         string controlQuery = $"{faultQuery}control";

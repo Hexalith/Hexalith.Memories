@@ -58,8 +58,8 @@ public sealed class GoogleAdmissionDeadlineIntegrationTests
 
         IngestionIntegrationTestDriver driver = new(fixture);
         string suffix = Guid.NewGuid().ToString("N")[..10];
-        string tenant = $"tenant-google-wait-{suffix}";
-        string control = $"tenant-google-control-{suffix}";
+        string tenant = AspireIngestionPipelineFixture.NewTenantId();
+        string control = AspireIngestionPipelineFixture.NewTenantId();
         string sourceUri = $"file:///google-{suffix}.txt";
         string controlSourceUri = $"file:///google-control-{suffix}.txt";
         string caseId = await driver.CreateTenantAndCaseAsync(tenant, 768);

@@ -15,6 +15,7 @@ using System.Text.Json;
 using Dapr.Workflow;
 using Dapr.Workflow.Client;
 
+using Hexalith.Memories.AppHost;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
 using Hexalith.Memories.Server.Activities.Restore;
@@ -22,6 +23,8 @@ using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Ingestion;
 
 using NFalkorDB;
+
+using Path = System.IO.Path;
 
 using Shouldly;
 
@@ -51,7 +54,7 @@ public sealed partial class BackupRestoreFidelityIntegrationTests
     [InlineData(true)]
     public async Task ExportThenImport_RestoresEveryHashAndEdge(bool interruptDataPlane)
     {
-        string tenantId = await _fixture.ProvisionActiveTenantAsync($"tenant-restore-{Guid.NewGuid():N}");
+        string tenantId = await _fixture.ProvisionActiveTenantAsync();
         string firstCaseId = await CreateCaseAsync(tenantId, "Restore fidelity case one");
         string secondCaseId = await CreateCaseAsync(tenantId, "Restore fidelity case two");
 
@@ -62,28 +65,10 @@ public sealed partial class BackupRestoreFidelityIntegrationTests
         await AddCaseMemberAsync(tenantId, firstCaseId, "restore-user-one");
         await AddCaseMemberAsync(tenantId, secondCaseId, "restore-user-two");
 
-        string[] ingestionInstanceIds =
-        [
-            await ingestion.PostInlineIngestionAsync(
-                tenantId,
-                firstCaseId,
-                $"file:///{Guid.NewGuid():N}.txt",
-                "restore fidelity first memory"),
-            await ingestion.PostInlineIngestionAsync(
-                tenantId,
-                firstCaseId,
-                $"file:///{Guid.NewGuid():N}.txt",
-                "restore fidelity second memory"),
-            await ingestion.PostInlineIngestionAsync(
-                tenantId,
-                secondCaseId,
-                $"file:///{Guid.NewGuid():N}.txt",
-                "restore fidelity third memory"),
-        ];
-        foreach (string instanceId in ingestionInstanceIds)
-        {
-            _ = await ingestion.WaitForWorkflowRuntimeStatusAsync(tenantId, instanceId, "Completed");
-        }
+        // A compatibility restore has no authority to replace V1 projections. Use the directory
+        // producer for the full unversioned round trip, and exercise retained V1 guards separately.
+        await IngestDirectoryAsync(tenantId, firstCaseId, "restore fidelity first memory", "restore fidelity second memory");
+        await IngestDirectoryAsync(tenantId, secondCaseId, "restore fidelity third memory");
 
         // Tenant export excludes records newer than its 500 ms cross-pod clock-skew window. All workflows are
         // terminal now; wait past that boundary so the source snapshot and export describe the same committed state.
@@ -97,10 +82,6 @@ public sealed partial class BackupRestoreFidelityIntegrationTests
         // Seed a non-CONTAINS (REFERENCES) edge with a promotion audit trail so the fidelity assertion covers
         // an edge that is present in edges[] (CONTAINS edges are rebuilt from caseId, not exported).
         await SeedReferencesEdgeAsync(tenantId, firstCaseUnits[0], firstCaseUnits[1]);
-
-        IReadOnlyList<string> secondCaseUnits = await GetCaseMemoryUnitIdsAsync(tenantId, secondCaseId);
-        await OwnedSemanticInventory.ReconcileAsync(_fixture.RedisConnection.GetDatabase(), tenantId,
-            firstCaseUnits.Concat(secondCaseUnits).ToArray());
 
         // --- Snapshot the backing stores ---
         Dictionary<string, Dictionary<string, string>> muSnapshot = await SnapshotHashesAsync($"{tenantId}:mu:*");
@@ -167,13 +148,101 @@ public sealed partial class BackupRestoreFidelityIntegrationTests
         await AssertIndexKeysAsync(IndexSchemaDefinitions.GetSemanticActiveAliasName(tenantId), vecSnapshot.Keys);
     }
 
+    /// <summary>A lost V1 projection must never be recreated by an import without a verified revision.</summary>
+    [Fact]
+    public async Task ExportThenImport_RetainedV1GuardsRefuseUnversionedRestore()
+    {
+        string tenantId = await _fixture.ProvisionActiveTenantAsync();
+        string caseId = await CreateCaseAsync(tenantId, "Guarded restore");
+        IngestionIntegrationTestDriver ingestion = new(_fixture);
+        await ingestion.WaitForCaseProjectionAsync(tenantId, caseId);
+        string unitId = await ingestion.PostInlineIngestionAsync(
+            tenantId, caseId, $"file:///{Guid.NewGuid():N}.txt", "Guarded V1 content");
+        _ = await ingestion.WaitForWorkflowRuntimeStatusAsync(tenantId, unitId, "Completed");
+        await WaitForContainsEdgeAsync(tenantId, caseId, expectedCount: 1);
+        (await GetCaseMemoryUnitIdsAsync(tenantId, caseId)).ShouldBe([unitId]);
+        await Task.Delay(TimeSpan.FromMilliseconds(600)); // Export clock-skew window.
+        string exportJson = await ExportTenantAsync(tenantId);
+        IDatabase db = _fixture.RedisConnection.GetDatabase();
+        string guardPattern = IndexSchemaDefinitions.ProjectionRevisionPrefix(tenantId) + "*:" + unitId;
+        var guards = await SnapshotHashesAsync(guardPattern);
+        guards.Count.ShouldBeGreaterThanOrEqualTo(2);
+        foreach (var guard in guards.Values)
+        {
+            guard["memoryUnitId"].ShouldBe(unitId);
+            guard["sourceVersion"].ShouldBe("1");
+        }
+
+        string authorityKey = UnitOwnershipAuthority.Key(tenantId, unitId);
+        RedisValue owner = await db.StringGetAsync(authorityKey);
+        UnitOwnershipAuthority.IsComplete(
+            await db.StringGetAsync(SourcePublicationVisibility.KeyProvenance(tenantId, unitId)), owner, tenantId, unitId).ShouldBeTrue();
+
+        await WipeDataPlaneAsync(tenantId);
+        int start = _fixture.LogEntryCount;
+        RestoreAcceptedResponse accepted = await SubmitRestoreAsync(tenantId, exportJson, start);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(45));
+        await using DaprWorkflowClient workflow = CreateWorkflowClient();
+        WorkflowState result = await workflow.WaitForWorkflowCompletionAsync(accepted.InstanceId, getInputsAndOutputs: true, timeout.Token);
+        result.RuntimeStatus.ShouldBe(WorkflowRuntimeStatus.Failed);
+        _fixture.GetLogEntriesSince(start).ShouldContain(entry =>
+            entry.Message.Contains(accepted.InstanceId, StringComparison.Ordinal)
+            && entry.Message.Contains("restore-syntactic-projection-revision-fenced", StringComparison.Ordinal));
+
+        AssertHashSnapshotsEqual(guards, await SnapshotHashesAsync(guardPattern), "revision guard");
+        (await db.StringGetAsync(authorityKey)).ShouldBe(owner);
+        (await db.StringGetAsync(SourcePublicationVisibility.KeyProvenance(tenantId, unitId))).ShouldBe(owner);
+        (await SnapshotHashesAsync($"{tenantId}:mu:*")).ShouldBeEmpty();
+        (await SnapshotVectorsAsync($"{tenantId}:vec:*")).ShouldBeEmpty();
+        (await GetCaseMemoryUnitIdsAsync(tenantId, caseId)).ShouldBeEmpty();
+    }
+
+    private async Task IngestDirectoryAsync(string tenantId, string caseId, params string[] documents)
+    {
+        string directory = Path.Combine(RepositoryRootLocator.Resolve(), "test-data", $"restore-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            for (int i = 0; i < documents.Length; i++)
+            {
+                await File.WriteAllTextAsync(Path.Combine(directory, $"{i}.txt"), documents[i]);
+            }
+
+            using HttpResponseMessage response = await _fixture.MemoriesClient.PostAsJsonAsync(
+                "/api/v1/ingest/directory",
+                new DirectoryIngestionRequest
+                {
+                    TenantId = tenantId,
+                    CaseId = caseId,
+                    DirectoryPath = directory,
+                    IngestedBy = "integration@test.local",
+                },
+                MemoriesJsonContext.Options);
+            response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+            var outcome = (await response.Content.ReadFromJsonAsync<DirectoryIngestionOutcome>(MemoriesJsonContext.Options)).ShouldNotBeNull();
+            outcome.Skipped.ShouldBeEmpty();
+            outcome.Enqueued.ShouldBe(documents.Length);
+            outcome.InstanceIds.Distinct().Count().ShouldBe(documents.Length);
+            IngestionIntegrationTestDriver ingestion = new(_fixture);
+            foreach (string instanceId in outcome.InstanceIds)
+            {
+                _ = await ingestion.WaitForWorkflowRuntimeStatusAsync(tenantId, instanceId, "Completed");
+            }
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     private async Task<RestoreStatusResponse> RestoreTenantAfterPartialWriteAsync(
         string tenantId,
         string exportJson,
         string restoredCaseId,
         string restoredUnitId)
     {
-        string controlTenant = await _fixture.ProvisionActiveTenantAsync($"tenant-restore-control-{Guid.NewGuid():N}");
+        string controlTenant = await _fixture.ProvisionActiveTenantAsync();
         string controlCase = await CreateCaseAsync(controlTenant, "Independent restore control");
         var ingestion = new IngestionIntegrationTestDriver(_fixture);
         await ingestion.WaitForCaseProjectionAsync(controlTenant, controlCase);

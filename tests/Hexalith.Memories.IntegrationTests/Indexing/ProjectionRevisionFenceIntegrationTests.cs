@@ -1127,6 +1127,24 @@ public sealed class ProjectionRevisionFenceIntegrationTests(RedisStackFixture re
         await CheckAsync(true);
     }
 
+    /// <summary>An interrupted unversioned write must still finish its edges when the node is unchanged.</summary>
+    [Fact]
+    public async Task CompatibilityGraphRetryFinishesMissingEdgesWithoutChangingTheNode()
+    {
+        string tenant = NewTenant(), caseId = CaseAndMemoryUnitIdIssuer.Issue(), unit = CaseAndMemoryUnitIdIssuer.Issue();
+        IndexInput input = Input(tenant, caseId, unit, new(1, 1, 1), "retry") with { Revision = null };
+        var target = new NFalkorDB.FalkorDB(graph.Connection.GetDatabase()).SelectGraph(tenant);
+        var parameters = new Dictionary<string, object> { ["unit"] = unit, ["case"] = caseId, ["cause"] = input.CausationId! };
+        const string count = "MATCH (:Case {id:$case})-[:CONTAINS]->(m:MemoryUnit {id:$unit,content:'retry'})<-[:CAUSED_BY]-(:MemoryUnit {id:$cause}) RETURN count(m) AS n";
+
+        await WriteAsync("graph", input, unit, 1);
+        (await target.QueryAsync(count, parameters)).Single().GetValue<long>("n").ShouldBe(1);
+        await target.QueryAsync("MATCH (:MemoryUnit {id:$unit})<-[r]-() DELETE r", parameters);
+        (await target.QueryAsync(count, parameters)).Single().GetValue<long>("n").ShouldBe(0);
+        await WriteAsync("graph", input, unit, 1);
+        (await target.QueryAsync(count, parameters)).Single().GetValue<long>("n").ShouldBe(1);
+    }
+
     [Theory]
     [InlineData(EdgeType.CausedBy, false)]
     [InlineData(EdgeType.CorrelatedWith, false)]
@@ -1183,7 +1201,9 @@ public sealed class ProjectionRevisionFenceIntegrationTests(RedisStackFixture re
         var directForeign = restore
             ? _graphQueries.BuildRestoreEdge(source, foreignChild, edgeType, 0.9f, EdgeOrigin.Inferred, DateTimeOffset.UnixEpoch, "reviewer", 0.5f)
             : _graphQueries.BuildMergeEdge(source, foreignChild, edgeType, 0.9f, EdgeOrigin.Explicit);
-        (await targetGraph.QueryAsync(directForeign.Query, directForeign.Parameters)).Statistics.PropertiesSet.ShouldBe(0);
+        var rejected = await targetGraph.QueryAsync(directForeign.Query, directForeign.Parameters);
+        rejected.Statistics.PropertiesSet.ShouldBe(0);
+        rejected.ShouldBeEmpty();
         (await EdgeCountAsync(targetGraph, source, foreignChild)).ShouldBe(0);
 
         // 2. Same-case compatibility child referencing revisioned source SUCCEEDS on both normal and restore paths.
@@ -1198,6 +1218,7 @@ public sealed class ProjectionRevisionFenceIntegrationTests(RedisStackFixture re
         {
             var restoreEdge = _graphQueries.BuildRestoreEdge(source, sameCaseChild, edgeType, 0.85f, EdgeOrigin.Explicit, DateTimeOffset.UnixEpoch, null, null);
             (await targetGraph.QueryAsync(restoreEdge.Query, restoreEdge.Parameters)).Statistics.PropertiesSet.ShouldBeGreaterThan(0);
+            (await targetGraph.QueryAsync(restoreEdge.Query, restoreEdge.Parameters)).Single().GetValue<long>("applied").ShouldBe(1);
         }
         else if (edgeType == EdgeType.References)
         {
@@ -1260,7 +1281,11 @@ public sealed class ProjectionRevisionFenceIntegrationTests(RedisStackFixture re
             new Dictionary<string, object> { ["id"] = sameCaseChild })).Single().GetValue<string>("c").ShouldBe(caseA);
         var restoreCrossCase = _graphQueries.BuildRestoreMemoryUnitNode(sameCaseChild, caseB, "cross-case-restore", "h", "urn:x",
             SourceType.File, "openai", "model", Dimensions, "test", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, "{}");
-        (await targetGraph.QueryAsync(restoreCrossCase.Query, restoreCrossCase.Parameters)).Statistics.PropertiesSet.ShouldBe(0);
+        var rejectedNode = await targetGraph.QueryAsync(restoreCrossCase.Query, restoreCrossCase.Parameters);
+        rejectedNode.Statistics.PropertiesSet.ShouldBe(0);
+        rejectedNode.Single().GetValue<long>("applied").ShouldBe(0);
+        (await targetGraph.QueryAsync("MATCH (m:MemoryUnit {id:$id}) RETURN m.caseId AS owner",
+            new Dictionary<string, object> { ["id"] = sameCaseChild })).Single().GetValue<string>("owner").ShouldBe(caseA);
 
         if (edgeType == EdgeType.References)
         {

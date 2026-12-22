@@ -47,10 +47,10 @@ internal static class VerifyConsistencyActivityTestsFactory
     /// Builds a FalkorDB scalar-result response (one record, one field).
     /// Matches the wire format for <c>MATCH (n) RETURN count(n)</c>.
     /// </summary>
-    public static RedisResult BuildScalarResponse(long value)
+    public static RedisResult BuildScalarResponse(long value, string columnName = "result")
         => RedisResult.Create(new RedisResult[]
         {
-            BuildHeaders(1, "result"),
+            BuildHeaders(1, columnName),
             RedisResult.Create(new RedisResult[]
             {
                 BuildRecord(

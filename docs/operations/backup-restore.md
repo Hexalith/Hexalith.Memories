@@ -6,8 +6,10 @@ portion of audit finding A25 and reinforces NFR16's controlled-restart zero-loss
 - **Logical backup** is the portable JSON envelope produced by export and consumed by import/restore.
 - **Physical backup** is a coordinated Redis/FalkorDB recovery point made from their persistent volumes.
 
-Restore fidelity is proved by
-`tests/Hexalith.Memories.IntegrationTests/Restore/BackupRestoreFidelityIntegrationTests.cs`. Controlled Redis
+The [restore integration fixture](../../tests/Hexalith.Memories.IntegrationTests/Restore/BackupRestoreFidelityIntegrationTests.cs)
+checks logical restore fidelity for unversioned files ingested through the directory route. It also checks
+that retained V1 revision guards block an unversioned restore after projection loss. These local Aspire
+tests do not qualify recovery of revisioned projections in a deployment. Controlled Redis
 restart durability is proved by
 `Ingestion/PipelinePersistenceIntegrationTests.RestartTopology_ShouldPreserveIndexedRedisBackedDataAcrossControlledRestart`.
 
@@ -21,7 +23,8 @@ Cross-links: [deployment-configuration.md](./deployment-configuration.md) (topol
 
 ## What is (and is not) captured
 
-The export is a logical snapshot, not a byte-image of Redis.
+The table describes logical restore of unversioned units. The export cannot establish the EventStore
+acceptance sequence, schema generation or embedding epoch required to write a revisioned projection.
 
 | Data | Redis/graph object | On restore | Fidelity |
 |---|---|---|---|
@@ -401,6 +404,14 @@ Confirm from current lifecycle evidence that the origin tenant is live before us
 Restore is same-tenant-id only and asynchronous. The target tenant/case must be provisioned, `Active`, and
 clean: no indexed units, case hashes, or graph artifacts. Its provider/model/dimensions and secret reference
 must match the export. `RestoreTargetGuard` rejects a non-clean target.
+
+**Stop if the recovery scope includes revisioned units.** Even after the visible hashes and graph
+are lost, Redis may retain revision guards. Import can return HTTP 202 and the workflow can later
+fail with `restore-syntactic-projection-revision-fenced` in the activity logs. Case writes may
+already have occurred. Keep intake paused, follow the original workflow to terminal status and
+preserve its ID, guard and ownership records, and partial state. Do not clear the guards or resubmit
+the export. Escalate to the recovery owner for a rehearsed procedure that verifies the committed
+EventStore revision and current erasure status before serving data.
 
 ```bash
 submit_and_wait_restore() {

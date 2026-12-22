@@ -36,7 +36,7 @@ public sealed class IngestionPipelineTests
     public async Task PostIngest_ShouldIndexMemoryUnitAcrossAllBackends()
     {
         string tenantId = await _fixture.ProvisionActiveTenantAsync();
-        string controlTenantId = $"tenant-control-{Guid.NewGuid():N}";
+        string controlTenantId = AspireIngestionPipelineFixture.NewTenantId();
         bool controlTenantActive = false;
         try
         {
@@ -52,7 +52,8 @@ public sealed class IngestionPipelineTests
 
     private async Task VerifyBackendWritesAsync(string tenantId, string controlTenantId)
     {
-        string caseId = $"case-{Guid.NewGuid():N}";
+        IngestionIntegrationTestDriver driver = new(_fixture);
+        string caseId = await driver.CreateCaseAsync(tenantId);
         string sourceUri = $"file:///{Guid.NewGuid():N}.txt";
         IngestionInput input = new()
         {
@@ -81,7 +82,6 @@ public sealed class IngestionPipelineTests
         accepted.ShouldNotBeNull();
         accepted.InstanceId.ShouldNotBeNullOrWhiteSpace();
 
-        IngestionIntegrationTestDriver driver = new(_fixture);
         string completedStatus = await driver.WaitForWorkflowRuntimeStatusAsync(
             tenantId, accepted.InstanceId, "Completed", cancellationToken: TestContext.Current.CancellationToken);
         IngestionWorkflowStatus? status = JsonSerializer.Deserialize<IngestionWorkflowStatus>(completedStatus, MemoriesJsonContext.Options);

@@ -386,21 +386,7 @@ public class IndexGraphActivityTests
         IConnectionMultiplexer falkorDb = Substitute.For<IConnectionMultiplexer>();
         falkorDb.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
 
-        // FalkorDB.QueryAsync calls db.ExecuteAsync("GRAPH.QUERY", ...) internally.
-        // The result must be a 3-element array: [headers, data, statistics].
-        RedisResult fakeGraphResult = RedisResult.Create(
-        [
-            RedisResult.Create(Array.Empty<RedisResult>()),
-            RedisResult.Create(Array.Empty<RedisResult>()),
-            RedisResult.Create(
-            [
-                RedisResult.Create(new RedisValue("Nodes created: 0")),
-                RedisResult.Create(new RedisValue("Properties set: 1")),
-                RedisResult.Create(new RedisValue("Relationships created: 0")),
-                RedisResult.Create(new RedisValue("Cached execution: 0")),
-                RedisResult.Create(new RedisValue("Query internal execution time: 0.1 milliseconds")),
-            ]),
-        ]);
+        RedisResult fakeGraphResult = VerifyConsistencyActivityTestsFactory.BuildScalarResponse(1, "applied");
 
         db.ExecuteAsync(Arg.Any<string>(), Arg.Any<object[]>())
             .Returns(fakeGraphResult);

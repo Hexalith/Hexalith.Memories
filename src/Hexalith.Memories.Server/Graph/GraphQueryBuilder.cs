@@ -18,6 +18,12 @@ using Hexalith.Memories.Contracts.V1;
 /// </remarks>
 public sealed partial class GraphQueryBuilder : IGraphQueryBuilder
 {
+    /// <summary>Recognizes both a changed MERGE and a confirmed identical retry under the same guard.</summary>
+    internal static bool WasMergeApplied(NFalkorDB.ResultSet? result)
+        // FalkorDB can report zero changed properties on retry. Only the guarded command
+        // itself can confirm that it reached the write, without racing a later projection.
+        => result is { Count: 1 } && result.Single().GetValue<long>("applied") == 1;
+
     /// <summary>
     /// Test-only overload used by integration tests that do not distinguish between provider and model.
     /// Passes <paramref name="embeddingIdentifier"/> as both <c>embeddingProvider</c> and <c>embeddingModel</c>.
@@ -122,15 +128,16 @@ public sealed partial class GraphQueryBuilder : IGraphQueryBuilder
             OPTIONAL MATCH (prior)-[r]-(peer:MemoryUnit)
             WHERE type(r) IN ['CAUSED_BY','CORRELATED_WITH','ANNOTATES','REFERENCES'] AND coalesce(peer.caseId,'')<>$caseId
             WITH t, prior, count(f) AS fences, count(owner)+count(r)+count(sib)+count(sibOwner) AS conflicts, coalesce(prior.isStub, false) AS previousIsStub, prior.stubCreatedAt AS stubCreatedAt
-            FOREACH (_ IN CASE WHEN t IS NULL AND fences=0 AND conflicts=0 AND prior.sourceVersion IS NULL
-                    AND prior.projectionKey IS NULL AND (prior.caseId IS NULL OR prior.caseId=$caseId) THEN [1] ELSE [] END |
+            WITH previousIsStub, stubCreatedAt, CASE WHEN t IS NULL AND fences=0 AND conflicts=0 AND prior.sourceVersion IS NULL
+                    AND prior.projectionKey IS NULL AND (prior.caseId IS NULL OR prior.caseId=$caseId) THEN [1] ELSE [] END AS writes
+            FOREACH (_ IN writes |
                 MERGE (m:MemoryUnit {id: $id})
                 SET m.caseId = $caseId, m.content = $content, m.contentHash = $contentHash, m.sourceUri = $sourceUri,
                     m.sourceType = $sourceType, m.embeddingProvider = $provider, m.embeddingModel = $model,
                     m.embeddingDimensions = $dims, m.indexedAt = $indexedAt, m.ingestedBy = $ingestedBy,
                     m.ingestedAt = $ingestedAt, m.lastUpdated = $lastUpdated, m.metadataJson = $metadataJson,
                     m.isStub = false, m.projectionStub = false, m.annotationStub = false)
-            RETURN previousIsStub, stubCreatedAt
+            RETURN previousIsStub, stubCreatedAt, size(writes) AS applied
             """;
 
         Dictionary<string, object> parameters = new()
@@ -313,7 +320,7 @@ public sealed partial class GraphQueryBuilder : IGraphQueryBuilder
         (string sourceLabel, string targetLabel) = GetNodeLabels(edgeType);
 
         string versionFilter = CompatibilityProjectionEdgeGuard(edgeType);
-        string query = $"MATCH (s:{sourceLabel} {{id: $sourceId}}), (t:{targetLabel} {{id: $targetId}}){versionFilter} MERGE (s)-[r:{edgeLabel}]->(t) SET r.createdAt = coalesce(r.createdAt, $createdAt), r.confidence = $confidence, r.origin = $origin";
+        string query = $"MATCH (s:{sourceLabel} {{id: $sourceId}}), (t:{targetLabel} {{id: $targetId}}){versionFilter} MERGE (s)-[r:{edgeLabel}]->(t) SET r.createdAt = coalesce(r.createdAt, $createdAt), r.confidence = $confidence, r.origin = $origin RETURN 1 AS applied";
 
         Dictionary<string, object> parameters = new()
         {
@@ -687,7 +694,7 @@ public sealed partial class GraphQueryBuilder : IGraphQueryBuilder
         }
 
         string versionFilter = CompatibilityProjectionEdgeGuard(edgeType);
-        string query = $"MATCH (s:{sourceLabel} {{id: $sourceId}}), (t:{targetLabel} {{id: $targetId}}){versionFilter} MERGE (s)-[r:{edgeLabel}]->(t) {setClause}";
+        string query = $"MATCH (s:{sourceLabel} {{id: $sourceId}}), (t:{targetLabel} {{id: $targetId}}){versionFilter} MERGE (s)-[r:{edgeLabel}]->(t) {setClause} RETURN 1 AS applied";
 
         return (query, parameters);
     }

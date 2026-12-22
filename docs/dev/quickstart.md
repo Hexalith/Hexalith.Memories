@@ -7,7 +7,7 @@ The `memories quickstart` command walks a developer through six steps that isola
 ## Overview
 
 - **Non-interactive** — every step runs to completion, prints an outcome, and moves on. No prompts. Pipe- and script-friendly.
-- **Idempotent** — rerunning `memories quickstart` on the same day against the same endpoint reuses the sample tenant (`quickstart-YYYYMMDD` in UTC). See the Shared-endpoint usage section below if you're running against a shared server.
+- **Idempotent** — rerunning `memories quickstart` on the same day against the same endpoint reuses the sample tenant (`qckstarttestYYYYMMDD` in UTC). See the Shared-endpoint usage section below if you're running against a shared server.
 - **Leaves state behind on failure** — lets you diagnose with `memories tenant list`, `memories search query`, `memories config show`. A successful rerun cleans up (implicitly) because the sample tenant already exists.
 
 ## Prerequisites
@@ -74,7 +74,7 @@ Skip the step with `--skip-boot-check` when a fixture already bootstrapped the s
 
 Checks whether the tenant already exists via `GET /api/v1/tenants/{id}`. If present + Active, reports `SKIP` (idempotent). Otherwise, POSTs `/api/v1/tenants` with `TenantProvisioningInput { TenantId, DisplayName }` and polls for Active status (timeout: 30 seconds).
 
-**Tenant-id format**: validation is server-delegated — alphanumeric with hyphens. If you pass `--tenant "has spaces!"`, the server rejects with `INVALID_TENANT_ID` and the wizard renders that catalog entry.
+**Tenant ID format** — Use the exact authorized V1 tenant ID. Ingestion requires 20 lowercase Crockford characters, starting with a letter. Digits are allowed after the first character. Hyphens and the letters `i`, `l`, `o` and `u` are invalid. An ID accepted for provisioning can still fail ingestion with `INVALID_INPUT`.
 
 ### [5/6] Ingesting sample document
 
@@ -173,7 +173,7 @@ See [docs/dev/cli-output-formats.md](cli-output-formats.md) for the shared envel
 
 ## Shared-endpoint usage
 
-The wizard defaults to tenant id `quickstart-YYYYMMDD` in UTC. This default is deliberately local-only: two developers running the wizard on the same day against the same endpoint collide on the same tenant (by design — ADR-7.4-004 idempotency). If you are running against a shared endpoint (dev/staging server, multi-tenant CI), pass `--tenant <unique-id>` (e.g., `--tenant quickstart-$(whoami)-$(date +%Y%m%d)`).
+Local runs reuse `qckstarttestYYYYMMDD` for the UTC day. Two developers running against the same endpoint on the same day would share this tenant. On a shared endpoint, pass your own authorized tenant ID with `--tenant` and use a bearer scoped to that tenant. For example, a caller authorized for `acme0000000000000001` can run `memories quickstart --tenant acme0000000000000001`.
 
 Until Phase 1.5 adds server-side per-user tenant quotas, the wizard is not rate-limited — do not expose the `memories` CLI to untrusted users on shared infrastructure. A scripted loop of `memories quickstart --tenant attack-$i` can enumerate-and-create tenants without cost. Rate limiting is a server-side Phase 1.5 concern.
 

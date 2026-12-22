@@ -33,7 +33,7 @@ public sealed class UrlIngestionIntegrationTests
     {
         IngestionIntegrationTestDriver driver = new(_fixture);
         string unique = Guid.NewGuid().ToString("N");
-        string tenantId = $"tenant-url-ok-{unique[..10]}";
+        string tenantId = AspireIngestionPipelineFixture.NewTenantId();
         string caseId = await driver.CreateTenantAndCaseAsync(tenantId);
         string searchUri = $"/api/v1/search?tenantId={tenantId}&caseId={caseId}&axis=syntactic&query={unique}";
         EvidencePacketScope scope = new(tenantId, caseId, EvidencePacketIsolationStatus.Authorized, "tenant-case");
@@ -109,7 +109,7 @@ public sealed class UrlIngestionIntegrationTests
     {
         IngestionIntegrationTestDriver driver = new(_fixture);
         string unique = Guid.NewGuid().ToString("N");
-        string tenantId = $"tenant-url-404-{unique[..10]}";
+        string tenantId = AspireIngestionPipelineFixture.NewTenantId();
         string caseId = await driver.CreateTenantAndCaseAsync(tenantId);
         int logStart = _fixture.LogEntryCount;
         await using ScriptedHttpServer source = await ScriptedHttpServer.StartAsync((_, _) =>

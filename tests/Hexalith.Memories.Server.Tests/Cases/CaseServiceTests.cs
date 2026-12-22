@@ -10,6 +10,7 @@ using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Contracts.V1.Identifiers;
 using Hexalith.Memories.EventStore.Domain.Commands;
 using Hexalith.Memories.Server.Activities.Cases;
+using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Cases;
 using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Graph;
@@ -279,7 +280,12 @@ public class CaseServiceTests
             ("tenant-1:case:case-newest", newestCase),
             ("tenant-1:case:case-middle-z", middleCaseTiedLater),
             ("tenant-1:case:case-middle", middleCase),
-            ("tenant-1:case:case-newest:activity", activityStreamSentinel));
+            ("tenant-1:case:case-newest:activity", activityStreamSentinel),
+            ("tenant-1:case:case-newest:activity:summary", activityStreamSentinel),
+            ("tenant-1:case:case-newest:members", activityStreamSentinel),
+            (PersistFailedUnitActivity.BuildCaseFenceKey("tenant-1", "deleted"), activityStreamSentinel),
+            (PersistFailedUnitActivity.BuildSortedSetKey("tenant-1", "case-middle"), activityStreamSentinel),
+            (SourceInventoryStore.RetryCandidates("tenant-1", "case-middle"), activityStreamSentinel));
         (IConnectionMultiplexer falkorDb, _) = CreateMockFalkorDb();
         IGraphQueryBuilder builder = CreateMockBuilder();
         ILogger<CaseService> logger = NullLogger<CaseService>.Instance;

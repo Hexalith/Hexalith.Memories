@@ -34,7 +34,7 @@ internal sealed class ProjectAnnotationGraphActivity(
             EdgeTypeDefaults.Annotates,
             EdgeOrigin.Explicit);
         var edge = await falkor.SelectGraph(input.TenantId).QueryAsync(edgeQuery, edgeParams).ConfigureAwait(false);
-        if (edge.Statistics.PropertiesSet <= 0)
+        if (!GraphQueryBuilder.WasMergeApplied(edge))
         {
             throw new InvalidOperationException("annotation-graph-projection-refused");
         }

@@ -324,7 +324,7 @@ public sealed class TenantDeletionIntegrationTests
 
     private async Task<string> ProvisionTenantAsync()
     {
-        string tenantId = $"tenant-{Guid.NewGuid():N}";
+        string tenantId = AspireIngestionPipelineFixture.NewTenantId();
         TenantProvisioningInput input = new(tenantId, $"Tenant {tenantId}");
 
         using HttpResponseMessage response = await _fixture.MemoriesClient.PostAsJsonAsync(

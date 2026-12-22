@@ -288,7 +288,7 @@ public class GraphQueryBuilderTests
         query.ShouldContain("coalesce(prior.isStub, false) AS previousIsStub");
         query.ShouldContain("prior.stubCreatedAt AS stubCreatedAt");
         query.ShouldContain("m.isStub = false");
-        query.ShouldContain("RETURN previousIsStub, stubCreatedAt");
+        query.ShouldContain("RETURN previousIsStub, stubCreatedAt, size(writes) AS applied");
     }
 
     [Fact]
@@ -1173,6 +1173,7 @@ public class GraphQueryBuilderTests
         (string restoreQuery, _) = _builder.BuildRestoreEdge("s-1", "t-1", edgeType, 0.8f, EdgeOrigin.Explicit, DateTimeOffset.UnixEpoch, null, null);
         foreach (string query in new[] { mergeQuery, restoreQuery })
         {
+            query.ShouldContain("RETURN 1 AS applied");
             query.ShouldContain("sd:MemoryUnitTombstone");
             query.ShouldContain("td:MemoryUnitTombstone");
             query.ShouldContain("s.caseId=t.caseId");

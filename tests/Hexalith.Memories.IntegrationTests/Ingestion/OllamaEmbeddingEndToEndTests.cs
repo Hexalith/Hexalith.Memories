@@ -85,8 +85,7 @@ public sealed class OllamaEmbeddingEndToEndTests : IAsyncLifetime
         AspireIngestionPipelineFixture fixture = _fixture!;
         OllamaOidcFakeServer fakeServer = _fakeServer!;
         string unique = Guid.NewGuid().ToString("N");
-        string tenantId = $"tenant-ollama-{unique[..12]}";
-        string caseId = $"case-ollama-{unique[..12]}";
+        string tenantId = AspireIngestionPipelineFixture.NewTenantId();
         string canary = $"ollama-canary-{unique}";
         string sourceUri = $"event://enterprise.claims/{unique}";
 
@@ -95,7 +94,7 @@ public sealed class OllamaEmbeddingEndToEndTests : IAsyncLifetime
             displayName: $"Ollama {unique}",
             vectorDimensions: OllamaOidcFakeServer.OllamaDimensions);
         await ConfigureOllamaTenantAsync(fixture, fakeServer, tenantId);
-        await CreateCaseAsync(fixture, tenantId, caseId);
+        string caseId = await new IngestionIntegrationTestDriver(fixture).CreateCaseAsync(tenantId, $"case-ollama-{unique[..12]}");
 
         IngestionInput input = new()
         {
@@ -192,16 +191,6 @@ public sealed class OllamaEmbeddingEndToEndTests : IAsyncLifetime
             MemoriesJsonContext.Options);
 
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
-    }
-
-    private static async Task CreateCaseAsync(AspireIngestionPipelineFixture fixture, string tenantId, string caseId)
-    {
-        using HttpResponseMessage response = await fixture.MemoriesClient.PostAsJsonAsync(
-            $"/api/v1/tenants/{tenantId}/cases",
-            new CreateCaseInput(tenantId, caseId, "Story 13.7 Ollama provider test case."),
-            MemoriesJsonContext.Options);
-
-        response.StatusCode.ShouldBe(HttpStatusCode.Created);
     }
 
     private async Task<(string SemanticKey, string MemoryUnitId)> WaitForSemanticHashAsync(

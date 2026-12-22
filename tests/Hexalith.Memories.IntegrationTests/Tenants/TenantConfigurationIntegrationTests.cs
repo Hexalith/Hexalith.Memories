@@ -38,7 +38,7 @@ public sealed class TenantConfigurationIntegrationTests
     {
         IngestionIntegrationTestDriver driver = new(_fixture);
         string unique = Guid.NewGuid().ToString("N");
-        string tenantId = $"tenant-list-{unique[..10]}";
+        string tenantId = AspireIngestionPipelineFixture.NewTenantId();
         string sourceUri = $"file:///{unique}-tenant-list.txt";
         string caseId = await driver.CreateTenantAndCaseAsync(tenantId);
         string instanceId = await driver.PostInlineIngestionAsync(tenantId, caseId, sourceUri, $"Tenant list canary {unique}.");
@@ -210,8 +210,8 @@ public sealed class TenantConfigurationIntegrationTests
     {
         IngestionIntegrationTestDriver driver = new(_fixture);
         string unique = Guid.NewGuid().ToString("N");
-        string tenantId = $"tenant-limit-a-{unique[..10]}";
-        string otherTenantId = $"tenant-limit-b-{unique[..10]}";
+        string tenantId = AspireIngestionPipelineFixture.NewTenantId();
+        string otherTenantId = AspireIngestionPipelineFixture.NewTenantId();
         string caseId = await driver.CreateTenantAndCaseAsync(tenantId);
         string otherCaseId = await driver.CreateTenantAndCaseAsync(otherTenantId);
         ITenantConfigurationActor configActor = _fixture.CreateTenantConfigurationActorProxy(tenantId);
@@ -253,7 +253,7 @@ public sealed class TenantConfigurationIntegrationTests
     {
         IngestionIntegrationTestDriver driver = new(_fixture);
         string unique = Guid.NewGuid().ToString("N");
-        string tenantId = $"tenant-provenance-{unique[..10]}";
+        string tenantId = AspireIngestionPipelineFixture.NewTenantId();
         string sourceUri = $"file:///{unique}-provenance.txt";
         string caseId = await driver.CreateTenantAndCaseAsync(tenantId);
         TenantEmbeddingConfig config = await _fixture.CreateTenantConfigurationActorProxy(tenantId).GetEmbeddingConfigAsync();

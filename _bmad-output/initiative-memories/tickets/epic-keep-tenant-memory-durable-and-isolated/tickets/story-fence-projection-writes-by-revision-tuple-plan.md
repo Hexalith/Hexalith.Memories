@@ -61,15 +61,19 @@ Provide an explicit native V1 resume operation for file and URL ingestion after 
 
 ## Tasks & Acceptance
 
-### Current assignment · approved Option B · 2026-12-20
+### Authorized confirmation pass · 2026-12-20
+
+The Administrator authorized one more bounded pass to reverify and fix confirmed 34.3 regressions and rerun affected checks. That pass is complete. See the [confirmation results](#confirmation-results--2026-12-20) for scope, remaining blockers and reopen conditions. The frozen intent, original comparison revision, approval boundaries, dated checkpoints and all prior evidence remain in effect. No automatic next pass.
+
+### Earlier assignment · approved Option B · 2026-12-20
 
 The user authorized applying the [correction](../../../sprint-change-proposal-2026-12-20-story-34-3.md) to this plan and implementing **one bounded pass**. This supersedes all earlier iteration assignments and automatic loopbacks. Use sections 2–5 of the correction, the frozen intent and the following code map. The original task checks below record earlier implementation only. No deletion of ownership evidence, transfers, successor work, dependency changes or release. No new portable Redis coordination. Preserve the existing Dapr authorities and use only existing target-local atomic metadata for projection safety. Keep documented historical inputs, all patch IDs, negative controls and capacity limits. Do not edit the ticket or the frozen block.
 
-- [ ] A/D · In Server/EventStoreIntegration use one verified, unavailable or refused result from the committed reader for submit and resume. Preserve post-commit guidance, verify the principal and scope, and reject contradictory proof. In Ingestion/IIngestionWorkflowScheduler, DaprIngestionWorkflowScheduler and V1IngestionAcceptanceCoordinator report new dispatch versus convergence through the interface, including pre-admitted work. Eliminate concrete scheduling switches and dispatch callbacks. Count only new dispatches. Keep the existing handoff lease and exact identity checks. Update tests and deterministic guards for the real seam.
-- [ ] A/C · Move the shared retry syntax predicate from FailedNaturalLanguageEmbeddingRegistry to SourcePublicationVisibility. In IngestionWorkflow, RecordSourceInventoryOutputActivity, RefreshPublicationStore and SourceInventoryStore carry an explicit publication outcome. Require current owned visible syntax, pointer and optional token through final CAS for own and duplicate success. Keep compensated and superseded outcomes separate. Cover P353, replacement, hidden output, terminal races and replay.
-- [ ] B · In SourceInventoryStore and CaseService use admitted scope for all ordinary producers, including URL without a reference. Reuse the existing sorted target inventory, bounded pages and final closure check. Verify individual ownership, pending and late payloads, and full erasure with real stores. Decouple case discovery from 4,096 per publication, preserve 65,536 membership, avoid repeated full scans. Cover P350/352, 4,096/4,097, 8,192 admitted and 7,281 completed, interrupted paging, materialized and foreign controls. Preserve closed admission on retry. Distinguish incomplete discovery from missing scope.
-- [ ] B/D · Cover the initial failed-retry admission acknowledgement with existing exact pre-dispatch settlement. In DaprIngestionWorkflowScheduler, ReIngestionCoordinator and FailedUnitsRegistry settle restored public failures only against the proven exact successful successor. Keep ambiguity recoverable and protect newer failures, dedup and physical payloads. Test P351/354 through restart, list and lookup, cancellation and next retry. Compare P355 with baseline, preserving erasure evidence. No general retry redesign.
-- [ ] Verification · Update tools/verify-native-ingestion-resume.sh and its include for the new dispatch seam. Count all attempted starts, isolate results, use exact pins, reflect deletions and renames and assert the committed identity, headers, one dispatch and one start on both routes. Exercise both hosted variants. Preserve all existing tests. Update the affected workflow, capacity and route documentation.
+- [x] A/D · In Server/EventStoreIntegration use one verified, unavailable or refused result from the committed reader for submit and resume. Preserve post-commit guidance, verify the principal and scope, and reject contradictory proof. In Ingestion/IIngestionWorkflowScheduler, DaprIngestionWorkflowScheduler and V1IngestionAcceptanceCoordinator report new dispatch versus convergence through the interface, including pre-admitted work. Eliminate concrete scheduling switches and dispatch callbacks. Count only new dispatches. Keep the existing handoff lease and exact identity checks. Update tests and deterministic guards for the real seam.
+- [x] A/C · Move the shared retry syntax predicate from FailedNaturalLanguageEmbeddingRegistry to SourcePublicationVisibility. In IngestionWorkflow, RecordSourceInventoryOutputActivity, RefreshPublicationStore and SourceInventoryStore carry an explicit publication outcome. Require current owned visible syntax, pointer and optional token through final CAS for own and duplicate success. Keep compensated and superseded outcomes separate. Cover P353, replacement, hidden output, terminal races and replay.
+- [x] B · In SourceInventoryStore and CaseService use admitted scope for all ordinary producers, including URL without a reference. Reuse the existing sorted target inventory, bounded pages and final closure check. Verify individual ownership, pending and late payloads, and full erasure with real stores. Decouple case discovery from 4,096 per publication, preserve 65,536 membership, avoid repeated full scans. Cover P350/352, 4,096/4,097, 8,192 admitted and 7,281 completed, interrupted paging, materialized and foreign controls. Preserve closed admission on retry. Distinguish incomplete discovery from missing scope.
+- [x] B/D · Cover the initial failed-retry admission acknowledgement with existing exact pre-dispatch settlement. In DaprIngestionWorkflowScheduler, ReIngestionCoordinator and FailedUnitsRegistry settle restored public failures only against the proven exact successful successor. Keep ambiguity recoverable and protect newer failures, dedup and physical payloads. Test P351/354 through restart, list and lookup, cancellation and next retry. Compare P355 with baseline, preserving erasure evidence. No general retry redesign.
+- [x] Verification · Update tools/verify-native-ingestion-resume.sh and its include for the new dispatch seam. Count all attempted starts, isolate results, use exact pins, reflect deletions and renames and assert the committed identity, headers, one dispatch and one start on both routes. Exercise both hosted variants. Preserve all existing tests. Update the affected workflow, capacity and route documentation.
 
 Use TestResults/story-34.3/iteration18-F1nQkitu/check-findings.sh as reproductions, adapting setup assertions to the desired results. Existing tests under tests/Hexalith.Memories.IntegrationTests/Indexing/ProjectionRevisionFenceIntegrationTests.cs and Ingestion/RefreshPublicationIntegrationTests.cs provide real stores and acknowledgement interception. For focused tests pipe unique selections such as `optionb-first IntegrationTests Indexing.ProjectionRevisionFenceIntegrationTests` to `DOTNET_PROCESSOR_COUNT=6 run-with-temp systemd-run --user --scope --quiet bash TestResults/story-34.3/remediation/check8.sh` and inspect actual build and execution summaries. Use the committed Builds pin in scratch. The parent owns this plan, independent evidence, final seven-assembly matrix and hosted runs. The baseline AppHost and discovery have run. The implementer owns product, tests and harness changes and focused verification, and may delegate bounded case and publication subtasks. Coordinate shared files by method.
 
@@ -737,6 +741,17 @@ Run `run-with-temp bash tools/verify-native-ingestion-resume.sh` from the reposi
 
 The December 18 decisions B1 F2, B2 F15–16 and B3 F12–14 and the December 19 decision B4-F10 expand the four original checkpoints below. Each row tracks a separate proof obligation under the same approved intent. The key registry (34.7) and internal admission (34.9) must both reach `done` before closure. Attempt fencing and completion remain with 34.4, pair activation with 34.31.
 
+**AD-8, AD-16 and AD-23 · Option B · 2026-12-20.** Retain B4-F11 Option 1 as a local obligation. The table records the current boundary for 34.16, 34.20, 34.49 and 34.56. It grants no architecture exception or transfer. Their owners have yet to accept the wider purge and codec work. Identifier issuance, validation and fairness retain the prior 34.50/52 and 34.28 decisions.
+
+| Owner and address | Bound and mutation | Refusal, readback and erasure |
+| --- | --- | --- |
+| Projection adapters, `IndexSchemaDefinitions` and `RedisProjectionFence` | Tenant prefixes `memories:projection-revision:`, `memories:projection-keys:` and `memories:projection:` cover first-pair guards, per-unit membership and sibling families. Keep exact sequence and ownership comparisons in the target script. Projection membership stays bounded by 4,096 and tenant ownership by 65,536. | Compare the independent tenant witnesses against the unit inventory. Missing evidence refuses erasure. Compensation retains guards. Terminal erasure checks the owner again. Tenant deletion scans all three exact prefixes even if the tenant set was lost. |
+| Source inventory and payload ledger | Existing `ingestion-producer-scope:` digest of tenant and unit is registered through `TenantIngestionOwnership.WriteAsync`. The tenant's existing sorted file-candidate set also locates ordinary URLs. Keep the 65,536 bound. Seek in pages of 256. The payload ledger tracks pending saves and source fences. | Case membership alone confers no authority. Confirm scope and physical absence, refuse incomplete closure and retry with admission closed. Tenant purge deletes both tenant-derived candidate and source-fence sets explicitly. Hashed producer and payload records depend on their respective inventories. A lost inventory cannot safely be recovered by scanning another tenant's digest namespace. Independent recovery after such loss remains unqualified. |
+| Failed ingestion and case deletion | Existing failed-unit hash, claim and delivery keys use the tenant and unit. Case-scoped retry candidates, failure ordering and closed admission use the tenant and case. A restored failure uses its existing restoration field for the retry instance. Compare the observed fields, delivery, fences and completed inventory atomically before retiring the public entry. | Preserve successors and retained payload ownership. Tenant fallback covers the three failure families and the existing case prefix. P355 still lacks recovery on a lost remove acknowledgement. |
+| Graph adapter | In the physical tenant graph use parameterized case and unit ownership and revision guards. Discovery reads ordered pages of 256. The aggregate discovery limit is 65,536. | Resolve opaque references before ordinary units. Validate graph ownership at mutation. Compensation preserves ordering, terminal deletion removes the owned projections and edges, and tenant deletion owns the graph. |
+
+Portable scheduling remains with Dapr and acceptance with EventStore. The pass reuses target-side guards, the existing producer and retry records and the existing actor reservation. No new portable Redis lock or key family. The wider AD-8 classification of surviving coordination requires architecture approval before closure.
+
 ### Checkpoint evidence
 
 This table supersedes the earlier completion claims. Each class identifies a test artifact under `tests/Hexalith.Memories.*`. Run the class with the Debug runner under Verification. The disposition date records when the evidence was evaluated. A blocked row has no completion credit. Its last column names the consequence and what must pass to reopen it. References to findings use the numbered sections under Code Review.
@@ -810,9 +825,15 @@ Exercise durable fan-out through the registered ingestion activities. Prove stal
 - `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-correct-case-ownership-for-revisioned-source-artifacts.md`
 - `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-fence-projection-writes-by-revision-tuple-plan.md`
 - `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/tickets.toml`
+- `docs/dev/ingest-contract.md`
 - `docs/dev/ingestion-workflow-determinism.md`
+- `docs/dev/memory-unit-id-stability.md`
+- `docs/dev/quickstart.md`
+- `docs/operations/backup-restore.md`
 - `docs/operations/capacity-planning.md`
 - `docs/operations/route-surface.md`
+- `docs/operations/tenant-onboarding-offboarding.md`
+- `src/Hexalith.Memories.Cli/Commands/QuickstartCommand.cs`
 - `src/Hexalith.Memories.Cli/Errors/ErrorMessageCatalog.cs`
 - `src/Hexalith.Memories.Contracts/V1/IngestionInput.cs`
 - `src/Hexalith.Memories.Contracts/V1/MemoriesJsonContext.cs`
@@ -855,6 +876,7 @@ Exercise durable fan-out through the registered ingestion activities. Prove stal
 - `src/Hexalith.Memories.Server/Activities/Ingestion/SourceInventoryOutputInput.cs`
 - `src/Hexalith.Memories.Server/Activities/Restore/RestoreDataPlaneActivity.cs`
 - `src/Hexalith.Memories.Server/Activities/Restore/RestoreReindexUnitActivity.cs`
+- `src/Hexalith.Memories.Server/Activities/Tenants/DeleteTenantDataKeysActivity.cs`
 - `src/Hexalith.Memories.Server/Actors/ITenantConfigurationActor.cs`
 - `src/Hexalith.Memories.Server/Actors/TenantConfigurationActor.cs`
 - `src/Hexalith.Memories.Server/Actors/TenantProjectionPair.cs`
@@ -874,6 +896,7 @@ Exercise durable fan-out through the registered ingestion activities. Prove stal
 - `src/Hexalith.Memories.Server/DerivedStores/PromoteDerivedStoreSourceArtifactActivity.cs`
 - `src/Hexalith.Memories.Server/DerivedStores/PromoteDerivedStoreSourceArtifactInput.cs`
 - `src/Hexalith.Memories.Server/DerivedStores/RedisDerivedStoreService.cs`
+- `src/Hexalith.Memories.Server/Endpoints/CasesEndpoints.cs`
 - `src/Hexalith.Memories.Server/Endpoints/IngestionEndpoints.cs`
 - `src/Hexalith.Memories.Server/EventStoreIntegration/CommittedMemoryUnitProjectionReader.cs`
 - `src/Hexalith.Memories.Server/EventStoreIntegration/CommittedTenantAdmissionReader.cs`
@@ -903,6 +926,7 @@ Exercise durable fan-out through the registered ingestion activities. Prove stal
 - `src/Hexalith.Memories.Server/Ingestion/SemanticKeyDiscovery.cs`
 - `src/Hexalith.Memories.Server/Ingestion/SourceInventoryFailureReconciler.cs`
 - `src/Hexalith.Memories.Server/Ingestion/SourceInventoryStore.cs`
+- `src/Hexalith.Memories.Server/Ingestion/SourcePublicationOutcome.cs`
 - `src/Hexalith.Memories.Server/Ingestion/SourcePublicationVisibility.Revision.cs`
 - `src/Hexalith.Memories.Server/Ingestion/SourcePublicationVisibility.cs`
 - `src/Hexalith.Memories.Server/Ingestion/TenantIngestionOwnership.cs`
@@ -921,6 +945,7 @@ Exercise durable fan-out through the registered ingestion activities. Prove stal
 - `src/Hexalith.Memories.Server/Workflows/Contracts/QueueNaturalLanguageEmbeddingRetryInput.cs`
 - `src/Hexalith.Memories.Server/Workflows/IngestionWorkflow.cs`
 - `tests/Hexalith.Memories.Cli.Tests/Cli/ErrorCatalogTests.cs`
+- `tests/Hexalith.Memories.Cli.Tests/Cli/QuickstartCommandTests.cs`
 - `tests/Hexalith.Memories.Contracts.Tests/V1/IngestionInputSerializationTests.cs`
 - `tests/Hexalith.Memories.Contracts.Tests/V1/MemoriesRoutesTests.cs`
 - `tests/Hexalith.Memories.Contracts.Tests/V1/WireContractRegisterGuard.cs`
@@ -929,13 +954,22 @@ Exercise durable fan-out through the registered ingestion activities. Prove stal
 - `tests/Hexalith.Memories.EventStore.Tests/Keys/CloudEventKeyBuilderTests.cs`
 - `tests/Hexalith.Memories.EventStore.Tests/Keys/KeyFamilyRegistryTests.cs`
 - `tests/Hexalith.Memories.IntegrationTests/Cases/CaseActivitySummaryIntegrationTests.cs`
+- `tests/Hexalith.Memories.IntegrationTests/Cases/CaseEndpointIntegrationTests.cs`
+- `tests/Hexalith.Memories.IntegrationTests/Cli/QuickstartLiveIntegrationTests.cs`
+- `tests/Hexalith.Memories.IntegrationTests/Export/ExportWorkflowIntegrationTests.cs`
 - `tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixture.TrustedInternalAdmission.cs`
+- `tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixture.cs`
 - `tests/Hexalith.Memories.IntegrationTests/Graph/BuildMergeStubNodeIntegrationTests.cs`
 - `tests/Hexalith.Memories.IntegrationTests/Graph/GapDetectionIntegrationTests.cs`
 - `tests/Hexalith.Memories.IntegrationTests/Graph/GraphQueryBuilderIntegrationTests.cs`
+- `tests/Hexalith.Memories.IntegrationTests/Indexing/CaseProducerErasureIntegrationTests.cs`
 - `tests/Hexalith.Memories.IntegrationTests/Indexing/ProjectionRevisionFenceIntegrationTests.cs`
+- `tests/Hexalith.Memories.IntegrationTests/Ingestion/EmbeddingProviderFailureIntegrationTests.cs`
 - `tests/Hexalith.Memories.IntegrationTests/Ingestion/FailedUnitClaimIntegrationTests.cs`
+- `tests/Hexalith.Memories.IntegrationTests/Ingestion/GoogleAdmissionDeadlineIntegrationTests.cs`
+- `tests/Hexalith.Memories.IntegrationTests/Ingestion/IngestionPipelineTests.cs`
 - `tests/Hexalith.Memories.IntegrationTests/Ingestion/NaturalLanguageErasureIntegrationTests.cs`
+- `tests/Hexalith.Memories.IntegrationTests/Ingestion/OllamaEmbeddingEndToEndTests.cs`
 - `tests/Hexalith.Memories.IntegrationTests/Ingestion/ReferencedSourceProducerIntegrationTests.cs`
 - `tests/Hexalith.Memories.IntegrationTests/Ingestion/RefreshPublicationIntegrationTests.cs`
 - `tests/Hexalith.Memories.IntegrationTests/Ingestion/RetryBackpressureIntegrationTests.cs`
@@ -944,18 +978,26 @@ Exercise durable fan-out through the registered ingestion activities. Prove stal
 - `tests/Hexalith.Memories.IntegrationTests/Ingestion/SourceInventoryProducerIntegrationTests.cs`
 - `tests/Hexalith.Memories.IntegrationTests/Ingestion/TenantIngestionLifecycleIntegrationTests.cs`
 - `tests/Hexalith.Memories.IntegrationTests/Ingestion/TenantIngestionOwnershipCapacityTests.cs`
+- `tests/Hexalith.Memories.IntegrationTests/Ingestion/TenantWorkAdmissionIntegrationTests.cs`
 - `tests/Hexalith.Memories.IntegrationTests/Ingestion/UnitOwnershipAuthorityIntegrationTests.cs`
+- `tests/Hexalith.Memories.IntegrationTests/Ingestion/UrlIngestionIntegrationTests.cs`
+- `tests/Hexalith.Memories.IntegrationTests/Restore/BackupRestoreFidelityIntegrationTests.cs`
+- `tests/Hexalith.Memories.IntegrationTests/Telemetry/AuditLogStreamIntegrationTests.cs`
+- `tests/Hexalith.Memories.IntegrationTests/Tenants/TenantConfigurationIntegrationTests.cs`
+- `tests/Hexalith.Memories.IntegrationTests/Tenants/TenantDeletionIntegrationTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Activities/Cases/DeleteMemoryUnitProjectionActivityTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Activities/Indexing/CleanupActivityTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Activities/Indexing/IndexGraphActivityTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Activities/Indexing/IndexNaturalLanguageSemanticActivityTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Activities/Indexing/RepairUnitActivityTests.cs`
+- `tests/Hexalith.Memories.Server.Tests/Activities/Indexing/VerifyConsistencyActivityTestsFactory.cs`
 - `tests/Hexalith.Memories.Server.Tests/Activities/Ingestion/CheckIdempotencyActivityTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Activities/Ingestion/PersistFailedUnitActivityTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Activities/Ingestion/QueueNaturalLanguageEmbeddingRetryActivityTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Activities/Ingestion/SaveDedupKeyActivityTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Activities/Restore/RestoreDataPlaneActivityTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Activities/Restore/RestoreReindexUnitActivityTests.cs`
+- `tests/Hexalith.Memories.Server.Tests/Activities/Tenants/DeleteTenantDataKeysActivityTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Actors/TenantConfigurationActorTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Admission/WorkAdmissionActorSubstitute.cs`
 - `tests/Hexalith.Memories.Server.Tests/Admission/WorkAdmissionQuotaTests.cs`
@@ -979,6 +1021,7 @@ Exercise durable fan-out through the registered ingestion activities. Prove stal
 - `tests/Hexalith.Memories.Server.Tests/Ingestion/DaprIngestionWorkflowSchedulerTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Ingestion/FailedUnitsRegistryTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Ingestion/IngestionAcceptanceIdentityTests.cs`
+- `tests/Hexalith.Memories.Server.Tests/Ingestion/MemoryUnitIdStabilityContractTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Ingestion/ReIngestionCoordinatorTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Workflows/IngestionWorkflowDualEmbeddingTests.cs`
 - `tests/Hexalith.Memories.Server.Tests/Workflows/IngestionWorkflowTests.cs`
@@ -994,6 +1037,12 @@ Exercise durable fan-out through the registered ingestion activities. Prove stal
 - `references/Hexalith.CiCd` — owner: Hexalith.CiCd; external gitlink from the independent sync in `3e93e388`.
 - `references/Hexalith.EventStore` — owner: Hexalith.EventStore; external gitlink from the independent sync in `3e93e388`.
 - `references/Hexalith.Platform` — owner: Hexalith.Platform; external gitlink from the independent sync in `3e93e388`.
+- `references/Hexalith.AI.Tools` — owner: Hexalith.AI.Tools; checkout externally moved during confirmation. Verification uses the module’s committed gitlink.
+- `references/Hexalith.Commons` — owner: Hexalith.Commons; checkout externally moved during confirmation. Verification uses the module’s committed gitlink.
+- `references/Hexalith.FrontComposer` — owner: Hexalith.FrontComposer; checkout externally moved during confirmation. Verification uses the module’s committed gitlink.
+- `references/Hexalith.McpCli` — owner: Hexalith.McpCli; checkout externally moved during confirmation. Verification uses the module’s committed gitlink.
+- `references/Hexalith.PolymorphicSerializations` — owner: Hexalith.PolymorphicSerializations; checkout externally moved during confirmation. Verification uses the module’s committed gitlink.
+- `references/Hexalith.Tenants` — owner: Hexalith.Tenants; checkout externally moved during confirmation. Verification uses the module’s committed gitlink.
 
 ## Change Log
 
@@ -1030,6 +1079,8 @@ Exercise durable fan-out through the registered ingestion activities. Prove stal
 | 2026-12-20 | dev-story | Implemented the eight approved iteration 17 repairs. [Verification and commands](#iteration-17-verification--2026-12-20) cover 2,133 passing selected cases, including the case-activity and graph overlap checks. Seven new Integration methods cover erasure, graph writes, failure identity, migration and retry limits. | Debug xUnit v3 test methods before → after (phase delta, cumulative delta). Contracts 377 → 377 (+0, +3), EventStore 219 → 219 (+0, +2), CLI 380 → 380 (+0, +0), Integration 652 → 659 (+7, +79), Server 2942 → 2942 (+0, +56), DomainService 11 → 11 (+0, +0), DerivedStores 14 → 14 (+0, +2). Server added one and removed one. The deduplication script eliminates the between-commands race, replacing its test with closure during promotion. No external drift. Ran `run-with-temp systemd-run --user --scope --quiet bash "$g/before.sh"` and `env -u DAPR_API_TOKEN -u APP_API_TOKEN DOTNET_PROCESSOR_COUNT=4 GOMAXPROCS=4 DAPR_API_TOKEN_MODE=enabled run-with-temp systemd-run --user --scope --quiet bash "$g/verify.sh"`. Both counted `^    Test method:` lines from `DiffEngine_Disabled=true dotnet exec "$dll" -list full -noLogo`. | Matched 174/174 using `git diff --name-status --no-renames -z d7cf9a772db6fae8956868d772f46a4eed051cac --`, rename check and `git ls-files --others --exclude-standard -z` after the seven [owned exclusions](#file-list-exclusions). |
 | 2026-12-20 | dev-story | Implemented the five approved iteration 18 repairs. [Verification](#iteration-18-verification--2026-12-20) covers both source copies, duplicate winner checks, file erasure and definitive versus ambiguous dispatch. Five new Integration methods and expanded theories cover these boundaries. Server tests now exercise replay and persist the producer binding in endpoint fixtures. | Debug xUnit v3 test methods before → after (phase delta, cumulative delta). Contracts 377 → 377 (+0, +3), EventStore 219 → 219 (+0, +2), CLI 380 → 380 (+0, +0), Integration 659 → 664 (+5, +84), Server 2942 → 2942 (+0, +56), DomainService 11 → 11 (+0, +0), DerivedStores 14 → 14 (+0, +2). No removals or external drift. `run-with-temp systemd-run --user --scope --quiet bash "$g/before.sh"` then `env -u DAPR_API_TOKEN -u APP_API_TOKEN DOTNET_PROCESSOR_COUNT=4 GOMAXPROCS=4 DAPR_API_TOKEN_MODE=enabled run-with-temp systemd-run --user --scope --quiet bash "$h/verify.sh"` and the same command with `"$h/server/verify.sh"` for the Server rerun. Counted `^    Test method:` lines with multiplicity from `DiffEngine_Disabled=true dotnet exec "$dll" -list full -noLogo`. | Matched 178/178 with `git diff --name-status --no-renames -z d7cf9a772db6fae8956868d772f46a4eed051cac --`, rename check and `git ls-files --others --exclude-standard -z` after the seven [owned exclusions](#file-list-exclusions). |
 | 2026-12-20 | correct-course | Applied the user-authorized Option B decision to the plan. No transfers. All 33 checkpoints remain blocked. | Debug xUnit v3 methods, each +0 phase and no external drift. Contracts 377 → 377 (+3 cumulative), EventStore 219 → 219 (+2), CLI 380 → 380 (+0), Integration 664 → 664 (+84), Server 2942 → 2942 (+56), DomainService 11 → 11 (+0), DerivedStores 14 → 14 (+2). Row 30 vs `g="$PWD/TestResults/story-34.3/option-b-QCAi5MiQ"`, `DOTNET_PROCESSOR_COUNT=6 run-with-temp systemd-run --user --scope --quiet bash "$g/before.sh"`, `bash "$g/claims.sh"` comparing method multiplicity. | Matched 179/179 including the proposal by row 30 commands and exclusions. |
+| 2026-12-20 | dev-story | Implemented the bounded Option B pass. Unified proof and dispatch, verified final publication, paged producer erasure, expanded tenant cleanup, and reconciled successful retries. See [current evidence](#option-b-verification--2026-12-20) for remaining blockers. | Debug xUnit v3 `-list full -noLogo` method rows with multiplicity before → after (phase, cumulative). Contracts.Tests 377 → 377 (+0, +3), EventStore.Tests 219 → 219 (+0, +2), DomainService.Tests 11 → 11 (+0, +0), Server.Tests 2942 → 2945 (+3, +59), DerivedStores.Tests 14 → 14 (+0, +2), IntegrationTests 664 → 672 (+8, +92), Cli.Tests 380 → 380 (+0, +0). No change to the tested files. External discovery delta +0 for each assembly after the catalog changed. Commands below. | Matched 188/188 from `d7cf9a772db6fae8956868d772f46a4eed051cac` through the working tree including untracked paths. Seven documented exclusions. Commands under current evidence. |
+| 2026-12-20 | dev-story | Confirmed and corrected case listing, graph retries, quickstart and hosted fixture regressions. Preserved V1 restore refusal. See [confirmation results](#confirmation-results--2026-12-20). | Debug xUnit v3 `dotnet exec "$dll" -list full -noLogo`, method rows with multiplicity before → after (phase, cumulative). Contracts.Tests 377 → 377 (+0, +3), EventStore.Tests 219 → 219 (+0, +2), DomainService.Tests 11 → 11 (+0, +0), Server.Tests 2945 → 2945 (+0, +59), DerivedStores.Tests 14 → 14 (+0, +2), IntegrationTests 672 → 674 (+2, +94), Cli.Tests 380 → 381 (+1, +1). | Matched 207/207 from `d7cf9a772db6fae8956868d772f46a4eed051cac` through the working tree, including untracked discovery. Thirteen named exclusions. Commands in confirmation results. |
 
 **Ledger clarifications, 2026-12-20.** Rows 3 and 14 measure Debug xUnit v3 test methods. Row 16's Server net +4 comprised five additions and one removal, comparing the full `independent19c-Server.Tests-discovery.log` and `independent19d-Server.Tests-discovery.log` method lines with multiplicity. The 128 paths in rows 6 and 11 describe an earlier snapshot. For the current comparison see [iteration 18](#iteration-18-verification--2026-12-20). Row 24 has a [separate receipt](#iteration-12-evidence-addendum--2026-12-20).
 
@@ -1056,6 +1107,10 @@ These six full suites, selected integration classes and the hosted case account 
 The native probe runs directly from the module. The local runner scripts and expanded receipts are ignored evidence. To reproduce the integration selection without a local runner, build as above and supply one `-class "$project.$class"` per relative class in the integration row. The previously failing `SourceInventoryIntegrationTests.ActualRestoreActivityHonorsSourceInventoryBeforeAnyRestoredOutputWrite` and `RestoreReindexAndRepairCannotReplaceOrRemoveFencedVectors` both ran in that selection.
 
 ## Cross-Tenant Negative Evidence
+
+**Confirmation · 2026-12-20.** The [seven-assembly rerun](#confirmation-results--2026-12-20) includes the Option B controls below. The four live adapter rows retained the second tenant’s content and query results. Graph tests also verified that cross-case edges returned no applied row and the original node owner survived a refused restore. The case deletion tests read the issued ownership, provenance and producer scope before deletion. The interrupted unversioned restore kept an independent tenant as a control.
+
+**Option B · 2026-12-20.** The [current seven-assembly selection](#option-b-verification--2026-12-20) ran `CaseProducerErasureIntegrationTests.OrdinaryUrlBytesCannotOutliveCaseClosure` in all three orders. A foreign case cannot delete the unit. The same unit in a second tenant retains readable Dapr bytes after target closure. `TenantCleanupFindsUnregisteredProjectionKeysAndPreservesTheOtherTenant` checks missing ownership inventory, matching prefixes, failure claims, source fences and candidate sets in real Redis. A peer with the target tenant as its name prefix keeps every seeded value. `RunAsync_ShouldRefuseWildcardTenantBeforeAccessingRedis` verifies no Redis call on an invalid scope. The four `RevisionOrderAndPairIsolationAreEnforcedByTheAdapter` cases and the two `InvalidScopeOrLocatorRefusesBeforeAcceptanceAndDispatch` variants passed again. These cover storage, deletion and request boundaries. The full integration result is recorded separately.
 
 **Surfaces:** Tenant-scoped payload and failure ownership, case discovery, terminal fences, duplicate publication and projection storage.
 **Tests:** `ProjectionRevisionFenceIntegrationTests.OrdinaryFileCannotOutliveCaseClosure`, `ProjectionRevisionFenceIntegrationTests.RevisionOrderAndPairIsolationAreEnforcedByTheAdapter` and `ProjectionRevisionFenceIntegrationTests.SuccessorFailurePreservesBothSources`
@@ -2976,3 +3031,179 @@ Direct resume of ticket 34.3, `_bmad-output/initiative-memories/tickets/epic-kee
 `DOTNET_PROCESSOR_COUNT=6 run-with-temp systemd-run --user --scope --quiet bash "$g/gateway.sh"` with the committed Builds revision reported healthy Memories and EventStore exit 134. JWT configuration requires exactly one authority or signing key. Hosted qualification remains with Platform Operations and EventStore until the required fixes are pinned and both native scenarios pass. This run authorizes no changes to those pins. The pre-release reset applies to old documents only. No history or retained reference population is assumed drained.
 
 **B4-F15 evidence disposition · 2026-12-20.** The user accepted only the missing verbatim historical invocation for `independent19m` and `independent19m-native` (row 24). The original selectors remain unknown. Retain the logs and [comparison](#iteration-12-evidence-addendum--2026-12-20) as historical observations. Require new, documented execution on the current snapshot including both hosted scenarios. No waiver of any current result, review or checkpoint.
+
+### Option B verification · 2026-12-20
+
+Implemented one bounded pass on `6ad9e3628cae08df9de767522881ae41cea7bc36` plus the existing working tree. This entry supersedes the earlier readiness conclusions. Code and focused evidence are separate from approval. Keep the 33 dated dispositions above and all earlier findings. No owner transfer, final review, dependency change or release.
+
+#### What changed and what was exercised
+
+* **A/D.** Submit and resume share the committed reader. A refused proof cannot dispatch even if a revision is supplied. Both normal and pre-admitted paths report new dispatch separately from convergence. Only the former increments dispatch metrics. The scheduler rechecks the recovered input, including the scoped payload, metadata and tuple.
+* **A/C, P353.** Both syntax guards use the same predicate. The explicit publication patch keeps historical calls replayable. Live own and duplicate outcomes require current visible syntax and the exact pointer, optional token and fences at the final inventory transition. `OwnOutputRequiresCurrentVisiblePublication`, `RefreshConfirmationRetainsAnIncompleteCandidateUntilVisible` and `ExplicitPublicationCarriesTheSelectedTokenAndOutcome` cover loss, replacement, hidden output, terminal races and selected winners. Compensation and supersession do not create a new live winner.
+* **B, P350/352.** `CaseProducerErasureIntegrationTests` checks early, pending and late URL payload writes. It covers interrupted discovery, 4,096 then 4,097 admitted producers, 8,192 admitted and 7,281 completed plus overflow refusal and a materialized case. Check ownership before destructive work and again at mutation. Incomplete scope returns 503 and missing scope 404. Grouped registry discovery, bounded batches and the final empty-range check preserve the closed admission path. The full-capacity tests use Redis and FalkorDB with controlled scheduling. They do not measure throughput or prove production workflow payload limits.
+* **B/D, P351/354.** Protect the initial preparing write against cancellation. Reconcile only the exact restored predecessor when the existing inventory, workflow input, instance lookup, successful indexed output and final conditional mutation agree. Dapr's pinned workflow state supplies no separate instance ID property. The test uses the exact lookup key. List and lookup retirement retain physical source evidence. `CompletedRetryPreservesFileErasureEvidence` and the expanded retry scenarios cover both lost replies and intervening owners.
+* **B/D, P355.** On each of `baseline` and `candidate`, `DOTNET_PROCESSOR_COUNT=6 run-with-temp systemd-run --user --scope --quiet bash "$g/claim.sh" "$version"` exited 1. The disposable `FailedUnitClaimIntegrationTests.LostClaimShouldRemainRetryable` method intercepts the reply after real Redis removal. Both file and URL returned NotFound instead of Scheduled, with zero listed, absent lookup and zero schedules at loss. The baseline uses the original revision, the same test interceptor and the committed Builds catalog. This differential probe alone links the remaining references from the local checkout. Run the Debug assembly with `-method Hexalith.Memories.IntegrationTests.Ingestion.FailedUnitClaimIntegrationTests.LostClaimShouldRemainRetryable -parallel none -noLogo` after injecting the test from `claim.cs.inc` and copying `RetryDatabaseInterception.cs` to both trees. This reproduces the lost public failure independently of accepted resume. It does not prove physical absence. Keep the failed-retry issue with Memories ingestion until claim acknowledgement loss is recoverable and both reproductions pass. No transfer or redesign approved.
+
+#### Reproduction
+
+Set `g="$PWD/TestResults/story-34.3/option-b-QCAi5MiQ"`. The local evidence bundle contains the exact invocations, selectors, XML, process exits, build logs and before/after discovery. The seven-assembly, full and hosted jobs clone the module without recursion, overlay the working delta including untracked files, and check out the root gitlinks from HEAD in disposable directories. Builds `7f20f3d471439d1941fdad63098abf09fac43b06`, EventStore `2a92ab873a0027247320ec2070e5d2be1b3450d9`, Platform `78ac9f1a3b7b5f1a476ebda0684ce39160fad1fd`. At intake the external Builds checkout was at `b3f1e2a9`. The manifest `final.json` hashes all 183 cumulative product, test, tool and documentation paths. Its SHA-256 is `4726488570e9a5292ce103345e4a3bce7d85973d8c480f71e04e6b25a7cc4a72`.
+
+The following selector list is durable even if local logs expire. Within each isolated checkout set `DiffEngine_Disabled=true`, unset `DAPR_API_TOKEN` and `APP_API_TOKEN` and set `DAPR_API_TOKEN_MODE=enabled`. Each line starts with the suffix of `p=Hexalith.Memories.<suffix>`. Build with `dotnet build "tests/$p/$p.csproj" --configuration Debug -m:1 --disable-build-servers`. Use `dll="tests/$p/bin/Debug/net11.0/$p.dll"`. Run `dotnet exec "$dll" -list full -noLogo` and count each `Test method:` line with multiplicity. For execution append one `-class "$p.$class"` per remaining field, no filters on empty suffix lists, in `dotnet exec "$dll" "${filters[@]}" -parallel none -noLogo -xml "$out-results.xml"`. Use the direct xUnit runner, with a 30 minute process timeout.
+
+```text
+Server.Tests Ingestion.MemoryUnitIdStabilityContractTests Activities.Tenants.DeleteTenantDataKeysActivityTests Workflows.TenantDeletionWorkflowTests Deployment.OperationalRunbookSetTests Activities.Restore.RestoreReindexBatchActivityTests Admission.InteractiveReleaseBatcherTests Admission.InteractiveReserveBatcherTests Ingestion.WorkflowPayloadStoreTests Authentication.ServerEndpointAuthorizationTests Ingestion.IngestionAcceptanceIdentityTests Activities.Indexing.IndexGraphActivityTests Admission.SynchronousAdmissionBudgetTests Endpoints.CaseMutationEndpointE2ETests EventStoreIntegration.EventIngestionOutcomeTests Hosting.StartupWorkerDisableRegistrationTests Ingestion.DirectoryIngestionServiceTests Tenants.TenantIsolationVerifierTests Workflows.CaseDeletionProjectionWorkflowTests Workflows.MemoryUnitDeletionProjectionWorkflowTests Activities.Indexing.CleanupActivityTests Activities.Indexing.RepairUnitActivityTests Activities.Restore.RestoreDataPlaneActivityTests Activities.Restore.RestoreReindexUnitActivityTests Actors.TenantConfigurationActorTests Endpoints.IngestionEndpointE2ETests EventStoreIntegration.RedisSearchIndexMaintenanceAdapterTests Infrastructure.IndexSchemaDefinitionsTests Endpoints.V1IngestionEventStoreAcceptanceTests EventStoreIntegration.CommittedMemoryUnitProjectionReaderTests EventStoreIntegration.CommittedTenantAdmissionReaderTests Deployment.RouteSurfaceContractTests Architecture.CaseAndMemoryUnitIdIssuanceTests Architecture.IngestionWorkflowDeterminismGuardTests Architecture.EndpointCentralizationGuardTests Architecture.IndexSchemaLiteralGuardTests Architecture.IndexingHotPathGuardTests Architecture.MetadataDictionaryComparerGuardTests Ingestion.DaprIngestionWorkflowSchedulerTests Ingestion.IngestionPayloadClaimCheckTests Cases.CaseServiceTests Workflows.AnnotationProjectionWorkflowTests Workflows.IngestionWorkflowTests EventStoreIntegration.EventIngestionWorkflowSchedulerAdapterTests Migration.RedisNaturalLanguageNamespaceMigratorTests Admission.WorkAdmissionQuotaTests Ingestion.ReIngestionCoordinatorTests Ingestion.FailedUnitsRegistryTests Endpoints.ReIngestionEndpointE2ETests NaturalLanguage.FailedNaturalLanguageEmbeddingRegistryTests Activities.Ingestion.QueueNaturalLanguageEmbeddingRetryActivityTests Workflows.IngestionWorkflowDualEmbeddingTests Activities.Ingestion.PersistFailedUnitActivityTests Graph.GraphQueryBuilderTests Activities.Cases.DeleteMemoryUnitProjectionActivityTests NaturalLanguage.NaturalLanguageEmbeddingRetryHostedServiceTests Graph.GraphQueryBuilderRestoreEdgeTests Activities.Indexing.IndexNaturalLanguageSemanticActivityTests Activities.Ingestion.DedupKeyBuilderTests Activities.Ingestion.ReleaseDedupKeyIfOwnedActivityTests Activities.Ingestion.SaveDedupKeyActivityTests Workflows.NaturalLanguageEmbeddingRetryWorkflowTests Ingestion.IngestDedupReservationTests Activities.Ingestion.CheckIdempotencyActivityTests Cases.CaseActivityServiceTests Cases.RecordCaseActivityActivityTests Hosting.TenantIngestionCompositionTests Ingestion.RetryFailureLogTests Hosting.WorkflowReplaySafetyHostedServiceTests Ingestion.IngestionWorkflowInFlightRegistryTests Activities.Ingestion.IngestionActivityRecordSerializationTests Serialization.PersistenceCompatibilityTests Endpoints.DirectoryIngestionEndpointE2ETests
+IntegrationTests Indexing.CaseProducerErasureIntegrationTests Graph.GapDetectionIntegrationTests Graph.BuildMergeStubNodeIntegrationTests Graph.TraversalEdgeTypeFilterIntegrationTests Ingestion.RetryBackpressureIntegrationTests Indexing.ProjectionRevisionFenceIntegrationTests Ingestion.RefreshPublicationIntegrationTests Ingestion.SourceInventoryIntegrationTests Ingestion.ReferencedSourceProducerIntegrationTests Ingestion.NaturalLanguageErasureIntegrationTests Migration.EmbeddingMigrationMarkerMonitorIntegrationTests Ingestion.SourceInventoryProducerIntegrationTests Ingestion.FailedUnitClaimIntegrationTests Ingestion.UnitOwnershipAuthorityIntegrationTests Graph.GraphQueryBuilderIntegrationTests Ingestion.TenantIngestionOwnershipCapacityTests Ingestion.RetryFailureIntegrationTests Ingestion.IngestDedupReservationIntegrationTests Ingestion.TenantIngestionLifecycleIntegrationTests Ingestion.RetryBacklogDiscoveryIntegrationTests Cases.CaseActivitySummaryIntegrationTests
+Contracts.Tests V1.MemoriesRoutesTests V1.IngestionInputSerializationTests V1.WireContractRegisterTests V1.WireContractPublicErrorCodesTests
+EventStore.Tests Domain.AggregateCommandHandlerTests Keys.CloudEventKeyBuilderTests Keys.KeyFamilyRegistryTests
+Cli.Tests Cli.ErrorCatalogTests
+DomainService.Tests
+DerivedStores.Tests
+```
+
+Run the following commands at the module root. The helper directory is local, with scripts and raw logs retained there. `limited.sh` sets both processor limits to three and disables Git's threaded index preload for resource-constrained verification. It changes no product setting.
+
+```bash
+g="$PWD/TestResults/story-34.3/option-b-QCAi5MiQ"
+DOTNET_PROCESSOR_COUNT=6 run-with-temp systemd-run --user --scope --quiet bash "$g/before.sh"
+env -u DAPR_API_TOKEN -u APP_API_TOKEN DOTNET_PROCESSOR_COUNT=4 GOMAXPROCS=4 DAPR_API_TOKEN_MODE=enabled run-with-temp systemd-run --user --scope --quiet bash "$g/verify.sh"
+DOTNET_PROCESSOR_COUNT=6 run-with-temp systemd-run --user --scope --quiet bash "$g/full.sh"
+DOTNET_PROCESSOR_COUNT=4 GOMAXPROCS=4 run-with-temp systemd-run --user --scope --quiet bash tools/verify-native-ingestion-resume.sh
+DOTNET_PROCESSOR_COUNT=4 GOMAXPROCS=4 run-with-temp systemd-run --user --scope --quiet bash tools/verify-native-ingestion-resume.sh --interrupt
+source "$g/limited.sh"
+run-with-temp systemd-run --user --scope --quiet bash "$g/recheck/full.sh"
+env -u DAPR_API_TOKEN -u APP_API_TOKEN DAPR_API_TOKEN_MODE=enabled run-with-temp systemd-run --user --scope --quiet bash "$g/integration-fast.sh"
+bash "$g/recheck/selected.sh"
+bash "$g/recheck/run.sh"
+bash "$g/recheck/hosted.sh" standard
+bash "$g/claims.sh"
+python3 "$g/audit.py"
+```
+
+* `full.sh` runs `dotnet restore Hexalith.Memories.slnx`, `dotnet build Hexalith.Memories.slnx --configuration Release --no-restore`, `bash ./tools/test.sh --filter "Category!=Integration" --configuration Release --no-build --coverage --results-directory TestResults/test-unit-contract` and `python3 tools/validate-coverage.py --results-directory TestResults/test-unit-contract --config tests/tooling/coverage_gate/line-coverage-gate.json`. Initial Release exit 2 at Server. The first Debug Server selection failed 2/1,329. Capture the claimed record with its generated ID, compare every prior field, and require restoration of that exact claim with 429 and Retry-After. Verify the two explicit queue and producer batches as well as each purge prefix. The third Release failure was a drift guard still expecting obsolete Redis client arguments. The revised contract now checks the actual atomic write and winner return alongside the documentation. `DedupExcludesTerminalWinners` checks the permanent key TTL, duplicate, tombstone and peer with real Redis. No expected status or safety outcome was relaxed.
+* The recheck used the same complete Release commands. Build passed with zero warnings and errors. The nine projects passed 7,468 tests. Coverage was 44,531/53,266 lines (83.60%, minimum 76.50%). See `recheck/unit.log`, `recheck/coverage.log` and `recheck/test-unit-contract/`.
+* The first capacity run exposed an index readiness delay in later scenarios. Isolate that class on a dedicated Redis fixture and await indexing in setup, keeping production reconciliation checks. This single fixture change was copied before the first Integration build and verified against `fresh.json`. Production files were identical across all evidence runs. Subsequent corrections only changed two documents and three Server tests. The final Server selection includes the additional stability class. The seven discovery comparisons have no removed method rows. Keep the affected reruns and unchanged assemblies once each. Exclude overlapping repeats, injected probes and full gates from the selection total.
+
+#### Selected checks and owner evidence
+
+| Assembly | Debug passed / selected | Evidence |
+| --- | ---: | --- |
+| Contracts | 91/91 | Wire registration and paths |
+| EventStore | 73/73 | Tenant provisioning, registered families and key isolation |
+| CLI | 64/64 | Compatibility wording |
+| DomainService | 22/22 | Entire assembly |
+| DerivedStores | 24/24 | Entire assembly |
+| Server | 1,342/1,342 | `recheck/confirmed-Server.Tests-results.xml`, including contract, admission and purge test corrections |
+| Integration | 694/696 | `recheck/verification-IntegrationTests-results.xml`, two failures in both selections |
+| **Total** | **2,310/2,312** | No skips. No credit for the failed selection. |
+
+`selected.sh` repeats the Server classes and also runs the exact Verification command with `-m:1 --artifacts-path "$TMPDIR/artifacts"` and `-class Hexalith.Memories.IntegrationTests.Indexing.ProjectionRevisionFenceIntegrationTests -noLogo`. All 198 cases passed. The earlier red tenant cleanup probe failed on a surviving guard and the focused green probe passed with `DOTNET_PROCESSOR_COUNT=6 run-with-temp systemd-run --user --scope --quiet bash "$g/red.sh"` and `green.sh` respectively. The expanded cleanup test also passed in the full selection. The implementation runs under `TestResults/story-34.3/remediation/` include `optionb-case-09/10`, `optionb-retry-9/10` and `optionb-pub-10/11`. They overlap the final selection.
+
+`audit.py` matches all changed test classes and all seven matrix rows to executed cases. The native resume row now has local hosted evidence below. Deployment qualification remains open. `run.sh` repeats the same Integration selection in the normal Debug output layout. On both runs `RetryFailureIntegrationTests.ReIngestBulk_MixedOutcomes_EnumeratedInResponse` failed during placement startup with exit 1. The first `CounterActor_TracksConcurrentInflightWorkflows` run completed workflows but read six still indexing instead of zero. The second timed out in `WorkAdmission.ReserveAsync`. Do not infer the cause or remove the stage assertions.
+
+**Epic and runtime audit.** `claims.sh` reapplied the seven Epic AC Verification checks to `131a912f`, the permanent baseline and live sources. One binding comparison, five indexing references, no checkpoint coordinator and no sequence on the command receipt. Tuple and native reader matches rose from 0/2 to 39/3. AD-3 still separates pairs, AD-14 keeps activation with 34.31. All 29 named workflow activities have matching registrations among 75. No new child start. Workflow replay, dispatch shape, compensation, dedup and marker suites executed. See [tenant-negative evidence](#cross-tenant-negative-evidence) for ownership, the ledger for file scope and the gates below for unproved outcomes. No runtime category overrides a failing gate.
+
+#### Full integration gate
+
+`bash ./tools/test.sh --filter 'Category=Integration&Category!=IntegrationSlow&Category!=Performance' --configuration Release --results-directory TestResults/integration-fast` exited 2. The Release TRX under `$g/integration-fast` contains 1,278 results in 19m07s. **1,234 passed, 41 failed, three skipped**. Both retry cases that failed in Debug passed in this run. Preserve both outcomes. `python3 tools/verify-integration-fast-coverage.py --results-directory TestResults/integration-fast` exited 2 (file absent, removed in `3ab602bb`). `python3 "$g/trx.py"` independently enumerated the TRX, including the three skipped tests for cross-tenant directory ingestion, batch fairness and EventStore health. It cannot grant the missing surface qualification.
+
+* **31 HTTP 400 failures.** Fourteen reported `INVALID_INPUT` with invalid tenant or case identifiers. For example, `TenantWorkAdmissionIntegrationTests.SingleIngestConvergesAndReleasesItsReservation` failed before admission. The general fixture creates `tenant-it-{Guid:N}` by default, incompatible with the approved 20-character tenant grammar. Seventeen others asserted against a BadRequest status. Do not assume identical causes from status alone. The HTTP and integration owners need to align the legitimate issued identifiers and native enrollment of the positive paths while retaining invalid-scope controls. Do not loosen request validation to pass these tests.
+* **Four HTTP 503 failures.** `CaseEndpointIntegrationTests` expected 204 for empty, repeated first deletion, list removal and member cleanup. Incomplete discovery now returns unavailable. Check the real topology's index coverage, timeout policy, ownership and workflow dispatch before attributing these failures. Cases and storage own the successful round trip and its refusal controls.
+* **Six other failures.** MCP search and trace, CLI audit and error envelope, quickstart and access telemetry routing. The CLI inspection received HTTP 401 instead of the expected missing-unit code. Transport and fixture owners must re-establish authenticated end-to-end results. No general CLI, MCP, authentication or deployment changes in this pass.
+* Reopen on a clean run of the entire gate with the relevant coverage evidence. Ask the tooling owner to reconcile the obsolete contributor command. No attribution of all 41 failures to the baseline or to external dependencies.
+
+#### Native recovery and repeatability
+
+The local topology failed to start reliably alongside the other suites. In `TestResults/native-ingestion-resume/`, `standard-cQRDpHQO` failed to locate AggregateActor during tenant registration and timed out in registry initialization. All three commands exited 1. In `interrupt-Qn80yjl8` provisioning timed out without confirmed registration. In `standard-sRElrfNX` placement exited 1. None supplied recovery evidence. These runs do not establish a cause. Keep startup and registration failures visible to the hosting owner.
+
+After those jobs finished, `bash "$g/last.sh"` ran each of the following sequentially. The hosted runner uses a fresh Debug checkout, records all root pins in `revisions.log` and runs `-class Hexalith.Memories.IntegrationTests.Tenants.TrustedInternalAdmissionIntegrationTests -method "*.AcceptedFileAndUrlResumeAgainstNativeEventStore" -noLogo -showLiveOutput`. The last command builds and selects only `IntegrationTests Ingestion.RetryFailureIntegrationTests` using the Debug method above.
+
+```bash
+source "$g/limited.sh"
+run-with-temp systemd-run --user --scope --quiet bash tools/verify-native-ingestion-resume.sh
+run-with-temp systemd-run --user --scope --quiet bash tools/verify-native-ingestion-resume.sh --interrupt
+bash "$g/serial.sh"
+```
+
+Both isolated probes passed (one xUnit method each). `python3 "$g/receipts.py" standard interrupt` and `python3 "$g/receipt-table.py"` checked the saved logs against the candidate recorded by each run. All ten root gitlinks match that revision. Read counts describe repeated observations of one acceptance at sequence 1. Each route retained the same actor and operation, returned 503 with both IDs and Retry-After while blocked, and made zero start attempts during the outage. After readback was restored, the probe lost the dispatch acknowledgement, restarted the worker and obtained 202 with the original identity. Workflow history and the saved projection agree on one start with revision (1,1,1).
+
+| Local run | Route | Unit | Operation | Blocked / restored reads | Dispatches / starts |
+| --- | --- | --- | --- | ---: | ---: |
+| `standard-5UNQCP2t` | file | `01MAA5EDE5ZMQR0A2M9HMKGBJ9` | `01MAA5EDE5DJCGHEM5H3GFRBNK` | 8 / 9 | 1 / 1 |
+| `standard-5UNQCP2t` | url | `01MAA5G2EGTPNNMBTQ4NNBXC8T` | `01MAA5G2EH6NYMQAA2B7C88847` | 8 / 9 | 1 / 1 |
+| `interrupt-28aAt1hv` | file | `01MAA5PMNMWC1VPFCTDDJW2JDE` | `01MAA5PMNMWB2CQYE3N4T3RH1G` | 8 / 14 | 1 / 1 |
+| `interrupt-28aAt1hv` | url | `01MAA5RB59SC4QZ72H47J689CE` | `01MAA5RB5A2G22YS1P2TZN5WMH` | 8 / 6 | 1 / 1 |
+
+**Qualification remains blocked.** These are local Aspire tests with a trusted fixture, fault injection in a disposable copy and worker replacement. The interruption is a timeout before quota confirmation. A process kill at that instruction was not tested. No production enrollment is established. The initial local AppHost run also had a separate EventStore exit 134 for incomplete JwtBearer configuration. With `git -C "references/Hexalith.$module" rev-parse --verify "$commit^{commit}"`, the local EventStore repository could not resolve `5e2e47f3b` and Platform could not resolve `bc330998` or `13a2e41f`. Keep checkpoint 4 blocked until EventStore and Platform Operations confirm the required fixes on deployable references and native enrollment, then repeat both routes and fault variants against that composition. No reliance on the missing iteration 12 command transcript.
+
+#### Checkout change during verification
+
+The evidence above covers the frozen product files and the original committed catalog. While the hosted probes were running, an external commit and rebase moved the checkout from `6ad9e362` through `e9bf2d9e` to `6ddef1e46ad2e7b260f3f43603598fcb28859b2f`. I made no Git publication or dependency changes. `git diff --name-status e9bf2d9e HEAD --` showed only three CiCd configuration paths and the Builds gitlink. `python3 "$g/snap.py" moved` and `cmp "$g/final.json" "$g/moved.json"` matched all 183 files including the new tests and harness. The proposal and two new source/test files are now tracked. The permanent baseline remains unchanged.
+
+The new checkout pins Builds `27a6f6b1123fdc961388b149a0145ffa406a9f97`. `git -C references/Hexalith.Builds diff 7f20f3d4 27a6f6b1 -- Props/Directory.Packages.props` shows new defaults for EventStore (7.2.0 to 7.4.0), McpCli (6.0.0 to 6.0.1) and Tenants (8.1.3 to 8.2.1). Treat the original pass as evidence for its recorded catalog only. The new dependency set requires fresh qualification, including Release, integration and both native variants, before review. No automatic second implementation cycle.
+
+**Checks on the new catalog.** The isolated serial command above picked up `6ddef1e4` after the rebase. Both methods in `RetryFailureIntegrationTests` passed (2/2, no skips). See `serial/verification-IntegrationTests-results.xml`. Both execution conditions and dependencies differed, so this cannot isolate the cause or supersede the two failed selections. With the same `limited.sh` environment, `run-with-temp systemd-run --user --scope --quiet bash "$g/rebased/before.sh"` repeated the other six Debug builds and discovery. `python3 "$g/discovery-delta.py" check` compared those six and the serial Integration discovery against the candidate by full method name and multiplicity. All seven assemblies built. External discovery delta was zero for each. The broader execution gates have no result on this new catalog.
+
+#### Local Review Readiness · actual in-progress
+
+* **C1.** With `base=d7cf9a772db6fae8956868d772f46a4eed051cac`, `git diff --name-status --no-renames -z "$base" --`, `git diff --name-status -M --diff-filter=R -z "$base" --` and `git ls-files --others --exclude-standard -z` found 19 additions, 176 modifications, no renames and no untracked files after the external rebase. Before it there were 16 additions, 176 modifications and three untracked files. The 188 in-scope paths include the proposal, outcome enum and case fixture. The same seven paths remain excluded. The shared deliveries in `6bed07e5` and `8f2d9331` also affect the three CiCd files and Builds. `run-with-temp bash "$g/diff.sh"` assembled the 195-path cumulative patch including gitlinks and untracked paths. Both `git diff --check` and `git diff --check "$base" -- src tests tools docs` passed. No staging. The current pass changed 59 product, test, documentation and harness paths relative to intake.
+* **C2.** 32 rows include one creation, 22 development, two course corrections and seven historical reviews. Row 6's path waiver and row 24's transcript disposition are distinct. All before counts match the preceding discovery including multiplicity. Phase additions are eight Integration and three Server methods. The two expanded fact-to-theory methods retain their original identities. No final review row.
+* **C3 and C4.** `uv run _bmad/method/scripts/tickets.py --project-root "$PWD" find 34.3` and the folder-specific lookup with `find _bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets 3` resolve only this v7 plan. The actual status stays `in-progress`. Both 34.7 and 34.9 resolve as `built`. No legacy sprint update.
+* **C6.** The 33 original checkpoint labels match the union of the 17 plan revisions in the rebased history. Every dated owner, impact and reopen trigger remains binding. B4-F12 now identifies 51 tracked paths outside the earlier chunk using `git diff --name-only abd88786c5dbce7ac6bd2208ea71ea8afa5e9912 -- src docs _bmad-output` excluding Server Ingestion, Migration, NaturalLanguage and Workflows. The count now includes the tracked proposal. Also cover all later changes, including tests and tools. These paths still require independent review.
+* **Stop.** Keep A–D blocked. Require the current gate failures and hosted enrollment to be resolved, ownership and architecture decisions recorded, and fresh evidence for the affected selection and full gates before any final review. The Administrator retains the next decision. No automatic implementation or review loop.
+
+### Confirmation results · 2026-12-20
+
+**Scope.** The intake at `6ddef1e46ad2e7b260f3f43603598fcb28859b2f` matched the 183 saved Option B files. This pass changed seven production files, two guides and 21 test files. The final cumulative 202-file manifest for src, tests, docs and tools has SHA-256 `fe6f7574d56b34b3b9232e3f4ab5e0bcbb343d703da60bc14551b7f39b0ac332`. It includes 19 paths newly in scope. Local logs and scripts are under `TestResults/story-34.3/bounded-DJmLOwfb` (w) and `TestResults/story-34.3/confirmation-http` (h). Results from overlapping runs are reported separately.
+
+#### Reproductions and corrections
+
+* **B/D.** Three initial HTTP reproductions failed. Both file and URL ingestion returned 400 for malformed fixture IDs. Empty-case deletion returned 503 with Redis Search configured to return partial results on timeout. The Aspire tests now use valid 20-character IDs and issued cases, a stable ownership generation for their private volume across worker restarts and `FT.CONFIG SET ON_TIMEOUT FAIL` on that fixture. They check real ownership before deletion. Production validation, ownership and deletion requirements remain intact.
+* **B.** The intermediate HTTP selection passed 35/37. Listing after deletion read a retained string fence as a hash and returned 500. `ListCasesAsync` now reads only exact tenant-prefixed case keys with a single ID component. It leaves nested metadata untouched.
+* **A/C.** An interrupted graph write could leave missing edges. An unchanged node can report zero changed properties even when the guarded merge succeeds. The existing guarded Cypher now returns an explicit applied result. Indexing, annotation, restore and repair use that result. The live retry test removes edges and verifies their return on identical input. The foreign and revisioned refusal controls still check stored state.
+* **C.** After correcting IDs, both positive restore variants hit `restore-syntactic-projection-revision-fenced` (5/7 early cases passed). An unversioned export cannot prove the V1 revision. Both positive tests now ingest three files across two cases through the directory route, retaining the hash, vector, edge, outage and control checks. A separate hosted V1 test proves failure after projection loss, unchanged guards and ownership, and no recreated units or vectors. The operations guide explains the stop and possible partial case writes. Successful recovery of revisioned data remains unqualified.
+* **D.** The daily quickstart default failed the ID contract (7/8 before). The continuity fix uses `qckstarttestYYYYMMDD` in UTC. Explicit tenant choice and refusals are unchanged. No new CLI or MCP surface.
+
+The focused before/after record is in `h/focused.tsv`. The final integration selection passed 241/241, Server 264/264 and CLI 27/27. The separate listing and guarded selections passed 31/31 and 206/206. Empty discovery attempts earned no credit. For the integration runs use `bash "$h/launch.sh" <lane> <selectors>` with the exact fields in `$h/<lane>.args` for `before`, `early`, `http`, `listed`, `guarded` and `final`. These select methods or classes on the Debug assembly with `-parallel none -noLogo -showLiveOutput -verbose`.
+
+#### Independent reruns
+
+Use .NET SDK 11.0.101 and the [Option B discovery and execution commands](#option-b-verification--2026-12-20). Set `DOTNET_PROCESSOR_COUNT=6`, `GOMAXPROCS=4`, `DiffEngine_Disabled=true` and `DAPR_API_TOKEN_MODE=enabled` with both API tokens unset. Use isolated copies with the working changes and all ten root references at their committed gitlinks, including Builds `27a6f6b1123fdc961388b149a0145ffa406a9f97`, EventStore `2a92ab873a0027247320ec2070e5d2be1b3450d9` and Platform `78ac9f1a3b7b5f1a476ebda0684ce39160fad1fd`. Local reference checkout changes were left alone.
+
+```bash
+w="$PWD/TestResults/story-34.3/bounded-DJmLOwfb"
+h="$PWD/TestResults/story-34.3/confirmation-http"
+run-with-temp systemd-run --user --scope --quiet bash "$w/before.sh"
+bash "$w/final.sh" full fence verify standard interrupt integration-fast
+```
+
+All prior Debug selectors ran again. Add Server `Activities.Indexing.VerifyConsistencyActivityTests`, `Activities.Indexing.EnumerateMemoryUnitIdsActivityTests` and `Consistency.ConsistencyInspectionServiceTests`, Integration `Restore.BackupRestoreFidelityIntegrationTests` and CLI `Cli.QuickstartCommandTests`, `Cli.QuickstartSampleFlowTests`, `Cli.QuickstartTenantProvisionerTests` and `Cli.CliConsolidationGuardTests`. The seven XMLs show Contracts 91, EventStore 73, DomainService 22, Server 1,381, DerivedStores 24, Integration 700 and CLI 91. All 2,382 passed with zero skips. The separate Debug build with `-m:1 --artifacts-path "$TMPDIR/artifacts"` and direct `-class Hexalith.Memories.IntegrationTests.Indexing.ProjectionRevisionFenceIntegrationTests -noLogo` passed 199/199. The seven matrix rows above all have passing executions, including the peer and refusal cases.
+
+Both `run-with-temp systemd-run --user --scope --quiet bash tools/verify-native-ingestion-resume.sh` and its `--interrupt` variant passed 1/1. The ten pins matched in each receipt set under `TestResults/native-ingestion-resume/`. Both routes returned 503 with original IDs and Retry-After 5, with zero starts during the outage. After readback recovery, lost acknowledgement and worker replacement each retained one acceptance, a 202 response, one dispatch and one start at tuple (1, 1, 1).
+
+| Local run | Route | Unit | Operation | Blocked / restored reads |
+| --- | --- | --- | --- | ---: |
+| `standard-8Pl0bXXX` | file | `01MAA8VWCD70E8J3KSQZEWVVJ0` | `01MAA8VWCDCB5HSW063BA00930` | 8 / 12 |
+| `standard-8Pl0bXXX` | url | `01MAA8XFSY530ECB6KC65YEQA4` | `01MAA8XFSZK0VAC6Y8PSN7NPDR` | 8 / 13 |
+| `interrupt-xwr015Ic` | file | `01MAA91QS5T8VMFJVGQRZ6RV63` | `01MAA91QS5G3YVWXYHPAF5SH16` | 8 / 16 |
+| `interrupt-xwr015Ic` | url | `01MAA93760QT5B3MSWRNCXF38H` | `01MAA93761KPCDGEG018R2VKC5` | 8 / 12 |
+
+**Hosted boundary.** The interruption injects a quota confirmation timeout. Process death at that instruction remains untested. With token enforcement enabled the standalone host required both tokens. With `unset DAPR_API_TOKEN_MODE` and `run-with-temp systemd-run --user --scope --quiet bash "$w/host.sh"`, Memories and the stores came up, but EventStore exited 134 because JwtBearer requires exactly one Authority or SigningKey. The fixture runs cannot establish production enrollment. Platform commits `bc330998` and `13a2e41f` are available locally but neither is an ancestor of the pinned Platform commit. The local EventStore lookup for `5e2e47f3b^{commit}` failed with exit 128. Platform Operations and EventStore must supply deployable revisions, configuration and observed native enrollment to reopen checkpoint 4.
+
+#### Release gates
+
+* `dotnet restore Hexalith.Memories.slnx` passed. `dotnet build Hexalith.Memories.slnx --configuration Release --no-restore` exited 1 with MSB4166, five child nodes exited early. After the same restore, `dotnet build Hexalith.Memories.slnx --configuration Release --no-restore -m:1 --disable-build-servers` passed with zero warnings and errors.
+* `bash ./tools/test.sh --filter "Category!=Integration" --configuration Release --no-build --coverage --results-directory TestResults/test-unit-contract` passed 7,469/7,469 across nine projects. `python3 tools/validate-coverage.py --results-directory TestResults/test-unit-contract --config tests/tooling/coverage_gate/line-coverage-gate.json` passed with 44,537/53,267 lines (83.61%, minimum 76.50%).
+* `bash ./tools/test.sh --filter 'Category=Integration&Category!=IntegrationSlow&Category!=Performance' --configuration Release --results-directory TestResults/integration-fast` exited 2. The outer driver exited 143 while the scoped test process was running. That process finished, wrote the TRX and recorded its own exit. **1,275 passed, two failed, three skipped** in 16m35s. Comparing names with multiplicity to the prior TRX, every former pass stayed green, the same three cases were skipped, 39 of 41 failures cleared and both new integration cases passed. All 36 targeted cases and all 14 changed integration test classes passed. MCP search and trace plus access telemetry routing also passed this time. Their change in outcome is unattributed.
+* `python3 tools/verify-integration-fast-coverage.py --results-directory TestResults/integration-fast` exited 2 because the file is absent. The tooling owner must reconcile the contributor command with the available checks. Keep this gate open until evidence is available.
+
+**Remaining two failures.** `Telemetry.AspireEndToEndTraceTests.CliSearch_AuditEvent_TraceIdMatchesSpan` returned CLI exit 2 with HTTP 401 before the audit comparison. `Cli.CliErrorMessagesIntegrationTests.SearchInspect_NonexistentTenantValidFormat_EmitsCliJsonErrorEnvelope` received HTTP 401 instead of `MEMORY_UNIT_NOT_FOUND`. Both failed identically on the pre-story source at `d7cf9a77` with the ten candidate dependency pins. That comparison holds the catalog constant. It establishes baseline failures in this environment without isolating their cause. The CLI, authentication and fixture owners must re-establish authenticated search, trace correlation and the expected inspection error, then rerun the full fast suite.
+
+For that comparison, `run-with-temp systemd-run --user --scope --quiet bash "$w/attribution.sh"` built `p=Hexalith.Memories.IntegrationTests` using `dotnet build "tests/$p/$p.csproj" --configuration Release -m:1 --disable-build-servers` and ran `dotnet exec "tests/$p/bin/Release/net11.0/$p.dll" -method "$p.Telemetry.AspireEndToEndTraceTests.CliSearch_AuditEvent_TraceIdMatchesSpan" -method "$p.Cli.CliErrorMessagesIntegrationTests.SearchInspect_NonexistentTenantValidFormat_EmitsCliJsonErrorEnvelope" -parallel none -noLogo -xml "$w/attribution.xml"`. Build passed. Execution exited 1 with two failures, zero skips.
+
+#### Readiness and stop
+
+* **C1.** With `base=d7cf9a772db6fae8956868d772f46a4eed051cac`, `git diff --name-status --no-renames -z "$base" --`, `git diff --name-status -M --diff-filter=R -z "$base" --` and `git ls-files --others --exclude-standard -z` found 19 additions, 201 modifications, no renames and no untracked files. The File List contains the 202 product, test, documentation and tooling paths and five planning paths. The 13 exclusions name their owners. No overlap or omissions. The B4-F12 comparison to `abd88786` using the previous filter now yields 55 paths outside the earlier chunk.
+* **C2.** The 33 phase entries include one creation, 23 development entries, two course corrections and seven earlier reviews. The intake method counts match prior discovery with multiplicity. New methods cover the daily CLI default, graph edge recovery and V1 restore refusal. All ran and passed. No removed methods. The row 6 waiver and row 24 disposition retain their original limits.
+* **C3 and C4.** Both v7 lookup forms above resolve this plan at `in-progress`. No final review row or status transition. The committed acceptance result still requires a separate authoritative read. Rechecking the original epic and ledger revisions against current sources confirmed the existing version comparison and the new generation and epoch fields. The workflow names 29 activities and all are among the 75 registrations. This pass introduces no workflow dispatch, child, dedup key, rollback or marker change. The deletion and retry controls retain ownership and fence evidence.
+* **C6.** The 33 dated checkpoint labels match the union of 17 tracked plan revisions. Keep all blocked dispositions, named owners, impacts and reopen conditions. P355 retains its baseline disposition. Keep 34.7 and 34.9 as prerequisites for closure.
+* **Stop.** The authorized confirmation ends here. A–D remain blocked. The Administrator retains the next decision after the outstanding gates, architecture and ownership decisions, hosted evidence and independent review of all affected paths. No automatic repair cycle, checkpoint transfer or release.

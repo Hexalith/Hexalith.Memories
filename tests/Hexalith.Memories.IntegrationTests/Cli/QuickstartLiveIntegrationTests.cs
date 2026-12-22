@@ -46,7 +46,7 @@ public sealed class QuickstartLiveIntegrationTests
     [Fact]
     public async Task Quickstart_AgainstLiveFixture_SucceedsWithinSixtySeconds()
     {
-        JsonElement data = await RunQuickstartAsync($"quickstart-test-{Guid.NewGuid():N}", useProvisioningOperator: true);
+        JsonElement data = await RunQuickstartAsync(AspireIngestionPipelineFixture.NewTenantId(), useProvisioningOperator: true);
         data.GetProperty("overallStatus").GetString().ShouldBe("ok");
         int elapsedMs = data.GetProperty("elapsedMs").GetInt32();
         elapsedMs.ShouldBeLessThan(NfrCeilingMs);
