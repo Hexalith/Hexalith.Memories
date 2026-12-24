@@ -25,6 +25,8 @@
          pulled in via CommunityToolkit.Aspire.Hosting.Dapr; mirrors the AppHost pin. -->
     <PackageReference Include="MessagePack" />
     <PackageReference Include="OpenTelemetry" />
+    <!-- Publish the catalog floor so Aspire consumers also resolve the patched YAML parser. -->
+    <PackageReference Include="YamlDotNet" />
   </ItemGroup>
 
   <ItemGroup>
