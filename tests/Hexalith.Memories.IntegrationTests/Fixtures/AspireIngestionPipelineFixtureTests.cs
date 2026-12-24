@@ -34,6 +34,63 @@ using FusionWeights = Hexalith.Memories.Contracts.V1.FusionWeights;
 [Trait("Category", "Integration")]
 public sealed class AspireIngestionPipelineFixtureTests
 {
+    [Fact]
+    public async Task RemoveFixtureDockerContainersAsync_WhenContainerDisappears_StillCleansRemainingOwner()
+    {
+        var removed = new List<string>();
+        Task<string> RunAsync(string file, string arguments, CancellationToken token)
+        {
+            file.ShouldBe("docker");
+            token.ThrowIfCancellationRequested();
+            if (arguments == "ps --all --quiet --filter volume=test-volume")
+            {
+                return Task.FromResult("gone\nowned");
+            }
+
+            if (arguments == "container inspect gone")
+            {
+                throw new InvalidOperationException("Error response from daemon: No such container: gone");
+            }
+
+            if (arguments == "container inspect owned")
+            {
+                var labels = new Dictionary<string, string>
+                {
+                    [AspireContainerRemovalTrace.CreatorPidLabel] = "42",
+                    [AspireContainerRemovalTrace.CreatorStartLabel] = "start",
+                };
+                return Task.FromResult(System.Text.Json.JsonSerializer.Serialize(new[] { new { Config = new { Labels = labels } } }));
+            }
+
+            if (arguments == $"ps --all --quiet --filter label={AspireContainerRemovalTrace.CreatorPidLabel}=42 " +
+                $"--filter label={AspireContainerRemovalTrace.CreatorStartLabel}=start")
+            {
+                return Task.FromResult("owned");
+            }
+
+            removed.Add(arguments);
+            return Task.FromResult(string.Empty);
+        }
+
+        await AspireIngestionPipelineFixture.RemoveFixtureDockerContainersAsync("test-volume", RunAsync);
+
+        removed.ShouldHaveSingleItem().ShouldBe("container rm --force --volumes owned");
+    }
+
+    [Theory]
+    [InlineData("Error response from daemon: No such container: other")]
+    [InlineData("Cannot connect to the Docker daemon")]
+    public async Task RemoveFixtureDockerContainersAsync_OtherInspectFailuresPropagate(string message)
+    {
+        var failure = new InvalidOperationException(message);
+        InvalidOperationException observed = await Should.ThrowAsync<InvalidOperationException>(() =>
+            AspireIngestionPipelineFixture.RemoveFixtureDockerContainersAsync(
+                "test-volume",
+                (_, arguments, _) => arguments == "container inspect owned" ? throw failure : Task.FromResult("owned")));
+
+        observed.ShouldBeSameAs(failure);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

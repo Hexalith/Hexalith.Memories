@@ -1874,7 +1874,7 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
                     DeleteTempDaprConfig();
                     return Task.CompletedTask;
                 }),
-            new("fixture-containers", () => RemoveFixtureDockerContainersAsync(_falkorVolumeName)),
+            new("fixture-containers", () => RemoveFixtureDockerContainersAsync(_falkorVolumeName, RunProcessCommandAsync)),
             new("falkor-volume", () => RemoveDockerVolumeIfPresentAsync(_falkorVolumeName)),
             new("redis-volume", () => RemoveDockerVolumeIfPresentAsync(_redisVolumeName)),
         ];
@@ -3572,7 +3572,9 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
         }
     }
 
-    private static async Task RemoveFixtureDockerContainersAsync(string volumeName)
+    internal static async Task RemoveFixtureDockerContainersAsync(
+        string volumeName,
+        Func<string, string, CancellationToken, Task<string>> runCommand)
     {
         if (string.IsNullOrWhiteSpace(volumeName))
         {
@@ -3580,7 +3582,7 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
         }
 
         using CancellationTokenSource cleanupCts = new(DockerVolumeCleanupTimeout);
-        string volumeContainerOutput = await RunProcessCommandAsync(
+        string volumeContainerOutput = await runCommand(
             "docker",
             $"ps --all --quiet --filter volume={volumeName}",
             cleanupCts.Token).ConfigureAwait(false);
@@ -3590,10 +3592,22 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
         var creators = new HashSet<(string ProcessId, string StartTime)>();
         foreach (string containerId in volumeContainerIds)
         {
-            string inspectOutput = await RunProcessCommandAsync(
-                "docker",
-                $"container inspect {containerId}",
-                cleanupCts.Token).ConfigureAwait(false);
+            string inspectOutput;
+            try
+            {
+                inspectOutput = await runCommand(
+                    "docker",
+                    $"container inspect {containerId}",
+                    cleanupCts.Token).ConfigureAwait(false);
+            }
+            catch (InvalidOperationException ex) when (
+                ex.Message.EndsWith($"No such container: {containerId}", StringComparison.OrdinalIgnoreCase))
+            {
+                // Aspire can remove this container after the volume query. Inspect the remaining owners.
+                continue;
+            }
+
+
             using JsonDocument inspect = JsonDocument.Parse(inspectOutput);
             JsonElement labels = inspect.RootElement[0]
                 .GetProperty("Config")
@@ -3609,7 +3623,7 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
 
         foreach ((string creatorProcessId, string creatorStartTime) in creators)
         {
-            string fixtureContainerOutput = await RunProcessCommandAsync(
+            string fixtureContainerOutput = await runCommand(
                 "docker",
                 $"ps --all --quiet --filter label={AspireContainerRemovalTrace.CreatorPidLabel}={creatorProcessId} " +
                 $"--filter label={AspireContainerRemovalTrace.CreatorStartLabel}={creatorStartTime}",
@@ -3621,7 +3635,7 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
             {
                 try
                 {
-                    _ = await RunProcessCommandAsync(
+                    _ = await runCommand(
                         "docker",
                         $"container rm --force --volumes {containerId}",
                         cleanupCts.Token).ConfigureAwait(false);
