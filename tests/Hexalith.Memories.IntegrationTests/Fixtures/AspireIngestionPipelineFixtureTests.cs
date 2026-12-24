@@ -34,6 +34,53 @@ using FusionWeights = Hexalith.Memories.Contracts.V1.FusionWeights;
 [Trait("Category", "Integration")]
 public sealed class AspireIngestionPipelineFixtureTests
 {
+    [Fact]
+    public async Task ContainerCleanup_WhenDcpRemovesOneContainer_StillCleansTheVerifiedOwner()
+    {
+        const string Pid = AspireContainerRemovalTrace.CreatorPidLabel;
+        const string Start = AspireContainerRemovalTrace.CreatorStartLabel;
+        string owned = System.Text.Json.JsonSerializer.Serialize(new[]
+        {
+            new { Config = new { Labels = new Dictionary<string, string> { [Pid] = "42", [Start] = "2026-01-01T00:00:00Z" } } },
+        });
+        string filter = $"ps --all --quiet --filter label={Pid}=42 --filter label={Start}=2026-01-01T00:00:00Z";
+        var commands = new List<string>();
+        await AspireIngestionPipelineFixture.RemoveFixtureDockerContainersAsync("fixture", (file, arguments, token) =>
+        {
+            file.ShouldBe("docker");
+            token.ThrowIfCancellationRequested();
+            commands.Add(arguments);
+            return arguments switch
+            {
+                "ps --all --quiet --filter volume=fixture" => Task.FromResult("gone\nunlabelled\nowned"),
+                "container inspect gone" => throw new InvalidOperationException("Error response from daemon: No such container: gone"),
+                "container inspect unlabelled" => Task.FromResult("""[{"Config":{"Labels":{}}}]"""),
+                "container inspect owned" => Task.FromResult(owned),
+                _ when arguments == filter => Task.FromResult("owned"),
+                "container rm --force --volumes owned" => Task.FromResult("owned"),
+                _ => throw new InvalidOperationException("Unexpected Docker command."),
+            };
+        });
+
+        commands.Last().ShouldBe("container rm --force --volumes owned");
+    }
+
+    [Theory]
+    [InlineData("Error response from daemon: permission denied")]
+    [InlineData("Error response from daemon: No such container: other")]
+    public async Task ContainerCleanup_WhenInspectionFailsForAnotherReason_PropagatesTheError(string message)
+    {
+        var failure = new InvalidOperationException(message);
+        InvalidOperationException actual = await Should.ThrowAsync<InvalidOperationException>(
+            () => AspireIngestionPipelineFixture.RemoveFixtureDockerContainersAsync(
+                "fixture",
+                (_, arguments, _) => arguments == "ps --all --quiet --filter volume=fixture"
+                    ? Task.FromResult("candidate")
+                    : throw failure));
+
+        actual.ShouldBeSameAs(failure);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
