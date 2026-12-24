@@ -32,9 +32,9 @@
       <Version Condition="'%(Version)' == '11.0.0'">11.0.1</Version>
     </PackageVersion>
   </ItemGroup>
-  <!-- Owner release prerequisite: keep newer central selections while requiring the delivered catalog SDK. -->
+  <!-- EventStore 7.1 introduced the distinct signed purposes required for bound commands and stream reads. -->
   <PropertyGroup>
-    <MemoriesEventStoreMinimumVersion>5.6.0</MemoriesEventStoreMinimumVersion>
+    <MemoriesEventStoreMinimumVersion>7.1.0</MemoriesEventStoreMinimumVersion>
     <HexalithEventStoreVersion Condition="('$(HexalithEventStoreFromSource)' != 'true' or '$(MemoriesPublishedHostedTestProfile)' == 'true') and ('$(HexalithEventStoreVersion)' == '' or $([MSBuild]::VersionLessThan('$(HexalithEventStoreVersion)', '$(MemoriesEventStoreMinimumVersion)')))">$(MemoriesEventStoreMinimumVersion)</HexalithEventStoreVersion>
     <HexalithAspireAppHostSdkVersion Condition="'$(_MemoriesUsesStandaloneBuildCatalog)' == 'true'">17.0.1</HexalithAspireAppHostSdkVersion>
   </PropertyGroup>

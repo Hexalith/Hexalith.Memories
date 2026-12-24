@@ -213,6 +213,26 @@ public sealed class AppHostSecurityConfigurationTests
     }
 
     [Theory]
+    [InlineData("6.0.0", true)]
+    [InlineData("7.0.1", true)]
+    [InlineData("6.0.0", false)]
+    public async Task Server_PublishedAndHostedClientsRequirePurposeBoundProofsAsync(string selected, bool publishing)
+    {
+        string serverPath = Path.Combine(ResolveRepoRoot(), "src/Hexalith.Memories.Server/Hexalith.Memories.Server.csproj");
+        using JsonDocument evaluation = await EvaluateProjectAsync(serverPath,
+            "-p:Configuration=Release",
+            $"-p:IsPublishing={publishing}",
+            $"-p:HexalithUsePublishedSdkForHostedTests={!publishing}",
+            $"-p:HexalithEventStoreVersion={selected}");
+
+        string clientVersion = evaluation.RootElement.GetProperty("Items").GetProperty("PackageVersion").EnumerateArray()
+            .Single(item => item.GetProperty("Identity").GetString() == "Hexalith.EventStore.Client")
+            .GetProperty("Version").GetString()!;
+        Version.Parse(clientVersion).ShouldBeGreaterThanOrEqualTo(new Version(7, 1, 0),
+            "Older clients issue tenant registration and stream-read proofs without a signed purpose.");
+    }
+
+    [Theory]
     [InlineData("", false)]
     [InlineData("", true)]
     [InlineData("above-catalog-and-minimum", false)]
