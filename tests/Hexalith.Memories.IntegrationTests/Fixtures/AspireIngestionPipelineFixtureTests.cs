@@ -286,6 +286,20 @@ public sealed class AspireIngestionPipelineFixtureTests
     }
 
     [Fact]
+    public void TrustedGatewayExposesOnlyItsOwnListenerForActorDiscovery()
+    {
+        var gateway = new Aspire.Hosting.ApplicationModel.ProjectResource("eventstore");
+        var http = new EndpointAnnotation(ProtocolType.Tcp, name: "http", port: 8080, targetPort: 8080);
+        gateway.Annotations.Add(http);
+
+        AspireIngestionPipelineFixture.ConfigureDirectGatewayEndpoint(gateway);
+
+        http.IsExplicitlyProxied.ShouldBe(false);
+        http.Port.ShouldNotBeNull().ShouldBeGreaterThan(0);
+        http.TargetPort.ShouldBe(http.Port);
+    }
+
+    [Fact]
     public void OwnedBackendListenersUseDirectDynamicPortsWithoutChangingContainerTargets()
     {
         var redis = new ContainerResource("memories-vectors");

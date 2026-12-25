@@ -2902,7 +2902,7 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
         if (_enableTrustedAdmission)
         {
             using HttpClient readiness = _app.CreateHttpClient("eventstore");
-            // Aspire can expose the proxy before the EventStore process is listening.
+            // The host can still be building when the other resources become healthy.
             // Wait for liveness before starting the writer-protocol activation deadline.
             await WaitForEndpointAsync(
                 readiness, "/alive", [HttpStatusCode.OK], EndpointReadyTimeout, EndpointPollInterval,

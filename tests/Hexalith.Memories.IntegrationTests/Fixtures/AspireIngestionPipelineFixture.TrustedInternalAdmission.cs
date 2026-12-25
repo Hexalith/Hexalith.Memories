@@ -572,8 +572,17 @@ public sealed partial class AspireIngestionPipelineFixture
         }
     }
 
+    /// <summary>Keeps Dapr from querying the proxy for actor registrations while the gateway builds.</summary>
+    internal static void ConfigureDirectGatewayEndpoint(IResource gateway)
+    {
+        EndpointAnnotation http = gateway.Annotations.OfType<EndpointAnnotation>().Single(endpoint => endpoint.Name == "http");
+        http.IsExplicitlyProxied = false;
+        http.Port = http.TargetPort = FreePort();
+    }
+
     private void ConfigureTrustedAdmissionGateway(IResource gateway, IResource receiver)
     {
+        ConfigureDirectGatewayEndpoint(gateway);
         using RSA rsa = RSA.Create(2048);
         string privateKey = Convert.ToBase64String(rsa.ExportPkcs8PrivateKey());
         string publicKey = Convert.ToBase64String(rsa.ExportSubjectPublicKeyInfo());
