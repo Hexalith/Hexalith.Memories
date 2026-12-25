@@ -218,7 +218,7 @@ public sealed class PipelinePersistenceIntegrationTests
             currentConfig with { RateLimitPerMinute = 1, ReindexRequired = false }).ConfigureAwait(false);
 
         string firstSourceUri = $"file:///{Guid.NewGuid():N}-budget-1.txt";
-        _ = await PostInlineIngestionAsync(
+        string firstWorkflow = await PostInlineIngestionAsync(
             tenantId,
             caseId,
             firstSourceUri,
@@ -249,7 +249,21 @@ public sealed class PipelinePersistenceIntegrationTests
         {
             afterConsumption.WindowStart.ShouldBeGreaterThanOrEqualTo(beforeRestart.WindowStart.AddMinutes(1));
             afterConsumption.WindowStart.ShouldBeLessThanOrEqualTo(DateTime.UtcNow);
-            _ = await WaitForBackendWritesAsync(tenantId, caseId, secondSourceUri).ConfigureAwait(false);
+            // The original document survives the restart. Each completed single-chunk
+            // ingestion must have its own syntax, vector and graph projections.
+            secondWorkflow.ShouldNotBe(firstWorkflow);
+            string[] syntax = await ListKeysAsync($"{tenantId}:mu:*").ConfigureAwait(false);
+            string[] vectors = await ListKeysAsync($"{tenantId}:vec:*").ConfigureAwait(false);
+            syntax.Length.ShouldBe(2);
+            vectors.Length.ShouldBe(2);
+            foreach (string unit in new[] { firstWorkflow, secondWorkflow })
+            {
+                syntax.ShouldContain(IndexSchemaDefinitions.BuildSyntacticKey(tenantId, unit));
+                vectors.ShouldContain(IndexSchemaDefinitions.BuildSemanticChunkKey(tenantId, unit, 0));
+            }
+
+            (await CountGraphNodesAsync(tenantId, caseId, firstSourceUri).ConfigureAwait(false)).ShouldBe(1);
+            (await CountGraphNodesAsync(tenantId, caseId, secondSourceUri).ConfigureAwait(false)).ShouldBe(1);
             return;
         }
         terminal.ShouldBe("Failed");
