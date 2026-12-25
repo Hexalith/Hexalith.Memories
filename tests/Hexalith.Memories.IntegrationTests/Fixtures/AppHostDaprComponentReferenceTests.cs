@@ -36,6 +36,31 @@ public sealed class AppHostDaprComponentReferenceTests
     };
 
     [Fact]
+    public async Task AppHosts_WithIdenticalAppIds_OwnSeparateComponentFiles()
+    {
+        using EnvVarScope appId = EnvVarScope.Set("MEMORIES_DAPR_APP_ID", $"memories-shared-{Guid.NewGuid():N}");
+        using EnvVarScope keycloak = EnvVarScope.Set("EnableKeycloak", "false");
+        using EnvVarScope ports = EnvVarScope.Set("MEMORIES_ASPIRE_RANDOMIZE_PROJECT_PORTS", "true");
+        await using IDistributedApplicationTestingBuilder first = await DistributedApplicationTestingBuilder
+            .CreateAsync<Projects.Hexalith_Memories_AppHost>();
+        string stateStorePath = StateStorePath(first);
+        await using (IDistributedApplicationTestingBuilder second = await DistributedApplicationTestingBuilder
+            .CreateAsync<Projects.Hexalith_Memories_AppHost>())
+        {
+            string secondPath = StateStorePath(second);
+            Path.GetDirectoryName(secondPath).ShouldNotBe(Path.GetDirectoryName(stateStorePath));
+            File.Exists(secondPath).ShouldBeTrue();
+        }
+
+        File.Exists(stateStorePath).ShouldBeTrue();
+        File.Exists(Path.Combine(Path.GetDirectoryName(stateStorePath)!, "llm.yaml")).ShouldBeTrue();
+
+        static string StateStorePath(IDistributedApplicationTestingBuilder builder)
+            => builder.Resources.OfType<IDaprComponentResource>()
+                .Single(resource => resource.Name == "statestore").Options!.LocalPath!;
+    }
+
+    [Fact]
     public async Task DaprComponentReferences_AreDeclaredOnlyOnTheExpectedSidecars()
     {
         using EnvVarScope aspNetCoreEnvironment = EnvVarScope.Set("ASPNETCORE_ENVIRONMENT", "Development");

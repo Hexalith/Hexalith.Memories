@@ -567,10 +567,11 @@ static GeneratedDaprComponentPaths EnsureDaprComponentFiles(string daprAppId)
     // owner-only directory. ProcessExit handlers do not fire on SIGKILL / FailFast / BSOD.
     SweepStaleDaprComponentDirectories(daprAppId);
 
+    // Several AppHost builders can share a process and app ID. Keep the PID last for stale cleanup.
     string componentsDirectory = Path.Combine(
         Path.GetTempPath(),
         "hexalith-memories-dapr",
-        $"{daprAppId}-{Process.GetCurrentProcess().Id}");
+        $"{daprAppId}-{Guid.NewGuid():N}-{Environment.ProcessId}");
     OpenBaoProtectedFileSystem.CreateDirectory(componentsDirectory);
     RegisterDaprComponentDirectoryCleanup(componentsDirectory);
 

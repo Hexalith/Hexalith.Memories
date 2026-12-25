@@ -6,7 +6,6 @@
 namespace Hexalith.Memories.IntegrationTests.Fixtures;
 
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -15,6 +14,8 @@ using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
 using Aspire.Hosting.Eventing;
 using Aspire.Hosting.Testing;
+
+using CommunityToolkit.Aspire.Hosting.Dapr;
 
 using Hexalith.Memories.AppHost;
 using Hexalith.Memories.TestHelpers.Process;
@@ -43,10 +44,8 @@ public sealed class AppHostComponentFileOrderingTests
             .CreateAsync<Projects.Hexalith_Memories_AppHost>()
             .ConfigureAwait(true);
 
-        string ownedDirectory = Path.Combine(
-            Path.GetTempPath(),
-            "hexalith-memories-dapr",
-            $"{daprAppId}-{Process.GetCurrentProcess().Id}");
+        string ownedDirectory = Path.GetDirectoryName(builder.Resources.OfType<IDaprComponentResource>()
+            .Single(resource => resource.Name == "statestore").Options!.LocalPath!)!;
         string[] expectedStartedResources =
         [
             "memories",

@@ -1545,10 +1545,8 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
     }
 
     private string GetAppHostOwnedDaprDirectory()
-        => Path.Combine(
-            Path.GetTempPath(),
-            "hexalith-memories-dapr",
-            $"{_daprAppId}-{Process.GetCurrentProcess().Id}");
+        => Path.GetDirectoryName(_builder!.Resources.OfType<IDaprComponentResource>()
+            .Single(resource => resource.Name == "statestore").Options!.LocalPath!)!;
 
     internal static bool ContainsSensitiveValue(
         string text,
