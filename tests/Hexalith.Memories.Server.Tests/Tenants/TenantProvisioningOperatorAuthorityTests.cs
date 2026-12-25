@@ -1021,6 +1021,10 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
     [InlineData("completed")]
     [InlineData("other-operator")]
     [InlineData("other-run")]
+    [InlineData("prefix-collision")]
+    [InlineData("empty-attempt")]
+    [InlineData("invalid-attempt")]
+    [InlineData("noncanonical-attempt")]
     [InlineData("other-tenant")]
     [InlineData("other-workflow-type")]
     [InlineData("unknown")]
@@ -1032,9 +1036,17 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
     public async Task ProvisioningStatus_RequiresExactInitiatingOperatorOrSameTenantClaim(string scenario)
     {
         const string otherOperator = "other-operator";
-        string instanceId = $"provision-{TenantId}-a1";
+        const string attempt = "1234567890abcdef1234567890abcdef";
+        string instanceId = scenario switch
+        {
+            "prefix-collision" => $"provision-{TenantId}-other-{attempt}",
+            "empty-attempt" => $"provision-{TenantId}-",
+            "invalid-attempt" => $"provision-{TenantId}-a1",
+            "noncanonical-attempt" => $"provision-{TenantId}-{attempt.ToUpperInvariant()}",
+            _ => $"provision-{TenantId}-{attempt}",
+        };
         string workflowTenant = scenario == "other-tenant" ? "other-tenant" : TenantId;
-        string inputId = scenario == "other-run" ? $"provision-{TenantId}-b2" : instanceId;
+        string inputId = scenario == "other-run" ? $"provision-{TenantId}-{Guid.NewGuid():N}" : instanceId;
         string artifactJson = OperatorIdentityArtifactJson.Serialize(CreateArtifact(
             DateTimeOffset.UtcNow, [ProvisioningOperator(AuthorizedSubject), ProvisioningOperator(otherOperator)]));
         SetArtifactJson(_factory.DaprClient, scenario == "invalid-artifact" ? SecretMarker : artifactJson);
@@ -1097,7 +1109,8 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
                 .GetTagItem(MemoriesActivitySource.TagTenantId).ShouldBe(RejectedTenant);
         }
 
-        if (scenario is "invalid-artifact" or "denying-artifact" or "foreign-tenant-claim")
+        if (scenario is "invalid-artifact" or "denying-artifact" or "foreign-tenant-claim"
+            or "prefix-collision" or "empty-attempt" or "invalid-attempt" or "noncanonical-attempt")
         {
             _workflowClient.ReceivedCalls().ShouldBeEmpty();
         }

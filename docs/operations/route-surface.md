@@ -177,7 +177,7 @@ The optional `grantAppIds` array selects exact app IDs from the workload allowli
 
 If compensation cannot confirm grant removal, the workflow reports `AwaitingProjectionRetry:RemoveGrant:<round>` in its Dapr custom status. After the state store recovers, use that exact marker to resume the original attempt. [Provisioning recovery](./tenant-onboarding-offboarding.md#recover-an-interrupted-provisioning-projection)
 
-The initiating operator can use the `Location` from the 202 response with its bearer. The status route verifies current provisioning authority and matches the exact tenant, workflow instance, issuer, subject, and canonical principal in the durable workflow input. This permits polling before registry initialization and after completion. A completed run can report the tenant provisioning outcome as well as the Dapr runtime status. Matching tenant claims continue to authorize existing status reads, including completed legacy workflows.
+The initiating operator can use the `Location` from the 202 response with its bearer. Before reading workflow state, the operator route requires the issued `provision-{tenantId}-{attemptId}` format with an exact tenant match and 32 lowercase hexadecimal digits for the attempt ID. The status route verifies current provisioning authority and matches the exact tenant, workflow instance, issuer, subject, and canonical principal in the durable workflow input. This permits polling before registry initialization and after completion. A completed run can report the tenant provisioning outcome as well as the Dapr runtime status. Matching tenant claims continue to authorize existing status reads, including completed legacy workflows.
 
 ### Drain legacy provisioning before rollout
 

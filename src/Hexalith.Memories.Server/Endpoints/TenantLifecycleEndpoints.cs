@@ -17,6 +17,7 @@ using Grpc.Core;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore.Domain;
 using Hexalith.Memories.EventStore.Domain.Aggregates;
+using Hexalith.Memories.Server.Activities.Tenants;
 using Hexalith.Memories.Server.Actors;
 using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Server.Authentication.OperatorArtifact;
@@ -735,11 +736,17 @@ internal static partial class TenantLifecycleEndpoints
             return RejectOperatorAuthority(scope, authority.DiagnosticCode, httpContext, authenticationOptions);
         }
 
-        string tenantPrefix = $"provision-{tenantId}-";
+        // Only query keys that the provisioning endpoint can issue. Stored initiation
+        // evidence below remains authoritative for access to this particular operation.
         if (ValidateTenantId(tenantId) is not null
-            || !instanceId.StartsWith(tenantPrefix, StringComparison.Ordinal)
-            || instanceId.LastIndexOf('-') != tenantPrefix.Length - 1
-            || instanceId.Length == tenantPrefix.Length)
+            || !TenantProvisioningGrantInput.IsBoundToInstance(tenantId, instanceId)
+            || !Guid.TryParseExact(instanceId.AsSpan(instanceId.LastIndexOf('-') + 1), "N", out Guid attemptId))
+        {
+            return RejectOperatorAuthority(scope, OperatorArtifactDiagnosticCode.UnknownIdentity, httpContext, authenticationOptions);
+        }
+
+        string workflowId = $"provision-{tenantId}-{attemptId:N}";
+        if (!string.Equals(workflowId, instanceId, StringComparison.Ordinal))
         {
             return RejectOperatorAuthority(scope, OperatorArtifactDiagnosticCode.UnknownIdentity, httpContext, authenticationOptions);
         }
@@ -748,7 +755,7 @@ internal static partial class TenantLifecycleEndpoints
         try
         {
             state = await ReadTenantWorkflowStateAsync(
-                workflowClient, instanceId, retryInbox: true, cancellationToken).ConfigureAwait(false);
+                workflowClient, workflowId, retryInbox: true, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsDaprRpcStatus(ex, StatusCode.NotFound) || IsDaprInboxMetadataVisibilityError(ex))
         {
