@@ -195,7 +195,7 @@ internal sealed class AccessTelemetryLifecycleProcessor
             dueMinute,
             (_optionsProvider?.Current ?? _testOptions!).PurgeRecordLimit + 1,
             cancellationToken).ConfigureAwait(false);
-        var stopwatch = Stopwatch.StartNew();
+        long turnStarted = _timeProvider.GetTimestamp();
         int processed = 0;
         int purged = 0;
         int verified = 0;
@@ -209,7 +209,7 @@ internal sealed class AccessTelemetryLifecycleProcessor
                 break;
             }
 
-            if (processed > 0 && stopwatch.Elapsed >= TurnBudget)
+            if (processed > 0 && _timeProvider.GetElapsedTime(turnStarted) >= TurnBudget)
             {
                 break;
             }

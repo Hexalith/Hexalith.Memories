@@ -140,6 +140,45 @@ public sealed class LifecycleActorCheckpointTests
     }
 
     [Fact]
+    public async Task PurgeAsync_YieldsAtTheTimeBudgetAndResumesNextTurn()
+    {
+        var store = new InMemoryAccessTelemetryStateStore();
+        var clock = new FakeTimeProvider(Now.AddHours(-2));
+        var processor = new AccessTelemetryLifecycleProcessor(
+            store,
+            clock,
+            new AccessTelemetryOptions { Retention = TimeSpan.FromHours(1) });
+        var ids = new MonotonicRecordIdGenerator();
+        for (int index = 0; index < 2; index++)
+        {
+            AccessTelemetryRecord record = CreateRecord(clock.GetUtcNow(), Now.AddMinutes(-1)) with
+            {
+                RecordId = ids.NewId(),
+            };
+            await processor.PersistAsync(Rehash(record), CancellationToken.None);
+        }
+
+        clock.SetUtcNow(Now);
+        AccessTelemetryPurgeResult first = await processor.PurgeAsync(Now, CancellationToken.None, () =>
+        {
+            if (store.RecordCount == 1)
+            {
+                clock.Advance(TimeSpan.FromMilliseconds(100));
+            }
+
+            return true;
+        });
+
+        first.Processed.ShouldBe(1);
+        first.HasMore.ShouldBeTrue();
+        store.RecordCount.ShouldBe(1);
+        AccessTelemetryPurgeResult next = await processor.PurgeAsync(CancellationToken.None);
+        next.Processed.ShouldBe(1);
+        next.HasMore.ShouldBeFalse();
+        store.RecordCount.ShouldBe(0);
+    }
+
+    [Fact]
     public async Task PurgeAsync_IsBoundedTo512RecordsPerActorTurn()
     {
         var store = new InMemoryAccessTelemetryStateStore();
