@@ -1020,6 +1020,10 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
     [InlineData("running")]
     [InlineData("completed")]
     [InlineData("other-operator")]
+    [InlineData("other-issuer")]
+    [InlineData("other-subject")]
+    [InlineData("other-evidence-tenant")]
+    [InlineData("missing-identity")]
     [InlineData("other-run")]
     [InlineData("prefix-collision")]
     [InlineData("empty-attempt")]
@@ -1052,9 +1056,15 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
         SetArtifactJson(_factory.DaprClient, scenario == "invalid-artifact" ? SecretMarker : artifactJson);
         var input = new TenantProvisioningWorkflowInput(workflowTenant, SecretMarker, 384,
             new ProvisioningInitiationEvidence($"system:{AuthorizedSubject}", ArtifactRevision,
-                OperatorLifecycleOperation.TenantProvisioning, workflowTenant)
+                OperatorLifecycleOperation.TenantProvisioning, scenario == "other-evidence-tenant" ? "other-tenant" : workflowTenant)
             {
-                Identity = new(ServerTestBearerToken.Issuer, AuthorizedSubject),
+                Identity = scenario switch
+                {
+                    "other-issuer" => new("https://other.invalid", AuthorizedSubject),
+                    "other-subject" => new(ServerTestBearerToken.Issuer, otherOperator),
+                    "missing-identity" => null,
+                    _ => new(ServerTestBearerToken.Issuer, AuthorizedSubject),
+                },
             })
         {
             WorkflowInstanceId = inputId,

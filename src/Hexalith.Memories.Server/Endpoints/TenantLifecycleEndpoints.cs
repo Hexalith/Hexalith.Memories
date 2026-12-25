@@ -736,51 +736,12 @@ internal static partial class TenantLifecycleEndpoints
             return RejectOperatorAuthority(scope, authority.DiagnosticCode, httpContext, authenticationOptions);
         }
 
-        // Only query keys that the provisioning endpoint can issue. Stored initiation
-        // evidence below remains authoritative for access to this particular operation.
-        if (ValidateTenantId(tenantId) is not null
-            || !TenantProvisioningGrantInput.IsBoundToInstance(tenantId, instanceId)
-            || !Guid.TryParseExact(instanceId.AsSpan(instanceId.LastIndexOf('-') + 1), "N", out Guid attemptId))
-        {
-            return RejectOperatorAuthority(scope, OperatorArtifactDiagnosticCode.UnknownIdentity, httpContext, authenticationOptions);
-        }
-
-        string workflowId = $"provision-{tenantId}-{attemptId:N}";
-        if (!string.Equals(workflowId, instanceId, StringComparison.Ordinal))
-        {
-            return RejectOperatorAuthority(scope, OperatorArtifactDiagnosticCode.UnknownIdentity, httpContext, authenticationOptions);
-        }
-
-        WorkflowState? state;
-        try
-        {
-            state = await ReadTenantWorkflowStateAsync(
-                workflowClient, workflowId, retryInbox: true, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (IsDaprRpcStatus(ex, StatusCode.NotFound) || IsDaprInboxMetadataVisibilityError(ex))
-        {
-            state = null;
-        }
-
-        TenantProvisioningWorkflowInput? input = null;
-        if (state is { Exists: true, WorkflowName: nameof(TenantProvisioningWorkflow) })
-        {
-            try
-            {
-                input = state.ReadInputAs<TenantProvisioningWorkflowInput>();
-            }
-            catch (Exception ex) when (ex is JsonException or InvalidOperationException or NotSupportedException)
-            {
-                // Incomplete or unrecognized history cannot establish authority to read a run.
-            }
-        }
-
+        // A route identifies the requested history. Only the authenticated operator and
+        // the recorded initiating identity can establish permission to see its status.
+        var history = await ReadProvisioningHistoryAsync(
+            workflowClient, tenantId, instanceId, cancellationToken).ConfigureAwait(false);
         HumanOperatorResolution resolution = authority.Value!;
-        if (input is null
-            || input.TenantId != tenantId
-            || input.WorkflowInstanceId != instanceId
-            || input.InitiationEvidence is not { } evidence
-            || !evidence.IsBoundTo(tenantId)
+        if (history is not { State: var state, Evidence: var evidence }
             || evidence.InitiatingPrincipal != resolution.CanonicalPrincipal
             || evidence.Identity != resolution.Identity)
         {
@@ -788,12 +749,12 @@ internal static partial class TenantLifecycleEndpoints
         }
 
         TenantStatus? provisioningStatus = null;
-        if (state!.RuntimeStatus == WorkflowRuntimeStatus.Completed)
+        if (state.RuntimeStatus == WorkflowRuntimeStatus.Completed)
         {
             try
             {
                 TenantProvisioningResult? result = state.ReadOutputAs<TenantProvisioningResult>();
-                if (result?.TenantId == tenantId
+                if (result?.TenantId == evidence.BoundTenantId
                     && result.Status is TenantStatus.Active or TenantStatus.Failed or TenantStatus.CompensationFailed)
                 {
                     provisioningStatus = result.Status;
@@ -805,8 +766,8 @@ internal static partial class TenantLifecycleEndpoints
             }
         }
 
-        scope.TenantIdTag = tenantId;
-        scope.Activity?.SetTag(MemoriesActivitySource.TagTenantId, tenantId);
+        scope.TenantIdTag = evidence.BoundTenantId;
+        scope.Activity?.SetTag(MemoriesActivitySource.TagTenantId, evidence.BoundTenantId);
         return Results.Ok(new TenantProvisioningWorkflowStatus(
             nameof(TenantProvisioningWorkflow),
             state.Exists,
@@ -816,6 +777,64 @@ internal static partial class TenantLifecycleEndpoints
             state.LastUpdatedAt,
             (int)state.RuntimeStatus,
             provisioningStatus));
+    }
+
+    private static async Task<(WorkflowState State, ProvisioningInitiationEvidence Evidence)?> ReadProvisioningHistoryAsync(
+        IDaprWorkflowClient workflowClient,
+        string tenantId,
+        string instanceId,
+        CancellationToken cancellationToken)
+    {
+        // Only look up canonical IDs issued by the provisioning endpoint. Malformed keys,
+        // missing runs and inconsistent history all yield the same absent record.
+        if (ValidateTenantId(tenantId) is not null
+            || !TenantProvisioningGrantInput.IsBoundToInstance(tenantId, instanceId)
+            || !Guid.TryParseExact(instanceId.AsSpan(instanceId.LastIndexOf('-') + 1), "N", out Guid attemptId))
+        {
+            return null;
+        }
+
+        string workflowId = $"provision-{tenantId}-{attemptId:N}";
+        if (!string.Equals(workflowId, instanceId, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        WorkflowState? state;
+        try
+        {
+            state = await ReadTenantWorkflowStateAsync(
+                workflowClient, workflowId, retryInbox: true, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (IsDaprRpcStatus(ex, StatusCode.NotFound) || IsDaprInboxMetadataVisibilityError(ex))
+        {
+            return null;
+        }
+
+        if (state is not { Exists: true, WorkflowName: nameof(TenantProvisioningWorkflow) })
+        {
+            return null;
+        }
+
+        TenantProvisioningWorkflowInput? input;
+        try
+        {
+            input = state.ReadInputAs<TenantProvisioningWorkflowInput>();
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or NotSupportedException)
+        {
+            return null;
+        }
+
+        if (input is not { InitiationEvidence: { } evidence }
+            || input.TenantId != tenantId
+            || input.WorkflowInstanceId != workflowId
+            || !evidence.IsBoundTo(input.TenantId))
+        {
+            return null;
+        }
+
+        return (state, evidence);
     }
 
     private static IResult RejectOperatorAuthority(
