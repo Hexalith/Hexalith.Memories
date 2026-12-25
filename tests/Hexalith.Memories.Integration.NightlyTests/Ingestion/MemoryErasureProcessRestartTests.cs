@@ -355,7 +355,7 @@ public sealed class MemoryErasureProcessRestartTests(RedisStackFixture redis, Fa
         using var independent = await ConnectionMultiplexer.ConnectAsync(redis.ConnectionString);
         IDatabase db = independent.GetDatabase();
         foreach (string key in Keys(tenant, unit)) (await db.KeyExistsAsync(key)).ShouldBeFalse();
-        (await db.StringGetAsync(SourcePublicationVisibility.Tombstone(tenant, unit))).ToString().ShouldBe("1");
+        (await db.StringGetAsync(SourcePublicationVisibility.Tombstone(tenant, unit))).ToString().ShouldBe("case:case");
         (await db.KeyTimeToLiveAsync(SourcePublicationVisibility.Tombstone(tenant, unit))).ShouldBeNull();
         (await db.HashGetAsync(FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant), unit)).HasValue.ShouldBeFalse();
         (await db.HashGetAsync(FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey(tenant), unit)).HasValue.ShouldBeFalse();

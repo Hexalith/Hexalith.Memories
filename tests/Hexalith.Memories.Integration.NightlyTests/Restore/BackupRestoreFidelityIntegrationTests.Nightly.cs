@@ -41,7 +41,7 @@ public sealed partial class BackupRestoreFidelityIntegrationTests : IAsyncLifeti
     {
         CancellationToken token = TestContext.Current.CancellationToken;
         string tenantId = await _fixture.ProvisionActiveTenantAsync(_fixture.EventStoreRestoreTenantId);
-        string controlTenant = await _fixture.ProvisionActiveTenantAsync($"tenant-event-restore-control-{Guid.NewGuid():N}");
+        string controlTenant = await _fixture.ProvisionActiveTenantAsync(AspireIngestionPipelineFixture.NewTenantId());
         string controlCase = await CreateCaseAsync(controlTenant, "Independent replay control");
         var ingestion = new IngestionIntegrationTestDriver(_fixture);
         await ingestion.WaitForCaseProjectionAsync(controlTenant, controlCase);
@@ -67,7 +67,8 @@ public sealed partial class BackupRestoreFidelityIntegrationTests : IAsyncLifeti
             _fixture.MemoriesClient, tenantId, marker, Subject, eventId, cancellationToken: token);
         ScoredResult first = firstSearch.Results.ShouldHaveSingleItem();
         string caseId = first.CaseId.ShouldNotBeNull();
-        string workflowId = DedupKeyBuilder.BuildKey(tenantId, caseId, eventId);
+        string workflowId = first.MemoryUnitId;
+        string dedupKey = DedupKeyBuilder.BuildKey(tenantId, caseId, eventId);
         _ = await ingestion.WaitForWorkflowRuntimeStatusAsync(tenantId, workflowId, "Completed", cancellationToken: token);
         WorkflowState original = await workflows.GetWorkflowStateAsync(workflowId, getInputsAndOutputs: true, token);
         original.ReadOutputAs<IngestionResult>().ShouldNotBeNull().MemoryUnitId.ShouldBe(first.MemoryUnitId);
@@ -75,7 +76,7 @@ public sealed partial class BackupRestoreFidelityIntegrationTests : IAsyncLifeti
             .Select(static item => (item.EventId, item.EventType, item.Timestamp)).ToArray();
         history.ShouldNotBeEmpty();
         IDatabase redis = _fixture.RedisConnection.GetDatabase();
-        (await redis.StringGetAsync(workflowId)).ShouldBe((RedisValue)first.MemoryUnitId);
+        (await redis.StringGetAsync(dedupKey)).ShouldBe((RedisValue)first.MemoryUnitId);
 
         // Export excludes the newest 500 ms. Leave dedup and Dapr workflow history intact throughout the wipe.
         await Task.Delay(TimeSpan.FromMilliseconds(600), token);
@@ -97,7 +98,7 @@ public sealed partial class BackupRestoreFidelityIntegrationTests : IAsyncLifeti
         (await SnapshotVectorsAsync($"{tenantId}:vec:*")).ShouldBeEmpty();
         (await SnapshotOrderedEdgesAsync(tenantId)).ShouldBeEmpty();
         (await SnapshotNodesAsync(tenantId)).ShouldBeEmpty();
-        (await redis.StringGetAsync(workflowId)).ShouldBe((RedisValue)first.MemoryUnitId);
+        (await redis.StringGetAsync(dedupKey)).ShouldBe((RedisValue)first.MemoryUnitId);
 
         RestoreStatusResponse restored = await RestoreTenantAsync(tenantId, exportJson);
         restored.RestoredMemoryUnits.ShouldBe(1);
@@ -147,7 +148,7 @@ public sealed partial class BackupRestoreFidelityIntegrationTests : IAsyncLifeti
         (await SnapshotOrderedEdgesAsync(tenantId)).ShouldBe(restoredEdges);
         (await SnapshotNodesAsync(tenantId)).ShouldBe(restoredNodes);
         await AssertIndexKeysAsync(IndexSchemaDefinitions.GetSyntacticIndexName(tenantId), originalHashes.Keys);
-        (await redis.StringGetAsync(workflowId)).ShouldBe((RedisValue)first.MemoryUnitId);
+        (await redis.StringGetAsync(dedupKey)).ShouldBe((RedisValue)first.MemoryUnitId);
         WorkflowState afterReplay = await workflows.GetWorkflowStateAsync(workflowId, getInputsAndOutputs: true, token);
         afterReplay.RuntimeStatus.ShouldBe(WorkflowRuntimeStatus.Completed);
         afterReplay.CreatedAt.ShouldBe(original.CreatedAt);
@@ -166,8 +167,10 @@ public sealed partial class BackupRestoreFidelityIntegrationTests : IAsyncLifeti
         ScoredResult next = nextSearch.Results.ShouldHaveSingleItem();
         next.SourceUri.ShouldBe(nextId);
         next.MemoryUnitId.ShouldNotBe(first.MemoryUnitId);
-        string nextWorkflowId = DedupKeyBuilder.BuildKey(tenantId, next.CaseId.ShouldNotBeNull(), nextId);
+        string nextWorkflowId = next.MemoryUnitId;
         _ = await ingestion.WaitForWorkflowRuntimeStatusAsync(tenantId, nextWorkflowId, "Completed", cancellationToken: token);
+        string nextKey = DedupKeyBuilder.BuildKey(tenantId, next.CaseId.ShouldNotBeNull(), nextId);
+        (await redis.StringGetAsync(nextKey)).ShouldBe((RedisValue)next.MemoryUnitId);
         await AssertIndexKeysAsync(IndexSchemaDefinitions.GetSyntacticIndexName(tenantId), [originalHash.Key, $"{tenantId}:mu:{next.MemoryUnitId}"]);
 
         AssertHashSnapshotsEqual(controlHashes, await SnapshotHashesAsync($"{controlTenant}:mu:*"), "control memory unit");

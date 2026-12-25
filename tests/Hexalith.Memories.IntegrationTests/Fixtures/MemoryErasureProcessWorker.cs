@@ -306,6 +306,7 @@ public sealed class MemoryErasureProcessWorker
         embedding.GenerateAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<TenantEmbeddingConfig>(), Arg.Any<CancellationToken>()).Returns(vector);
         var actors = Substitute.For<IActorProxyFactory>(); var limiter = Substitute.For<IEmbeddingRateLimiterActor>();
         limiter.TryConsumeWithCeilingAsync(Arg.Any<int>()).Returns(true);
+        limiter.TryConsumeRetryWithCeilingAsync(Arg.Any<int>()).Returns(true);
         actors.CreateActorProxy<IEmbeddingRateLimiterActor>(Arg.Any<ActorId>(), Arg.Any<string>()).Returns(limiter);
         var provider = Substitute.For<ITenantEmbeddingConfigProvider>(); provider.GetAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(config);
         services.AddSingleton(conversation).AddSingleton(Options.Create(new NaturalLanguageDescriptionOptions()))

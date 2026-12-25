@@ -24,7 +24,7 @@ public sealed partial class DegradationIntegrationTests
     {
         IngestionIntegrationTestDriver driver = new(_fixture);
         string unique = Guid.NewGuid().ToString("N");
-        string tenantId = $"tenant-falkor-{unique[..10]}";
+        string tenantId = AspireIngestionPipelineFixture.NewTenantId();
         string sourceUri = $"file:///{unique}-falkor-recovery.txt";
         string canary = $"Falkor recovery canary {unique}";
         string caseId = await driver.CreateTenantAndCaseAsync(tenantId);

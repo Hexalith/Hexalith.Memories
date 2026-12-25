@@ -7,6 +7,8 @@ using Dapr.Workflow;
 using Dapr.Actors;
 using Dapr.Actors.Client;
 using Hexalith.Memories.Server.Actors;
+using Hexalith.Memories.Server.Admission;
+using Hexalith.Memories.Server.Cases;
 using Hexalith.Memories.Server.Infrastructure;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -107,6 +109,7 @@ public sealed class RetryWorkflowErasureIntegrationTests(RedisStackFixture redis
                 services.AddSingleton(Substitute.For<IWorkflowPayloadStore>());
                 services.AddSingleton(new IngestionWorkflowConfigurationCapture(Options.Create(new IngestionSettings()), Options.Create(new NaturalLanguageDescriptionOptions())));
                 services.AddSingleton<WorkflowTraceContextCapture>();
+                AddIngestionServices(services);
                 services.AddDaprWorkflow(options =>
                 {
                     options.RegisterWorkflow<IngestionWorkflow>();
@@ -199,7 +202,8 @@ public sealed class RetryWorkflowErasureIntegrationTests(RedisStackFixture redis
         string dedup = DedupKeyBuilder.BuildKey(tenant, input.CaseId, input.SourceUri);
         RedisKey canonicalKey = IndexSchemaDefinitions.BuildSyntacticKey(tenant, canonical);
         await db.StringSetAsync(dedup, canonical);
-        await db.HashSetAsync(canonicalKey, "content", "published canonical annotation");
+        await db.HashSetAsync(canonicalKey, [new("id", canonical), new("tenantId", tenant),
+            new("caseId", input.CaseId), new("content", "published canonical annotation")]);
 
         try
         {
@@ -217,6 +221,7 @@ public sealed class RetryWorkflowErasureIntegrationTests(RedisStackFixture redis
                 services.AddKeyedSingleton<IConnectionMultiplexer>("falkordb", graph.Connection);
                 services.AddSingleton<RefreshPublicationStore>();
                 services.AddSingleton(clientAdapter);
+                AddIngestionServices(services);
                 services.AddDaprWorkflow(options =>
                 {
                     options.RegisterWorkflow<IngestionWorkflow>();
@@ -403,7 +408,7 @@ public sealed class RetryWorkflowErasureIntegrationTests(RedisStackFixture redis
             }
             string chunk = IndexSchemaDefinitions.BuildSemanticChunkKey(tenant, unit, 7);
             string nl = IndexSchemaDefinitions.BuildLegacyNaturalLanguageSemanticKey(tenant, unit);
-            await db.HashSetAsync(nl, [new("tenantId", tenant), new("memoryUnitId", unit), new("description", "owned historical NL"), new("embedding", new byte[] { 0, 255, 128, 0 })]);
+            await db.HashSetAsync(nl, [new("tenantId", tenant), new("memoryUnitId", unit), new("caseId", "case"), new("description", "owned historical NL"), new("embedding", new byte[] { 0, 255, 128, 0 })]);
             HashEntry[][] original = await Task.WhenAll(db.HashGetAllAsync(chunk), db.HashGetAllAsync(nl));
             string foreign = IndexSchemaDefinitions.BuildSemanticChunkKey(tenant, survivor, 7);
             HashEntry[] foreignBytes = await db.HashGetAllAsync(foreign);
@@ -532,7 +537,11 @@ public sealed class RetryWorkflowErasureIntegrationTests(RedisStackFixture redis
         try
         {
             Environment.SetEnvironmentVariable("DAPR_GRPC_ENDPOINT", _sidecar.DaprGrpcEndpoint);
-            using IHost host = Host.CreateDefaultBuilder().ConfigureServices(services => services.AddDaprWorkflow(options =>
+            using IHost host = Host.CreateDefaultBuilder().ConfigureServices(services =>
+            {
+                services.AddKeyedSingleton<IConnectionMultiplexer>("redis", redis.Connection);
+                AddIngestionServices(services);
+            }).ConfigureServices(services => services.AddDaprWorkflow(options =>
             {
                 options.RegisterWorkflow<IngestionWorkflow>();
                 options.RegisterActivity<SourceInventoryOutputInput, bool>(nameof(RecordSourceInventoryCandidateActivity), async (_, candidate) =>
@@ -546,14 +555,20 @@ public sealed class RetryWorkflowErasureIntegrationTests(RedisStackFixture redis
             var actual = host.Services.GetRequiredService<DaprWorkflowClient>();
             var faulting = Substitute.For<IDaprWorkflowClient>();
             int realSchedules = 0;
+            // The scheduler now reconciles a lost reply inline. Model an outage lasting
+            // through that read, then let the replacement scheduler inspect real history.
+            bool disconnected = false;
             faulting.GetWorkflowStateAsync(Arg.Any<string>(), true, Arg.Any<CancellationToken>())
-                .Returns(call => actual.GetWorkflowStateAsync(call.Arg<string>(), true, call.Arg<CancellationToken>()));
+                .Returns(call => disconnected
+                    ? Task.FromException<WorkflowState>(new IOException("Workflow status temporarily unavailable."))
+                    : actual.GetWorkflowStateAsync(call.Arg<string>(), true, call.Arg<CancellationToken>()));
             faulting.ScheduleNewWorkflowAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<IngestionInput>(), null, Arg.Any<CancellationToken>())
                 .Returns(call => LoseAcknowledgementAsync(call));
             async Task<string> LoseAcknowledgementAsync(NSubstitute.Core.CallInfo call)
             {
                 Interlocked.Increment(ref realSchedules);
                 await actual.ScheduleNewWorkflowAsync(call.ArgAt<string>(0), call.ArgAt<string>(1), call.Arg<IngestionInput>(), null, call.Arg<CancellationToken>());
+                disconnected = true;
                 throw new IOException("Lost acknowledgement after actual scheduling succeeded.");
             }
             var registry = Substitute.For<IIngestionWorkflowInFlightRegistry>();
@@ -568,6 +583,7 @@ public sealed class RetryWorkflowErasureIntegrationTests(RedisStackFixture redis
             SourceInventoryEntry admitted = (await inventory.ReadAsync(tenant, input.SourceUri, null, 100, token)).Entries.ShouldHaveSingleItem();
             admitted.SchedulingState.ShouldBe("Scheduling");
             using IConnectionMultiplexer recreated = await ConnectionMultiplexer.ConnectAsync(redis.ConnectionString);
+            disconnected = false;
             var recoveredInventory = new SourceInventoryStore(recreated, codec);
             (await Scheduler(recoveredInventory).ScheduleAsync(id, input, token)).ShouldBe(id);
             realSchedules.ShouldBe(1);
@@ -611,7 +627,7 @@ public sealed class RetryWorkflowErasureIntegrationTests(RedisStackFixture redis
         await db.HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit),
             [new("id", unit), new("tenantId", tenant), new("caseId", "case"), new("sourceUri", "urn:original")]);
         await db.HashSetAsync(IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(tenant, unit),
-            [new("memoryUnitId", unit), new("tenantId", tenant), new("naturalLanguageDescription", description)]);
+            [new("memoryUnitId", unit), new("tenantId", tenant), new("caseId", "case"), new("naturalLanguageDescription", description)]);
         int contentCallsAfterUpgrade = 0;
         var config = EmbeddingProviderDefaults.Google();
         const string modernDescription = "Modern replacement succeeded.";
@@ -637,6 +653,7 @@ public sealed class RetryWorkflowErasureIntegrationTests(RedisStackFixture redis
         embedding.GenerateAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<TenantEmbeddingConfig>(), Arg.Any<CancellationToken>()).Returns(vector);
         var actors = Substitute.For<IActorProxyFactory>();
         var limiter = Substitute.For<IEmbeddingRateLimiterActor>(); limiter.TryConsumeWithCeilingAsync(Arg.Any<int>()).Returns(true);
+        limiter.TryConsumeRetryWithCeilingAsync(Arg.Any<int>()).Returns(true);
         actors.CreateActorProxy<IEmbeddingRateLimiterActor>(Arg.Any<ActorId>(), Arg.Any<string>()).Returns(limiter);
         var provider = Substitute.For<ITenantEmbeddingConfigProvider>(); provider.GetAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(config);
         try
@@ -684,7 +701,7 @@ public sealed class RetryWorkflowErasureIntegrationTests(RedisStackFixture redis
             await new DeleteMemoryUnitProjectionActivity(redis.Connection, graph.Connection, new GraphQueryBuilder(), workflowClient: oldClient,
                 retryOptions: Options.Create(new NaturalLanguageDescriptionOptions { LegacyRetrySchedulersDrainedForErasure = true }))
                 .RunAsync(null!, new(tenant, "case", unit, []));
-            (await db.StringGetAsync(SourcePublicationVisibility.Tombstone(tenant, unit))).ToString().ShouldBe("1");
+            (await db.StringGetAsync(SourcePublicationVisibility.Tombstone(tenant, unit))).ToString().ShouldBe("case:case");
             (await FindWorkflowKeysAsync(id, token)).ShouldBeEmpty();
             foreach (var key in historicalKeys) (await db.KeyExistsAsync(key)).ShouldBeFalse();
             (await oldClient.GetWorkflowStateAsync(id, true, token)).Exists.ShouldBeFalse();
@@ -1088,7 +1105,8 @@ public sealed class RetryWorkflowErasureIntegrationTests(RedisStackFixture redis
         string id = NaturalLanguageEmbeddingRetryHostedService.GetRetryWorkflowInstanceId(tenant, unit);
         IDatabase db = redis.Connection.GetDatabase();
         var config = EmbeddingProviderDefaults.Google();
-        await db.HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit), [new("memoryUnitId", unit), new("caseId", "case"), new("content", "canonical")]);
+        await db.HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit), [new("id", unit), new("tenantId", tenant),
+            new("memoryUnitId", unit), new("caseId", "case"), new("content", "canonical")]);
         string survivor = IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(tenant, "survivor");
         await db.HashSetAsync(survivor, [new("memoryUnitId", "survivor"), new("naturalLanguageDescription", "unchanged")]);
         db.FT().Create(IndexSchemaDefinitions.GetNaturalLanguageSemanticIndexName(tenant),
@@ -1127,6 +1145,7 @@ public sealed class RetryWorkflowErasureIntegrationTests(RedisStackFixture redis
         var actors = Substitute.For<IActorProxyFactory>();
         var limiter = Substitute.For<IEmbeddingRateLimiterActor>();
         limiter.TryConsumeWithCeilingAsync(Arg.Any<int>()).Returns(true);
+        limiter.TryConsumeRetryWithCeilingAsync(Arg.Any<int>()).Returns(true);
         actors.CreateActorProxy<IEmbeddingRateLimiterActor>(Arg.Any<ActorId>(), Arg.Any<string>()).Returns(limiter);
         var provider = Substitute.For<ITenantEmbeddingConfigProvider>();
         provider.GetAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(config);
@@ -1442,7 +1461,8 @@ public sealed class RetryWorkflowErasureIntegrationTests(RedisStackFixture redis
             WorkflowState original = await client.WaitForWorkflowCompletionAsync(id, true, token);
             RedisKey[] before = await FindWorkflowKeysAsync(id, token);
             before.ShouldNotBeEmpty();
-            await db.HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit), "memoryUnitId", unit);
+            await db.HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit),
+                [new("id", unit), new("tenantId", tenant), new("caseId", "case"), new("memoryUnitId", unit)]);
             var registry = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance);
             await registry.EnqueueAsync(old, token);
             var owned = CreateOwnedRegistry(registry, tenant);
@@ -1487,7 +1507,8 @@ public sealed class RetryWorkflowErasureIntegrationTests(RedisStackFixture redis
             string tenant = "unacknowledged-retry-" + Guid.NewGuid().ToString("N");
             const string unit = "victim";
             IDatabase db = redis.Connection.GetDatabase();
-            await db.HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit), "memoryUnitId", unit);
+            await db.HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit),
+                [new("id", unit), new("tenantId", tenant), new("caseId", "case"), new("memoryUnitId", unit)]);
             var registry = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance);
             var record = new FailedNaturalLanguageEmbeddingRecord(tenant, unit, "synthetic", "Event", null, "case", "test", "test", 1, 1, 0);
             await registry.EnqueueAsync(record, token);
@@ -1600,6 +1621,22 @@ public sealed class RetryWorkflowErasureIntegrationTests(RedisStackFixture redis
             (await db.HashGetAsync(FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(foreign), "live-only")).ToString().ShouldBe(survivor);
             await RetryWorkflowErasure.PurgeAsync(client, foreign, "live-only", token);
         });
+    }
+
+    private static void AddIngestionServices(IServiceCollection services)
+    {
+        // These isolated workflow hosts use real activities and Redis, with an
+        // uncongested quota actor standing in for the separate Dapr actor host.
+        var proxies = Substitute.For<IActorProxyFactory>();
+        var owner = Substitute.For<ITenantWorkQuotaActor>();
+        proxies.CreateActorProxy<ITenantWorkQuotaActor>(Arg.Any<ActorId>(), nameof(TenantWorkQuotaActor), Arg.Any<ActorProxyOptions?>())
+            .Returns(owner);
+        owner.ReserveExecutingIngestionAsync(Arg.Any<string>()).Returns(call =>
+            new WorkReservation(call.Arg<string>(), "test-fence", WorkKind.Ingestion, call.Arg<string>(), DateTimeOffset.UtcNow));
+        owner.StartOwnedAsync(Arg.Any<string>(), "test-fence").Returns(call =>
+            new WorkReservation(call.ArgAt<string>(0), "test-fence", WorkKind.Ingestion, call.ArgAt<string>(0), DateTimeOffset.UtcNow, Running: true));
+        services.AddSingleton(new WorkAdmission(proxies));
+        services.AddSingleton<CaseActivityService>();
     }
 
     private static IFailedNaturalLanguageEmbeddingRegistry CreateOwnedRegistry(FailedNaturalLanguageEmbeddingRegistry registry, params string[] tenants)

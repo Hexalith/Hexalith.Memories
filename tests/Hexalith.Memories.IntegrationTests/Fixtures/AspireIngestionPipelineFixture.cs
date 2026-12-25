@@ -1759,8 +1759,8 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
         _daprAppId = $"memories-it-{Guid.NewGuid():N}";
         _redisVolumeName = $"hexalith-memories-it-{Guid.NewGuid():N}";
         _falkorVolumeName = $"hexalith-memories-falkor-it-{Guid.NewGuid():N}";
-        _eventStoreMappedTenantId = $"tenant-eventstore-{Guid.NewGuid():N}";
-        EventStoreRestoreTenantId = $"tenant-event-restore-{Guid.NewGuid():N}";
+        _eventStoreMappedTenantId = NewTenantId();
+        EventStoreRestoreTenantId = NewTenantId();
 
         // If anything after the env-var scopes are acquired fails, xUnit does NOT call DisposeAsync
         // (the fixture failed to initialize). Acquire every process-wide override via EnvVarScope so

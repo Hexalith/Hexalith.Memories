@@ -104,7 +104,9 @@ public sealed partial class EventIngestionPipelineIntegrationTests
             samples[i] = Stopwatch.GetElapsedTime(publishStarted).TotalMilliseconds;
 
             // End the sample at search visibility, but finish this workflow before publishing the next event.
-            await WaitForWorkflowCompletionAsync(tenantId, DedupKeyBuilder.BuildKey(tenantId, hit.CaseId.ShouldNotBeNull(), eventId));
+            await WaitForWorkflowCompletionAsync(tenantId, hit.MemoryUnitId);
+            string dedupKey = DedupKeyBuilder.BuildKey(tenantId, hit.CaseId.ShouldNotBeNull(), eventId);
+            (await WaitForDedupResolutionAsync(dedupKey)).ShouldBe(hit.MemoryUnitId);
         }
 
         Array.Sort(samples);
@@ -209,7 +211,8 @@ public sealed partial class EventIngestionPipelineIntegrationTests
         unit.MemoryUnitId.ShouldBe(memoryUnitId);
         unit.CaseId.ShouldBe(caseId);
 
-        string workflow = Uri.EscapeDataString(DedupKeyBuilder.BuildKey(tenantId, caseId, eventId));
+        string workflow = Uri.EscapeDataString(memoryUnitId);
+        (await WaitForDedupResolutionAsync(DedupKeyBuilder.BuildKey(tenantId, caseId, eventId))).ShouldBe(memoryUnitId);
         using HttpClient receiver = _fixture.CreateDaprSidecarClient(_fixture.DaprSidecarHttpEndpoint);
         while (true)
         {
@@ -256,7 +259,7 @@ public sealed partial class EventIngestionPipelineIntegrationTests
                 SourceInventoryEntry entry = snapshot.Entries.ShouldNotBeNull().ShouldHaveSingleItem();
                 if (entry.CandidateMemoryUnitId is { } unitId)
                 {
-                    entry.WorkflowInstanceId.ShouldBe(DedupKeyBuilder.BuildKey(tenantId, entry.CaseId, eventId));
+                    entry.WorkflowInstanceId.ShouldBe(unitId);
                     return (entry.CaseId, unitId);
                 }
             }
@@ -301,10 +304,9 @@ public sealed partial class EventIngestionPipelineIntegrationTests
         await PublishCloudEventAsync(broker, envelope, token);
         SearchResult initial = await WaitForSearchAsync(tenantId, searchQuery, subject, eventId);
         string caseId = initial.Results.ShouldHaveSingleItem().CaseId.ShouldNotBeNull();
-        string instanceId = EventStoreDedupKey.Build(tenantId, caseId, eventId);
-        await WaitForWorkflowCompletionAsync(tenantId, instanceId);
-
-        string memoryUnitId = await WaitForDedupResolutionAsync(instanceId);
+        string memoryUnitId = initial.Results.ShouldHaveSingleItem().MemoryUnitId;
+        await WaitForWorkflowCompletionAsync(tenantId, memoryUnitId);
+        (await WaitForDedupResolutionAsync(EventStoreDedupKey.Build(tenantId, caseId, eventId))).ShouldBe(memoryUnitId);
         MemoryUnit indexed = await WaitForMemoryUnitAsync(tenantId, caseId, memoryUnitId);
         indexed.Status.ShouldBe(MemoryUnitStatus.Indexed);
         indexed.Content.ShouldContain(indexedText, Shouldly.Case.Sensitive);

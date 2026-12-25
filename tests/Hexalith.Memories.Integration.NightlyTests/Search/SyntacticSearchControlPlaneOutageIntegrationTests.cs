@@ -26,7 +26,7 @@ public sealed class SyntacticSearchControlPlaneOutageIntegrationTests(AspireInge
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         IngestionIntegrationTestDriver driver = new(fixture);
         string marker = Guid.NewGuid().ToString("N");
-        string tenant = $"tenant-syntactic-outage-{marker[..10]}";
+        string tenant = AspireIngestionPipelineFixture.NewTenantId();
         string caseId = await driver.CreateTenantAndCaseAsync(tenant, cancellationToken: cancellationToken);
         string sourceUri = $"file:///{marker}-syntactic-outage.txt";
         string workflow = await driver.PostInlineIngestionAsync(tenant, caseId, sourceUri, marker, cancellationToken);

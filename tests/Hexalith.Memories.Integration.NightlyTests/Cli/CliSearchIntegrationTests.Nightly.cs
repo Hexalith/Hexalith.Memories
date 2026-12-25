@@ -26,12 +26,12 @@ public sealed partial class CliSearchIntegrationTests
     public async Task HybridSearchAsync_AfterIngestion_ReturnsCompositeScoreAndCaveat()
     {
         // Arrange — unique identifiers so this test is isolated from peer integration tests.
-        string tenantId = $"tenant-cli-search-{Guid.NewGuid():N}";
-        string caseId = $"case-{Guid.NewGuid():N}";
+        string tenantId = AspireIngestionPipelineFixture.NewTenantId();
         string sourceUri = $"file:///{Guid.NewGuid():N}.txt";
         const string needleQuery = "customerEscalationToken";
 
-        await EnsureTenantActiveAsync(tenantId, $"Tenant {tenantId}");
+        string caseId = await new IngestionIntegrationTestDriver(_fixture)
+            .CreateTenantAndCaseAsync(tenantId, cancellationToken: TestContext.Current.CancellationToken);
 
         var ingestionInput = new IngestionInput
         {

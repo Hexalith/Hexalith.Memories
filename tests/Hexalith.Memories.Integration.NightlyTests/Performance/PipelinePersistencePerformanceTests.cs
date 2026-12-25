@@ -150,7 +150,7 @@ public sealed class PipelinePersistencePerformanceTests
         int unitCount,
         double targetUnitsPerMinute)
     {
-        string tenantId = $"tenant-{scenario}-{Guid.NewGuid():N}";
+        string tenantId = AspireIngestionPipelineFixture.NewTenantId();
         byte[] payloadBytes = CreatePayloadBytes(payloadSizeBytes, scenario, 0);
 
         await EnsureTenantActiveAsync(tenantId).ConfigureAwait(false);

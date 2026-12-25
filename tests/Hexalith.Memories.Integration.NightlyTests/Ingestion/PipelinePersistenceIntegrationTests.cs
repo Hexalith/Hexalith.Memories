@@ -44,7 +44,7 @@ public sealed class PipelinePersistenceIntegrationTests
     [Fact]
     public async Task RestartTopology_InFlightUrlIngestion_ShouldResumeWithoutDuplicateWrites()
     {
-        string tenantId = $"tenant-{Guid.NewGuid():N}";
+        string tenantId = AspireIngestionPipelineFixture.NewTenantId();
         string caseId = await CreateTenantAndCaseAsync(tenantId).ConfigureAwait(false);
 
         await using ScriptedHttpServer server = await ScriptedHttpServer.StartAsync(async (_, cancellationToken) =>
@@ -82,7 +82,7 @@ public sealed class PipelinePersistenceIntegrationTests
     [Fact]
     public async Task RestartTopology_InFlightUrlIngestion_ShouldKeepSingleDedupKeyAndStableMemoryUnitId()
     {
-        string tenantId = $"tenant-{Guid.NewGuid():N}";
+        string tenantId = AspireIngestionPipelineFixture.NewTenantId();
         string caseId = await CreateTenantAndCaseAsync(tenantId).ConfigureAwait(false);
 
         await using ScriptedHttpServer server = await ScriptedHttpServer.StartAsync(async (_, cancellationToken) =>
@@ -128,7 +128,7 @@ public sealed class PipelinePersistenceIntegrationTests
     public async Task RestartTopology_InFlightUrlIngestion_ShouldRestoreCaseCounterActorState()
     {
         int logStartIndex = _fixture.LogEntryCount;
-        string tenantId = $"tenant-{Guid.NewGuid():N}";
+        string tenantId = AspireIngestionPipelineFixture.NewTenantId();
         string caseId = await CreateTenantAndCaseAsync(tenantId).ConfigureAwait(false);
 
         await using ScriptedHttpServer server = await ScriptedHttpServer.StartAsync(async (_, cancellationToken) =>
@@ -192,7 +192,7 @@ public sealed class PipelinePersistenceIntegrationTests
     [Fact]
     public async Task RestartTopology_ShouldPreserveEmbeddingRateLimiterBudget()
     {
-        string tenantId = $"tenant-{Guid.NewGuid():N}";
+        string tenantId = AspireIngestionPipelineFixture.NewTenantId();
         string caseId = await CreateTenantAndCaseAsync(tenantId).ConfigureAwait(false);
 
         TenantEmbeddingConfig currentConfig = await GetTenantEmbeddingConfigAsync(tenantId).ConfigureAwait(false);
@@ -264,7 +264,7 @@ public sealed class PipelinePersistenceIntegrationTests
     [Fact]
     public async Task RestartTopology_ShouldPreserveOrRehydrateCorpusStatistics()
     {
-        string tenantId = $"tenant-{Guid.NewGuid():N}";
+        string tenantId = AspireIngestionPipelineFixture.NewTenantId();
         string caseId = await CreateTenantAndCaseAsync(tenantId).ConfigureAwait(false);
         string sourceUri = $"file:///{Guid.NewGuid():N}.txt";
         const string searchQuery = "corpus statistics durability validation";
@@ -301,7 +301,7 @@ public sealed class PipelinePersistenceIntegrationTests
     [Fact]
     public async Task RestartTopology_ShouldKeepFailedUnitVisibleAndAllowReingestionAfterRecovery()
     {
-        string tenantId = $"tenant-{Guid.NewGuid():N}";
+        string tenantId = AspireIngestionPipelineFixture.NewTenantId();
         string caseId = await CreateTenantAndCaseAsync(tenantId).ConfigureAwait(false);
         int failureMode = 1;
 
@@ -383,7 +383,7 @@ public sealed class PipelinePersistenceIntegrationTests
     [Fact]
     public async Task RestartTopology_ShouldPreserveIndexedRedisBackedDataAcrossControlledRestart()
     {
-        string tenantId = $"tenant-{Guid.NewGuid():N}";
+        string tenantId = AspireIngestionPipelineFixture.NewTenantId();
         string caseId = await CreateTenantAndCaseAsync(tenantId).ConfigureAwait(false);
         string sourceUri = $"file:///{Guid.NewGuid():N}.txt";
 

@@ -21,6 +21,7 @@ using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
 using Hexalith.Memories.IntegrationTests.Telemetry.Infrastructure;
 using Hexalith.Memories.Server.Activities.Indexing;
+using Hexalith.Memories.Server.Identifiers;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Telemetry;
 using Hexalith.Memories.TestHelpers.Factories;
@@ -47,7 +48,7 @@ public sealed partial class AspireEndToEndTraceTests
         // The CLI spans are captured in-process by CliTracingHarness. The server-side AspNetCore +
         // memories.search spans are emitted as test-only activity breadcrumbs to the server's stderr under
         // HEXALITH_MEMORIES_TELEMETRY_INMEMORY=1 and parsed from the Aspire log stream.
-        string tenantId = await _fixture.ProvisionActiveTenantAsync($"tenant-telemetry-trace-{Guid.NewGuid():N}");
+        string tenantId = await _fixture.ProvisionActiveTenantAsync(AspireIngestionPipelineFixture.NewTenantId());
         string query = $"traceredisprobe{Guid.NewGuid():N}";
         string memoryUnitId = await SeedSyntacticDocumentAsync(tenantId, query);
 
@@ -170,8 +171,8 @@ public sealed partial class AspireEndToEndTraceTests
     {
         IndexInput input = IndexInputFactory.Create(
             tenantId: tenantId,
-            memoryUnitId: $"mu-trace-{Guid.NewGuid():N}",
-            caseId: $"case-trace-{Guid.NewGuid():N}",
+            memoryUnitId: CaseAndMemoryUnitIdIssuer.Issue(),
+            caseId: CaseAndMemoryUnitIdIssuer.Issue(),
             content: $"Redis span trace probe document containing {queryToken}.",
             sourceUri: $"file:///{Guid.NewGuid():N}.txt",
             embeddingVector: IndexInputFactory.CreateRealisticVector(768),
