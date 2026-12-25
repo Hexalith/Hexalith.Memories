@@ -200,10 +200,13 @@ public sealed class RetryWorkflowErasureIntegrationTests(RedisStackFixture redis
         var payloads = new DaprWorkflowPayloadStore(_sidecar.DaprClient,
             Options.Create(new WorkflowPayloadStoreOptions { StateStoreName = _sidecar.StateStoreName }), TimeProvider.System, redis.Connection);
         string dedup = DedupKeyBuilder.BuildKey(tenant, input.CaseId, input.SourceUri);
-        RedisKey canonicalKey = IndexSchemaDefinitions.BuildSyntacticKey(tenant, canonical);
+        string canonicalKey = IndexSchemaDefinitions.BuildSyntacticKey(tenant, canonical);
         await db.StringSetAsync(dedup, canonical);
         await db.HashSetAsync(canonicalKey, [new("id", canonical), new("tenantId", tenant),
-            new("caseId", input.CaseId), new("content", "published canonical annotation")]);
+            new("caseId", input.CaseId), new("sourceUri", input.SourceUri), new("content", "published canonical annotation")]);
+        await db.SetAddAsync(SourcePublicationVisibility.Keys(tenant, canonical), canonicalKey);
+        var publication = new RefreshPublicationStore(redis.Connection, inventory, graph.Connection);
+        (await publication.CommitOrdinaryAsync(tenant, input.CaseId, input.SourceUri, canonical, token)).ShouldBeTrue();
 
         try
         {

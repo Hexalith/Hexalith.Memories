@@ -90,6 +90,16 @@ public sealed partial class AspireEndToEndTraceTests
             httpSpanId = httpClientSpan.SpanId.ToString();
             string expectedTraceId = cliRootSpan.TraceId.ToString();
 
+            // The search can cause additional Dapr callbacks under the same trace.
+            // Only the HTTP request issued by this CLI span is the gateway hop.
+            bool IsCliRequest(CapturedServerActivity activity)
+                => IsAspNetCoreServerSpan(activity)
+                    && string.Equals(activity.ParentSpanId, httpSpanId, StringComparison.Ordinal);
+
+            bool IsSearchHop(CapturedServerActivity activity)
+                => string.Equals(activity.TraceId, expectedTraceId, StringComparison.Ordinal)
+                    && (IsCliRequest(activity) || IsSearchActivity(activity));
+
             TimeSpan timeout = AuditEventStreamReader.ResolveTimeout();
             using CancellationTokenSource cts = new(timeout);
             IReadOnlyList<CapturedServerActivity> serverActivities = await ServerActivityStreamReader.ReadAsync(
@@ -98,14 +108,10 @@ public sealed partial class AspireEndToEndTraceTests
                 minimumEvents: 2,
                 timeout,
                 cts.Token,
-                matchPredicate: activity =>
-                    string.Equals(activity.TraceId, expectedTraceId, StringComparison.Ordinal)
-                    && (IsAspNetCoreServerSpan(activity) || IsSearchActivity(activity)));
+                matchPredicate: IsSearchHop);
 
             IReadOnlyList<CapturedServerActivity> matchingServerActivities =
-                [.. serverActivities.Where(activity =>
-                    string.Equals(activity.TraceId, expectedTraceId, StringComparison.Ordinal)
-                    && (IsAspNetCoreServerSpan(activity) || IsSearchActivity(activity)))];
+                [.. serverActivities.Where(IsSearchHop)];
 
             matchingServerActivities.Count.ShouldBeGreaterThanOrEqualTo(
                 2,
@@ -113,13 +119,14 @@ public sealed partial class AspireEndToEndTraceTests
                 "If fewer were captured, the server-side activity breadcrumb path is broken.");
 
             CapturedServerActivity aspNetCoreSpan = SelectSingle(
-                matchingServerActivities.Where(IsAspNetCoreServerSpan).ToList(),
+                matchingServerActivities.Where(IsCliRequest).ToList(),
                 $"AspNetCore server span for trace {expectedTraceId}");
 
             CapturedServerActivity searchSpan = SelectSingle(
                 matchingServerActivities.Where(IsSearchActivity).ToList(),
                 $"{MemoriesActivitySource.SearchRequest} activity for trace {expectedTraceId}");
 
+            searchSpan.ParentSpanId.ShouldBe(aspNetCoreSpan.SpanId);
             List<TraceNode> relevantNodes =
             [
                 ToTraceNode(cliRootSpan),
