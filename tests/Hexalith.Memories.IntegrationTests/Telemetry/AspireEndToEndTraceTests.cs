@@ -17,6 +17,7 @@ using System.Threading.Tasks;
 using Hexalith.Memories.Cli;
 using Hexalith.Memories.Cli.Commands;
 using Hexalith.Memories.Cli.Execution;
+using Hexalith.Memories.Client.Rest;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
 using Hexalith.Memories.IntegrationTests.Telemetry.Infrastructure;
@@ -81,6 +82,14 @@ public sealed partial class AspireEndToEndTraceTests
         var stderr = new StringWriter();
         IServiceCollection services = CliServices.BuildCollection();
         services.AddSingleton(new CliConsole { Out = stdout, Error = stderr });
+        // The CLI calls the fixture's application port directly, without a forwarding sidecar.
+        if (_fixture.AppApiToken is { } appToken)
+        {
+            services.AddHttpClient(nameof(MemoriesClient))
+                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+                .ConfigureHttpClient(http => http.DefaultRequestHeaders.Add("dapr-api-token", appToken));
+        }
+
         using ServiceProvider provider = services.BuildServiceProvider();
 
         CliGlobalOptions options = provider.GetRequiredService<CliGlobalOptions>();
