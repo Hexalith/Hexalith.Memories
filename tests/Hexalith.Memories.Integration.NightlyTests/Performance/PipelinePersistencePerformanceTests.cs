@@ -171,14 +171,19 @@ public sealed class PipelinePersistencePerformanceTests
 
         Stopwatch stopwatch = Stopwatch.StartNew();
 
-        Task<string>[] submissions = Enumerable.Range(0, unitCount)
-            .Select(index => PostUrlIngestionAsync(
-                tenantId,
-                measuredCaseId,
-                server.GetUri(BuildRelativePath(scenario, index)).ToString()))
-            .ToArray();
-
-        _ = await Task.WhenAll(submissions).ConfigureAwait(false);
+        // Measure sustained throughput with a bounded number of outstanding
+        // admission calls. All submissions and indexing still count against the clock.
+        await Parallel.ForEachAsync(
+            Enumerable.Range(0, unitCount),
+            new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = TestContext.Current.CancellationToken },
+            async (index, token) =>
+            {
+                _ = await PostUrlIngestionAsync(
+                    tenantId,
+                    measuredCaseId,
+                    server.GetUri(BuildRelativePath(scenario, index)).ToString(),
+                    token).ConfigureAwait(false);
+            }).ConfigureAwait(false);
 
         CaseStatusDetail finalStatus = await WaitForCaseStatusAsync(
             tenantId,
@@ -322,7 +327,7 @@ public sealed class PipelinePersistencePerformanceTests
         return created.Id;
     }
 
-    private async Task<string> PostUrlIngestionAsync(string tenantId, string caseId, string sourceUri)
+    private async Task<string> PostUrlIngestionAsync(string tenantId, string caseId, string sourceUri, CancellationToken token = default)
     {
         using HttpResponseMessage response = await _fixture.MemoriesClient
             .PostAsJsonAsync(
@@ -334,7 +339,8 @@ public sealed class PipelinePersistencePerformanceTests
                     Url = sourceUri,
                     IngestedBy = "performance@test.local",
                 },
-                MemoriesJsonContext.Options)
+                MemoriesJsonContext.Options,
+                token)
             .ConfigureAwait(false);
 
         response.StatusCode.ShouldBe(HttpStatusCode.Accepted);

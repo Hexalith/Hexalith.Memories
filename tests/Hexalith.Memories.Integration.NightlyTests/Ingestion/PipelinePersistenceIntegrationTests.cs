@@ -26,6 +26,25 @@ using StackExchange.Redis;
 
 using MemoriesCase = Hexalith.Memories.Contracts.V1.Case;
 
+/// <summary>Verifies post-restart ingestion against the durable EventStore tenant stream.</summary>
+[Collection(nameof(TrustedInternalAdmissionIntegrationCollection))]
+[Trait("Category", "Integration")]
+[Trait("Category", "IntegrationSlow")]
+public sealed class PipelineRateLimitPersistenceTests
+{
+    [Fact]
+    public async Task RestartTopology_ShouldPreserveEmbeddingRateLimiterBudget()
+    {
+        // This scenario submits a new command after restart. The in-memory command
+        // store would lose the tenant revision needed to authorize that submission.
+        await using var fixture = new AspireIngestionPipelineFixture(
+            EmbeddingProviderTestMode.GoogleFake, embeddingProviderSecret: null, trustedAdmission: true);
+        fixture.EnableNativeResume();
+        await fixture.InitializeAsync(TestContext.Current.CancellationToken);
+        await new PipelinePersistenceIntegrationTests(fixture).VerifyRateLimiterBudgetAsync(fixture.TrustedTenant);
+    }
+}
+
 /// <summary>Integration coverage for Story 6.4 restart durability and recovery behavior.</summary>
 [Collection("AspireIngestionPipeline")]
 [Trait("Category", "Integration")]
@@ -189,10 +208,8 @@ public sealed class PipelinePersistenceIntegrationTests
         drained.IndexingCount.ShouldBe(0);
     }
 
-    [Fact]
-    public async Task RestartTopology_ShouldPreserveEmbeddingRateLimiterBudget()
+    internal async Task VerifyRateLimiterBudgetAsync(string tenantId)
     {
-        string tenantId = AspireIngestionPipelineFixture.NewTenantId();
         string caseId = await CreateTenantAndCaseAsync(tenantId).ConfigureAwait(false);
 
         TenantEmbeddingConfig currentConfig = await GetTenantEmbeddingConfigAsync(tenantId).ConfigureAwait(false);
