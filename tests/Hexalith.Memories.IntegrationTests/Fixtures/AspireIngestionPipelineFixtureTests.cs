@@ -68,6 +68,7 @@ public sealed class AspireIngestionPipelineFixtureTests
     [Theory]
     [InlineData("Error response from daemon: permission denied")]
     [InlineData("Error response from daemon: No such container: other")]
+    [InlineData("Cannot connect to the Docker daemon")]
     public async Task ContainerCleanup_WhenInspectionFailsForAnotherReason_PropagatesTheError(string message)
     {
         var failure = new InvalidOperationException(message);
