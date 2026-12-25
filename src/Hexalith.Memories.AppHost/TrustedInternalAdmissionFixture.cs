@@ -5,7 +5,6 @@
 
 namespace Hexalith.Memories.AppHost;
 
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -28,6 +27,7 @@ internal sealed class TrustedInternalAdmissionFixture : IDisposable
     private readonly ParameterResource _issuerCertificate;
     private readonly ParameterResource _issuerKey;
     private readonly ParameterResource _workloadSigningKey;
+    private readonly string _catalogDigestKey;
     private readonly string _workingDirectory;
     private readonly string _namespace;
     private readonly ushort _redisPort;
@@ -62,6 +62,7 @@ internal sealed class TrustedInternalAdmissionFixture : IDisposable
             ?? throw new InvalidOperationException("The receiver requires explicit test invocations.");
         string credentials = Require(read, "CredentialsDirectory");
         _workingDirectory = Path.GetFullPath(credentials);
+        _catalogDigestKey = Require(read, "CatalogDigestKey");
         string receiverToken = Require(read, "ReceiverChannelToken");
         string workerToken = Require(read, "WorkerApiToken");
         if (receiverToken.Length < 32 || workerToken.Length < 32
@@ -262,7 +263,7 @@ internal sealed class TrustedInternalAdmissionFixture : IDisposable
                 generation,
                 new Dictionary<string, string>(StringComparer.Ordinal)
                 {
-                    [generation] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
+                    [generation] = _catalogDigestKey,
                 },
                 generation),
             _namespace);

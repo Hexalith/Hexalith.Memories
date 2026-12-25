@@ -276,6 +276,8 @@ public sealed partial class AspireIngestionPipelineFixture
         _trustedAdmissionConfiguration = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
             [TrustedFixtureSection + "CredentialsDirectory"] = credentials,
+            // The retained route catalog and its digest key share the same fixture lifetime.
+            [TrustedFixtureSection + "CatalogDigestKey"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
             [TrustedFixtureSection + "RedisPort"] = Port(_trustedRedisPort.Value),
             [TrustedFixtureSection + "RuntimePath"] = runtimePath,
             [TrustedFixtureSection + "ReceiverConfig"] = serverConfig,
