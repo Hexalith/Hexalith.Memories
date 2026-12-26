@@ -52,6 +52,7 @@ public sealed class TenantProvisioningGrantReceiptTests
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>(StringComparer.Ordinal)
         {
             ["Authentication:JwtBearer:Issuer"] = "synthetic-issuer",
+            ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
             ["Authentication:JwtBearer:SigningKey"] = "synthetic-signing-key-with-at-least-32-bytes",
             ["Authentication:WorkloadIssuer:Workload"] = "memories",
             ["EventStore:CommandGateway:BaseAddress"] = "http://configured.invalid/target/",

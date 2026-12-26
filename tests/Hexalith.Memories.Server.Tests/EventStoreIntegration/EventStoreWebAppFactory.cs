@@ -151,6 +151,7 @@ internal sealed class EventStoreWebAppFactory : WebApplicationFactory<Program>
             {
                 ["Authentication:JwtBearer:Issuer"] = "hexalith-memories-test",
                 ["Authentication:JwtBearer:Audience"] = "hexalith-memories-server",
+                ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
                 ["Authentication:JwtBearer:SigningKey"] = "hexalith-memories-test-signing-key-32b",
                 ["Authentication:JwtBearer:RequireHttpsMetadata"] = "false",
             };

@@ -34,6 +34,7 @@ public sealed class MemoriesGatewayCompositionTests
         {
             ["Authentication:JwtBearer:Issuer"] = "synthetic-issuer",
             ["Authentication:JwtBearer:Audience"] = "synthetic-gateway",
+            ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
             ["Authentication:JwtBearer:SigningKey"] = "synthetic-signing-key-with-at-least-32-bytes",
             [(legacy ? "EventStoreIntegration" : "EventStore") + ":CommandGateway:BaseAddress"] = "http://configured.invalid/target",
             ["EventStore:CommandGateway:AppId"] = "owned-gateway",
@@ -75,6 +76,7 @@ public sealed class MemoriesGatewayCompositionTests
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Authentication:JwtBearer:Issuer"] = "synthetic-issuer",
+            ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
             ["Authentication:JwtBearer:SigningKey"] = "synthetic-signing-key-with-at-least-32-bytes",
             ["EventStoreIntegration:CommandGateway:BaseAddress"] = "http://sidecar.invalid/proxy/v1.0/invoke/owned-gateway/method/",
             ["EventStoreIntegration:CommandGateway:AppId"] = explicitTarget ? conflict ? "other-gateway" : "owned-gateway" : null,
@@ -103,6 +105,7 @@ public sealed class MemoriesGatewayCompositionTests
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Authentication:JwtBearer:Issuer"] = "synthetic-issuer",
+            ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
             ["Authentication:JwtBearer:SigningKey"] = "synthetic-signing-key-with-at-least-32-bytes",
             ["EventStore:CommandGateway:AppId"] = "owned-gateway", ["DAPR_API_TOKEN"] = "owned-sidecar-token",
         });
@@ -136,6 +139,7 @@ public sealed class MemoriesGatewayCompositionTests
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Authentication:JwtBearer:Issuer"] = "synthetic-issuer",
+            ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
             ["Authentication:JwtBearer:SigningKey"] = "synthetic-signing-key-with-at-least-32-bytes",
             ["Authentication:WorkloadIssuer:Workload"] = "memories",
             ["EventStore:CommandGateway:BaseAddress"] = "http://configured.invalid/target/",
@@ -240,6 +244,7 @@ public sealed class MemoriesGatewayCompositionTests
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Authentication:JwtBearer:Issuer"] = "synthetic-issuer",
+            ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
             ["Authentication:JwtBearer:SigningKey"] = "synthetic-signing-key-with-at-least-32-bytes",
             ["Authentication:WorkloadIssuer:Workload"] = "memories",
             ["EventStore:CommandGateway:BaseAddress"] = "http://configured.invalid/target/",
@@ -551,6 +556,7 @@ public sealed class MemoriesGatewayCompositionTests
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Authentication:JwtBearer:Issuer"] = "synthetic-issuer",
+            ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
             ["Authentication:JwtBearer:SigningKey"] = "synthetic-signing-key-with-at-least-32-bytes",
             ["Authentication:WorkloadIssuer:Workload"] = "memories",
             ["EventStore:CommandGateway:BaseAddress"] = "http://configured.invalid/target/",
