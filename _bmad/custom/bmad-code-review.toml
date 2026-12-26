@@ -20,7 +20,7 @@ activation_steps_append = [
   "STORY_REVIEW_READINESS_GATE: For a ledger-governed artifact in full review, independently apply the Local Review Readiness Audit in story-phase-ledger.md to the active review state and to the final proposed done state after patches and the final code-review row. Record the exact artifact and status, Git and discovery evidence, and each check's disposition. Route unambiguous File List, ledger, status, or evidence-row defects to patch and ambiguous scope or ownership to decision_needed. An unresolved required check blocks completion.",
 ]
 
-[[workflow.thorough_lenses]]
+[[workflow.high_lenses]]
 id = "historical-slice-guard"
 name = "Historical Slice Guard"
 when = 'Only when {review_mode} = "full".'
@@ -32,7 +32,7 @@ Read `{project-root}/_bmad/custom/story-scope-guard.md`, `{ticket_file}` (when n
 Review by inspection only. Do not modify code, run builds or tests, or invoke quality gates. Do not invoke any skill, and do not spawn subagents of your own — you are the reviewer. Return your findings as text in your final message; do not route them through any findings-reporting tool the host may offer.
 """
 
-[[workflow.thorough_lenses]]
+[[workflow.high_lenses]]
 id = "story-phase-ledger"
 name = "Story Phase Ledger Auditor"
 when = 'Only when {review_mode} = "full".'
