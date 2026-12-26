@@ -95,6 +95,26 @@ spec:
               value: RS256
             - name: Authentication__JwtBearer__ValidAlgorithms__1
               value: ES256
+            - name: Authentication__WorkloadIssuer__Workload
+              value: memories
+            - name: Authentication__BoundStreamRead__PrivateKey
+              valueFrom:
+                secretKeyRef:
+                  name: memories-eventstore-bound-proof
+                  key: private-key-pkcs8-base64
+                  optional: true
+            - name: EventStore__Gateway__AppId
+              value: eventstore
+            - name: EventStore__CommandGateway__AppId
+              value: eventstore
+            - name: EventStore__CommandGateway__Audience
+              value: eventstore
+            - name: EventStore__CommandGateway__BoundCommand__PrivateKeyPkcs8Base64
+              valueFrom:
+                secretKeyRef:
+                  name: memories-eventstore-bound-proof
+                  key: private-key-pkcs8-base64
+                  optional: true
             - name: MEMORIES_EVENTSTORE_TOPIC
               value: memories-events
             - name: NaturalLanguage__DaprComponentName

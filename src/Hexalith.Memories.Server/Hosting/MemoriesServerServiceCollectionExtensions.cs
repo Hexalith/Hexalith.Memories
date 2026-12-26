@@ -5,6 +5,7 @@
 
 namespace Hexalith.Memories.Server.Hosting;
 
+using System.Globalization;
 using System.Threading.RateLimiting;
 
 using Dapr.Actors;
@@ -51,6 +52,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 using OpenTelemetry.Metrics;
@@ -61,6 +63,10 @@ using StackExchange.Redis;
 internal static class MemoriesServerServiceCollectionExtensions
 {
     private const string DefaultGatewayWorkload = "memories";
+    private const string DefaultGatewayAppId = "eventstore";
+    private const string DefaultGatewayAudience = "eventstore";
+    private const string DefaultDaprHttpPort = "3500";
+    private const int MaximumWorkloadLength = 200;
 
     /// <summary>Registers the services, workflows, actors, health checks, JSON options, and EventStore integration.</summary>
     /// <param name="builder">The web application builder.</param>
@@ -128,18 +134,24 @@ internal static class MemoriesServerServiceCollectionExtensions
         {
             builder.AddMemoriesEventStoreGateway();
             builder.Services.AddSingleton<IMemoriesCommandStore, EventStoreMemoriesCommandStore>();
+            builder.Services.AddHostedService<BoundStreamReadKeyMissingWarning>();
+
             authoritativeReads.AddTypedClient<IAcceptedProjectionRevisionReader>(static (client, services) =>
             {
                 IConfiguration configuration = services.GetRequiredService<IConfiguration>();
                 TimeProvider clock = services.GetRequiredService<TimeProvider>();
                 var proofs = new MemoryUnitStreamReadProofSource(
-                    configuration["Authentication:WorkloadIssuer:Workload"] ?? DefaultGatewayWorkload,
-                    configuration["Authentication:BoundStreamRead:PrivateKey"] ?? string.Empty,
-                    clock);
+                    ResolveGatewayWorkload(configuration),
+                    configuration[BoundProofKeyValidator.StreamReadPrivateKeyConfigKey]?.Trim() ?? string.Empty,
+                    clock,
+                    services.GetService<ILogger<MemoryUnitStreamReadProofSource>>());
                 var gateway = new EventStoreGatewayClient(
                     client, Options.Create(new EventStoreGatewayClientOptions { UseWorkloadTransport = true }),
                     services.GetRequiredService<IEventStoreGatewayWorkloadAssertionSource>(), proofs);
-                var reader = new AuthoritativeEventStreamReader(gateway, clock, requireNativeProof: true);
+                IAuthoritativeEventStreamReader reader = new LoggingAuthoritativeEventStreamReader(
+                    new AuthoritativeEventStreamReader(gateway, clock, requireNativeProof: true),
+                    services.GetService<ILogger<LoggingAuthoritativeEventStreamReader>>()
+                        ?? NullLogger<LoggingAuthoritativeEventStreamReader>.Instance);
                 return new CommittedMemoryUnitProjectionReader(reader, services.GetRequiredService<IActorProxyFactory>(), gateway);
             });
         }
@@ -604,22 +616,24 @@ internal static class MemoriesServerServiceCollectionExtensions
         // deployments only need configuration when the gateway is reached directly.
         builder.Services.AddEventStoreWorkloadAssertionIssuer(builder.Configuration, options =>
         {
-            if (string.IsNullOrWhiteSpace(options.Workload)) { options.Workload = DefaultGatewayWorkload; }
+            options.Workload = string.IsNullOrWhiteSpace(options.Workload)
+                ? DefaultGatewayWorkload
+                : options.Workload.Trim();
         });
         (Uri baseAddress, string appId) = ResolveGatewayRouting(builder.Configuration);
+        string audience = ResolveGatewayAudience(builder.Configuration);
         IHttpClientBuilder gateway = builder.Services.AddEventStoreGatewayClient(options => options.BaseAddress = baseAddress)
 #if HEXALITH_EVENTSTORE_MULTI_DOMAIN_WORKLOAD
             .AddEventStoreGatewayMultiDomainWorkloadTransport([MemoriesDomain.Tenants, MemoriesDomain.Cases, MemoriesDomain.MemoryUnits],
-                ResolveGatewayAudience(builder.Configuration))
+                audience)
 #else
             // The catalog package exposes only fixed-domain authority. Keep the package
             // build valid and fail closed for case/unit operations until owner publication.
             .AddEventStoreGatewayWorkloadTransport(MemoriesDomain.Tenants,
-                ResolveGatewayAudience(builder.Configuration))
+                audience)
 #endif
             ;
-        _ = gateway.AddEventStoreDaprServiceInvocation(appId,
-                builder.Configuration["DAPR_API_TOKEN"] ?? Environment.GetEnvironmentVariable("DAPR_API_TOKEN"));
+        _ = gateway.AddEventStoreDaprServiceInvocation(appId, ResolveDaprApiToken(builder.Configuration));
         builder.Services.AddKeyedSingleton<IEventStoreGatewayClient>(
             EventStoreMemoriesCommandStore.MemoryUnitsStatusClientKey,
             static (services, _) =>
@@ -637,11 +651,13 @@ internal static class MemoriesServerServiceCollectionExtensions
                     singleDomainAssertions);
             });
 #if HEXALITH_EVENTSTORE_MULTI_DOMAIN_WORKLOAD
-        string? proofKey = builder.Configuration["EventStore:CommandGateway:BoundCommand:PrivateKeyPkcs8Base64"]
-            ?? builder.Configuration["EventStoreIntegration:CommandGateway:BoundCommand:PrivateKeyPkcs8Base64"];
-        if (!string.IsNullOrWhiteSpace(proofKey))
+        (string? proofKey, string? commandKeyName) = ResolveCommandProofKey(builder.Configuration);
+        if (proofKey is not null && commandKeyName is not null)
         {
-            _ = gateway.AddEventStoreGatewayBoundCommandProof(builder.Configuration["Authentication:WorkloadIssuer:Workload"] ?? "memories", proofKey,
+            _ = BoundProofKeyValidator.ValidatePrivateKey(proofKey, commandKeyName);
+            _ = gateway.AddEventStoreGatewayBoundCommandProof(
+                ResolveGatewayWorkload(builder.Configuration),
+                proofKey.Trim(),
                 [MemoriesDomain.Tenants, MemoriesDomain.Cases, MemoriesDomain.MemoryUnits]);
         }
 #endif
@@ -656,54 +672,301 @@ internal static class MemoriesServerServiceCollectionExtensions
             || !builder.Configuration.GetValue<bool>("Memories:Testing:UseInMemoryCommandStore"))
         {
             var defaults = new Dictionary<string, string?>(StringComparer.Ordinal);
-            if (builder.Configuration[readGatewayAppId] is null)
+            string? configuredReadAppId = builder.Configuration[readGatewayAppId];
+            if (string.IsNullOrWhiteSpace(configuredReadAppId))
             {
                 defaults[readGatewayAppId] = ResolveGatewayRouting(builder.Configuration).AppId;
             }
+            else if (!string.Equals(configuredReadAppId, configuredReadAppId.Trim(), StringComparison.Ordinal))
+            {
+                defaults[readGatewayAppId] = configuredReadAppId.Trim();
+            }
 
             // The SDK binds stream-read proofs to the configured issuer workload.
-            if (string.IsNullOrWhiteSpace(builder.Configuration[gatewayWorkload]))
+            string? configuredWorkload = builder.Configuration[gatewayWorkload];
+            if (string.IsNullOrWhiteSpace(configuredWorkload))
             {
                 defaults[gatewayWorkload] = DefaultGatewayWorkload;
             }
+            else if (!string.Equals(configuredWorkload, configuredWorkload.Trim(), StringComparison.Ordinal))
+            {
+                defaults[gatewayWorkload] = configuredWorkload.Trim();
+            }
 
-            builder.Configuration.AddInMemoryCollection(defaults);
+            if (builder.Configuration["DAPR_HTTP_ENDPOINT"] is { } rawEndpoint)
+            {
+                if (string.IsNullOrWhiteSpace(rawEndpoint))
+                {
+                    defaults["DAPR_HTTP_ENDPOINT"] = null;
+                }
+                else if (!string.Equals(rawEndpoint, rawEndpoint.Trim(), StringComparison.Ordinal))
+                {
+                    defaults["DAPR_HTTP_ENDPOINT"] = rawEndpoint.Trim();
+                }
+            }
+
+            if (builder.Configuration["DAPR_HTTP_PORT"] is { } rawPort)
+            {
+                if (string.IsNullOrWhiteSpace(rawPort))
+                {
+                    defaults["DAPR_HTTP_PORT"] = null;
+                }
+                else if (!string.Equals(rawPort, rawPort.Trim(), StringComparison.Ordinal))
+                {
+                    defaults["DAPR_HTTP_PORT"] = rawPort.Trim();
+                }
+            }
+
+            if (defaults.Count > 0)
+            {
+                builder.Configuration.AddInMemoryCollection(defaults);
+            }
+
+            builder.Services.AddOptions<EventStoreGatewayClientOptions>().ValidateOnStart();
+            builder.Services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<IValidateOptions<EventStoreGatewayClientOptions>, BoundProofConfigurationStartupValidator>());
         }
 
-        return builder.Services.AddEventStoreGatewayAuthoritativeEventStreamReader(
+        IHttpClientBuilder authoritativeReads = builder.Services.AddEventStoreGatewayAuthoritativeEventStreamReader(
             MemoriesDomain.Tenants, ResolveGatewayAudience(builder.Configuration));
+        ServiceDescriptor? readerDescriptor = builder.Services.LastOrDefault(static descriptor =>
+            !descriptor.IsKeyedService && descriptor.ServiceType == typeof(IAuthoritativeEventStreamReader));
+        if (readerDescriptor?.ImplementationFactory is { } innerReaderFactory)
+        {
+            _ = builder.Services.Remove(readerDescriptor);
+            builder.Services.Add(ServiceDescriptor.Describe(
+                typeof(IAuthoritativeEventStreamReader),
+                provider =>
+                {
+                    var inner = (IAuthoritativeEventStreamReader)innerReaderFactory(provider);
+                    if (inner is LoggingAuthoritativeEventStreamReader)
+                    {
+                        return inner;
+                    }
+
+                    ILogger<LoggingAuthoritativeEventStreamReader> logger =
+                        provider.GetService<ILogger<LoggingAuthoritativeEventStreamReader>>()
+                        ?? NullLogger<LoggingAuthoritativeEventStreamReader>.Instance;
+                    return new LoggingAuthoritativeEventStreamReader(inner, logger);
+                },
+                readerDescriptor.Lifetime));
+        }
+
+        authoritativeReads.ConfigureHttpClient((provider, client) =>
+        {
+            IConfiguration configuration = provider.GetRequiredService<IConfiguration>();
+            if (string.IsNullOrWhiteSpace(configuration["DAPR_HTTP_ENDPOINT"])
+                && HasConfiguredCommandGatewayBaseAddress(configuration))
+            {
+                client.BaseAddress = ResolveGatewayRouting(configuration).Address;
+            }
+        });
+        return authoritativeReads;
     }
 
-    private static string ResolveGatewayAudience(IConfiguration configuration)
-        => configuration["EventStore:CommandGateway:Audience"]
-            ?? configuration["EventStoreIntegration:CommandGateway:Audience"] ?? "eventstore";
-
-    private static (Uri Address, string AppId) ResolveGatewayRouting(IConfiguration configuration)
+    /// <summary>Resolves the trimmed workload identity for EventStore assertions and bound proofs, defaulting to <c>memories</c>.</summary>
+    /// <param name="configuration">The application configuration.</param>
+    /// <returns>The effective workload identity.</returns>
+    internal static string ResolveGatewayWorkload(IConfiguration configuration)
     {
-        string? target = configuration["EventStore:CommandGateway:AppId"] ?? configuration["EventStoreIntegration:CommandGateway:AppId"];
-        string? configured = configuration["EventStore:CommandGateway:BaseAddress"] ?? configuration["EventStoreIntegration:CommandGateway:BaseAddress"];
-        Uri address = string.IsNullOrWhiteSpace(configured)
-            ? new Uri($"http://localhost:{Environment.GetEnvironmentVariable("DAPR_HTTP_PORT") ?? "3500"}/")
-            : new Uri(configured.TrimEnd('/') + "/", UriKind.Absolute);
-        const string invocation = "/v1.0/invoke/";
-        int marker = address.AbsolutePath.IndexOf(invocation, StringComparison.Ordinal);
-        if (marker >= 0)
+        string? configured = configuration["Authentication:WorkloadIssuer:Workload"];
+        return string.IsNullOrWhiteSpace(configured) ? DefaultGatewayWorkload : configured.Trim();
+    }
+
+    /// <summary>Resolves the EventStore gateway audience from primary or legacy configuration, defaulting to <c>eventstore</c>.</summary>
+    /// <param name="configuration">The application configuration.</param>
+    /// <returns>The effective gateway audience.</returns>
+    internal static string ResolveGatewayAudience(IConfiguration configuration)
+    {
+        string? primary = configuration["EventStore:CommandGateway:Audience"];
+        if (!string.IsNullOrWhiteSpace(primary))
         {
-            string tail = address.AbsolutePath[(marker + invocation.Length)..];
-            string[] parts = tail.Split('/');
-            if (parts.Length != 3 || parts[1] != "method" || parts[2].Length != 0 || parts[0].Length == 0)
-            {
-                throw new InvalidOperationException("The legacy EventStore invocation base address is not an exact application method root.");
-            }
-            string legacyTarget = Uri.UnescapeDataString(parts[0]);
-            if (target is not null && target != legacyTarget)
-            {
-                throw new InvalidOperationException("The configured EventStore application conflicts with its legacy invocation base address.");
-            }
-            target = legacyTarget;
-            address = new UriBuilder(address) { Path = address.AbsolutePath[..(marker + 1)], Query = string.Empty, Fragment = string.Empty }.Uri;
+            return primary.Trim();
         }
-        return (address, target ?? "eventstore");
+
+        string? legacy = configuration["EventStoreIntegration:CommandGateway:Audience"];
+        return string.IsNullOrWhiteSpace(legacy) ? DefaultGatewayAudience : legacy.Trim();
+    }
+
+    /// <summary>Resolves the active bound-command PKCS#8 private key and its owning configuration key name.</summary>
+    /// <param name="configuration">The application configuration.</param>
+    /// <returns>The configured raw key and configuration key name, or <see langword="null"/> values when absent or whitespace.</returns>
+    internal static (string? RawKey, string? ConfigKeyName) ResolveCommandProofKey(IConfiguration configuration)
+    {
+        string? primary = configuration[BoundProofKeyValidator.CommandPrivateKeyConfigKey];
+        if (!string.IsNullOrWhiteSpace(primary))
+        {
+            return (primary, BoundProofKeyValidator.CommandPrivateKeyConfigKey);
+        }
+
+        string? legacy = configuration[BoundProofKeyValidator.LegacyCommandPrivateKeyConfigKey];
+        if (!string.IsNullOrWhiteSpace(legacy))
+        {
+            return (legacy, BoundProofKeyValidator.LegacyCommandPrivateKeyConfigKey);
+        }
+
+        return (null, null);
+    }
+
+    /// <summary>Validates EventStore gateway routing, Dapr endpoint/port settings, app IDs, and workload identity.</summary>
+    /// <param name="configuration">The application configuration.</param>
+    internal static void ValidateGatewayConfiguration(IConfiguration configuration)
+    {
+        _ = ResolveGatewayRouting(configuration);
+
+        string? readGatewayAppId = configuration["EventStore:Gateway:AppId"];
+        if (!string.IsNullOrWhiteSpace(readGatewayAppId))
+        {
+            ValidateAppId(readGatewayAppId.Trim(), "EventStore:Gateway:AppId");
+        }
+
+        string? configuredEndpoint = configuration["DAPR_HTTP_ENDPOINT"];
+        if (!string.IsNullOrWhiteSpace(configuredEndpoint))
+        {
+            _ = ValidateDaprHttpEndpoint(configuredEndpoint.Trim());
+        }
+
+        string? configuredPort = configuration["DAPR_HTTP_PORT"];
+        if (!string.IsNullOrWhiteSpace(configuredPort))
+        {
+            _ = ValidateDaprHttpPort(configuredPort.Trim());
+        }
+
+        string workload = ResolveGatewayWorkload(configuration);
+        if (workload.Length > MaximumWorkloadLength)
+        {
+            throw new InvalidOperationException(
+                $"Configuration key 'Authentication:WorkloadIssuer:Workload' must be at most {MaximumWorkloadLength} characters.");
+        }
+    }
+
+    /// <summary>Resolves the EventStore gateway base URI and target Dapr application ID from configuration.</summary>
+    /// <param name="configuration">The application configuration.</param>
+    /// <returns>The normalized gateway origin URI and Dapr application ID.</returns>
+    internal static (Uri Address, string AppId) ResolveGatewayRouting(IConfiguration configuration)
+    {
+        string? target = FirstNonWhiteSpace(
+            configuration["EventStore:CommandGateway:AppId"],
+            configuration["EventStoreIntegration:CommandGateway:AppId"]);
+        string? configured = FirstNonWhiteSpace(
+            configuration["EventStore:CommandGateway:BaseAddress"],
+            configuration["EventStoreIntegration:CommandGateway:BaseAddress"]);
+
+        Uri address;
+        if (configured is not null)
+        {
+            string normalizedBase = configured.TrimEnd('/') + "/";
+            if (!Uri.TryCreate(normalizedBase, UriKind.Absolute, out Uri? parsedAddress)
+                || (parsedAddress.Scheme != Uri.UriSchemeHttp && parsedAddress.Scheme != Uri.UriSchemeHttps)
+                || !string.IsNullOrEmpty(parsedAddress.UserInfo)
+                || !string.IsNullOrEmpty(parsedAddress.Query)
+                || !string.IsNullOrEmpty(parsedAddress.Fragment))
+            {
+                throw new InvalidOperationException(
+                    "The configured EventStore command gateway base address must be an absolute HTTP or HTTPS URI without user info, query, or fragment.");
+            }
+
+            address = parsedAddress;
+            const string invocation = "/v1.0/invoke/";
+            int marker = address.AbsolutePath.IndexOf(invocation, StringComparison.Ordinal);
+            if (marker >= 0)
+            {
+                string tail = address.AbsolutePath[(marker + invocation.Length)..];
+                string[] parts = tail.Split('/');
+                if (parts.Length != 3 || parts[1] != "method" || parts[2].Length != 0 || parts[0].Length == 0)
+                {
+                    throw new InvalidOperationException("The legacy EventStore invocation base address is not an exact application method root.");
+                }
+
+                string legacyTarget = Uri.UnescapeDataString(parts[0]);
+                if (target is not null && !string.Equals(target, legacyTarget, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException("The configured EventStore application conflicts with its legacy invocation base address.");
+                }
+
+                target = legacyTarget;
+                address = new UriBuilder(address) { Path = address.AbsolutePath[..(marker + 1)], Query = string.Empty, Fragment = string.Empty }.Uri;
+            }
+        }
+        else
+        {
+            string? endpoint = FirstNonWhiteSpace(configuration["DAPR_HTTP_ENDPOINT"]);
+            if (endpoint is not null)
+            {
+                address = ValidateDaprHttpEndpoint(endpoint);
+            }
+            else
+            {
+                string effectivePortText = FirstNonWhiteSpace(configuration["DAPR_HTTP_PORT"]) ?? DefaultDaprHttpPort;
+                int port = ValidateDaprHttpPort(effectivePortText);
+                address = new Uri($"http://localhost:{port}/");
+            }
+        }
+
+        string resolvedAppId = target ?? DefaultGatewayAppId;
+        ValidateAppId(resolvedAppId, "EventStore:CommandGateway:AppId");
+        return (address, resolvedAppId);
+    }
+
+    private static bool HasConfiguredCommandGatewayBaseAddress(IConfiguration configuration)
+        => FirstNonWhiteSpace(
+            configuration["EventStore:CommandGateway:BaseAddress"],
+            configuration["EventStoreIntegration:CommandGateway:BaseAddress"]) is not null;
+
+    private static string? ResolveDaprApiToken(IConfiguration configuration)
+    {
+        string? configured = configuration["DAPR_API_TOKEN"];
+        return string.IsNullOrWhiteSpace(configured) ? null : configured;
+    }
+
+    private static string? FirstNonWhiteSpace(params string?[] candidates)
+    {
+        foreach (string? candidate in candidates)
+        {
+            if (!string.IsNullOrWhiteSpace(candidate))
+            {
+                return candidate.Trim();
+            }
+        }
+
+        return null;
+    }
+
+    private static int ValidateDaprHttpPort(string portText)
+    {
+        if (!int.TryParse(portText, NumberStyles.None, CultureInfo.InvariantCulture, out int port)
+            || port is < 1 or > 65535)
+        {
+            throw new InvalidOperationException("Configuration key 'DAPR_HTTP_PORT' must be an integer port number between 1 and 65535.");
+        }
+
+        return port;
+    }
+
+    private static Uri ValidateDaprHttpEndpoint(string endpoint)
+    {
+        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out Uri? address)
+            || address.Scheme != Uri.UriSchemeHttp
+            || !string.IsNullOrEmpty(address.UserInfo)
+            || !string.IsNullOrEmpty(address.Query)
+            || !string.IsNullOrEmpty(address.Fragment)
+            || address.AbsolutePath != "/")
+        {
+            throw new InvalidOperationException(
+                "Configuration key 'DAPR_HTTP_ENDPOINT' must be an absolute HTTP root origin without user info, path, query, or fragment.");
+        }
+
+        return address;
+    }
+
+    private static void ValidateAppId(string appId, string configKeyName)
+    {
+        if (string.IsNullOrWhiteSpace(appId)
+            || appId.Any(static character => !char.IsAsciiLetterOrDigit(character) && character is not '-' and not '.' and not '_'))
+        {
+            throw new InvalidOperationException(
+                $"Configuration key '{configKeyName}' must contain only ASCII letters, digits, hyphens, dots, or underscores.");
+        }
     }
 
 }
