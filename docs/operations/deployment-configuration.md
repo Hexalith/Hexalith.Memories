@@ -39,7 +39,10 @@ Create the Secret resources below in namespace `hexalith-memories` through the i
 | Secret `access-telemetry-postgresql-tls` | `tls.crt`, `tls.key`, `ca.crt` | PostgreSQL server TLS and the Dapr `access-telemetry-store` `verify-full` CA volume mount |
 | Secret `access-telemetry-clock-key` | `verification-public-key` | lifecycle attestation verification (the clock's private signing key is OpenBao-resident) |
 | Secret `access-telemetry-clock-sources` | `source-a-token`, `source-b-token`, `source-c-token` | `memories-access-telemetry-clock` external UTC source authentication |
+| Secret `memories-eventstore-bound-proof` | `private-key-pkcs8-base64` | Server (`memories`) only — binds `Authentication__BoundStreamRead__PrivateKey` and `EventStore__CommandGateway__BoundCommand__PrivateKeyPkcs8Base64` to one shared >= 2048-bit RSA PKCS#8 key matching gateway `Authentication:BoundStreamRead:PublicKeys:memories` (optional in standalone non-EventStore verifiers; never delivered to DomainService, lifecycle, clock, or MCP) |
 | Generated ConfigMap `memories-production-config-*` | `OIDC_AUTHORITY`, `OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_TENANT_CLAIM` | identical Server/MCP OIDC validation contract; patch through Kustomize, not by creating a competing unhashed ConfigMap |
+
+In `module/hexalith.module-manifest.v2.json`, the 12 Server-only bound-proof, workload-issuer, and EventStore gateway inputs are declared under `runtime.extensions` with `packageId: "Hexalith.Memories.Server"`. Platform Step 3 intake must filter `packageId == "Hexalith.Memories.Server"` exclusively to `memories/server` and never propagate those inputs or `memories-eventstore-bound-proof` to `memories-domain-service`, `memories-access-telemetry`, or `memories-access-telemetry-clock`.
 
 The OIDC authority and issuer must use HTTPS. Server and MCP intentionally consume the same audience and tenant-claim name. MCP forwards the validated inbound bearer unchanged when invoking Server; there is no production `Authentication:ServerUpstream` signing key.
 
