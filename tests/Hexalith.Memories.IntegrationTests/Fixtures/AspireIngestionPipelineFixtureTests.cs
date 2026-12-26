@@ -334,16 +334,40 @@ public sealed class AspireIngestionPipelineFixtureTests
         {
             ["Authentication__JwtBearer__Authority"] = "https://inherited.invalid/realm",
             ["Authentication__JwtBearer__SigningKey"] = "inherited",
+            ["Authentication__JwtBearer__AllowedAlgorithms__0"] = "RS256",
+            ["Authentication__JwtBearer__AllowedAlgorithms__1"] = "ES256",
         };
         var context = new Aspire.Hosting.ApplicationModel.EnvironmentCallbackContext(
             new Aspire.Hosting.DistributedApplicationExecutionContext(new Aspire.Hosting.DistributedApplicationExecutionContextOptions(Aspire.Hosting.DistributedApplicationOperation.Run)), gateway, environment, TestContext.Current.CancellationToken);
         await gateway.Annotations.OfType<Aspire.Hosting.ApplicationModel.EnvironmentCallbackAnnotation>().ShouldHaveSingleItem().Callback(context);
         environment["Authentication__JwtBearer__Authority"].ShouldBe(string.Empty);
         environment["Authentication__JwtBearer__SigningKey"].ShouldBe(AspireIngestionPipelineFixture.ServerDevSigningKey);
+        environment["Authentication__JwtBearer__AllowedAlgorithms__0"].ShouldBe("HS256");
+        environment.Keys.Where(k => k.StartsWith("Authentication__JwtBearer__AllowedAlgorithms", StringComparison.OrdinalIgnoreCase))
+            .ShouldBe(["Authentication__JwtBearer__AllowedAlgorithms__0"]);
         var token = new JsonWebToken(AspireIngestionPipelineFixture.MintServerBearer("tenant"));
         token.Issuer.ShouldBe(environment["Authentication__JwtBearer__Issuer"]);
         token.Audiences.ShouldContain((string)environment["Authentication__JwtBearer__Audience"]);
         token.Alg.ShouldBe("HS256");
+    }
+
+    [Fact]
+    public void WorkloadAuthenticationSelectsSingleHs256Algorithm()
+    {
+        var resource = new Aspire.Hosting.ApplicationModel.ProjectResource("eventstore");
+        var environment = new Dictionary<string, object>
+        {
+            ["Authentication__WorkloadJwtBearer__AllowedAlgorithms__0"] = "RS256",
+            ["Authentication__WorkloadJwtBearer__AllowedAlgorithms__1"] = "ES256",
+        };
+        var context = new Aspire.Hosting.ApplicationModel.EnvironmentCallbackContext(
+            new Aspire.Hosting.DistributedApplicationExecutionContext(new Aspire.Hosting.DistributedApplicationExecutionContextOptions(Aspire.Hosting.DistributedApplicationOperation.Run)), resource, environment, TestContext.Current.CancellationToken);
+
+        AspireIngestionPipelineFixture.ConfigureWorkloadAuthentication(context, "fixture-signing-key-with-at-least-32-bytes", "eventstore", "memories");
+
+        environment["Authentication__WorkloadJwtBearer__AllowedAlgorithms__0"].ShouldBe("HS256");
+        environment.Keys.Where(k => k.StartsWith("Authentication__WorkloadJwtBearer__AllowedAlgorithms", StringComparison.OrdinalIgnoreCase))
+            .ShouldBe(["Authentication__WorkloadJwtBearer__AllowedAlgorithms__0"]);
     }
 
     [Fact]

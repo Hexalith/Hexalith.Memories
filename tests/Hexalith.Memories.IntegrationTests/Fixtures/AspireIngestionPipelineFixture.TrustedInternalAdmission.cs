@@ -595,6 +595,7 @@ public sealed partial class AspireIngestionPipelineFixture
             ConfigureWorkloadAuthentication(context, signingKey, "eventstore", "eventstore");
             context.EnvironmentVariables["Authentication__JwtBearer__SigningKey"] = _trustedGatewaySigner
                 ?? throw new InvalidOperationException("The fixture Gateway signer is unavailable.");
+            SetSingleSymmetricAlgorithm(context.EnvironmentVariables, "Authentication__JwtBearer__AllowedAlgorithms");
             context.EnvironmentVariables["Authentication__DaprInternal__AllowedCallers__0"] = _daprAppId;
             context.EnvironmentVariables[$"Authentication__BoundStreamRead__AllowedDomains__{_daprAppId}"] =
                 string.Join(',', MemoriesDomain.Tenants, MemoriesDomain.MemoryUnits, MemoriesDomain.Cases);
@@ -621,11 +622,12 @@ public sealed partial class AspireIngestionPipelineFixture
         }));
     }
 
-    private static void ConfigureWorkloadAuthentication(
+    internal static void ConfigureWorkloadAuthentication(
         EnvironmentCallbackContext context, string signingKey, string audience, string workload)
     {
         context.EnvironmentVariables["Authentication__WorkloadJwtBearer__Issuer"] = WorkloadIssuer;
         context.EnvironmentVariables["Authentication__WorkloadJwtBearer__SigningKey"] = signingKey;
+        SetSingleSymmetricAlgorithm(context.EnvironmentVariables, "Authentication__WorkloadJwtBearer__AllowedAlgorithms");
         context.EnvironmentVariables["Authentication__WorkloadJwtBearer__Audience"] = audience;
         context.EnvironmentVariables["Authentication__WorkloadIssuer__Workload"] = workload;
     }

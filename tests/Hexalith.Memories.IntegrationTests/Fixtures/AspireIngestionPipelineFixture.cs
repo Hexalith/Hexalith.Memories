@@ -2720,10 +2720,24 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
         {
             context.EnvironmentVariables["Authentication__JwtBearer__Authority"] = string.Empty;
             context.EnvironmentVariables["Authentication__JwtBearer__SigningKey"] = ServerDevSigningKey;
+            SetSingleSymmetricAlgorithm(context.EnvironmentVariables, "Authentication__JwtBearer__AllowedAlgorithms");
             context.EnvironmentVariables["Authentication__JwtBearer__Issuer"] = ServerDevIssuer;
             context.EnvironmentVariables["Authentication__JwtBearer__Audience"] = ServerDevAudience;
             context.EnvironmentVariables["Authentication__JwtBearer__RequireHttpsMetadata"] = "false";
         }));
+    }
+
+    internal static void SetSingleSymmetricAlgorithm(IDictionary<string, object> environment, string keyPrefix)
+    {
+        foreach (string key in environment.Keys
+            .Where(existing => existing.Equals(keyPrefix, StringComparison.OrdinalIgnoreCase)
+                || existing.StartsWith(keyPrefix + "__", StringComparison.OrdinalIgnoreCase))
+            .ToArray())
+        {
+            _ = environment.Remove(key);
+        }
+
+        environment[keyPrefix + "__0"] = "HS256";
     }
 
     /// <summary>Allocates fixture-owned sidecar listeners without opening default-port proxies before daprd starts.</summary>
