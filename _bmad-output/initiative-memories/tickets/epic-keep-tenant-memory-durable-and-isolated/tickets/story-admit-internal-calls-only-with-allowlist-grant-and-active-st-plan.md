@@ -3,7 +3,7 @@ title: 'Admit internal calls only with allowlist, grant, and Active state'
 type: feature
 ticket: 9
 created: '2026-12-15'
-status: built
+status: done
 baseline_revision: 'ec5e505b574b55356d3a66bf34e29c38ab5a8ee9'
 route: full
 route_source: pinned
@@ -77,6 +77,7 @@ Before a trusted workload accesses tenant data, verify the authenticated app aga
 - 2026-12-15, ready-for-dev to in-progress. Started the approved implementation after inspecting the pinned Aspire baseline and recording its observed resource state.
 - 2026-12-15, built to in-review. Independently reran the committed candidate from the same fetched base and opened a second review pass for the verified findings below.
 - 2026-12-15, in-review to built. Reconciled all 28 files after the follow-up patches and verified the final Server and Dapr/EventStore test lanes.
+- 2026-12-26, built to done. Owner confirmed PO closeout via `tickets.py mark 34.9 done`. Merged to `main` via [PR #90](https://github.com/Hexalith/Hexalith.Memories/pull/90) (`9507bb50`, 30/30 File List match) and follow-up [PR #91](https://github.com/Hexalith/Hexalith.Memories/pull/91) (`82007678`), shipped in `v4.3.0` (`9a7ce6e7`, green CI run `51731531446` and Release run `51736447224`), with two 4-lens thorough review passes cleared, 217 Server + 10 live Dapr mTLS cases passing, and C1–C6 readiness checks complete.
 
 ## Review Triage Log
 

@@ -2,6 +2,7 @@
 type: "epic"
 title: "Keep Tenant Memory Durable and Isolated"
 parent: "initiative-memories"
+status: "in-progress"
 covers: ["R6", "R8", "R13", "R38", "R39", "R40", "R42", "R43", "R44", "R65", "R67", "R68", "R69", "R70", "R71", "R72", "R73", "R74", "R75"]
 sources: ["_bmad-output/initiative-memories/archive-v6/epics.md"]
 ---

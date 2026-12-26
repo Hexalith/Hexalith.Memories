@@ -1,7 +1,7 @@
 ---
 type: "feature"
 ticket: "story-source-inventory-refresh-and-domain-host"
-status: "in-progress"
+status: done
 title: "Inventory sources, refresh content and host Memories decisions"
 baseline_revision: "5a852389327bf45df7d59b2c2e29c7adbe353f19"
 sources: ["_bmad-output/initiative-memories/archive-v6/standalone-records/spec-source-inventory-refresh-and-domain-host.md"]

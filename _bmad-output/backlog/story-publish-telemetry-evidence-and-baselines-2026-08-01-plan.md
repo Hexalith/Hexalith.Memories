@@ -1,7 +1,7 @@
 ---
 type: "chore"
 ticket: "story-publish-telemetry-evidence-and-baselines-2026-08-01"
-status: "ready-for-dev"
+status: done
 title: "Publish telemetry evidence and approved baselines"
 baseline_revision: "dbb4d77cc18cc40276e76dd98000be42aad33447"
 sources: ["_bmad-output/initiative-memories/archive-v6/standalone-records/spec-publish-telemetry-evidence-and-baselines-2026-08-01.md"]

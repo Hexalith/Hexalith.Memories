@@ -15,3 +15,7 @@ sources: ["_bmad-output/initiative-memories/archive-v6/standalone-records/spec-d
 ## Requirements
 
 See the paired build plan's retained verification record.
+
+## Notes
+
+- Dropped: 2026-12-26 — Superseded by `Hexalith.CiCd` adoption (`1943ddf7` / `3ab602bb`), which separated `.github/workflows/release.yml` into credential-free `release` and protected `publish` runners and closed `DW-812` as `done` on 2026-12-13 (`6278a728`). Because `Hexalith.CiCd` owns `.github/workflows/release.yml`, the pre-cutover local rehearsal cannot run in this module.

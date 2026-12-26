@@ -1,7 +1,7 @@
 ---
 type: "refactor"
 ticket: "story-dw-812-separate-release-preparation"
-status: "in-progress"
+status: dropped
 title: "DW-812: Separate release preparation from the credentialed publisher runner"
 baseline_revision: "df7ba4825a74577587345db577bf92b3fef8b475"
 sources: ["_bmad-output/initiative-memories/archive-v6/standalone-records/spec-dw-812-separate-release-preparation.md"]

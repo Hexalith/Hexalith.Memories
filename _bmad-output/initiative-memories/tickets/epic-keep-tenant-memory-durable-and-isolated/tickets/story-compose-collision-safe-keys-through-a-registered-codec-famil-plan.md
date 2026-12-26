@@ -3,7 +3,7 @@ title: Compose collision-safe keys through a registered codec family
 type: feature
 ticket: 7
 created: '2026-12-17'
-status: built
+status: done
 baseline_revision: '131a912f01ff16d429da4b3778e38f00063c9c50'
 route: full
 route_source: auto
@@ -72,6 +72,8 @@ Category 3 evidence includes concurrent absent reads, ambiguous saves, retry aft
 - 2026-12-17. Maintainer approved the draft. Advanced through ready-for-dev to in-progress. Preliminary discovery repeated at 197 EventStore and 579 Integration methods. The isolated Aspire fixture launched, aspire describe reported resources starting and EventStore waiting, then the fixture stopped. Use run-with-temp and the pinned catalog as in Verification for all disposable checks.
 
 - 2026-12-17. Prospective in-review audit for the exact File List plan path and ticket 34.7 passed. C1 matched 16/16 by the baseline commands below after seven listed exclusions. C2 confirmed ordered rows and repeated Release discovery of 217 and 580 methods. All 318 EventStore and 15 sidecar cases ran and passed, including full keys, refusals, registration, forced collisions and isolation. C3 actual in-progress permits in-review. C4 `uv run _bmad/method/scripts/tickets.py --project-root . find 34.7` returned this plan and entry 7 alone. C6 found no checkpoint tables or prior history via `git log --format=%H -- "$plan"`.
+
+- 2026-12-26. `built` to `done`. Owner confirmed PO closeout via `tickets.py mark 34.7 done`. Landed on `main` in `392554d9` (16/16 File List match from `131a912f`), shipped in `v4.3.0` (`9a7ce6e7`, green CI run `51731531446` and Release run `51736447224`), with Quick review (2/2 medium findings patched, 0 deferred), 318/318 EventStore + 15/15 live-sidecar tests, and C1–C6 readiness checks passing.
 
 ## Review Triage Log
 

@@ -1,7 +1,7 @@
 ---
 type: "bugfix"
 ticket: "bug-redis-ingest-race-and-cancellation"
-status: "in-review"
+status: done
 title: "Redis ingest endpoint race and cancellation hardening"
 baseline_revision: "6592c505136c43c6bf1fbed6ecdb8ca7c2895919"
 sources: ["_bmad-output/initiative-memories/archive-v6/standalone-records/spec-redis-ingest-race-and-cancellation.md"]

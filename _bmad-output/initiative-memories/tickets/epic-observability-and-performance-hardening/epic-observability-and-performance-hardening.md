@@ -2,7 +2,7 @@
 type: "epic"
 title: "Observability & Performance Hardening"
 parent: "initiative-memories"
-status: "in-progress"
+status: "done"
 covers: ["R38", "R40", "R44"]
 sources: ["_bmad-output/initiative-memories/archive-v6/epics.md"]
 ---
@@ -56,3 +56,4 @@ Each verdict records the evidence command or artifact, reviewer, date, and pass/
 ## Notes
 
 - Retrospective: `_bmad-output/initiative-memories/tickets/epic-observability-and-performance-hardening/epic-observability-and-performance-hardening-retrospective.md`
+- Decision: 2026-12-26 — Owner confirmed Epic 24 closure (`9/9` stories done, retrospective and 2026-08-02 / 2026-11-23 addenda complete) with three carry-overs recorded outside Epic 24: `DW-526` (in-flight registry cap) remains tracked in `deferred-work.md`, static JSON/contract verification of the committed Grafana dashboard (`MemoriesDashboardTests`) is accepted without a live Prometheus/Grafana import check, and held physical-isolation candidates `24.10`–`24.13` are superseded by Epic 34 (`34.11`) and Epic 35 (`35.6`).

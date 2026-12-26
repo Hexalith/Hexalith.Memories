@@ -3,7 +3,7 @@ title: 'Materialize provisioning grants from lifecycle evidence'
 type: feature
 ticket: 41
 created: '2026-12-14'
-status: built
+status: done
 baseline_revision: 'f801c2f48045de6d525a8b0ab4623e8dbde815b2'
 route: full
 route_source: auto
@@ -89,6 +89,8 @@ context:
 - 2026-12-14, `in-progress` → `in-review`. The Local Review Readiness Audit passed after independent discovery and 283 passing focused cases.
 
 - 2026-12-14, `in-review` → `built`. All execution tasks, Quick review fixes and the final readiness audit are complete. All 294 focused cases and the package-reference Server Release build passed.
+
+- 2026-12-26, `built` → `done`. Owner confirmed PO closeout via `tickets.py mark 34.41 done`. Merged to `main` via [PR #88](https://github.com/Hexalith/Hexalith.Memories/pull/88) (`de0448d6`, 42/42 File List match), shipped in `v4.3.0` (`9a7ce6e7`, green CI run `51731531446` and Release run `51736447224`), with Quick review (7/7 findings patched, 0 deferred), 294 focused cases + full `check.py` unit suite, and C1–C6 readiness checks passing.
 
 ## Review Triage Log
 

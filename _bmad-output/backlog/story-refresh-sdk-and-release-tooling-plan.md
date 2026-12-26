@@ -1,7 +1,7 @@
 ---
 type: "chore"
 ticket: "story-refresh-sdk-and-release-tooling"
-status: "ready-for-dev"
+status: done
 title: "Refresh SDK and release tooling"
 sources: ["_bmad-output/initiative-memories/archive-v6/standalone-records/spec-refresh-sdk-and-release-tooling.md"]
 ---

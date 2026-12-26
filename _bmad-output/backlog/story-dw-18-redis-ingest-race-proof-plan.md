@@ -1,7 +1,7 @@
 ---
 type: "chore"
 ticket: "story-dw-18-redis-ingest-race-proof"
-status: "blocked"
+status: done
 title: "DW-18 real Redis ingest reservation race proof"
 baseline_revision: "0411d500eeb0c230fdc6e8d7651a6cb08f6efb2c"
 sources: ["_bmad-output/initiative-memories/archive-v6/standalone-records/spec-dw-18-redis-ingest-race-proof.md"]

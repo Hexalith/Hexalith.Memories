@@ -3,7 +3,7 @@ title: 'Amend live-tenant grants through the lifecycle workflow'
 type: feature
 ticket: 42
 created: '2026-12-14'
-status: built
+status: done
 baseline_revision: 'de0448d61d04b9f39f4e38a9599f03f0715434a7'
 route: full
 route_source: auto
@@ -84,6 +84,7 @@ Review tightened the authenticated workflow binding with a dedicated Data Protec
 - 2026-12-14, ready-for-dev → in-progress. Approval includes implementation. All five pre-development discovery counts in TestResults/story-34.42/before.log match the baseline. The isolated Aspire fixture reported Memories healthy.
 - 2026-12-14, in-progress → in-review. Independent checks passed. See the Local Review Readiness Audit.
 - 2026-12-14, in-review → built. The Quick review and final readiness audit are complete. All 346 focused cases and both Release builds passed.
+- 2026-12-26, built → done. Owner confirmed PO closeout via `tickets.py mark 34.42 done`. Merged to `main` via [PR #89](https://github.com/Hexalith/Hexalith.Memories/pull/89) (`2a8fb523`, 45/45 File List match), shipped in `v4.3.0` (`9a7ce6e7`, green CI run `51731531446` and Release run `51736447224`), with Quick review (5/5 findings patched, 0 deferred), 346 focused cases + full `check.py` unit suite, and C1–C6 readiness checks passing.
 
 ## Review Triage Log
 

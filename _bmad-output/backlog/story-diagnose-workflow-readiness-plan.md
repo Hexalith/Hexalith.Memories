@@ -1,7 +1,7 @@
 ---
 type: "chore"
 ticket: "story-diagnose-workflow-readiness"
-status: "in-progress"
+status: done
 title: "Diagnose the owned workflow readiness boundary"
 baseline_revision: "00919bdd6fe97284da5f4f1657da4a5b336867cc"
 sources: ["_bmad-output/initiative-memories/archive-v6/standalone-records/spec-diagnose-workflow-readiness.md"]

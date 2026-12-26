@@ -1,7 +1,7 @@
 ---
 type: "chore"
 ticket: "story-sdk-package-refresh-and-release"
-status: "in-review"
+status: done
 title: "Refresh the Memories SDK and dependencies and qualify a release"
 baseline_revision: "9a959b22383c32779da8930dee5a0e5260603b36"
 sources: ["_bmad-output/initiative-memories/archive-v6/standalone-records/spec-sdk-package-refresh-and-release.md"]

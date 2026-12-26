@@ -1,7 +1,7 @@
 ---
 type: "chore"
 ticket: "story-publish-epic-23-review-and-eventstore-evidence-2026-08-02"
-status: "ready-for-dev"
+status: done
 title: "Publish Epic 23 review gates and EventStore evidence corrections"
 baseline_revision: "8d0c1a5873d65e2ead93f50e84cd7ce20c99a92e"
 sources: ["_bmad-output/initiative-memories/archive-v6/standalone-records/spec-publish-epic-23-review-and-eventstore-evidence-2026-08-02.md"]

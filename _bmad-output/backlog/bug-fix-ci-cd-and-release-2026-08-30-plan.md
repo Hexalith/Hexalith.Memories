@@ -1,7 +1,7 @@
 ---
 type: "bugfix"
 ticket: "bug-fix-ci-cd-and-release-2026-08-30"
-status: "in-review"
+status: done
 title: "Restore green CI and publish a patch release"
 baseline_revision: "aeae60f8654206d6d23408a9314c9afe743ea439"
 sources: ["_bmad-output/initiative-memories/archive-v6/standalone-records/spec-fix-ci-cd-and-release-2026-08-30.md"]
