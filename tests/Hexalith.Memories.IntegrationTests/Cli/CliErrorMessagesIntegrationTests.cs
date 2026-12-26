@@ -8,11 +8,14 @@ namespace Hexalith.Memories.IntegrationTests.Cli;
 using System.CommandLine;
 using System.Text.Json;
 
+using Hexalith.Memories.AppHost;
 using Hexalith.Memories.Cli;
 using Hexalith.Memories.Cli.Commands;
-using Hexalith.Memories.Cli.Execution;
 using Hexalith.Memories.Cli.Errors;
+using Hexalith.Memories.Cli.Execution;
+using Hexalith.Memories.Client.Rest;
 using Hexalith.Memories.IntegrationTests.Fixtures;
+using Hexalith.Memories.ServiceDefaults.Security;
 
 using Microsoft.Extensions.DependencyInjection;
 
@@ -35,36 +38,20 @@ public sealed class CliErrorMessagesIntegrationTests
     [Fact]
     public async Task SearchInspect_NonexistentTenantValidFormat_EmitsCliJsonErrorEnvelope()
     {
-        var stdout = new StringWriter();
-        var stderr = new StringWriter();
-        IServiceCollection services = CliServices.BuildCollection();
-        services.AddSingleton(new CliConsole { Out = stdout, Error = stderr });
-        using ServiceProvider provider = services.BuildServiceProvider();
-
-        CliGlobalOptions options = provider.GetRequiredService<CliGlobalOptions>();
-        RootCommand root = RootCommandFactory.Build(provider, options);
-        string endpoint = _fixture.MemoriesClient.BaseAddress!.ToString();
         string tenantId = $"tenant-error-{Guid.NewGuid():N}";
         string memoryUnitId = $"memory-unit-{Guid.NewGuid():N}";
+        string bearerToken = AspireIngestionPipelineFixture.MintServerBearer(tenantId);
 
-        System.CommandLine.ParseResult parse = root.Parse(
-            new[]
-            {
-                "--format", "json",
-                "--endpoint", endpoint,
-                "--token", AspireIngestionPipelineFixture.MintServerBearer(tenantId),
-                "search", "inspect",
-                "--tenant", tenantId,
-                "--case", "anything",
-                "--id", memoryUnitId,
-            });
+        (int exitCode, string stdout, string stderr) = await InvokeSearchInspectAsync(
+            tenantId,
+            caseId: "anything",
+            memoryUnitId,
+            bearerToken,
+            includeFixtureAppToken: true);
 
-        RootCommandFactory.ApplyGlobalOptions(provider, parse, options);
-        int exitCode = await parse.InvokeAsync();
+        stderr.ShouldBeEmpty();
 
-        stderr.ToString().ShouldBeEmpty();
-
-        using JsonDocument doc = JsonDocument.Parse(stdout.ToString());
+        using JsonDocument doc = JsonDocument.Parse(stdout);
         doc.RootElement.GetProperty("command").GetString().ShouldBe(SearchInspectCommand.CommandName);
         JsonElement error = doc.RootElement.GetProperty("error");
         string code = error.GetProperty("code").GetString()!;
@@ -92,5 +79,141 @@ public sealed class CliErrorMessagesIntegrationTests
 
         error.GetProperty("message").GetString()!.ShouldNotBeNullOrWhiteSpace();
         doc.RootElement.TryGetProperty("data", out _).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task SearchInspect_InvalidBearer_EmitsHttp401ErrorEnvelope()
+    {
+        string tenantId = $"tenant-error-{Guid.NewGuid():N}";
+        string memoryUnitId = $"memory-unit-{Guid.NewGuid():N}";
+        const string InvalidBearer = "invalid-bearer-token";
+
+        (int exitCode, string stdout, string stderr) = await InvokeSearchInspectAsync(
+            tenantId,
+            caseId: "anything",
+            memoryUnitId,
+            InvalidBearer,
+            includeFixtureAppToken: true);
+
+        stderr.ShouldBeEmpty();
+        stdout.ShouldNotContain(InvalidBearer);
+        if (_fixture.AppApiToken is { } appToken)
+        {
+            stdout.ShouldNotContain(appToken);
+        }
+
+        using JsonDocument doc = JsonDocument.Parse(stdout);
+        doc.RootElement.GetProperty("command").GetString().ShouldBe(SearchInspectCommand.CommandName);
+        JsonElement error = doc.RootElement.GetProperty("error");
+        error.GetProperty("code").GetString().ShouldBe("HTTP_401");
+        exitCode.ShouldBe(CliExitCodes.Plumbing);
+        doc.RootElement.TryGetProperty("data", out _).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task SearchInspect_ForeignTenantBearer_EmitsTenantForbiddenErrorEnvelope()
+    {
+        string targetTenantId = $"tenant-target-{Guid.NewGuid():N}";
+        string foreignTenantId = $"tenant-foreign-{Guid.NewGuid():N}";
+        string memoryUnitId = $"memory-unit-{Guid.NewGuid():N}";
+
+        (int exitCode, string stdout, string stderr) = await InvokeSearchInspectAsync(
+            targetTenantId,
+            caseId: "anything",
+            memoryUnitId,
+            AspireIngestionPipelineFixture.MintServerBearer(foreignTenantId),
+            includeFixtureAppToken: true);
+
+        stderr.ShouldBeEmpty();
+
+        using JsonDocument doc = JsonDocument.Parse(stdout);
+        doc.RootElement.GetProperty("command").GetString().ShouldBe(SearchInspectCommand.CommandName);
+        JsonElement error = doc.RootElement.GetProperty("error");
+        error.GetProperty("code").GetString().ShouldBe("TENANT_FORBIDDEN");
+        exitCode.ShouldBe(CliExitCodes.DomainError);
+        doc.RootElement.TryGetProperty("data", out _).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task SearchInspect_MissingAppToken_RespectsConfiguredTokenMode()
+    {
+        bool tokenModeRequested = string.Equals(
+            Environment.GetEnvironmentVariable(DaprApiTokenConfiguration.ModeVariable),
+            DaprApiTokenConfiguration.EnabledMode,
+            StringComparison.OrdinalIgnoreCase);
+        (_fixture.AppApiToken is not null).ShouldBe(tokenModeRequested);
+
+        string tenantId = $"tenant-error-{Guid.NewGuid():N}";
+        string memoryUnitId = $"memory-unit-{Guid.NewGuid():N}";
+
+        (int exitCode, string stdout, string stderr) = await InvokeSearchInspectAsync(
+            tenantId,
+            caseId: "anything",
+            memoryUnitId,
+            AspireIngestionPipelineFixture.MintServerBearer(tenantId),
+            includeFixtureAppToken: false);
+
+        stderr.ShouldBeEmpty();
+
+        using JsonDocument doc = JsonDocument.Parse(stdout);
+        doc.RootElement.GetProperty("command").GetString().ShouldBe(SearchInspectCommand.CommandName);
+        JsonElement error = doc.RootElement.GetProperty("error");
+        if (_fixture.AppApiToken is not null)
+        {
+            error.GetProperty("code").GetString().ShouldBe("HTTP_401");
+            exitCode.ShouldBe(CliExitCodes.Plumbing);
+        }
+        else
+        {
+            error.GetProperty("code").GetString().ShouldBe("MEMORY_UNIT_NOT_FOUND");
+            exitCode.ShouldBe(CliExitCodes.DomainError);
+        }
+
+        doc.RootElement.TryGetProperty("data", out _).ShouldBeFalse();
+    }
+
+    private async Task<(int ExitCode, string Stdout, string Stderr)> InvokeSearchInspectAsync(
+        string tenantId,
+        string caseId,
+        string memoryUnitId,
+        string bearerToken,
+        bool includeFixtureAppToken)
+    {
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        IServiceCollection services = CliServices.BuildCollection();
+        services.AddSingleton(new CliConsole { Out = stdout, Error = stderr });
+
+        // The CLI calls the fixture's application port directly, without a forwarding sidecar.
+        if (includeFixtureAppToken && _fixture.AppApiToken is { } appToken)
+        {
+            services.AddHttpClient(nameof(MemoriesClient))
+                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+                .ConfigureHttpClient(http => http.DefaultRequestHeaders.Add(
+                    DaprApplicationTokenMiddleware.DaprApiTokenHeader,
+                    appToken));
+        }
+
+        using ServiceProvider provider = services.BuildServiceProvider();
+
+        CliGlobalOptions options = provider.GetRequiredService<CliGlobalOptions>();
+        RootCommand root = RootCommandFactory.Build(provider, options);
+        string endpoint = _fixture.MemoriesClient.BaseAddress!.ToString();
+
+        System.CommandLine.ParseResult parse = root.Parse(
+            new[]
+            {
+                "--format", "json",
+                "--endpoint", endpoint,
+                "--token", bearerToken,
+                "search", "inspect",
+                "--tenant", tenantId,
+                "--case", caseId,
+                "--id", memoryUnitId,
+            });
+
+        RootCommandFactory.ApplyGlobalOptions(provider, parse, options);
+        int exitCode = await parse.InvokeAsync();
+        return (exitCode, stdout.ToString(), stderr.ToString());
     }
 }
