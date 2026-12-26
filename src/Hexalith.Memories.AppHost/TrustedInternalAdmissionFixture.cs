@@ -193,6 +193,15 @@ internal sealed class TrustedInternalAdmissionFixture : IDisposable
             context.EnvironmentVariables["Authentication__WorkloadJwtBearer__Issuer"] = WorkloadIssuer;
             context.EnvironmentVariables["Authentication__WorkloadJwtBearer__Audience"] = DomainAppId;
             context.EnvironmentVariables["Authentication__WorkloadJwtBearer__SigningKey"] = _workloadSigningKey;
+            foreach (string key in context.EnvironmentVariables.Keys
+                .Where(existing => existing.Equals("Authentication__WorkloadJwtBearer__AllowedAlgorithms", StringComparison.OrdinalIgnoreCase)
+                    || existing.StartsWith("Authentication__WorkloadJwtBearer__AllowedAlgorithms__", StringComparison.OrdinalIgnoreCase))
+                .ToArray())
+            {
+                _ = context.EnvironmentVariables.Remove(key);
+            }
+
+            context.EnvironmentVariables["Authentication__WorkloadJwtBearer__AllowedAlgorithms__0"] = "HS256";
         }));
 
         // The SDK compares the owner's actual runtime assembly bytes with this AppHost.

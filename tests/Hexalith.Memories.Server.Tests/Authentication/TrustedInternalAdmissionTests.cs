@@ -237,6 +237,7 @@ public sealed class TrustedInternalAdmissionTests
             ["Authentication:WorkloadIssuer:Workload"] = workload,
             ["Authentication:WorkloadJwtBearer:Issuer"] = "https://fixture.memories.test/workload",
             ["Authentication:WorkloadJwtBearer:Audience"] = "legacy-audience",
+            ["Authentication:WorkloadJwtBearer:AllowedAlgorithms:0"] = "HS256",
             ["Authentication:WorkloadJwtBearer:SigningKey"] = "fixture-signing-key-with-at-least-32-bytes",
             ["Authentication:BoundStreamRead:PrivateKey"] = Convert.ToBase64String(proofKey.ExportPkcs8PrivateKey()),
         });

@@ -744,6 +744,7 @@ public sealed class MemoriesBoundProofHostRegistrationTests
             ["ConnectionStrings:falkordb"] = "localhost:0,abortConnect=false,connectTimeout=1",
             ["Authentication:JwtBearer:Issuer"] = DefaultIssuer,
             ["Authentication:JwtBearer:Audience"] = DefaultAudience,
+            ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
             ["Authentication:JwtBearer:SigningKey"] = DefaultSigningKey,
             ["Authentication:JwtBearer:RequireHttpsMetadata"] = "false",
             ["Memories:Testing:UseInMemoryCommandStore"] = "false",
