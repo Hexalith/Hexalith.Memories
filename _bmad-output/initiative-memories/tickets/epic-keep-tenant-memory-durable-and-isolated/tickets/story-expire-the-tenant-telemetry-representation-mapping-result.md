@@ -1,7 +1,7 @@
 ---
 title: "Expire the tenant telemetry representation mapping"
 ticket: 38
-status: built
+status: done
 interactive: true
 review: "medium"
 baseline_revision: "9793896cb39e93581307e7317acd49b11ae3b699"
@@ -25,10 +25,13 @@ Allowed files for this story:
 | 2026-12-27 | code-review | Bound the verified version across restart and sanitized simultaneous cancellation and provider failure. | `TelemetryRetentionTests` `16 -> 17` test methods (phase `+1`, cumulative `+17`, external `+0`) via `DiffEngine_Disabled=true dotnet exec "$dll" -list tests -class Hexalith.Memories.Server.Tests.Telemetry.Retention.TelemetryRetentionTests` (17 test cases passed Debug and Release). | matched 13/13 in-scope files plus 9 declared exclusions (22 total against `9793896cb39e93581307e7317acd49b11ae3b699`; 13/13 against `2a1431bc7e9392a18a0376e6df5949e76cc98c22`) via `git diff --name-status --no-renames -z` and `git ls-files --others --exclude-standard -z`. |
 | 2026-12-27 | code-review | Apply 11 confirmed review patches: allow 1s local-to-trusted-clock future skew on `EmptyVerifiedAtUtc`, align `RetentionScenario.Store` with `DaprReadModelStore`/`IReadModelConditionalEraser`, add real `DaprReadModelStore` TTL/CAS/multi-tenant survival, cached artifact freshness, Category 3 concurrent-worker race, default DI capability/auth, and negative receipt/proof/handoff tests, and reconcile Epic AC Verification, C1 exclusions, C2 ledger commands, proof anchors, and C1–C6 readiness audit. | `TelemetryRetentionTests` `17 -> 22` test methods (phase `+5`, cumulative `+22`, external `+0`) via `DiffEngine_Disabled=true dotnet exec tests/Hexalith.Memories.Server.Tests/bin/Debug/net11.0/Hexalith.Memories.Server.Tests.dll -list tests -class Hexalith.Memories.Server.Tests.Telemetry.Retention.TelemetryRetentionTests` (22 test cases passed Debug and Release; full Release `Hexalith.Memories.Server.Tests` assembly 4,970 test cases passed). | matched 14/14 in-scope files plus 9 declared exclusions (23 total against `9793896cb39e93581307e7317acd49b11ae3b699`; matched 14/14 against `2a1431bc7e9392a18a0376e6df5949e76cc98c22`) via `git diff --name-status --no-renames -z 9793896cb39e93581307e7317acd49b11ae3b699 --` and `git ls-files --others --exclude-standard -z`. |
 
+2026-12-27. `built` → `done` for Story 34.38 via `uv run "$PWD/_bmad/method/scripts/tickets.py" --project-root "$PWD" mark 34.38 done`. [Final Acceptance](#final-acceptance-2026-12-27) verified green `main` CI on `a276183a`, refreshed the stale `MarkerKeyReference` anchor (`56`/`58` → `64`/`66`) in `tickets.toml:176` (resolving that deferral in `deferred-work.md` while retaining both runtime follow-ups), reconciled 15/15 in-scope paths plus 9 declared `2a1431bc` exclusions against `9793896cb39e93581307e7317acd49b11ae3b699`, and confirmed `done` in the result and on the board.
+
 ## File List
 
 - `_bmad-output/initiative-memories/deferred-work.md`
 - `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-expire-the-tenant-telemetry-representation-mapping-result.md`
+- `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/tickets.toml`
 - `src/Hexalith.Memories.Server/Hosting/MemoriesServerServiceCollectionExtensions.cs`
 - `src/Hexalith.Memories.Server/Telemetry/Retention/IRetainedTelemetryPartition.cs`
 - `src/Hexalith.Memories.Server/Telemetry/Retention/IRetentionPurgeStream.cs`
@@ -62,7 +65,7 @@ Verified 2026-12-27 against `main` at `2a1431bc7e9392a18a0376e6df5949e76cc98c22`
 
 | Epic claim | Class | Command / evidence | Observed | Verdict |
 | :--- | :--- | :--- | :--- | :--- |
-| "AccessTelemetryLifecycleBootstrapService currently loads marker-key material" | Existence/location | `rg -n "MarkerKeyReference" src/Hexalith.Memories.Server/Telemetry/AccessTelemetryLifecycle/AccessTelemetryLifecycleBootstrapService.cs` | Lines 64 and 66 resolve `options.MarkerKeyReference` (drifted +8 lines from `56` and `58` recorded at `8c7c1e96`). Updating the immutable ticket record (`tickets.toml:176`) is deferred in `_bmad-output/initiative-memories/deferred-work.md`; `archive-v6/epics.md:8261` is read-only archive history. | `corrected` |
+| "AccessTelemetryLifecycleBootstrapService currently loads marker-key material" | Existence/location | `rg -n "MarkerKeyReference" src/Hexalith.Memories.Server/Telemetry/AccessTelemetryLifecycle/AccessTelemetryLifecycleBootstrapService.cs` | Lines 64 and 66 resolve `options.MarkerKeyReference` (drifted +8 lines from `56` and `58` recorded at `8c7c1e96`). Refreshed `tickets.toml:176` to lines `64` and `66` at `a276183a` and resolved the anchor deferral in `_bmad-output/initiative-memories/deferred-work.md` during Story 34.38 closure; `archive-v6/epics.md:8261` remains read-only archive history. | `corrected` |
 
 ## Verification & AC Proof
 
@@ -141,6 +144,16 @@ Medium independent two-pass review (4 parallel lenses: `two-pass-server`, `two-p
 - **C6 — Checkpoints:** **PASS.** No table in this artifact or its history carries a `Review status` or `Review state` column.
 - **Remediation Runtime Checklist:** **PASS.** Categories 1, 2, 4 not applicable; Category 3 backed by executed negative, CAS, concurrent-worker race, and multi-tenant isolation tests; Category 5 satisfied by C1.
 - **Epic AC Verification:** **PARTIAL (prospective `done` note).** Canonical `### Epic AC Verification` table is present and live-verified (`corrected`: lines `64` and `66` in `AccessTelemetryLifecycleBootstrapService.cs`); updating the immutable ticket file (`tickets.toml:176`) is deferred in `_bmad-output/initiative-memories/deferred-work.md` because code review keeps ticket files untouched — apply that one-line anchor refresh in `tickets.toml` before marking `34.38` `done`.
+
+### Final Acceptance (2026-12-27)
+
+On 2026-12-27 Product Owner closure accepted Story 34.38 (`Expire the tenant telemetry representation mapping`) on `main` commit `a276183a4dcd3d92202ba6265d991620ff904448` (`feat(telemetry): expire tenant telemetry representation mappings on purge`):
+
+- **Main CI verified green:** [CI run 52129319957](https://github.com/Hexalith/Hexalith.Memories/actions/runs/52129319957) (`push` on `main`, `a276183a`) completed with conclusion `success` — job `ci / Build and tests` (`161192175151`) passed Stage 1 (owned CI/CD guard), Stage 2 (restore and Release build), Stage 3 (unit tests and packaged README samples), and Stage 4 (integration tests, rollout/OCI handoff verification, and post-integration hook); `ci / Restore owned CI/CD content` was skipped as expected. [Release run 52135216709](https://github.com/Hexalith/Hexalith.Memories/actions/runs/52135216709) on `a276183a` completed all eight preparation, CodeQL (`csharp` and `python`), audited payload build, draft authentication, and outcome-report jobs with `success` (`publish` queued).
+- **Epic AC Verification anchor closed:** Re-verified `rg -n "MarkerKeyReference" src/Hexalith.Memories.Server/Telemetry/AccessTelemetryLifecycle/AccessTelemetryLifecycleBootstrapService.cs` at `a276183a` (`64` and `66`), refreshed `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/tickets.toml:176` (`56`/`58` → `64`/`66`), and marked the corresponding anchor deferral resolved in `_bmad-output/initiative-memories/deferred-work.md`. This clears the prior `PARTIAL` readiness note; read-only `archive-v6/epics.md:8261` stays archival history.
+- **Acceptance criteria and scope boundaries confirmed:** Both acceptance criteria (governed reader enumeration and bounded retention use recording; verified-empty proof, conditional removal, AD-21 register stream handoff, and fail-closed unavailable target handling) are backed by committed `a276183a` tests and passing `main` CI. Slice boundaries remain intact: Production access-telemetry lifecycle stays disabled under `DW-17`/`DW-730`, concrete `IRetainedTelemetryPartition` and `IRetentionPurgeStream` adapters remain owned by Stories 34.32 and 34.24, and this slice claims no full FR39, FR67, or NFR34 qualification credit.
+- **Deferred follow-ups preserved:** The two runtime follow-ups remain open in `_bmad-output/initiative-memories/deferred-work.md` — `VersionProof` delete-and-recreate ETag reset on Dapr `state.redis` (settling check with Story 34.32) and strong physical-absence reads on `DaprReadModelStore.TryEraseAsync` / `TryReadEtagAsync` (settling check with `Hexalith.EventStore` / `telemetry-retention-locators`).
+- **Final readiness and board transition:** C1–C4, C6, and Epic AC Verification all **PASS** for `done` (15/15 in-scope committed paths plus 9 declared `2a1431bc` submodule-pin exclusions against `9793896cb39e93581307e7317acd49b11ae3b699`; unrelated uncommitted `MEMORIES_CANDIDATE` / `Platform.CandidateTests` working-tree files left untouched outside the closure commit). Transitioned `built` → `done` via `uv run "$PWD/_bmad/method/scripts/tickets.py" --project-root "$PWD" mark 34.38 done` and verified with `tickets.py find 34.38` and `tickets.py status epic-keep-tenant-memory-durable-and-isolated`.
 
 ## Code Review
 
