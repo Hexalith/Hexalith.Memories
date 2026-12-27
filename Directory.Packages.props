@@ -23,7 +23,7 @@
   <!-- Older selected Builds catalogs omit the stable validation pin. Keep the current
        NET11 web host off preview validation assets while newer catalogs own the version. -->
   <ItemGroup>
-    <PackageVersion Include="Microsoft.Extensions.Validation" Version="11.0.0" Condition="'@(PackageVersion->WithMetadataValue('Identity', 'Microsoft.Extensions.Validation'))' == ''" />
+    <PackageVersion Include="Microsoft.Extensions.Validation" Version="11.0.1" Condition="'@(PackageVersion->WithMetadataValue('Identity', 'Microsoft.Extensions.Validation'))' == ''" />
   </ItemGroup>
   <!-- Security updates for GHSA-jhxf-6qff-p2jg and GHSA-mr7c-36pq-2g89. -->
   <ItemGroup>
@@ -36,26 +36,26 @@
   <PropertyGroup>
     <MemoriesEventStoreMinimumVersion>7.1.0</MemoriesEventStoreMinimumVersion>
     <HexalithEventStoreVersion Condition="('$(HexalithEventStoreFromSource)' != 'true' or '$(MemoriesPublishedHostedTestProfile)' == 'true') and ('$(HexalithEventStoreVersion)' == '' or $([MSBuild]::VersionLessThan('$(HexalithEventStoreVersion)', '$(MemoriesEventStoreMinimumVersion)')))">$(MemoriesEventStoreMinimumVersion)</HexalithEventStoreVersion>
-    <HexalithAspireAppHostSdkVersion Condition="'$(_MemoriesUsesStandaloneBuildCatalog)' == 'true'">17.0.1</HexalithAspireAppHostSdkVersion>
+    <HexalithAspireAppHostSdkVersion Condition="'$(_MemoriesUsesStandaloneBuildCatalog)' == 'true'">17.0.2</HexalithAspireAppHostSdkVersion>
   </PropertyGroup>
   <ItemGroup>
     <PackageVersion Update="Hexalith.EventStore.*" Version="$(HexalithEventStoreVersion)" />
   </ItemGroup>
   <!-- Keep the standalone Aspire cohort without changing a caller-supplied catalog. -->
   <ItemGroup Condition="'$(_MemoriesUsesStandaloneBuildCatalog)' == 'true'">
-    <PackageVersion Update="Aspire.Azure.Messaging.ServiceBus" Version="17.0.1" />
-    <PackageVersion Update="Aspire.Azure.Security.KeyVault" Version="17.0.1" />
-    <PackageVersion Update="Aspire.Azure.Storage.Blobs" Version="17.0.1" />
-    <PackageVersion Update="Aspire.Azure.Storage.Queues" Version="17.0.1" />
-    <PackageVersion Update="Aspire.Hosting" Version="17.0.1" />
-    <PackageVersion Update="Aspire.Hosting.Azure.AppContainers" Version="17.0.1" />
-    <PackageVersion Update="Aspire.Hosting.Azure.CosmosDB" Version="17.0.1" />
-    <PackageVersion Update="Aspire.Hosting.Docker" Version="17.0.1" />
+    <PackageVersion Update="Aspire.Azure.Messaging.ServiceBus" Version="17.0.2" />
+    <PackageVersion Update="Aspire.Azure.Security.KeyVault" Version="17.0.2" />
+    <PackageVersion Update="Aspire.Azure.Storage.Blobs" Version="17.0.2" />
+    <PackageVersion Update="Aspire.Azure.Storage.Queues" Version="17.0.2" />
+    <PackageVersion Update="Aspire.Hosting" Version="17.0.2" />
+    <PackageVersion Update="Aspire.Hosting.Azure.AppContainers" Version="17.0.2" />
+    <PackageVersion Update="Aspire.Hosting.Azure.CosmosDB" Version="17.0.2" />
+    <PackageVersion Update="Aspire.Hosting.Docker" Version="17.0.2" />
     <PackageVersion Update="Aspire.Hosting.Keycloak" Version="17.0.1-preview.1.26602.2" />
-    <PackageVersion Update="Aspire.Hosting.Kubernetes" Version="17.0.1" />
-    <PackageVersion Update="Aspire.Hosting.Redis" Version="17.0.1" />
-    <PackageVersion Update="Aspire.Hosting.Testing" Version="17.0.1" />
-    <PackageVersion Update="Aspire.Microsoft.Azure.Cosmos" Version="17.0.1" />
+    <PackageVersion Update="Aspire.Hosting.Kubernetes" Version="17.0.2" />
+    <PackageVersion Update="Aspire.Hosting.Redis" Version="17.0.2" />
+    <PackageVersion Update="Aspire.Hosting.Testing" Version="17.0.2" />
+    <PackageVersion Update="Aspire.Microsoft.Azure.Cosmos" Version="17.0.2" />
   </ItemGroup>
   <!-- Existing public compatibility packages are consumed only by the explicit hosted-test profile. -->
   <ItemGroup Condition="'$(HexalithUsePublishedSdkForHostedTests)' == 'true' and '$(IsPublishing)' != 'true'">

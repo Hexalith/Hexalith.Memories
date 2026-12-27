@@ -9,7 +9,7 @@ This walkthrough uses the [retained compatibility CLI](#legacy-compatibility-sur
 ### 1. Prerequisites (~30s to verify)
 
 - [Docker Desktop](https://docs.docker.com/desktop/) (WSL2 on Windows; resource allocation on macOS)
-- [.NET SDK 11.0.100](https://dotnet.microsoft.com/download/dotnet/11.0) and the [ASP.NET Core 11 runtime](https://dotnet.microsoft.com/download/dotnet/11.0) (including .NET 11) for the net11.0 applications and tests
+- [.NET SDK 11.0.101](https://dotnet.microsoft.com/download/dotnet/11.0) and the [ASP.NET Core 11 runtime](https://dotnet.microsoft.com/download/dotnet/11.0) (including .NET 11) for the net11.0 applications and tests
 - `git` with submodules support
 
 If any of these fail, see [docs/dev/quickstart.md](docs/dev/quickstart.md) for OS-specific setup notes.
