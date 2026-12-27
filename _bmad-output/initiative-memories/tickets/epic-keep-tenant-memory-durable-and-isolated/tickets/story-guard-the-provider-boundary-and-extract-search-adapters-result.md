@@ -1,7 +1,7 @@
 ---
 title: "Guard the provider boundary and extract search adapters"
 ticket: "37"
-status: built
+status: done
 interactive: true
 review: "medium"
 baseline_revision: "410ac28a8a70ce110a7a097b8df3a3fa9fa9d3f9"
@@ -175,6 +175,22 @@ All five fixes passed verification. The two inherited findings remain in the def
 
 None.
 
+### Final review readiness audit
+
+On 2026-12-27 I checked Story 34.37 at `a3e72d37` on `main`. The two merges preserved the reviewed trees. `git diff --exit-code 842be739 f2b00ee3` and `git diff --exit-code 74ed48cb 641aa6ed` both returned 0. [PR #98](https://github.com/Hexalith/Hexalith.Memories/pull/98) delivered the final five patches. The [merge run](https://github.com/Hexalith/Hexalith.Memories/actions/runs/52108984688) stopped at the CI/CD ownership check. [CI on current main](https://github.com/Hexalith/Hexalith.Memories/actions/runs/52110617542) passed after the central update.
+
+- **C1 passed.** The final [Change Log](#change-log) row accounts for all 119 paths. The 69 implementation paths and 40 review paths overlap on 27. Their union matches the 82 [File List](#file-list) entries in both directions, including 40 additions, 41 modifications and one deletion. `git diff --name-status --find-renames -z 410ac28a --` found no renames. `git diff --check` passed. The [37 exclusions](#file-list-exclusions) have separate owners. No untracked paths remained.
+- **C2 passed.** All review groups and their shared paths are complete. All eight rows reconcile from the original baseline. Release discovery before and after the checks returned identical method lists. The SDK and CI/CD updates changed no counts.
+- **C3 passed.** The actual result was `built` (board `review`) when I evaluated prospective `done`. No dependency or approval remained open.
+- **C4 passed.** `uv run "$PWD/_bmad/method/scripts/tickets.py" --project-root "$PWD" find 34.37` resolved only ticket 37 and `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-guard-the-provider-boundary-and-extract-search-adapters-result.md`.
+- **C6 passed.** This result and its history contain no `Review status` or `Review state` columns. All five final patches have passing evidence. The [two inherited findings](../../../deferred-work.md#deferred-from-code-review-of-story-guard-the-provider-boundary-and-extract-search-adapters-resultmd-2026-12-27) remain deferred. They concern case variants in syntactic and raw semantic search and error classification on the fallback semantic index.
+
+I reran the [Release commands](#applied-fixes-and-verification) with SDK 11.0.101 and the three extra Server classes from [patch verification](#patch-verification) in a disposable checkout. All 34 projects built without warnings or errors. All 7,590 unit and contract cases passed across nine projects with zero skips. Union line coverage reached 45,471/53,915 (84.34%, minimum 76.50%). The 440 focused Server cases and [eight isolation cases](#cross-tenant-negative-evidence) passed and overlap the larger runs. Benchmarks were compiled and discovered only.
+
+The [epic checks](#epic-evidence) reproduced the recorded counts. The guard and substitution tests confirmed both acceptance criteria, including tenant scope, ranking inputs and error handling across seven registered adapters. Search and Consistency have zero SDK references and zero exceptions. In a separate disposable copy, `DiffEngine_Disabled=true dotnet exec "$udll" -class Hexalith.Memories.Server.Tests.Architecture.ProviderBoundaryGuardTests` rejected exactly the two injected violations in 23 cases. It identified a conditional Redis reference in `../LinkedProvider.cs` and rejected a 110th exception despite the raised ceiling. Stories 34.59 and 34.61 still own the 109 exceptions elsewhere. NFR15 remains unqualified.
+
+Runtime checks passed for delayed writes and revision fences (category 3), alias changes, retries, cutover, rollback and abort (category 4). The 202 live cases comprised 171 search and publication, four revision fence, 24 migration and three Aspire/Dapr consistency cases. No Dapr registration or child dispatch changed (categories 1 and 2). C1 covers category 5.
+
 ## Cross-Tenant Negative Evidence
 
 **Surfaces:** Tenant-specific syntactic and semantic keys and indexes, graph traversal, consistency reads and natural-language case scope.
@@ -199,6 +215,9 @@ Dates record measurement on December 27. The first two rows are retrospective ch
 | 2026-12-27 | code-review | Resolve the two incremental findings. Verify new and upgraded indexes, readiness, scoped ranking and the operator procedure. | Server 2,992 → 2,993 (+1/+33), Integration 683 → 683 (+0/+1), Benchmarks 17 → 17 (+0/+0) methods. Two additional live cases share the existing theory method. `for p in Server.Tests IntegrationTests Benchmarks; do echo "$p"; DiffEngine_Disabled=true dotnet exec "tests/Hexalith.Memories.$p/bin/Release/net11.0/Hexalith.Memories.$p.dll" -list tests \| tail -n +3 \| grep -c .; done` | matched 81/81 from `git diff --name-status --no-renames -z 410ac28a --` (107 tracked) and `git ls-files --others --exclude-standard -z` (one fixture), excluding the same 27 upstream paths. |
 | 2026-12-27 | code-review | Complete the six groups and record five patches and two inherited issues. No product or test changes. | Server 2,993 → 2,993 (+0/+33), Integration 683 → 683 (+0/+1), Benchmarks 17 → 17 (+0/+0) methods. External change +0 each. `for p in Server.Tests IntegrationTests Benchmarks; do echo "$p"; DiffEngine_Disabled=true dotnet exec "tests/Hexalith.Memories.$p/bin/Release/net11.0/Hexalith.Memories.$p.dll" -list tests \| tail -n +3 \| grep -c .; done` | matched 82/82 from `git diff --name-status --no-renames -z 410ac28a --` and `git ls-files --others --exclude-standard -z` after the same 27 exclusions. Includes the deferred-work record and untracked fixture. |
 | 2026-12-27 | code-review | Apply and verify five patches. Cover linked sources, unusable TAGs, scan and schema errors, alias switches and foreign prefixes. Strengthen mixed-case snapshot checks. | Server 2,993 → 2,997 (+4/+37), Integration 683 → 685 (+2/+3), Benchmarks 17 → 17 (+0/+0) methods. External change +0 each. `for p in Server.Tests IntegrationTests Benchmarks; do echo "$p"; DiffEngine_Disabled=true dotnet exec "tests/Hexalith.Memories.$p/bin/Release/net11.0/Hexalith.Memories.$p.dll" -list tests \| tail -n +3 \| grep -c .; done` | matched 82/82 from `git diff --name-status --no-renames -z 410ac28a --` and `git ls-files --others --exclude-standard -z` after the same 27 exclusions. Includes the deferred-work record and untracked fixture. |
+| 2026-12-27 | code-review | Verify the merged implementation and all review groups on `main` at `a3e72d37`. Reconcile ten additional upstream paths. No product or test changes. | Server 2,997 → 2,997 (+0/+37), Integration 685 → 685 (+0/+3), Benchmarks 17 → 17 (+0/+0) methods. External change +0 each. `for p in Server.Tests IntegrationTests Benchmarks; do echo "$p"; DiffEngine_Disabled=true dotnet exec "tests/Hexalith.Memories.$p/bin/Release/net11.0/Hexalith.Memories.$p.dll" -list tests \| tail -n +3 \| grep -c .; done` | matched 82/82 from `git diff --name-status --no-renames -z 410ac28a a3e72d37 --` and independently from `git diff --name-status --no-renames -z 410ac28a --` plus `git ls-files --others --exclude-standard -z`. Both have 119 paths less the 37 owned exclusions. |
+
+2026-12-27. `built` → `done` for Story 34.37 via `uv run "$PWD/_bmad/method/scripts/tickets.py" --project-root "$PWD" mark 34.37 done`. The [final audit](#final-review-readiness-audit) confirmed both acceptance criteria on `main` and preserved the two deferred findings. The finder confirmed `done` in the result and on the board.
 
 ## File List
 
@@ -289,7 +308,7 @@ Cumulative changes from the declared baseline. A = added, M = modified, D = dele
 
 ### File List Exclusions
 
-Upstream paths identified by `git diff --name-status 410ac28a..81860016`.
+`git diff --name-status 410ac28a..81860016` accounts for the first 27 paths. The ten additional paths come from `git diff --name-status f2b00ee3..b64fdc2e`. The later delivery in `git diff --name-status 641aa6ed..a3e72d37` touches the same four CI/CD paths.
 
 - `_bmad-output/backlog/bug-fix-ci-cd-and-release-2026-08-30-plan.md` — owner: Jérôme Piquot; upstream board reconciliation in e5f7d067.
 - `_bmad-output/backlog/bug-redis-ingest-race-and-cancellation-plan.md` — owner: Jérôme Piquot; upstream board reconciliation in e5f7d067.
@@ -318,3 +337,13 @@ Upstream paths identified by `git diff --name-status 410ac28a..81860016`.
 - `references/Hexalith.Platform` — owner: Jérôme Piquot; upstream submodule pins in 81860016.
 - `references/Hexalith.PolymorphicSerializations` — owner: Jérôme Piquot; upstream submodule pins in 81860016.
 - `references/Hexalith.Tenants` — owner: Jérôme Piquot; upstream submodule pins in 81860016.
+- `.github/hexalith-ci.json` — owner: Hexalith.CiCd; delivered CI configuration in 31a5089b and a3e72d37.
+- `.github/workflows/ci.yml` — owner: Hexalith.CiCd; delivered CI workflow in 31a5089b, b64fdc2e and a3e72d37.
+- `.github/workflows/release.yml` — owner: Hexalith.CiCd; delivered release workflow in 31a5089b and a3e72d37.
+- `references/Hexalith.Builds` — owner: Hexalith.CiCd; delivered Builds pins in 31a5089b and a3e72d37.
+- `Directory.Packages.props` — owner: Jérôme Piquot; updated Aspire and validation packages in d5b668aa.
+- `README.md` — owner: Jérôme Piquot; refreshed prerequisites in d5b668aa.
+- `aspire.config.json` — owner: Jérôme Piquot; updated the Aspire version in d5b668aa.
+- `docs/dev/quickstart.md` — owner: Jérôme Piquot; refreshed SDK instructions in d5b668aa.
+- `global.json` — owner: Jérôme Piquot; selected .NET SDK 11.0.101 in d5b668aa.
+- `src/Hexalith.Memories.AppHost/Hexalith.Memories.AppHost.csproj` — owner: Jérôme Piquot; selected Aspire AppHost SDK 17.0.2 in d5b668aa.
