@@ -132,6 +132,7 @@ internal static partial class TenantLifecycleEndpoints
             TrustedInternalProvisioningAdmission trustedVerification,
             IOperatorIdentityArtifactLookup operatorLookup,
             IOptions<MemoriesServerAuthenticationOptions> authenticationOptions,
+            TimeProvider clock,
             ILogger<AccessTelemetryCategory> auditLogger,
             HttpContext httpContext,
             CancellationToken cancellationToken) =>
@@ -155,6 +156,12 @@ internal static partial class TenantLifecycleEndpoints
                 if (!authority.Succeeded)
                 {
                     return RejectOperatorAuthority(scope, authority.DiagnosticCode, httpContext, authenticationOptions.Value);
+                }
+
+                HumanOperatorResolution resolution = authority.Value!;
+                if (!AdmissionAuthorityFreshness.IsFresh(resolution, clock, out DateTimeOffset freshnessWatermark, out _))
+                {
+                    return RejectOperatorAuthority(scope, OperatorArtifactDiagnosticCode.ArtifactStale, httpContext, authenticationOptions.Value);
                 }
 
                 HttpRequest request = httpContext.Request;
@@ -181,6 +188,11 @@ internal static partial class TenantLifecycleEndpoints
                     scope.MarkValidationError("INVALID_INPUT");
                     return Results.BadRequest(ErrorResults.InvalidInput(
                         "Request body is required.", "Provide tenant provisioning details."));
+                }
+
+                if (!IsOperatorResolutionStillFresh(resolution, clock, ref freshnessWatermark))
+                {
+                    return RejectOperatorAuthority(scope, OperatorArtifactDiagnosticCode.ArtifactStale, httpContext, authenticationOptions.Value);
                 }
 
                 ErrorResponse? tenantValidationError = ValidateTenantId(input.TenantId);
@@ -212,7 +224,6 @@ internal static partial class TenantLifecycleEndpoints
                         "Provide a tenant provisioning vector dimension between 1 and 4096."));
                 }
 
-                HumanOperatorResolution resolution = authority.Value!;
                 if (input.GrantAppIds is { } selected && selected.Any(appId =>
                     !TenantProvisioningGrant.IsEnumeratedAppId(appId)
                     || resolution.WorkloadsByAppId?.ContainsKey(appId) != true))
@@ -229,6 +240,10 @@ internal static partial class TenantLifecycleEndpoints
                 try
                 {
                     TenantRegistryEntry? existing = await registry.GetTenantEntryForProvisioningAsync(input.TenantId, cancellationToken);
+                    if (!IsOperatorResolutionStillFresh(resolution, clock, ref freshnessWatermark))
+                    {
+                        return RejectOperatorAuthority(scope, OperatorArtifactDiagnosticCode.ArtifactStale, httpContext, authenticationOptions.Value);
+                    }
                     bool retry = existing is not null && MemoriesTenantAggregate.IsFailedProvisioning(existing.Tenant.Status);
                     bool ownsRegistration = existing is not null
                         && existing.Tenant.Id == input.TenantId
@@ -286,6 +301,11 @@ internal static partial class TenantLifecycleEndpoints
                         workflowInput = workflowInput with { GrantVerificationProof = proof };
                     }
 
+                    if (!IsOperatorResolutionStillFresh(resolution, clock, ref freshnessWatermark))
+                    {
+                        return RejectOperatorAuthority(scope, OperatorArtifactDiagnosticCode.ArtifactStale, httpContext, authenticationOptions.Value);
+                    }
+
                     await workflowClient.ScheduleNewWorkflowAsync(
                         nameof(TenantProvisioningWorkflow), instanceId, workflowInput, startTime: null, cancellationToken);
                 }
@@ -321,6 +341,7 @@ internal static partial class TenantLifecycleEndpoints
             TenantStatusGuard tenantGuard,
             IOperatorIdentityArtifactLookup operatorLookup,
             IOptions<MemoriesServerAuthenticationOptions> authenticationOptions,
+            TimeProvider clock,
             ILogger<AccessTelemetryCategory> auditLogger,
             HttpContext httpContext,
             string tenantId,
@@ -328,7 +349,7 @@ internal static partial class TenantLifecycleEndpoints
             CancellationToken cancellationToken) =>
                 GetTenantWorkflowStatusAsync(
                     workflowClient, tenantGuard, auditLogger, httpContext, tenantId, instanceId,
-                    isDeletion: false, cancellationToken, operatorLookup, authenticationOptions.Value))
+                    isDeletion: false, cancellationToken, operatorLookup, authenticationOptions.Value, clock))
             .WithName(TenantAuthorizationMiddleware.ProvisioningStatusEndpointName);
 
         // Story 5.5 AC1 / FR41: enriched tenant listing — per-tenant counts + index health + activity.
@@ -627,7 +648,8 @@ internal static partial class TenantLifecycleEndpoints
         bool isDeletion,
         CancellationToken cancellationToken,
         IOperatorIdentityArtifactLookup? operatorLookup = null,
-        MemoriesServerAuthenticationOptions? authenticationOptions = null)
+        MemoriesServerAuthenticationOptions? authenticationOptions = null,
+        TimeProvider? clock = null)
     {
         bool operatorStatus = operatorLookup is not null && authenticationOptions is not null
             && TenantAuthorizationMiddleware.IsTenantFreeProvisioningStatus(httpContext, authenticationOptions.TenantClaimName);
@@ -654,7 +676,7 @@ internal static partial class TenantLifecycleEndpoints
             if (operatorStatus)
             {
                 return await GetOperatorProvisioningStatusAsync(
-                    workflowClient, operatorLookup!, authenticationOptions!, scope, httpContext, tenantId, instanceId, readTimeout.Token);
+                    workflowClient, operatorLookup!, authenticationOptions!, clock, scope, httpContext, tenantId, instanceId, readTimeout.Token);
             }
 
             ErrorResponse? tenantValidationError = ValidateTenantId(tenantId);
@@ -722,6 +744,7 @@ internal static partial class TenantLifecycleEndpoints
         IDaprWorkflowClient workflowClient,
         IOperatorIdentityArtifactLookup operatorLookup,
         MemoriesServerAuthenticationOptions authenticationOptions,
+        TimeProvider? clock,
         EndpointTelemetryScope scope,
         HttpContext httpContext,
         string tenantId,
@@ -736,11 +759,21 @@ internal static partial class TenantLifecycleEndpoints
             return RejectOperatorAuthority(scope, authority.DiagnosticCode, httpContext, authenticationOptions);
         }
 
+        HumanOperatorResolution resolution = authority.Value!;
+        if (!AdmissionAuthorityFreshness.IsFresh(resolution, clock, out DateTimeOffset freshnessWatermark, out _))
+        {
+            return RejectOperatorAuthority(scope, OperatorArtifactDiagnosticCode.ArtifactStale, httpContext, authenticationOptions);
+        }
+
         // A route identifies the requested history. Only the authenticated operator and
         // the recorded initiating identity can establish permission to see its status.
         var history = await ReadProvisioningHistoryAsync(
             workflowClient, tenantId, instanceId, cancellationToken).ConfigureAwait(false);
-        HumanOperatorResolution resolution = authority.Value!;
+        if (!IsOperatorResolutionStillFresh(resolution, clock, ref freshnessWatermark))
+        {
+            return RejectOperatorAuthority(scope, OperatorArtifactDiagnosticCode.ArtifactStale, httpContext, authenticationOptions);
+        }
+
         if (history is not { State: var state, Evidence: var evidence }
             || evidence.InitiatingPrincipal != resolution.CanonicalPrincipal
             || evidence.Identity != resolution.Identity)
@@ -835,6 +868,21 @@ internal static partial class TenantLifecycleEndpoints
         }
 
         return (state, evidence);
+    }
+
+    private static bool IsOperatorResolutionStillFresh(
+        HumanOperatorResolution resolution,
+        TimeProvider? clock,
+        ref DateTimeOffset freshnessWatermark)
+    {
+        if (!AdmissionAuthorityFreshness.IsFresh(resolution, clock, out DateTimeOffset nowUtc, out _)
+            || nowUtc < freshnessWatermark)
+        {
+            return false;
+        }
+
+        freshnessWatermark = nowUtc;
+        return true;
     }
 
     private static IResult RejectOperatorAuthority(

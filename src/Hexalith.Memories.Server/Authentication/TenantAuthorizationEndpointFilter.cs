@@ -58,8 +58,14 @@ public sealed partial class TenantAuthorizationEndpointFilter(
             return false;
         }
 
-        if (TrustedInternalAdmissionMiddleware.GetPrincipal(context) is { } workload)
+        if (TrustedInternalAdmissionMiddleware.HasWorkloadAdmissionContext(context))
         {
+            if (TrustedInternalAdmissionMiddleware.GetPrincipal(context) is not { } workload)
+            {
+                result = Deny(context, surface, logger, "WorkloadAdmissionExpired");
+                return false;
+            }
+
             if (workload.TenantId != tenantId)
             {
                 result = Deny(context, surface, logger, "WorkloadTenantMismatch");

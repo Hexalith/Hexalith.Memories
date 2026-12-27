@@ -32,7 +32,7 @@ public sealed class TenantAuthorizationMiddleware(
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        string? tenantId = TrustedInternalAdmissionMiddleware.GetPrincipal(context) is not null
+        string? tenantId = TrustedInternalAdmissionMiddleware.HasWorkloadAdmissionContext(context)
             ? context.Request.RouteValues["tenantId"] as string
             : GetTenantId(context);
         if (!string.IsNullOrWhiteSpace(tenantId)

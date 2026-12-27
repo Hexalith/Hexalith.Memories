@@ -29,6 +29,8 @@ public sealed class DaprOperatorIdentityArtifactReader : IOperatorIdentityArtifa
 
     private ValidatedOperatorIdentityArtifact? _cachedArtifact;
     private DateTimeOffset _cachedLoadedAtUtc;
+    private DateTimeOffset _cachedLastObservedUtc;
+    private long? _cachedLoadedTimestamp;
     private long _cacheGeneration;
     private bool _disposed;
     private int _activeLockUsers;
@@ -56,14 +58,26 @@ public sealed class DaprOperatorIdentityArtifactReader : IOperatorIdentityArtifa
         _logger = logger;
     }
 
+    /// <summary>Gets the <see cref="TimeProvider"/> governing freshness verification for this reader.</summary>
+    internal TimeProvider TimeProvider => _timeProvider;
+
     /// <inheritdoc />
     public async Task<OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>> GetCurrentAsync(
         CancellationToken cancellationToken = default)
     {
-        DateTimeOffset nowUtc = _timeProvider.GetUtcNow();
-        if (TryGetFreshCached(nowUtc, out ValidatedOperatorIdentityArtifact? fresh))
+        if (!AdmissionAuthorityFreshness.TryGetUtcNow(_timeProvider, out DateTimeOffset nowUtc))
+        {
+            return FailMissingClockEvidence();
+        }
+
+        if (TryGetFreshCached(nowUtc, out ValidatedOperatorIdentityArtifact? fresh, out bool clockFaulted))
         {
             return OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>.Success(fresh!);
+        }
+
+        if (clockFaulted)
+        {
+            return FailMissingClockEvidence();
         }
 
         lock (_cacheGate)
@@ -80,10 +94,19 @@ public sealed class DaprOperatorIdentityArtifactReader : IOperatorIdentityArtifa
 
             for (int attempt = 0; attempt < MaxInvalidationRetries; attempt++)
             {
-                nowUtc = _timeProvider.GetUtcNow();
-                if (TryGetFreshCached(nowUtc, out fresh))
+                if (!AdmissionAuthorityFreshness.TryGetUtcNow(_timeProvider, out nowUtc))
+                {
+                    return FailMissingClockEvidence();
+                }
+
+                if (TryGetFreshCached(nowUtc, out fresh, out clockFaulted))
                 {
                     return OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>.Success(fresh!);
+                }
+
+                if (clockFaulted)
+                {
+                    return FailMissingClockEvidence();
                 }
 
                 bool hadStaleOrExpiredCache;
@@ -95,11 +118,18 @@ public sealed class DaprOperatorIdentityArtifactReader : IOperatorIdentityArtifa
                     capturedGeneration = _cacheGeneration;
                     _cachedArtifact = null;
                     _cachedLoadedAtUtc = default;
+                    _cachedLastObservedUtc = default;
+                    _cachedLoadedTimestamp = null;
                 }
 
                 OperatorIdentityArtifactOptions currentOptions = _options.Value;
                 TimeSpan maxFreshnessWindow = TimeSpan.FromSeconds(OperatorIdentityArtifact.RequiredRevocationMaxAgeSeconds);
-                DateTimeOffset fetchStartedUtc = _timeProvider.GetUtcNow();
+                if (!AdmissionAuthorityFreshness.TryGetUtcNow(_timeProvider, out DateTimeOffset fetchStartedUtc)
+                    || !TryGetMonotonicTimestamp(out long? fetchStartedTimestamp))
+                {
+                    return FailMissingClockEvidence();
+                }
+
                 Dictionary<string, string>? secret;
                 using var fetchTimeoutCts = new CancellationTokenSource(maxFreshnessWindow, _timeProvider);
                 using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, fetchTimeoutCts.Token);
@@ -149,7 +179,43 @@ public sealed class DaprOperatorIdentityArtifactReader : IOperatorIdentityArtifa
                     return OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>.Failure(failureCode, failureMessage);
                 }
 
-                DateTimeOffset fetchCompletedUtc = _timeProvider.GetUtcNow();
+                if (!AdmissionAuthorityFreshness.TryGetUtcNow(_timeProvider, out DateTimeOffset fetchCompletedUtc))
+                {
+                    return FailMissingClockEvidence();
+                }
+
+                if (fetchStartedTimestamp is { } startedTs)
+                {
+                    if (!TryGetMonotonicElapsed(startedTs, out TimeSpan monotonicFetchElapsed))
+                    {
+                        return FailMissingClockEvidence();
+                    }
+
+                    if (monotonicFetchElapsed < TimeSpan.Zero)
+                    {
+                        OperatorArtifactLogMessages.ArtifactValidationFailed(
+                            _logger,
+                            currentOptions.SecretStoreName,
+                            currentOptions.ArtifactSecretKey,
+                            OperatorArtifactDiagnosticCode.ArtifactNotYetValid);
+                        return OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>.Failure(
+                            OperatorArtifactDiagnosticCode.ArtifactNotYetValid,
+                            "System clock regressed while loading the operator identity artifact.");
+                    }
+
+                    if (monotonicFetchElapsed >= maxFreshnessWindow)
+                    {
+                        OperatorArtifactLogMessages.ArtifactReadFailed(
+                            _logger,
+                            currentOptions.SecretStoreName,
+                            currentOptions.ArtifactSecretKey,
+                            OperatorArtifactDiagnosticCode.ArtifactStale);
+                        return OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>.Failure(
+                            OperatorArtifactDiagnosticCode.ArtifactStale,
+                            "Operator identity artifact secret-store fetch exceeded the 60-second revocation freshness bound.");
+                    }
+                }
+
                 if (fetchCompletedUtc < fetchStartedUtc)
                 {
                     OperatorArtifactLogMessages.ArtifactValidationFailed(
@@ -186,6 +252,18 @@ public sealed class DaprOperatorIdentityArtifactReader : IOperatorIdentityArtifa
                     return validationResult;
                 }
 
+                if (validationResult.Value is null || fetchCompletedUtc >= validationResult.Value.FreshUntilUtc)
+                {
+                    OperatorArtifactLogMessages.ArtifactReadFailed(
+                        _logger,
+                        currentOptions.SecretStoreName,
+                        currentOptions.ArtifactSecretKey,
+                        OperatorArtifactDiagnosticCode.ArtifactStale);
+                    return OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>.Failure(
+                        OperatorArtifactDiagnosticCode.ArtifactStale,
+                        "Operator identity artifact exceeded the 60-second revocation freshness bound before caching.");
+                }
+
                 bool invalidatedDuringFetch;
                 lock (_cacheGate)
                 {
@@ -193,6 +271,8 @@ public sealed class DaprOperatorIdentityArtifactReader : IOperatorIdentityArtifa
                     {
                         _cachedArtifact = validationResult.Value;
                         _cachedLoadedAtUtc = fetchStartedUtc;
+                        _cachedLastObservedUtc = fetchCompletedUtc;
+                        _cachedLoadedTimestamp = fetchStartedTimestamp;
                         invalidatedDuringFetch = false;
                     }
                     else
@@ -248,6 +328,8 @@ public sealed class DaprOperatorIdentityArtifactReader : IOperatorIdentityArtifa
             _cacheGeneration++;
             _cachedArtifact = null;
             _cachedLoadedAtUtc = default;
+            _cachedLastObservedUtc = default;
+            _cachedLoadedTimestamp = null;
         }
     }
 
@@ -266,6 +348,8 @@ public sealed class DaprOperatorIdentityArtifactReader : IOperatorIdentityArtifa
             _cacheGeneration++;
             _cachedArtifact = null;
             _cachedLoadedAtUtc = default;
+            _cachedLastObservedUtc = default;
+            _cachedLoadedTimestamp = null;
             shouldDisposeLock = _activeLockUsers == 0;
         }
 
@@ -275,38 +359,126 @@ public sealed class DaprOperatorIdentityArtifactReader : IOperatorIdentityArtifa
         }
     }
 
-    private bool TryGetFreshCached(DateTimeOffset nowUtc, out ValidatedOperatorIdentityArtifact? artifact)
+    private OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> FailMissingClockEvidence()
     {
+        lock (_cacheGate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _cacheGeneration++;
+            _cachedArtifact = null;
+            _cachedLoadedAtUtc = default;
+            _cachedLastObservedUtc = default;
+            _cachedLoadedTimestamp = null;
+        }
+
+        OperatorIdentityArtifactOptions currentOptions = _options.Value;
+        OperatorArtifactLogMessages.ArtifactReadFailed(
+            _logger,
+            currentOptions.SecretStoreName,
+            currentOptions.ArtifactSecretKey,
+            OperatorArtifactDiagnosticCode.ArtifactStale);
+        return OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>.Failure(
+            OperatorArtifactDiagnosticCode.ArtifactStale,
+            "Operator identity artifact freshness could not be proved because clock evidence is unavailable.");
+    }
+
+    private bool TryGetFreshCached(
+        DateTimeOffset nowUtc,
+        out ValidatedOperatorIdentityArtifact? artifact,
+        out bool clockFaulted)
+    {
+        clockFaulted = false;
         lock (_cacheGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
             artifact = _cachedArtifact;
-            if (artifact is null)
-            {
-                return false;
-            }
-
-            if (_cachedLoadedAtUtc > nowUtc)
+            if (artifact is null
+                || !AdmissionAuthorityFreshness.IsValidTimestamp(nowUtc)
+                || !AdmissionAuthorityFreshness.IsValidTimestamp(_cachedLoadedAtUtc)
+                || !AdmissionAuthorityFreshness.IsValidTimestamp(artifact.PublishedAtUtc)
+                || artifact.RevocationMaxAgeSeconds != OperatorIdentityArtifact.RequiredRevocationMaxAgeSeconds)
             {
                 artifact = null;
                 return false;
+            }
+
+            if (_cachedLoadedAtUtc > nowUtc || nowUtc < _cachedLastObservedUtc)
+            {
+                artifact = null;
+                return false;
+            }
+
+            TimeSpan maxWindow = TimeSpan.FromSeconds(artifact.RevocationMaxAgeSeconds);
+            if (_cachedLoadedTimestamp is { } loadedTimestamp)
+            {
+                if (!TryGetMonotonicElapsed(loadedTimestamp, out TimeSpan monotonicAge))
+                {
+                    artifact = null;
+                    clockFaulted = true;
+                    return false;
+                }
+
+                if (monotonicAge < TimeSpan.Zero || monotonicAge >= maxWindow)
+                {
+                    artifact = null;
+                    return false;
+                }
             }
 
             TimeSpan age = nowUtc - _cachedLoadedAtUtc;
-            if (age >= TimeSpan.FromSeconds(artifact.RevocationMaxAgeSeconds))
+            if (age >= maxWindow)
             {
                 artifact = null;
                 return false;
             }
 
-            if (artifact.PublishedAtUtc > nowUtc || artifact.ExpiresAtUtc <= nowUtc)
+            if (artifact.PublishedAtUtc > nowUtc || artifact.ExpiresAtUtc <= nowUtc || nowUtc >= artifact.FreshUntilUtc)
             {
                 artifact = null;
                 return false;
             }
 
+            _cachedLastObservedUtc = nowUtc;
             return true;
+        }
+    }
+
+    private bool TryGetMonotonicTimestamp(out long? timestamp)
+    {
+        timestamp = null;
+        try
+        {
+            if (_timeProvider.TimestampFrequency <= 0)
+            {
+                return true;
+            }
+
+            timestamp = _timeProvider.GetTimestamp();
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private bool TryGetMonotonicElapsed(long startingTimestamp, out TimeSpan elapsed)
+    {
+        elapsed = TimeSpan.Zero;
+        try
+        {
+            if (_timeProvider.TimestampFrequency <= 0)
+            {
+                return false;
+            }
+
+            elapsed = _timeProvider.GetElapsedTime(startingTimestamp);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
         }
     }
 }

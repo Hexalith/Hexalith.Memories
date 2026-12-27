@@ -16,6 +16,7 @@ using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore.Domain.Aggregates;
 using Hexalith.Memories.EventStore.Domain.Commands;
 using Hexalith.Memories.EventStore.Domain.Events;
+using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Server.Authentication.OperatorArtifact;
 using Hexalith.Memories.Server.Telemetry;
 using Hexalith.Memories.Server.Tenants;
@@ -47,6 +48,11 @@ internal static partial class TenantLifecycleEndpoints
                 : GrantAuthorityExpired();
         }
 
+        if (!AdmissionAuthorityFreshness.IsFresh(principal, clock, out DateTimeOffset freshnessWatermark, out _))
+        {
+            return GrantAuthorityExpired();
+        }
+
         if (ValidateTenantId(tenantId) is not null || !MemoriesTenantAggregate.IsCanonicalProvisioningTenant(tenantId))
         {
             return ErrorResults.InvalidTenantIdResult();
@@ -74,7 +80,7 @@ internal static partial class TenantLifecycleEndpoints
             return InvalidGrant();
         }
 
-        if (clock.GetUtcNow() >= principal.FreshUntilUtc)
+        if (!IsOperatorResolutionStillFresh(principal, clock, ref freshnessWatermark))
         {
             return GrantAuthorityExpired();
         }
@@ -100,13 +106,13 @@ internal static partial class TenantLifecycleEndpoints
         CancellationToken ct = wait.Token;
         try
         {
-            if (clock.GetUtcNow() >= principal.FreshUntilUtc)
+            if (!IsOperatorResolutionStillFresh(principal, clock, ref freshnessWatermark))
             {
                 return GrantAuthorityExpired();
             }
 
             TenantRegistryEntry? entry = await registry.GetTenantEntryForProvisioningAsync(tenantId, ct);
-            if (clock.GetUtcNow() >= principal.FreshUntilUtc)
+            if (!IsOperatorResolutionStillFresh(principal, clock, ref freshnessWatermark))
             {
                 return GrantAuthorityExpired();
             }
@@ -127,13 +133,15 @@ internal static partial class TenantLifecycleEndpoints
                 prior?.OperatorArtifactRevision ?? principal.ArtifactRevision);
             if (!command.IsValid() || (prior is null ? revision != change.ExpectedRevision : !command.Matches(prior)))
             {
-                return clock.GetUtcNow() < principal.FreshUntilUtc ? GrantConflict(context, revision) : GrantAuthorityExpired();
+                return IsOperatorResolutionStillFresh(principal, clock, ref freshnessWatermark)
+                    ? GrantConflict(context, revision)
+                    : GrantAuthorityExpired();
             }
 
             TenantGrantWorkflowInput input = new TenantGrantWorkflowInput(
                 command, principal.Identity, operation, ByteAether.Ulid.Ulid.New().ToString()).Protect(protection);
             string instanceId = input.InstanceId();
-            if (clock.GetUtcNow() >= principal.FreshUntilUtc)
+            if (!IsOperatorResolutionStillFresh(principal, clock, ref freshnessWatermark))
             {
                 return GrantAuthorityExpired();
             }
@@ -154,7 +162,7 @@ internal static partial class TenantLifecycleEndpoints
             }
 
             HumanOperatorResolution? current = (await lookup.AuthorizeHumanLifecycleOperationAsync(context.User, operation, ct)).Value;
-            if (current is null || clock.GetUtcNow() >= current.FreshUntilUtc)
+            if (current is null || !IsOperatorResolutionStillFresh(current, clock, ref freshnessWatermark))
             {
                 return GrantAuthorityExpired();
             }
@@ -167,7 +175,7 @@ internal static partial class TenantLifecycleEndpoints
             }
 
             TenantRegistryEntry? verified = await registry.GetTenantEntryForProvisioningAsync(tenantId, ct);
-            if (clock.GetUtcNow() >= current.FreshUntilUtc)
+            if (!IsOperatorResolutionStillFresh(current, clock, ref freshnessWatermark))
             {
                 return GrantAuthorityExpired();
             }
@@ -179,7 +187,7 @@ internal static partial class TenantLifecycleEndpoints
 
             TenantGrantOutcome outcome = state.ReadOutputAs<TenantGrantOutcome>();
             bool exact = verified.LatestGrantAmendment?.Confirms(command) == true;
-            if (clock.GetUtcNow() >= current.FreshUntilUtc)
+            if (!IsOperatorResolutionStillFresh(current, clock, ref freshnessWatermark))
             {
                 return GrantAuthorityExpired();
             }

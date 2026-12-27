@@ -19,15 +19,18 @@ public sealed class OperatorIdentityArtifactLookupService : IOperatorIdentityArt
     private readonly IOperatorIdentityArtifactReader _reader;
     private readonly IOptions<MemoriesServerAuthenticationOptions> _authOptions;
     private readonly ILogger<OperatorIdentityArtifactLookupService> _logger;
+    private readonly TimeProvider? _timeProvider;
 
     /// <summary>Initializes a new instance of the <see cref="OperatorIdentityArtifactLookupService"/> class.</summary>
     /// <param name="reader">The freshness-enforced AD-5 operator artifact reader.</param>
     /// <param name="authOptions">Server authentication options supplying the configured tenant claim name.</param>
     /// <param name="logger">The structured logger for sanitized lookup denial diagnostics.</param>
+    /// <param name="timeProvider">Optional clock used to verify freshness on every returned artifact snapshot.</param>
     public OperatorIdentityArtifactLookupService(
         IOperatorIdentityArtifactReader reader,
         IOptions<MemoriesServerAuthenticationOptions> authOptions,
-        ILogger<OperatorIdentityArtifactLookupService> logger)
+        ILogger<OperatorIdentityArtifactLookupService> logger,
+        TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(reader);
         ArgumentNullException.ThrowIfNull(authOptions);
@@ -36,6 +39,7 @@ public sealed class OperatorIdentityArtifactLookupService : IOperatorIdentityArt
         _reader = reader;
         _authOptions = authOptions;
         _logger = logger;
+        _timeProvider = timeProvider ?? (reader as DaprOperatorIdentityArtifactReader)?.TimeProvider;
     }
 
     /// <inheritdoc />
@@ -60,11 +64,10 @@ public sealed class OperatorIdentityArtifactLookupService : IOperatorIdentityArt
         }
 
         OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> artifactResult =
-            await _reader.GetCurrentAsync(cancellationToken).ConfigureAwait(false);
+            await GetFreshArtifactAsync(nameof(ResolveWorkloadAsync), cancellationToken).ConfigureAwait(false);
         if (!artifactResult.Succeeded)
         {
-            return Deny<WorkloadIdentityResolution>(
-                nameof(ResolveWorkloadAsync),
+            return OperatorArtifactLookupResult<WorkloadIdentityResolution>.Failure(
                 artifactResult.DiagnosticCode,
                 artifactResult.SanitizedMessage ?? "Operator identity artifact is unavailable.");
         }
@@ -131,11 +134,10 @@ public sealed class OperatorIdentityArtifactLookupService : IOperatorIdentityArt
         }
 
         OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> artifactResult =
-            await _reader.GetCurrentAsync(cancellationToken).ConfigureAwait(false);
+            await GetFreshArtifactAsync(nameof(ResolveHumanOperatorAsync), cancellationToken).ConfigureAwait(false);
         if (!artifactResult.Succeeded)
         {
-            return Deny<HumanOperatorResolution>(
-                nameof(ResolveHumanOperatorAsync),
+            return OperatorArtifactLookupResult<HumanOperatorResolution>.Failure(
                 artifactResult.DiagnosticCode,
                 artifactResult.SanitizedMessage ?? "Operator identity artifact is unavailable.");
         }
@@ -212,11 +214,10 @@ public sealed class OperatorIdentityArtifactLookupService : IOperatorIdentityArt
         }
 
         OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> artifactResult =
-            await _reader.GetCurrentAsync(cancellationToken).ConfigureAwait(false);
+            await GetFreshArtifactAsync(nameof(ResolvePubSubCandidateRouteAsync), cancellationToken).ConfigureAwait(false);
         if (!artifactResult.Succeeded)
         {
-            return Deny<PubSubCandidateRouteResolution>(
-                nameof(ResolvePubSubCandidateRouteAsync),
+            return OperatorArtifactLookupResult<PubSubCandidateRouteResolution>.Failure(
                 artifactResult.DiagnosticCode,
                 artifactResult.SanitizedMessage ?? "Operator identity artifact is unavailable.");
         }
@@ -231,6 +232,39 @@ public sealed class OperatorIdentityArtifactLookupService : IOperatorIdentityArt
         }
 
         return OperatorArtifactLookupResult<PubSubCandidateRouteResolution>.Success(resolution!);
+    }
+
+    private async Task<OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>> GetFreshArtifactAsync(
+        string lookupOperation,
+        CancellationToken cancellationToken)
+    {
+        if (!AdmissionAuthorityFreshness.TryGetUtcNow(_timeProvider, out _))
+        {
+            return Deny<ValidatedOperatorIdentityArtifact>(
+                lookupOperation,
+                OperatorArtifactDiagnosticCode.ArtifactStale,
+                "Operator identity artifact freshness could not be proved because clock evidence is unavailable.");
+        }
+
+        OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> artifactResult =
+            await _reader.GetCurrentAsync(cancellationToken).ConfigureAwait(false);
+        if (!artifactResult.Succeeded)
+        {
+            return Deny<ValidatedOperatorIdentityArtifact>(
+                lookupOperation,
+                artifactResult.DiagnosticCode,
+                artifactResult.SanitizedMessage ?? "Operator identity artifact is unavailable.");
+        }
+
+        if (!AdmissionAuthorityFreshness.IsFresh(artifactResult.Value, _timeProvider, out _, out _))
+        {
+            return Deny<ValidatedOperatorIdentityArtifact>(
+                lookupOperation,
+                OperatorArtifactDiagnosticCode.ArtifactStale,
+                "Operator identity artifact failed 60-second freshness verification.");
+        }
+
+        return artifactResult;
     }
 
     private OperatorArtifactLookupResult<T> Deny<T>(

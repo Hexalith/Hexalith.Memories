@@ -16,9 +16,15 @@ using Hexalith.Memories.EventStore.Domain.Aggregates;
 using Hexalith.Memories.EventStore.Domain.Events;
 using Hexalith.Memories.EventStore.Domain.States;
 using Hexalith.Memories.Server.Actors;
+using Hexalith.Memories.Server.Authentication;
+using Hexalith.Memories.Server.Authentication.OperatorArtifact;
 
 /// <summary>Reads tenant status and workload membership from a native, verified EventStore prefix.</summary>
-internal sealed class CommittedTenantAdmissionReader(Func<IAuthoritativeEventStreamReader> createSource)
+/// <param name="createSource">Factory creating the authoritative EventStore stream reader.</param>
+/// <param name="clock">Clock proving observation freshness and enforcing the 60-second revocation bound.</param>
+internal sealed class CommittedTenantAdmissionReader(
+    Func<IAuthoritativeEventStreamReader> createSource,
+    TimeProvider? clock)
 {
     private static readonly JsonSerializerOptions _json = new(JsonSerializerDefaults.Web)
     {
@@ -26,49 +32,107 @@ internal sealed class CommittedTenantAdmissionReader(Func<IAuthoritativeEventStr
         RespectRequiredConstructorParameters = true,
     };
 
-    /// <summary>Reads only the exact tenant's lifecycle stream. A missing or invalid prefix confers no authority.</summary>
-    internal async Task<CommittedTenantAdmissionState?> ReadAsync(string tenantId, CancellationToken cancellationToken)
+    /// <summary>Reads only the exact tenant's lifecycle stream. A missing, stale, or invalid prefix confers no authority.</summary>
+    /// <param name="tenantId">The canonical tenant identifier.</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <param name="revocationMaxAgeSeconds">The authoritative revocation freshness bound in seconds (must equal 60).</param>
+    /// <param name="maxReadWindow">Optional tighter remaining freshness budget for this read.</param>
+    /// <returns>The folded, freshness-stamped admission state, or <see langword="null"/> when unavailable or unprovable.</returns>
+    internal async Task<CommittedTenantAdmissionState?> ReadAsync(
+        string tenantId,
+        CancellationToken cancellationToken,
+        int revocationMaxAgeSeconds = OperatorIdentityArtifact.RequiredRevocationMaxAgeSeconds,
+        TimeSpan? maxReadWindow = null)
     {
-        if (!MemoriesTenantAggregate.IsCanonicalProvisioningTenant(tenantId))
+        if (!MemoriesTenantAggregate.IsCanonicalProvisioningTenant(tenantId)
+            || revocationMaxAgeSeconds != AdmissionAuthorityFreshness.RequiredMaxAgeSeconds
+            || !AdmissionAuthorityFreshness.TryGetUtcNow(clock, out DateTimeOffset readStartedUtc))
         {
             return null;
+        }
+
+        TimeSpan readBound = AdmissionAuthorityFreshness.RequiredMaxAge;
+        if (maxReadWindow is { } window)
+        {
+            if (window <= TimeSpan.Zero || window > readBound)
+            {
+                return null;
+            }
+
+            readBound = window;
         }
 
         var expected = new AggregateIdentity(tenantId, MemoriesDomain.Tenants, tenantId);
         try
         {
-            AuthoritativeStreamReadResult result = await createSource().ReadAsync(expected, cancellationToken).ConfigureAwait(false);
-            if (!result.IsAuthoritative
-                || result.Stream is not { NativeProof: { Erased: false, RetainedFloor: 1 } proof } stream
-                || stream.Identity != expected || proof.TenantId != tenantId || proof.Domain != expected.Domain
-                || proof.AggregateId != tenantId || proof.HeadSequence != stream.Head || stream.Head <= 0
-                || stream.Head != stream.Events.Count)
+            using var readDeadline = new CancellationTokenSource(readBound, clock!);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, readDeadline.Token);
+
+            AuthoritativeStreamReadResult result = await createSource().ReadAsync(expected, linkedCts.Token).ConfigureAwait(false);
+            if (!AdmissionAuthorityFreshness.TryGetUtcNow(clock, out DateTimeOffset readCompletedUtc)
+                || readCompletedUtc < readStartedUtc)
             {
                 return null;
             }
 
-            return Fold(stream, tenantId, cancellationToken);
+            if (!result.IsAuthoritative
+                || result.Stream is not { NativeProof: { Erased: false, RetainedFloor: 1 } proof } stream
+                || stream.Identity != expected || proof.TenantId != tenantId || proof.Domain != expected.Domain
+                || proof.AggregateId != tenantId || proof.HeadSequence != stream.Head || stream.Head <= 0
+                || stream.Head != stream.Events.Count
+                || !AdmissionAuthorityFreshness.IsValidTimestamp(stream.ObservedAt)
+                || stream.ObservedAt > readCompletedUtc)
+            {
+                return null;
+            }
+
+            DateTimeOffset effectiveObservedUtc = stream.ObservedAt < readStartedUtc
+                ? stream.ObservedAt
+                : readStartedUtc;
+            if (!AdmissionAuthorityFreshness.TryComputeFreshUntil(
+                    effectiveObservedUtc,
+                    DateTimeOffset.MaxValue,
+                    revocationMaxAgeSeconds,
+                    out DateTimeOffset freshUntilUtc)
+                || readCompletedUtc >= freshUntilUtc)
+            {
+                return null;
+            }
+
+            return Fold(stream, tenantId, effectiveObservedUtc, revocationMaxAgeSeconds, cancellationToken);
         }
         catch (Exception exception) when (exception is JsonException or HttpRequestException or InvalidOperationException
-            || exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+            || (exception is OperationCanceledException && !cancellationToken.IsCancellationRequested))
         {
             return null;
         }
     }
 
     private static CommittedTenantAdmissionState? Fold(
-        AuthoritativeEventStream stream, string tenantId, CancellationToken cancellationToken)
+        AuthoritativeEventStream stream,
+        string tenantId,
+        DateTimeOffset effectiveObservedUtc,
+        int revocationMaxAgeSeconds,
+        CancellationToken cancellationToken)
     {
         var state = new MemoriesTenantAggregateState();
         IReadOnlyList<string>? registeredAppIds = null;
+        DateTimeOffset lastCommittedChangeAtUtc = default;
         for (int index = 0; index < stream.Events.Count; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             StreamReadEvent item = stream.Events[index];
             if (item.SequenceNumber != index + 1L || item.SerializationFormat != "json"
-                || item.PayloadVersion is not (null or 1))
+                || item.PayloadVersion is not (null or 1)
+                || !AdmissionAuthorityFreshness.IsValidTimestamp(item.Timestamp)
+                || item.Timestamp > stream.ObservedAt + AdmissionAuthorityFreshness.MaxEventClockSkew)
             {
                 return null;
+            }
+
+            if (item.Timestamp > lastCommittedChangeAtUtc)
+            {
+                lastCommittedChangeAtUtc = item.Timestamp;
             }
 
             const string tenantEventNamespace = "Hexalith.Memories.EventStore.Domain.Events.";
@@ -114,17 +178,26 @@ internal sealed class CommittedTenantAdmissionReader(Func<IAuthoritativeEventStr
             }
         }
 
+        if (!AdmissionAuthorityFreshness.IsValidTimestamp(lastCommittedChangeAtUtc))
+        {
+            return null;
+        }
+
         return new(state.Status, state.LatestGrantAmendment?.AppIds ?? registeredAppIds ?? [],
             state.ProvisioningAttemptId, state.InitiatingPrincipal,
             state.SchemaGeneration is > 0 && state.EmbeddingConfigurationEpoch is > 0
                 ? new TenantProjectionPair(state.SchemaGeneration.Value, state.EmbeddingConfigurationEpoch.Value)
-                : null);
+                : null,
+            effectiveObservedUtc,
+            lastCommittedChangeAtUtc,
+            revocationMaxAgeSeconds);
     }
 
     private static bool IsValidRegistration(TenantRegisteredEvent registration, string tenantId)
     {
         if ((registration.SchemaGeneration, registration.EmbeddingConfigurationEpoch) is not ((null, null) or (> 0, > 0))
             || registration.TenantId != tenantId || string.IsNullOrWhiteSpace(registration.DisplayName)
+            || !AdmissionAuthorityFreshness.IsValidTimestamp(registration.RegisteredAt)
             || !TenantProvisioningGrant.IsCanonical(registration.GrantAppIds))
         {
             return false;
@@ -142,6 +215,11 @@ internal sealed class CommittedTenantAdmissionReader(Func<IAuthoritativeEventStr
 
     private static bool IsValidStatusChange(MemoriesTenantAggregateState state, TenantLifecycleStatusUpdatedEvent change)
     {
+        if (!AdmissionAuthorityFreshness.IsValidTimestamp(change.UpdatedAt))
+        {
+            return false;
+        }
+
         if (state.ProvisioningAttemptId is null)
         {
             // Legacy registrations predate owner-bound transitions.

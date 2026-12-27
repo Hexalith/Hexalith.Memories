@@ -35,6 +35,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Microsoft.IdentityModel.JsonWebTokens;
 
 using NSubstitute;
@@ -67,9 +68,15 @@ public sealed class TrustedInternalAdmissionTests
             return Task.CompletedTask;
         });
 
-        await middleware.InvokeAsync(request, Transport(dapr), Gate(source), _authentication);
+        await middleware.InvokeAsync(request, Transport(dapr), Gate(source), _authentication, new FakeTimeProvider(DateTimeOffset.UnixEpoch));
 
-        observed.ShouldBe(new TrustedInternalPrincipal(Tenant, "system:canonical-worker", "delegated-user"));
+        observed.ShouldBe(new TrustedInternalPrincipal(
+            Tenant,
+            "system:canonical-worker",
+            "delegated-user",
+            DateTimeOffset.UnixEpoch.AddSeconds(60),
+            DateTimeOffset.UnixEpoch,
+            DateTimeOffset.UnixEpoch));
         await source.Received(1).ReadAsync(Arg.Is<AggregateIdentity>(identity => identity.TenantId == Tenant), Arg.Any<CancellationToken>());
     }
 
@@ -179,7 +186,7 @@ public sealed class TrustedInternalAdmissionTests
 
         var middleware = new TrustedInternalAdmissionMiddleware(_ => throw new InvalidOperationException("Handler dispatched"));
 
-        await middleware.InvokeAsync(request, Transport(dapr), Gate(source, artifact), _authentication);
+        await middleware.InvokeAsync(request, Transport(dapr), Gate(source, artifact), _authentication, new FakeTimeProvider(DateTimeOffset.UnixEpoch));
 
         request.Response.StatusCode.ShouldBe(StatusCodes.Status403Forbidden);
         request.Response.Body.Position = 0;
@@ -211,15 +218,16 @@ public sealed class TrustedInternalAdmissionTests
         });
         IAuthoritativeEventStreamReader source = Source(null);
 
-        await middleware.InvokeAsync(request, Transport(LocalDapr(), enrolled: false), Gate(source), _authentication);
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        await middleware.InvokeAsync(request, Transport(LocalDapr(), enrolled: false), Gate(source, clock: clock), _authentication, clock);
         request.SetEndpoint(new Endpoint(null, EndpointMetadataCollection.Empty, "other route"));
-        await middleware.InvokeAsync(request, Transport(LocalDapr()), Gate(source), _authentication);
+        await middleware.InvokeAsync(request, Transport(LocalDapr()), Gate(source, clock: clock), _authentication, clock);
 
         request.SetEndpoint(new Endpoint(null, new EndpointMetadataCollection(TrustedInternalAdmissionMiddleware.CaseList), "case list"));
         request.Request.Headers.Remove("dapr-caller-app-id");
         request.Request.Headers.Remove("dapr-caller-namespace");
         request.Request.Headers.Remove("dapr-callee-app-id");
-        await middleware.InvokeAsync(request, Transport(LocalDapr()), Gate(source), _authentication);
+        await middleware.InvokeAsync(request, Transport(LocalDapr()), Gate(source, clock: clock), _authentication, clock);
 
         dispatched.ShouldBe(3);
         source.ReceivedCalls().ShouldBeEmpty();
@@ -406,6 +414,12 @@ public sealed class TrustedInternalAdmissionTests
         return reader;
     }
 
-    private static TrustedInternalAdmission Gate(IAuthoritativeEventStreamReader source, IOperatorIdentityArtifactLookup? artifact = null)
-        => new(artifact ?? Artifact(), new CommittedTenantAdmissionReader(() => source));
+    private static TrustedInternalAdmission Gate(
+        IAuthoritativeEventStreamReader source,
+        IOperatorIdentityArtifactLookup? artifact = null,
+        TimeProvider? clock = null)
+    {
+        TimeProvider effectiveClock = clock ?? new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        return new(artifact ?? Artifact(), new CommittedTenantAdmissionReader(() => source, effectiveClock), effectiveClock);
+    }
 }

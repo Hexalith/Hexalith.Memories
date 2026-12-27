@@ -114,10 +114,15 @@ internal static class MemoriesServerServiceCollectionExtensions
         builder.Services.AddSingleton<IValidateOptions<OperatorIdentityArtifactOptions>, ValidateOperatorIdentityArtifactOptions>();
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<IOperatorIdentityArtifactReader, DaprOperatorIdentityArtifactReader>();
-        builder.Services.AddSingleton<IOperatorIdentityArtifactLookup, OperatorIdentityArtifactLookupService>();
+        builder.Services.AddSingleton<IOperatorIdentityArtifactLookup>(static services => new OperatorIdentityArtifactLookupService(
+            services.GetRequiredService<IOperatorIdentityArtifactReader>(),
+            services.GetRequiredService<IOptions<MemoriesServerAuthenticationOptions>>(),
+            services.GetRequiredService<ILogger<OperatorIdentityArtifactLookupService>>(),
+            services.GetRequiredService<TimeProvider>()));
         IHttpClientBuilder authoritativeReads = builder.AddMemoriesTenantAdmissionReader();
         builder.Services.AddTransient<CommittedTenantAdmissionReader>(static services => new(
-            services.GetRequiredService<IAuthoritativeEventStreamReader>));
+            services.GetRequiredService<IAuthoritativeEventStreamReader>,
+            services.GetRequiredService<TimeProvider>()));
         builder.Services.AddTransient<TrustedInternalAdmission>();
         builder.Services.AddSingleton<TrustedInternalTransport>();
         builder.Services.AddEventStoreReadModelStore();
@@ -165,9 +170,12 @@ internal static class MemoriesServerServiceCollectionExtensions
             .AddJwtBearer();
         builder.Services.AddAuthorizationBuilder()
             .AddPolicy(TrustedInternalAdmissionMiddleware.PolicyName, policy => policy.RequireAssertion(context =>
-                context.User.Identities.Any(identity => identity.IsAuthenticated)
-                || (context.Resource is HttpContext httpContext
-                    && TrustedInternalAdmissionMiddleware.GetPrincipal(httpContext) is not null)))
+                context.Resource is HttpContext workloadContext
+                && TrustedInternalAdmissionMiddleware.HasWorkloadAdmissionContext(workloadContext)
+                    ? TrustedInternalAdmissionMiddleware.GetPrincipal(workloadContext) is not null
+                    : context.User.Identities.Any(identity => identity.IsAuthenticated)
+                        || (context.Resource is HttpContext httpContext
+                            && TrustedInternalAdmissionMiddleware.GetPrincipal(httpContext) is not null)))
             .SetFallbackPolicy(new AuthorizationPolicyBuilder()
                 .RequireAuthenticatedUser()
                 .Build());

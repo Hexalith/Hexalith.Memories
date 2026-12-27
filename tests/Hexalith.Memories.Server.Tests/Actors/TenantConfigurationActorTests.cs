@@ -21,6 +21,7 @@ using Hexalith.Memories.Server.Tests.EventStoreIntegration;
 
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
@@ -71,12 +72,12 @@ public class TenantConfigurationActorTests
         ActorHost host = ActorHost.CreateForTest<TenantConfigurationActor>(
             new ActorTestOptions { ActorId = new ActorId(registration.TenantId) });
         var actor = new TenantConfigurationActor(host, NullLogger<TenantConfigurationActor>.Instance,
-            tenantReader: new CommittedTenantAdmissionReader(() => source));
+            tenantReader: new CommittedTenantAdmissionReader(() => source, new FakeTimeProvider(DateTimeOffset.UnixEpoch)));
 
         (await actor.GetProjectionPairAsync(TestContext.Current.CancellationToken))
             .ShouldBe(expected ? new TenantProjectionPair(3, 5) : null);
 
-        await source.Received(1).ReadAsync(stream.Identity, TestContext.Current.CancellationToken);
+        await source.Received(1).ReadAsync(stream.Identity, Arg.Any<CancellationToken>());
     }
 
     [Fact]

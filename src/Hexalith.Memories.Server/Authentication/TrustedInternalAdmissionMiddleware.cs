@@ -28,7 +28,8 @@ internal sealed class TrustedInternalAdmissionMiddleware(RequestDelegate next)
         HttpContext context,
         TrustedInternalTransport transport,
         TrustedInternalAdmission admission,
-        IOptions<MemoriesServerAuthenticationOptions> authenticationOptions)
+        IOptions<MemoriesServerAuthenticationOptions> authenticationOptions,
+        TimeProvider? clock = null)
     {
         if (!transport.IsEnrolled || !IsCaseList(context)
             || !TrustedInternalTransport.PresentsInvocationMetadata(context.Request))
@@ -37,26 +38,40 @@ internal sealed class TrustedInternalAdmissionMiddleware(RequestDelegate next)
             return;
         }
 
+        TimeProvider? effectiveClock = clock ?? context.RequestServices?.GetService<TimeProvider>();
         string? tenantId = context.Request.RouteValues["tenantId"] as string;
         string? appId = await transport.AuthenticateInvocationAsync(context).ConfigureAwait(false);
-        if (tenantId is null || appId is null
+        if (effectiveClock is null
+            || tenantId is null || appId is null
             || !TryResolveDelegation(context, tenantId, authenticationOptions.Value.TenantClaimName, out string? subject)
             || await admission.AuthorizeAsync(appId, tenantId, subject, null, context.RequestAborted).ConfigureAwait(false)
-                is not { } principal)
+                is not { } principal
+            || !AdmissionAuthorityFreshness.IsFresh(principal, effectiveClock))
         {
             await ErrorResults.TenantForbiddenResult().ExecuteAsync(context).ConfigureAwait(false);
             return;
         }
 
-        context.Items[_principalKey] = principal;
+        context.Items[_principalKey] = (principal, effectiveClock);
         await next(context).ConfigureAwait(false);
     }
 
-    /// <summary>Reads the admitted workload principal only for the matching enrolled operation.</summary>
+    /// <summary>Determines whether the current request entered trusted-internal workload admission for the enrolled operation.</summary>
+    internal static bool HasWorkloadAdmissionContext(HttpContext context)
+        => IsCaseList(context) && context.Items.ContainsKey(_principalKey);
+
+    /// <summary>Reads the admitted workload principal only for the matching enrolled operation while freshness still holds.</summary>
     internal static TrustedInternalPrincipal? GetPrincipal(HttpContext context)
-        => IsCaseList(context) && context.Items.TryGetValue(_principalKey, out object? value)
-            ? value as TrustedInternalPrincipal
-            : null;
+    {
+        if (!IsCaseList(context)
+            || !context.Items.TryGetValue(_principalKey, out object? value)
+            || value is not (TrustedInternalPrincipal principal, TimeProvider clock))
+        {
+            return null;
+        }
+
+        return AdmissionAuthorityFreshness.IsFresh(principal, clock) ? principal : null;
+    }
 
     private static bool IsCaseList(HttpContext context)
         => HttpMethods.IsGet(context.Request.Method) && context.GetEndpoint()?.Metadata.Contains(CaseList) == true;

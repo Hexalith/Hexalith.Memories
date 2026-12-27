@@ -178,9 +178,11 @@ public sealed class PubSubDeliveryAdmissionTests
     private static IAuthoritativeEventStreamReader Source(string failure)
     {
         var source = Substitute.For<IAuthoritativeEventStreamReader>();
-        AuthoritativeEventStream stream = Stream(
-            Registration(failure == "missing-grant" ? [] : [Publisher]),
-            Status(failure == "inactive" ? TenantStatus.Provisioning : TenantStatus.Active));
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        AuthoritativeEventStream stream = StreamAt(
+            now,
+            Registration(failure == "missing-grant" ? [] : [Publisher]) with { RegisteredAt = now.AddSeconds(-10) },
+            Status(failure == "inactive" ? TenantStatus.Provisioning : TenantStatus.Active) with { UpdatedAt = now.AddSeconds(-5) });
         if (failure == "missing-proof")
         {
             stream = stream with { NativeProof = null };

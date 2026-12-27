@@ -15,7 +15,8 @@ internal sealed class PubSubDeliveryAdmission(
     PubSubTransportBinding binding,
     IHttpContextAccessor contextAccessor,
     IOperatorIdentityArtifactLookup artifacts,
-    TrustedInternalAdmission workloads) : IPubSubDeliveryAdmission
+    TrustedInternalAdmission workloads,
+    TimeProvider? clock) : IPubSubDeliveryAdmission
 {
     /// <inheritdoc />
     public async Task<PubSubDeliveryAdmissionResult> AdmitAsync(string? declaredTenantId, CancellationToken cancellationToken)
@@ -29,14 +30,28 @@ internal sealed class PubSubDeliveryAdmission(
             return new(null, false, "channel-unavailable");
         }
 
+        if (!AdmissionAuthorityFreshness.TryGetUtcNow(clock, out DateTimeOffset checkStartedUtc))
+        {
+            return new(null, true, "channel-proof-unavailable");
+        }
+
         OperatorArtifactLookupResult<PubSubCandidateRouteResolution> result = await artifacts.ResolvePubSubCandidateRouteAsync(
             channel.SubscribingComponent, channel.Topic, channel.AuthenticatedPublisher, cancellationToken).ConfigureAwait(false);
         if (!result.Succeeded || result.Value is not { } route || route.Channel != channel)
         {
             return result.DiagnosticCode is OperatorArtifactDiagnosticCode.ArtifactUnavailable
                 or OperatorArtifactDiagnosticCode.ArtifactStale
+                or OperatorArtifactDiagnosticCode.ArtifactExpired
+                or OperatorArtifactDiagnosticCode.ArtifactNotYetValid
+                or OperatorArtifactDiagnosticCode.InvalidRevocationBound
                 ? new(null, true, "channel-proof-unavailable")
                 : new(null, false, "channel-route-denied");
+        }
+
+        if (!AdmissionAuthorityFreshness.IsFresh(route, clock, out DateTimeOffset afterRouteUtc, out TimeSpan remainingRouteWindow)
+            || afterRouteUtc < checkStartedUtc)
+        {
+            return new(null, true, "channel-proof-unavailable");
         }
 
         if (declaredTenantId is not null && !string.Equals(declaredTenantId, route.CandidateTenantId, StringComparison.Ordinal))
@@ -44,11 +59,33 @@ internal sealed class PubSubDeliveryAdmission(
             return new(null, false, "tenant-declaration-mismatch");
         }
 
-        TrustedInternalPrincipal? admitted = await workloads.AuthorizeAsync(
-            channel.AuthenticatedPublisher, route.CandidateTenantId, delegatedSubject: null, provisioning: null,
-            cancellationToken, requiredArtifactRevision: route.ArtifactRevision).ConfigureAwait(false);
-        return admitted is null
-            ? new(null, true, "workload-admission-refused")
-            : new(admitted.TenantId, false, null);
+        TrustedInternalPrincipal? admitted;
+        try
+        {
+            using var routeDeadline = new CancellationTokenSource(remainingRouteWindow, clock!);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, routeDeadline.Token);
+            admitted = await workloads.AuthorizeAsync(
+                channel.AuthenticatedPublisher, route.CandidateTenantId, delegatedSubject: null, provisioning: null,
+                linkedCts.Token, requiredArtifactRevision: route.ArtifactRevision).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new(null, true, "channel-proof-unavailable");
+        }
+
+        if (admitted is null)
+        {
+            return new(null, true, "workload-admission-refused");
+        }
+
+        if (!AdmissionAuthorityFreshness.IsFresh(route, clock, out DateTimeOffset finalRouteUtc, out _)
+            || finalRouteUtc < afterRouteUtc
+            || !AdmissionAuthorityFreshness.IsFresh(admitted, clock, out DateTimeOffset finalAdmittedUtc)
+            || finalAdmittedUtc < finalRouteUtc)
+        {
+            return new(null, true, "channel-proof-unavailable");
+        }
+
+        return new(admitted.TenantId, false, null);
     }
 }

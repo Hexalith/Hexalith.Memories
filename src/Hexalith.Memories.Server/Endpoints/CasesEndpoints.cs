@@ -81,9 +81,16 @@ internal static class CasesEndpoints
             string tenantId,
             int? limit,
             string? name,
+            HttpContext httpContext,
             CaseService caseService,
             CancellationToken cancellationToken) =>
         {
+            if (TrustedInternalAdmissionMiddleware.HasWorkloadAdmissionContext(httpContext)
+                && TrustedInternalAdmissionMiddleware.GetPrincipal(httpContext) is null)
+            {
+                return ErrorResults.TenantForbiddenResult();
+            }
+
             try
             {
                 TenantIdGuard.Validate(tenantId);

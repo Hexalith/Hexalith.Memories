@@ -246,7 +246,8 @@ internal sealed class RetentionScenario
         return new OperatorIdentityArtifactLookupService(
             reader,
             Options.Create(new MemoriesServerAuthenticationOptions()),
-            NullLogger<OperatorIdentityArtifactLookupService>.Instance);
+            NullLogger<OperatorIdentityArtifactLookupService>.Instance,
+            Clock);
     }
 
     private IOperatorIdentityArtifactReader CreateMockReader()

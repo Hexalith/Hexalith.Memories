@@ -18,6 +18,8 @@ using Hexalith.Memories.EventStore.Domain.Events;
 using Hexalith.Memories.Server.Actors;
 using Hexalith.Memories.Server.EventStoreIntegration;
 
+using Microsoft.Extensions.Time.Testing;
+
 using NSubstitute;
 using Shouldly;
 
@@ -144,10 +146,83 @@ public sealed class CommittedTenantAdmissionReaderTests
     public async Task RefusesNoncanonicalTenantBeforeRequestingSource()
     {
         IAuthoritativeEventStreamReader source = Substitute.For<IAuthoritativeEventStreamReader>();
-        var reader = new CommittedTenantAdmissionReader(() => source);
+        var reader = new CommittedTenantAdmissionReader(() => source, new FakeTimeProvider(_now));
 
         (await reader.ReadAsync("Tenant-A", TestContext.Current.CancellationToken)).ShouldBeNull();
         source.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("missing-clock")]
+    [InlineData("missing-observed-at")]
+    [InlineData("future-observed-at")]
+    [InlineData("stale-observed-at")]
+    [InlineData("missing-event-timestamp")]
+    [InlineData("future-event-timestamp")]
+    [InlineData("missing-registered-at")]
+    [InlineData("missing-updated-at")]
+    [InlineData("invalid-revocation-bound")]
+    [InlineData("slow-read-exceeds-60s")]
+    [InlineData("clock-regression")]
+    public async Task RejectsMissingChangeTimeMissingClockOrStaleObservation(string failure)
+    {
+        var clock = new FakeTimeProvider(_now.AddMinutes(10));
+        DateTimeOffset now = clock.GetUtcNow();
+        TenantRegisteredEvent registration = failure == "missing-registered-at"
+            ? Registration([Worker]) with { RegisteredAt = default }
+            : Registration([Worker]) with { RegisteredAt = now.AddSeconds(-10) };
+        TenantLifecycleStatusUpdatedEvent active = failure == "missing-updated-at"
+            ? Status(TenantStatus.Active) with { UpdatedAt = default }
+            : Status(TenantStatus.Active) with { UpdatedAt = now.AddSeconds(-5) };
+        AuthoritativeEventStream stream = StreamAt(now, registration, active);
+        stream = failure switch
+        {
+            "missing-observed-at" => stream with { ObservedAt = default },
+            "future-observed-at" => stream with { ObservedAt = now.AddSeconds(1) },
+            "stale-observed-at" => stream with { ObservedAt = now.AddSeconds(-60) },
+            "missing-event-timestamp" => stream with { Events = [stream.Events[0], stream.Events[1] with { Timestamp = default }] },
+            "future-event-timestamp" => stream with { Events = [stream.Events[0], stream.Events[1] with { Timestamp = now.AddSeconds(2) }] },
+            _ => stream,
+        };
+
+        DateTimeOffset mutableNow = now;
+        TimeProvider? effectiveClock = failure switch
+        {
+            "missing-clock" => null,
+            "clock-regression" => CreateMutableClock(() => mutableNow),
+            _ => clock,
+        };
+        IAuthoritativeEventStreamReader source = Substitute.For<IAuthoritativeEventStreamReader>();
+        source.ReadAsync(new AggregateIdentity(Tenant, MemoriesDomain.Tenants, Tenant), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                if (failure == "slow-read-exceeds-60s")
+                {
+                    clock.Advance(TimeSpan.FromSeconds(60));
+                }
+                else if (failure == "clock-regression")
+                {
+                    mutableNow = now.AddSeconds(-1);
+                }
+
+                return Task.FromResult(new AuthoritativeStreamReadResult(stream, null));
+            });
+
+        var reader = new CommittedTenantAdmissionReader(() => source, effectiveClock);
+        int maxAge = failure == "invalid-revocation-bound" ? 61 : 60;
+        (await reader.ReadAsync(Tenant, TestContext.Current.CancellationToken, maxAge)).ShouldBeNull();
+    }
+
+    internal static AuthoritativeEventStream StreamAt(DateTimeOffset at, params object[] payloads)
+    {
+        StreamReadEvent[] events = [.. payloads.Select((payload, index) => new StreamReadEvent(
+            index + 1, payload.GetType().FullName!, JsonSerializer.SerializeToUtf8Bytes(payload, JsonSerializerOptions.Web),
+            "json", 1, $"id-{index}", null, null, at, null))];
+        return new(new(Tenant, MemoriesDomain.Tenants, Tenant), events.Length, at, events, "observation")
+        {
+            NativeProof = new(1, Tenant, MemoriesDomain.Tenants, Tenant, "incarnation", events.Length,
+                events[^1].MessageId, "digest", 1, false),
+        };
     }
 
     internal static TenantRegisteredEvent Registration(IReadOnlyList<string> apps)
@@ -201,6 +276,16 @@ public sealed class CommittedTenantAdmissionReaderTests
         IAuthoritativeEventStreamReader source = Substitute.For<IAuthoritativeEventStreamReader>();
         source.ReadAsync(new AggregateIdentity(Tenant, MemoriesDomain.Tenants, Tenant), Arg.Any<CancellationToken>())
             .Returns(new AuthoritativeStreamReadResult(stream, stream is null ? "unavailable" : null));
-        return await new CommittedTenantAdmissionReader(() => source).ReadAsync(Tenant, TestContext.Current.CancellationToken);
+        return await new CommittedTenantAdmissionReader(() => source, new FakeTimeProvider(_now))
+            .ReadAsync(Tenant, TestContext.Current.CancellationToken);
+    }
+
+    private static TimeProvider CreateMutableClock(Func<DateTimeOffset> getNow)
+    {
+        TimeProvider provider = Substitute.For<TimeProvider>();
+        provider.GetUtcNow().Returns(_ => getNow());
+        provider.CreateTimer(Arg.Any<TimerCallback>(), Arg.Any<object?>(), Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>())
+            .Returns(_ => Substitute.For<ITimer>());
+        return provider;
     }
 }
