@@ -1,6 +1,7 @@
 namespace Hexalith.Memories.Server.Tests.Search;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Server.Adapters.Redis;
 using Hexalith.Memories.Server.Search;
 
 using Shouldly;
@@ -14,7 +15,9 @@ public class NaturalLanguageSemanticSearchServiceTests
     {
         RedisValue[] fields = ["content", "file:///source.md", "file"];
 
-        NaturalLanguageSemanticSearchService.HasRequiredEnrichmentFields(fields).ShouldBeTrue();
+        RedisSyntacticEnrichmentAdapter.HasRequiredEnrichmentFields(fields).ShouldBeTrue();
+        NaturalLanguageSemanticSearchService.HasRequiredEnrichmentFields(
+            new SyntacticEnrichmentRecord("content", "file:///source.md", "file", null, null)).ShouldBeTrue();
     }
 
     [Fact]
@@ -22,7 +25,9 @@ public class NaturalLanguageSemanticSearchServiceTests
     {
         RedisValue[] fields = [RedisValue.Null, "file:///source.md", "file"];
 
-        NaturalLanguageSemanticSearchService.HasRequiredEnrichmentFields(fields).ShouldBeFalse();
+        RedisSyntacticEnrichmentAdapter.HasRequiredEnrichmentFields(fields).ShouldBeFalse();
+        NaturalLanguageSemanticSearchService.HasRequiredEnrichmentFields(
+            new SyntacticEnrichmentRecord(null, "file:///source.md", "file", null, null)).ShouldBeFalse();
     }
 
     [Fact]

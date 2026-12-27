@@ -9,6 +9,7 @@ using System.IO;
 using System.Text.Json;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Server.Adapters.Redis;
 using Hexalith.Memories.Server.Search;
 
 using Microsoft.AspNetCore.Http;
@@ -41,7 +42,7 @@ public class SearchEndpointDegradationTests
     {
         RedisServerException ex = Hexalith.Memories.Server.Tests.RedisExceptionFactory.CreateServerException(message);
 
-        SearchEndpointDegradationLog.IsTransientRedisError(ex).ShouldBeTrue();
+        RediSearchErrorClassifier.IsTransientRedisError(ex).ShouldBeTrue();
     }
 
     [Theory]
@@ -55,7 +56,7 @@ public class SearchEndpointDegradationTests
         // conditions handled by SyntacticSearchService as empty results — NOT unavailability.
         RedisServerException ex = Hexalith.Memories.Server.Tests.RedisExceptionFactory.CreateServerException(message);
 
-        SearchEndpointDegradationLog.IsTransientRedisError(ex).ShouldBeFalse();
+        RediSearchErrorClassifier.IsTransientRedisError(ex).ShouldBeFalse();
     }
 
     [Theory]
@@ -66,7 +67,7 @@ public class SearchEndpointDegradationTests
     {
         RedisServerException ex = Hexalith.Memories.Server.Tests.RedisExceptionFactory.CreateServerException(message);
 
-        SearchEndpointDegradationLog.IsTransientRedisError(ex).ShouldBeFalse();
+        RediSearchErrorClassifier.IsTransientRedisError(ex).ShouldBeFalse();
     }
 
     [Theory]
@@ -76,13 +77,13 @@ public class SearchEndpointDegradationTests
     {
         RedisServerException ex = Hexalith.Memories.Server.Tests.RedisExceptionFactory.CreateServerException(message);
 
-        SearchEndpointDegradationLog.IsTransientRedisError(ex).ShouldBeFalse();
+        RediSearchErrorClassifier.IsTransientRedisError(ex).ShouldBeFalse();
     }
 
     [Fact]
     public void IsTransientRedisError_NullException_ShouldThrow()
     {
-        Should.Throw<ArgumentNullException>(() => SearchEndpointDegradationLog.IsTransientRedisError(null!));
+        Should.Throw<ArgumentNullException>(() => RediSearchErrorClassifier.IsTransientRedisError(null!));
     }
 
     // ============================================================================================
@@ -145,8 +146,16 @@ public class SearchEndpointDegradationTests
     [Fact]
     public void DescribeFailureReason_WithTransientRedisServerException_ShouldPreferTransientKeyword()
     {
-        SearchEndpointDegradationLog.DescribeFailureReason(
+        RediSearchErrorClassifier.DescribeFailureReason(
             Hexalith.Memories.Server.Tests.RedisExceptionFactory.CreateServerException("LOADING Redis is loading the dataset in memory"))
+            .ShouldBe("LOADING");
+    }
+
+    [Fact]
+    public void DescribeFailureReason_WithProviderNeutralUnavailableException_ShouldReturnNormalizedReason()
+    {
+        SearchEndpointDegradationLog.DescribeFailureReason(
+            new SearchBackendUnavailableException("Backend warming up", "LOADING"))
             .ShouldBe("LOADING");
     }
 

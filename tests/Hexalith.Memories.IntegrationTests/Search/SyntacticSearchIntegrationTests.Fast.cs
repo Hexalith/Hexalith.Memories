@@ -7,6 +7,7 @@ using DotNet.Testcontainers.Containers;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
 using Hexalith.Memories.Server.Activities.Indexing;
+using Hexalith.Memories.Server.Adapters.Redis;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Search;
@@ -311,10 +312,10 @@ public sealed partial class SyntacticSearchIntegrationTests
         }
 
         using ConnectionMultiplexer connection = await ConnectAsync(resp3);
-        SyntacticSearchService service = new(connection, NullLogger<SyntacticSearchService>.Instance);
+        SyntacticSearchService service = CreateService(connection);
         int[] eligible = Enumerable.Range(0, documentCount).Where(i => !graphScoped || i % 5 != 1).ToArray();
-        RedisKey[]? graphKeys = graphScoped
-            ? eligible.Select(i => (RedisKey)IndexSchemaDefinitions.BuildSyntacticKey(tenantId, $"mu-{i:D3}")).ToArray()
+        string[]? graphKeys = graphScoped
+            ? eligible.Select(i => IndexSchemaDefinitions.BuildSyntacticKey(tenantId, $"mu-{i:D3}")).ToArray()
             : null;
         string[] expected = eligible.OrderByDescending(i => i % 3).ThenBy(i => i)
             .Select(i => $"mu-{i:D3}").ToArray();
@@ -364,9 +365,9 @@ public sealed partial class SyntacticSearchIntegrationTests
         }
 
         using ConnectionMultiplexer connection = await ConnectAsync(resp3);
-        SyntacticSearchService service = new(connection, NullLogger<SyntacticSearchService>.Instance);
-        RedisKey[]? graphKeys = graphScoped
-            ? Enumerable.Range(0, documentCount).Select(i => (RedisKey)IndexSchemaDefinitions.BuildSyntacticKey(tenantId, $"mu-{i}")).ToArray()
+        SyntacticSearchService service = CreateService(connection);
+        string[]? graphKeys = graphScoped
+            ? Enumerable.Range(0, documentCount).Select(i => IndexSchemaDefinitions.BuildSyntacticKey(tenantId, $"mu-{i}")).ToArray()
             : null;
         var query = new SearchQuery { TenantId = tenantId, Query = "rawpagingrank", MaxResults = documentCount };
         SearchResult baseline = await service.SearchAsync(query, graphKeys);
@@ -405,8 +406,8 @@ public sealed partial class SyntacticSearchIntegrationTests
         string tenantId = $"tenant-{Guid.NewGuid():N}";
         await SeedDocumentAsync(tenantId, "mu-warning", "warning searchable content");
         using ConnectionMultiplexer connection = await ConnectAsync(resp3);
-        SyntacticSearchService service = new(connection, NullLogger<SyntacticSearchService>.Instance);
-        RedisKey key = IndexSchemaDefinitions.BuildSyntacticKey(tenantId, "mu-warning");
+        SyntacticSearchService service = CreateService(connection);
+        string key = IndexSchemaDefinitions.BuildSyntacticKey(tenantId, "mu-warning");
 
         SearchResult result = await service.SearchAsync(
             new SearchQuery { TenantId = tenantId, Query = "warning" }, graphScoped ? [key] : null);
@@ -425,10 +426,10 @@ public sealed partial class SyntacticSearchIntegrationTests
         string tenantId = $"tenant-{Guid.NewGuid():N}";
         await SeedDocumentAsync(tenantId, "mu-whitespace", "whitespace case compatibility");
         using ConnectionMultiplexer connection = await ConnectAsync(resp3);
-        RedisKey key = IndexSchemaDefinitions.BuildSyntacticKey(tenantId, "mu-whitespace");
+        string key = IndexSchemaDefinitions.BuildSyntacticKey(tenantId, "mu-whitespace");
         await connection.GetDatabase().HashSetAsync(key, "caseId", " \t ");
         (await connection.GetDatabase().HashGetAsync(key, "caseId")).ToString().ShouldBe(" \t ");
-        SyntacticSearchService service = new(connection, NullLogger<SyntacticSearchService>.Instance);
+        SyntacticSearchService service = CreateService(connection);
 
         SearchResult result = await service.SearchAsync(
             new SearchQuery { TenantId = tenantId, Query = "compatibility" }, graphScoped ? [key] : null);
@@ -459,9 +460,9 @@ public sealed partial class SyntacticSearchIntegrationTests
                 .ShouldBe("curatedpaging current snapshot");
         }
 
-        SyntacticSearchService service = new(connection, NullLogger<SyntacticSearchService>.Instance);
-        RedisKey[]? graphKeys = graphScoped
-            ? Enumerable.Range(0, documentCount).Select(i => (RedisKey)IndexSchemaDefinitions.BuildSyntacticKey(tenantId, $"tenant-{i:D3}")).ToArray()
+        SyntacticSearchService service = CreateService(connection);
+        string[]? graphKeys = graphScoped
+            ? Enumerable.Range(0, documentCount).Select(i => IndexSchemaDefinitions.BuildSyntacticKey(tenantId, $"tenant-{i:D3}")).ToArray()
             : null;
         List<string> sourceUris = [];
         for (int offset = 0; offset <= documentCount + 4; offset += 4)
@@ -618,27 +619,28 @@ public sealed partial class SyntacticSearchIntegrationTests
             await SeedRawDocumentAsync(db, tenantId, $"mu-{i:D3}", "capqualification tied content");
         }
 
-        RedisKey[]? graphKeys = graphScoped
-            ? Enumerable.Range(0, documentCount).Select(i => (RedisKey)IndexSchemaDefinitions.BuildSyntacticKey(tenantId, $"mu-{i:D3}")).ToArray()
+        string[]? graphScopeKeys = graphScoped
+            ? Enumerable.Range(0, documentCount).Select(i => IndexSchemaDefinitions.BuildSyntacticKey(tenantId, $"mu-{i:D3}")).ToArray()
             : null;
+        RedisKey[]? graphKeys = graphScopeKeys?.Select(static key => (RedisKey)key).ToArray();
         string indexName = IndexSchemaDefinitions.GetSyntacticIndexName(tenantId);
-        List<object> rawArguments = SyntacticSearchService.BuildOrderedWindowArguments(indexName, "capqualification", graphKeys, 10, 5);
+        List<object> rawArguments = RedisSyntacticSearchAdapter.BuildOrderedWindowArguments(indexName, "capqualification", graphKeys, 10, 5);
         RedisResult raw = await db.ExecuteAsync("FT.AGGREGATE", rawArguments, CommandFlags.None);
         // Negative control: the old aggregate strategy silently called this valid page empty.
         ReadRawTotal(raw).ShouldBe(documentCount);
         ReadRawRows(raw).ShouldBe(0);
         TestContext.Current.SendDiagnosticMessage($"cap mismatch negative control RESP{(resp3 ? 3 : 2)} graph={graphScoped}: total {ReadRawTotal(raw)}, rows {ReadRawRows(raw)}");
-        SyntacticSearchService service = new(connection, NullLogger<SyntacticSearchService>.Instance);
+        SyntacticSearchService service = CreateService(connection);
         var query = new SearchQuery { TenantId = tenantId, Query = "capqualification", Offset = 10, MaxResults = 5 };
-        RedisConnectionException error = await Should.ThrowAsync<RedisConnectionException>(() => service.SearchAsync(query, graphKeys));
+        RedisConnectionException error = await Should.ThrowAsync<RedisConnectionException>(() => service.SearchAsync(query, graphScopeKeys));
         error.FailureType.ShouldBe(ConnectionFailureType.ProtocolFailure);
         error.Message.ShouldContain("Incomplete RediSearch ordered window");
 
         // A complete prefix still succeeds, preserving relevance/identity order and raw totals.
-        SearchResult first = await service.SearchAsync(query with { Offset = 0 }, graphKeys);
+        SearchResult first = await service.SearchAsync(query with { Offset = 0 }, graphScopeKeys);
         first.Results.Select(result => result.MemoryUnitId).ShouldBe(Enumerable.Range(0, 5).Select(i => $"mu-{i:D3}"));
         first.TotalCount.ShouldBe(documentCount);
-        SearchResult exhausted = await service.SearchAsync(query with { Offset = documentCount }, graphKeys);
+        SearchResult exhausted = await service.SearchAsync(query with { Offset = documentCount }, graphScopeKeys);
         exhausted.Results.ShouldBeEmpty();
         exhausted.TotalCount.ShouldBe(documentCount);
         (await db.HashGetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenantId, "mu-010"), "sourceUri")).ToString()
@@ -670,7 +672,7 @@ public sealed partial class SyntacticSearchIntegrationTests
             await SeedRawDocumentAsync(db, tenantId, $"mu-{i:D3}", "capqualification tied content");
         }
 
-        SyntacticSearchService service = new(connection, NullLogger<SyntacticSearchService>.Instance);
+        SyntacticSearchService service = CreateService(connection);
         SearchQuery query = new() { TenantId = tenantId, Query = "capqualification", MaxResults = 5 };
         await Should.ThrowAsync<RedisServerException>(() => service.SearchAsync(query with { MaxResults = 8 }));
         await AssertHybridSearchUsesLimitedPrefixAsync(service, query);
@@ -742,7 +744,7 @@ public sealed partial class SyntacticSearchIntegrationTests
             documentCount = targetCount;
             for (int attempt = 0; attempt < 3 && observedTimeout is null; attempt++)
             {
-                List<object> originalArguments = SyntacticSearchService.BuildOrderedWindowArguments(indexName, query.Query, null, 0, 5);
+                List<object> originalArguments = RedisSyntacticSearchAdapter.BuildOrderedWindowArguments(indexName, query.Query, null, 0, 5);
                 originalArguments.AddRange(["TIMEOUT", 1]);
                 partialCount = ReadRawTotal(await db.ExecuteAsync("FT.AGGREGATE", originalArguments, CommandFlags.None));
                 if (partialCount >= documentCount)
@@ -774,7 +776,7 @@ public sealed partial class SyntacticSearchIntegrationTests
 
         // Qualify ordinary bounded execution on exactly the corpus that demonstrated timeout,
         // retaining the existing separate 200ms concurrent-query latency contract as well.
-        SyntacticSearchService normalService = new(connection, NullLogger<SyntacticSearchService>.Instance);
+        SyntacticSearchService normalService = CreateService(connection);
         Stopwatch normalWatch = Stopwatch.StartNew();
         SearchResult normal = await normalService.SearchAsync(query)
             .WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
@@ -799,7 +801,7 @@ public sealed partial class SyntacticSearchIntegrationTests
         IDatabase db = connection.GetDatabase();
         string tenantId = $"tenant-{Guid.NewGuid():N}";
         ProvisionSyntacticIndex(db, tenantId);
-        RedisKey[] keys = Enumerable.Range(0, 3).Select(i => (RedisKey)IndexSchemaDefinitions.BuildSyntacticKey(tenantId, $"mu-{i:D3}")).ToArray();
+        string[] keys = Enumerable.Range(0, 3).Select(i => IndexSchemaDefinitions.BuildSyntacticKey(tenantId, $"mu-{i:D3}")).ToArray();
         for (int i = 0; i < keys.Length; i++)
         {
             await SeedRawDocumentAsync(db, tenantId, $"mu-{i:D3}", "hydrationrace equal content");
@@ -836,7 +838,7 @@ public sealed partial class SyntacticSearchIntegrationTests
         IDatabase db = connection.GetDatabase();
         string tenantId = $"tenant-{Guid.NewGuid():N}";
         ProvisionSyntacticIndex(db, tenantId);
-        RedisKey[] keys = Enumerable.Range(0, 3).Select(i => (RedisKey)IndexSchemaDefinitions.BuildSyntacticKey(tenantId, $"mu-{i:D3}")).ToArray();
+        string[] keys = Enumerable.Range(0, 3).Select(i => IndexSchemaDefinitions.BuildSyntacticKey(tenantId, $"mu-{i:D3}")).ToArray();
         for (int i = 0; i < keys.Length; i++)
         {
             await SeedRawDocumentAsync(db, tenantId, $"mu-{i:D3}", "hydrationtruncation equal content");
@@ -877,7 +879,7 @@ public sealed partial class SyntacticSearchIntegrationTests
         IDatabase db = connection.GetDatabase();
         string tenantId = $"tenant-{Guid.NewGuid():N}";
         await SeedDocumentAsync(tenantId, "mu-hydration", "hydrationwarning matching content");
-        RedisKey key = IndexSchemaDefinitions.BuildSyntacticKey(tenantId, "mu-hydration");
+        string key = IndexSchemaDefinitions.BuildSyntacticKey(tenantId, "mu-hydration");
         bool selectionCompleted = false;
         bool hydrationWarned = false;
         SyntacticSearchService service = CreateForwardedService(connection, async (command, args) =>
@@ -918,7 +920,7 @@ public sealed partial class SyntacticSearchIntegrationTests
             await SeedRawDocumentAsync(db, tenantId, "mu-count", "unrelated document content");
         }
 
-        SyntacticSearchService service = new(connection, NullLogger<SyntacticSearchService>.Instance);
+        SyntacticSearchService service = CreateService(connection);
         SearchResult result = await service.SearchAsync(
             new SearchQuery { TenantId = tenantId, Query = "nomatchcountqualification" }, emptyGraph ? [] : null);
         result.Results.ShouldBeEmpty();

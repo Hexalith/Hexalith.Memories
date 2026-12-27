@@ -29,13 +29,14 @@ internal static class SearchEndpointDegradationResponses
         ILogger logger,
         string axis,
         string tenantId,
-        Exception exception)
+        Exception exception,
+        string? failureReasonOverride = null)
     {
         SearchEndpointDegradationLog.LogBackendUnavailable(
             logger,
             axis,
             tenantId,
-            SearchEndpointDegradationLog.DescribeFailureReason(exception),
+            ResolveFailureReason(exception, failureReasonOverride),
             PerAxisDegradationType);
         AppendRetryAfter(httpContext);
         return ErrorResults.BackendUnavailableResult(
@@ -50,10 +51,11 @@ internal static class SearchEndpointDegradationResponses
         string tenantId,
         string? startNodeId,
         bool innerSearchStarted,
-        Exception exception)
+        Exception exception,
+        string? failureReasonOverride = null)
         => innerSearchStarted
-            ? BuildBackendUnavailableResponse(httpContext, logger, axis, tenantId, exception)
-            : BuildGraphUnavailableResponse(httpContext, logger, tenantId, startNodeId, exception);
+            ? BuildBackendUnavailableResponse(httpContext, logger, axis, tenantId, exception, failureReasonOverride)
+            : BuildGraphUnavailableResponse(httpContext, logger, tenantId, startNodeId, exception, failureReasonOverride);
 
     internal static IResult BuildGraphTimeoutResponse()
         => Results.Json(
@@ -68,14 +70,15 @@ internal static class SearchEndpointDegradationResponses
         ILogger logger,
         string tenantId,
         string? startNodeId,
-        Exception exception)
+        Exception exception,
+        string? failureReasonOverride = null)
     {
         SearchEndpointDegradationLog.LogGraphUnavailable(
             logger,
             GraphAxis,
             tenantId,
             startNodeId,
-            SearchEndpointDegradationLog.DescribeFailureReason(exception),
+            ResolveFailureReason(exception, failureReasonOverride),
             PerAxisDegradationType);
         AppendRetryAfter(httpContext);
         return Results.Json(
@@ -120,4 +123,9 @@ internal static class SearchEndpointDegradationResponses
             httpContext.Response.Headers.Append("Retry-After", RetryAfterSeconds);
         }
     }
+
+    private static string ResolveFailureReason(Exception exception, string? failureReasonOverride)
+        => !string.IsNullOrWhiteSpace(failureReasonOverride)
+            ? failureReasonOverride
+            : SearchEndpointDegradationLog.DescribeFailureReason(exception);
 }

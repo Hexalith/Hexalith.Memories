@@ -324,6 +324,14 @@ internal static class IndexSchemaDefinitions
     /// <param name="memoryUnitId">The parsed memory-unit identifier, or an empty string when parsing fails.</param>
     /// <returns><see langword="true"/> when the key belongs to the expected tenant and contains an identifier.</returns>
     public static bool TryParseSyntacticMemoryUnitId(string tenantId, RedisKey key, out string memoryUnitId)
+        => TryParseSyntacticMemoryUnitId(tenantId, key.ToString(), out memoryUnitId);
+
+    /// <summary>Attempts to parse a memory-unit identifier from a tenant-scoped syntactic key string.</summary>
+    /// <param name="tenantId">The expected tenant identifier.</param>
+    /// <param name="key">The key string to parse.</param>
+    /// <param name="memoryUnitId">The parsed memory-unit identifier, or an empty string when parsing fails.</param>
+    /// <returns><see langword="true"/> when the key belongs to the expected tenant and contains an identifier.</returns>
+    public static bool TryParseSyntacticMemoryUnitId(string tenantId, string key, out string memoryUnitId)
         => TryParseMemoryUnitId(GetSyntacticKeyPrefix(ValidateTenantId(tenantId)), key, out memoryUnitId);
 
     /// <summary>Attempts to parse a memory-unit identifier from a tenant-scoped semantic hash key.</summary>
@@ -332,11 +340,18 @@ internal static class IndexSchemaDefinitions
     /// <param name="memoryUnitId">The parsed memory-unit identifier, or an empty string when parsing fails.</param>
     /// <returns><see langword="true"/> when the key belongs to the expected tenant and contains an identifier.</returns>
     public static bool TryParseSemanticMemoryUnitId(string tenantId, RedisKey key, out string memoryUnitId)
+        => TryParseSemanticMemoryUnitId(tenantId, key.ToString(), out memoryUnitId);
+
+    /// <summary>Attempts to parse a memory-unit identifier from a tenant-scoped semantic key string.</summary>
+    /// <param name="tenantId">The expected tenant identifier.</param>
+    /// <param name="key">The key string to parse.</param>
+    /// <param name="memoryUnitId">The parsed memory-unit identifier, or an empty string when parsing fails.</param>
+    /// <returns><see langword="true"/> when the key belongs to the expected tenant and contains an identifier.</returns>
+    public static bool TryParseSemanticMemoryUnitId(string tenantId, string key, out string memoryUnitId)
     {
         tenantId = ValidateTenantId(tenantId);
-        string? keyText = key.ToString();
-        if (!string.IsNullOrEmpty(keyText)
-            && keyText.StartsWith(GetLegacyNaturalLanguageSemanticKeyPrefix(tenantId), StringComparison.Ordinal))
+        if (!string.IsNullOrEmpty(key)
+            && key.StartsWith(GetLegacyNaturalLanguageSemanticKeyPrefix(tenantId), StringComparison.Ordinal))
         {
             memoryUnitId = string.Empty;
             return false;
@@ -825,8 +840,10 @@ internal static class IndexSchemaDefinitions
     }
 
     private static bool TryParseMemoryUnitId(string expectedPrefix, RedisKey key, out string memoryUnitId)
+        => TryParseMemoryUnitId(expectedPrefix, key.ToString(), out memoryUnitId);
+
+    private static bool TryParseMemoryUnitId(string expectedPrefix, string? keyText, out string memoryUnitId)
     {
-        string? keyText = key.ToString();
         if (string.IsNullOrEmpty(keyText)
             || keyText.Length <= expectedPrefix.Length
             || !keyText.StartsWith(expectedPrefix, StringComparison.Ordinal))

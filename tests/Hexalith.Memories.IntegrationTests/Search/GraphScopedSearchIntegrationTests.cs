@@ -8,6 +8,8 @@ using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
 using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Activities.Ingestion;
+using Hexalith.Memories.Server.Adapters.FalkorDb;
+using Hexalith.Memories.Server.Adapters.Redis;
 using Hexalith.Memories.Server.Graph;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Ingestion;
@@ -64,9 +66,8 @@ public partial class GraphScopedSearchIntegrationTests
     private GraphScopedSearch CreateService()
     {
         return new GraphScopedSearch(
-            _fixture.FalkorDbConnection,
-            _fixture.RedisConnection,
-            _builder,
+            new FalkorDbGraphSearchAdapter(_fixture.FalkorDbConnection, _fixture.RedisConnection, _builder),
+            new RedisSyntacticEnrichmentAdapter(_fixture.RedisConnection),
             NullLogger<GraphScopedSearch>.Instance);
     }
 

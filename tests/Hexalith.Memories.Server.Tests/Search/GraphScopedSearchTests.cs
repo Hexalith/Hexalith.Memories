@@ -3,6 +3,8 @@ namespace Hexalith.Memories.Server.Tests.Search;
 using System.Reflection;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Server.Adapters.FalkorDb;
+using Hexalith.Memories.Server.Adapters.Redis;
 using Hexalith.Memories.Server.Graph;
 using Hexalith.Memories.Server.Search;
 
@@ -132,9 +134,8 @@ public class GraphScopedSearchTests
     public async Task SearchWithinGraphScope_WithAdversarialFilters_ShouldPassQueryToInnerSearch()
     {
         GraphScopedSearch service = new(
-            Substitute.For<IConnectionMultiplexer>(),
-            Substitute.For<IConnectionMultiplexer>(),
-            Substitute.For<IGraphQueryBuilder>(),
+            Substitute.For<IGraphSearchAdapter>(),
+            Substitute.For<ISyntacticEnrichmentAdapter>(),
             NullLogger<GraphScopedSearch>.Instance);
         SearchQuery query = new()
         {
@@ -184,9 +185,8 @@ public class GraphScopedSearchTests
     public async Task SearchWithinGraphScope_ShouldRequestOneCandidateWindowWithoutGrowingOffsets()
     {
         GraphScopedSearch service = new(
-            Substitute.For<IConnectionMultiplexer>(),
-            Substitute.For<IConnectionMultiplexer>(),
-            Substitute.For<IGraphQueryBuilder>(),
+            Substitute.For<IGraphSearchAdapter>(),
+            Substitute.For<ISyntacticEnrichmentAdapter>(),
             NullLogger<GraphScopedSearch>.Instance);
         SearchQuery query = new()
         {
@@ -225,10 +225,10 @@ public class GraphScopedSearchTests
     {
         // Arrange
         (IConnectionMultiplexer falkorDb, IDatabase db) = CreateMockFalkorDb();
+        IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
         GraphScopedSearch service = new(
-            falkorDb,
-            Substitute.For<IConnectionMultiplexer>(),
-            new GraphQueryBuilder(),
+            new FalkorDbGraphSearchAdapter(falkorDb, redis, new GraphQueryBuilder()),
+            new RedisSyntacticEnrichmentAdapter(redis),
             NullLogger<GraphScopedSearch>.Instance);
         SearchQuery query = new()
         {

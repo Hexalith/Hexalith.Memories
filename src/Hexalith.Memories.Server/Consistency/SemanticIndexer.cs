@@ -5,15 +5,14 @@
 
 namespace Hexalith.Memories.Server.Consistency;
 
+using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Infrastructure;
 
 using Microsoft.Extensions.Logging;
 
-using StackExchange.Redis;
-
 /// <summary>
-/// Story 8.2: semantic (Redis Vector) re-index helper. Owns the write-to-<c>:vec:</c>-hash
-/// path that was originally inlined in <c>IndexSemanticActivity</c>. Used by
+/// Story 8.2: semantic re-index helper. Reads the authoritative syntactic record via
+/// <see cref="IConsistencyDocumentStoreAdapter"/> and coordinates semantic repair for
 /// <c>RepairUnitActivity</c> when a unit's semantic entry has to be re-created.
 /// </summary>
 /// <remarks>
@@ -26,24 +25,26 @@ using StackExchange.Redis;
 /// <see cref="NotSupportedException"/> with a message referencing the follow-up.
 /// </para>
 /// <para>
-/// <b>Factoring rationale:</b> repair must reuse the exact same Redis write logic or we
+/// <b>Factoring rationale:</b> repair must reuse the exact same write logic or we
 /// risk write-path drift between ingest and repair. The activity's current HashSet call
 /// should be moved here in Phase C's Task 3.8 refactor.
 /// </para>
 /// </remarks>
 public partial class SemanticIndexer : ISemanticIndexer
 {
-    private readonly IConnectionMultiplexer _redis;
+    private readonly IConsistencyDocumentStoreAdapter _documentStore;
     private readonly ILogger<SemanticIndexer> _logger;
 
     /// <summary>Initializes a new instance of the <see cref="SemanticIndexer"/> class.</summary>
-    /// <param name="redis">The Redis multiplexer (keyed <c>"redis"</c>).</param>
+    /// <param name="documentStore">The provider-neutral consistency document-store adapter.</param>
     /// <param name="logger">Logger.</param>
     public SemanticIndexer(
-        [FromKeyedServices("redis")] IConnectionMultiplexer redis,
+        IConsistencyDocumentStoreAdapter documentStore,
         ILogger<SemanticIndexer> logger)
     {
-        _redis = redis;
+        ArgumentNullException.ThrowIfNull(documentStore);
+        ArgumentNullException.ThrowIfNull(logger);
+        _documentStore = documentStore;
         _logger = logger;
     }
 
@@ -62,16 +63,16 @@ public partial class SemanticIndexer : ISemanticIndexer
     /// </exception>
     public virtual async Task ReIndexFromSyntacticAsync(string tenantId, string memoryUnitId, CancellationToken ct)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
+        TenantIdGuard.Validate(tenantId);
         ArgumentException.ThrowIfNullOrWhiteSpace(memoryUnitId);
         ct.ThrowIfCancellationRequested();
 
-        IDatabase db = _redis.GetDatabase();
-        string syntacticKey = IndexSchemaDefinitions.BuildSyntacticKey(tenantId, memoryUnitId);
-
-        HashEntry[] entries = await db.HashGetAllAsync(syntacticKey).WaitAsync(ct).ConfigureAwait(false);
-        if (entries.Length == 0)
+        ConsistencyHashSnapshot? syntacticSnapshot = await _documentStore
+            .GetSyntacticHashAsync(tenantId, memoryUnitId, ct)
+            .ConfigureAwait(false);
+        if (syntacticSnapshot is null || syntacticSnapshot.Fields.Count == 0)
         {
+            string syntacticKey = syntacticSnapshot?.Key ?? IndexSchemaDefinitions.BuildSyntacticKey(tenantId, memoryUnitId);
             throw new KeyNotFoundException(
                 $"Cannot re-index semantic: syntactic hash '{syntacticKey}' is absent. "
                 + "Unit is classified Unrepairable by the repair workflow.");

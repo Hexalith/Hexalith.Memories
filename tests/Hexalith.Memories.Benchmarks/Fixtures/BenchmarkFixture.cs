@@ -15,6 +15,7 @@ using Hexalith.Memories.Benchmarks.Infrastructure;
 using Hexalith.Memories.Benchmarks.Models;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Actors;
+using Hexalith.Memories.Server.Adapters.Redis;
 using Hexalith.Memories.Server.Search;
 
 using Microsoft.Extensions.Logging.Abstractions;
@@ -233,7 +234,9 @@ public sealed class BenchmarkFixture : IAsyncLifetime
     /// </summary>
     private async Task VerifySyntacticSearchSmokeTestAsync()
     {
-        SyntacticSearchService service = new(Redis, NullLogger<SyntacticSearchService>.Instance);
+        SyntacticSearchService service = new(
+            new RedisSyntacticSearchAdapter(Redis, NullLogger<RedisSyntacticSearchAdapter>.Instance),
+            NullLogger<SyntacticSearchService>.Instance);
         SearchResult result = await service.SearchAsync(new SearchQuery
         {
             TenantId = TenantId,

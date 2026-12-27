@@ -9,6 +9,7 @@ using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
 using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Activities.Ingestion;
+using Hexalith.Memories.Server.Adapters.Redis;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.Search;
@@ -81,9 +82,12 @@ public sealed partial class SemanticSearchIntegrationTests
             await SetSyntacticHashAsync(database, tenantId, id, "candidate content", $"file:///{id}.txt", "file");
         }
 
-        var semantic = new SemanticSearchService(connection, _embeddingClient, NullLogger<SemanticSearchService>.Instance);
+        var semantic = CreateService(connection, _embeddingClient);
         var naturalLanguage = new NaturalLanguageSemanticSearchService(
-            connection, _embeddingClient, NullLogger<NaturalLanguageSemanticSearchService>.Instance);
+            new RedisNaturalLanguageSemanticSearchAdapter(connection),
+            new RedisSyntacticEnrichmentAdapter(connection),
+            _embeddingClient,
+            NullLogger<NaturalLanguageSemanticSearchService>.Instance);
         SearchQuery query = new() { TenantId = tenantId, Query = "candidate contents", MaxResults = 5 };
         SearchQuery candidates = query with { MaxResults = SearchPaginationOptions.MaxCandidateWindow };
 
@@ -112,10 +116,7 @@ public sealed partial class SemanticSearchIntegrationTests
         await SeedDocumentAsync(tenantId, "mu-beta", "beta document content", embeddingClient: embeddingClient);
         await SeedDocumentAsync(tenantId, "mu-gamma", "gamma document content", embeddingClient: embeddingClient);
 
-        SemanticSearchService service = new(
-            _redis.Connection,
-            embeddingClient,
-            NullLogger<SemanticSearchService>.Instance);
+        SemanticSearchService service = CreateService(_redis.Connection, embeddingClient);
 
         // Act — query with "alpha document content" → identical vector → distance 0, similarity 1.0
         SearchResult result = await service.SearchAsync(
@@ -394,10 +395,7 @@ public sealed partial class SemanticSearchIntegrationTests
             "sunny weather forecast for today",
             embeddingClient: embeddingClient);
 
-        SemanticSearchService service = new(
-            _redis.Connection,
-            embeddingClient,
-            NullLogger<SemanticSearchService>.Instance);
+        SemanticSearchService service = CreateService(_redis.Connection, embeddingClient);
 
         // Act — query has no keyword overlap with the claim document
         SearchResult result = await service.SearchAsync(
@@ -432,10 +430,7 @@ public sealed partial class SemanticSearchIntegrationTests
         await SeedDocumentAsync(tenantId, "mu-page-04", "pagination rank 4", caseId: CaseId, embeddingClient: embeddingClient);
         await SeedDocumentAsync(tenantId, "mu-page-other-case", "pagination other case", caseId: "case-beta", embeddingClient: embeddingClient);
 
-        SemanticSearchService service = new(
-            _redis.Connection,
-            embeddingClient,
-            NullLogger<SemanticSearchService>.Instance);
+        SemanticSearchService service = CreateService(_redis.Connection, embeddingClient);
 
         SearchQuery firstPageQuery = new()
         {
@@ -486,10 +481,7 @@ public sealed partial class SemanticSearchIntegrationTests
             "single semantic vector",
             embeddingVector: CreateVector(0.90f, 0.10f, 0.0f));
 
-        SemanticSearchService service = new(
-            _redis.Connection,
-            embeddingClient,
-            NullLogger<SemanticSearchService>.Instance);
+        SemanticSearchService service = CreateService(_redis.Connection, embeddingClient);
 
         SearchQuery firstPageQuery = new()
         {
@@ -528,7 +520,7 @@ public sealed partial class SemanticSearchIntegrationTests
 
         // Verify via syntactic search
         SyntacticSearchService syntacticService = new(
-            _redis.Connection,
+            new RedisSyntacticSearchAdapter(_redis.Connection, NullLogger<RedisSyntacticSearchAdapter>.Instance),
             NullLogger<SyntacticSearchService>.Instance);
         SearchResult syntacticResult = await syntacticService.SearchAsync(
             new SearchQuery { TenantId = tenantId, Query = "routing test content" });
@@ -563,8 +555,7 @@ public sealed partial class SemanticSearchIntegrationTests
         await SeedDocumentAsync(tenantId, "mu-far-1", "farther one", metadata: matching, embeddingClient: embeddingClient);
         await SeedDocumentAsync(tenantId, "mu-far-2", "farther two", metadata: matching, embeddingClient: embeddingClient);
 
-        SemanticSearchService service = new(
-            _redis.Connection, embeddingClient, NullLogger<SemanticSearchService>.Instance);
+        SemanticSearchService service = CreateService(_redis.Connection, embeddingClient);
 
         // Small page size — matching docs live at ranks 3-4, beyond the initial offset+max window.
         SearchResult result = await service.SearchAsync(
@@ -602,8 +593,7 @@ public sealed partial class SemanticSearchIntegrationTests
         await SeedDocumentAsync(tenantId, "mu-url-1", "url far 1", sourceType: SourceType.Url, embeddingClient: embeddingClient);
         await SeedDocumentAsync(tenantId, "mu-url-2", "url far 2", sourceType: SourceType.Url, embeddingClient: embeddingClient);
 
-        SemanticSearchService service = new(
-            _redis.Connection, embeddingClient, NullLogger<SemanticSearchService>.Instance);
+        SemanticSearchService service = CreateService(_redis.Connection, embeddingClient);
 
         SearchResult result = await service.SearchAsync(
             new SearchQuery
