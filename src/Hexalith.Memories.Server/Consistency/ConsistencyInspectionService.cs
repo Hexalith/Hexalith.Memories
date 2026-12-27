@@ -6,20 +6,13 @@
 namespace Hexalith.Memories.Server.Consistency;
 
 using System.Globalization;
-using System.Net;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Activities.Indexing;
-using Hexalith.Memories.Server.Graph;
 using Hexalith.Memories.Server.Infrastructure;
 
 using Microsoft.Extensions.Logging;
-
-using NFalkorDB;
-
-using StackExchange.Redis;
 
 /// <summary>
 /// Synchronous per-memory-unit consistency probe. Shared by the inspection endpoint
@@ -41,23 +34,24 @@ using StackExchange.Redis;
 /// </remarks>
 public partial class ConsistencyInspectionService : IConsistencyInspectionService
 {
-    private static readonly TimeSpan GraphOperationTimeout = TimeSpan.FromSeconds(10);
-
-    private readonly IConnectionMultiplexer _redis;
-    private readonly IConnectionMultiplexer _falkorDb;
-    private readonly IGraphQueryBuilder _graphQueryBuilder;
+    private readonly IConsistencyDocumentStoreAdapter _documentStore;
+    private readonly IConsistencyGraphStoreAdapter _graphStore;
     private readonly ILogger<ConsistencyInspectionService> _logger;
 
     /// <summary>Initializes a new instance of the <see cref="ConsistencyInspectionService"/> class.</summary>
+    /// <param name="documentStore">The provider-neutral consistency document-store adapter.</param>
+    /// <param name="graphStore">The provider-neutral consistency graph-store adapter.</param>
+    /// <param name="logger">The logger instance.</param>
     public ConsistencyInspectionService(
-        [FromKeyedServices("redis")] IConnectionMultiplexer redis,
-        [FromKeyedServices("falkordb")] IConnectionMultiplexer falkorDb,
-        IGraphQueryBuilder graphQueryBuilder,
+        IConsistencyDocumentStoreAdapter documentStore,
+        IConsistencyGraphStoreAdapter graphStore,
         ILogger<ConsistencyInspectionService> logger)
     {
-        _redis = redis;
-        _falkorDb = falkorDb;
-        _graphQueryBuilder = graphQueryBuilder;
+        ArgumentNullException.ThrowIfNull(documentStore);
+        ArgumentNullException.ThrowIfNull(graphStore);
+        ArgumentNullException.ThrowIfNull(logger);
+        _documentStore = documentStore;
+        _graphStore = graphStore;
         _logger = logger;
     }
 
@@ -100,6 +94,49 @@ public partial class ConsistencyInspectionService : IConsistencyInspectionServic
             $"Memory unit '{memoryUnitId}' not found in any backend for tenant '{tenantId}'.");
     }
 
+    /// <summary>
+    /// Preserves the legacy repair-seam validation for Crockford-base32 ULID and GUID identifiers.
+    /// </summary>
+    /// <param name="memoryUnitId">Candidate identifier.</param>
+    /// <exception cref="ArgumentException">
+    /// Thrown when the identifier matches neither the ULID nor a GUID pattern.
+    /// </exception>
+    /// <remarks>
+    /// <c>InspectAsync</c> accepts opaque non-blank identifiers and does not call this method.
+    /// <c>RepairUnitActivity</c> retains the existing normalization behavior through
+    /// <see cref="NormalizeMemoryUnitId"/>.
+    /// </remarks>
+    public static void ValidateMemoryUnitIdFormat(string memoryUnitId)
+        => _ = NormalizeMemoryUnitId(memoryUnitId);
+
+    /// <summary>
+    /// Validates and canonicalizes a memory-unit identifier so backend lookups use the stored key shape.
+    /// ULIDs are returned unchanged; accepted GUIDs normalize to lowercase hyphenated <c>D</c> format.
+    /// </summary>
+    /// <param name="memoryUnitId">Candidate identifier.</param>
+    /// <returns>The canonical lookup key to use against the document and graph stores.</returns>
+    /// <exception cref="ArgumentException">
+    /// Thrown when the identifier matches neither the ULID nor a GUID pattern.
+    /// </exception>
+    public static string NormalizeMemoryUnitId(string memoryUnitId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(memoryUnitId);
+        if (UlidRegex().IsMatch(memoryUnitId))
+        {
+            return memoryUnitId;
+        }
+
+        if (LegacyGuidRegex().IsMatch(memoryUnitId))
+        {
+            string format = memoryUnitId.Contains('-', StringComparison.Ordinal) ? "D" : "N";
+            return Guid.ParseExact(memoryUnitId, format).ToString("D");
+        }
+
+        throw new ArgumentException(
+            $"Memory unit ID '{memoryUnitId}' must be a 26-character Crockford-base32 ULID or a GUID (D or N format).",
+            nameof(memoryUnitId));
+    }
+
     private async Task<ConsistencyInspectionResult?> ProbeCandidateAsync(
         string tenantId,
         string memoryUnitId,
@@ -107,26 +144,21 @@ public partial class ConsistencyInspectionService : IConsistencyInspectionServic
     {
         ct.ThrowIfCancellationRequested();
 
-        IDatabase redisDb = _redis.GetDatabase();
+        Task<ConsistencyHashSnapshot?> syntacticTask = _documentStore.GetSyntacticHashAsync(tenantId, memoryUnitId, ct);
+        Task<ConsistencyVectorHashSnapshot?> semanticTask = _documentStore.GetSemanticVectorHashAsync(tenantId, memoryUnitId, ct);
+        Task<ConsistencyVectorHashSnapshot?> naturalLanguageSemanticTask = _documentStore.GetNaturalLanguageVectorHashAsync(tenantId, memoryUnitId, ct);
+        Task<ConsistencyGraphProbeResult> graphTask = _graphStore.ProbeMemoryUnitAsync(tenantId, memoryUnitId, ct);
 
-        string syntacticKey = IndexSchemaDefinitions.BuildSyntacticKey(tenantId, memoryUnitId);
-        string vectorKey = IndexSchemaDefinitions.BuildSemanticKey(tenantId, memoryUnitId);
-        string? chunkVectorKey = await FindFirstSemanticChunkKeyAsync(redisDb, tenantId, memoryUnitId, ct).ConfigureAwait(false);
-        string naturalLanguageVectorKey = IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(tenantId, memoryUnitId);
+        ConsistencyHashSnapshot? syntacticSnapshot = await syntacticTask.ConfigureAwait(false);
+        ConsistencyVectorHashSnapshot? semanticSnapshot = await semanticTask.ConfigureAwait(false);
+        ConsistencyVectorHashSnapshot? naturalLanguageSemanticSnapshot = await naturalLanguageSemanticTask.ConfigureAwait(false);
+        ConsistencyGraphProbeResult graphProbe = await graphTask.ConfigureAwait(false);
 
-        Task<HashEntry[]> syntacticTask = redisDb.HashGetAllAsync(syntacticKey);
-        Task<HashEntry[]> semanticTask = redisDb.HashGetAllAsync(chunkVectorKey ?? vectorKey);
-        Task<HashEntry[]> naturalLanguageSemanticTask = redisDb.HashGetAllAsync(naturalLanguageVectorKey);
-        Task<(bool Exists, ConsistencyGraphDetail? Detail)> graphTask = ProbeGraphAsync(tenantId, memoryUnitId, ct);
-
-        HashEntry[] syntacticEntries = await syntacticTask.WaitAsync(ct).ConfigureAwait(false);
-        HashEntry[] semanticEntries = await semanticTask.WaitAsync(ct).ConfigureAwait(false);
-        HashEntry[] naturalLanguageSemanticEntries = await naturalLanguageSemanticTask.WaitAsync(ct).ConfigureAwait(false);
-        (bool graphExists, ConsistencyGraphDetail? graphDetail) = await graphTask.ConfigureAwait(false);
-
-        bool syntacticPresent = syntacticEntries.Length > 0;
-        bool semanticPresent = EntriesBelongToMemoryUnit(semanticEntries, memoryUnitId);
-        bool naturalLanguageSemanticPresent = naturalLanguageSemanticEntries.Length > 0;
+        bool syntacticPresent = syntacticSnapshot is { Fields.Count: > 0 };
+        bool semanticPresent = SnapshotBelongsToMemoryUnit(semanticSnapshot, memoryUnitId);
+        bool naturalLanguageSemanticPresent = naturalLanguageSemanticSnapshot is { Fields.Count: > 0 };
+        bool graphExists = graphProbe.Exists;
+        ConsistencyGraphDetail? graphDetail = graphProbe.Detail;
 
         if (!syntacticPresent && !semanticPresent && !graphExists && !naturalLanguageSemanticPresent)
         {
@@ -134,19 +166,19 @@ public partial class ConsistencyInspectionService : IConsistencyInspectionServic
         }
 
         ConsistencySyntacticDetail? syntacticDetail = syntacticPresent
-            ? ExtractSyntacticDetail(syntacticEntries)
+            ? ExtractSyntacticDetail(syntacticSnapshot!.Fields)
             : null;
 
         ConsistencySemanticDetail? semanticDetail = semanticPresent
-            ? ExtractSemanticDetail(semanticEntries, chunkVectorKey ?? vectorKey)
+            ? ExtractSemanticDetail(semanticSnapshot!)
             : null;
 
         ConsistencySemanticDetail? naturalLanguageSemanticDetail = naturalLanguageSemanticPresent
-            ? ExtractSemanticDetail(naturalLanguageSemanticEntries, naturalLanguageVectorKey)
+            ? ExtractSemanticDetail(naturalLanguageSemanticSnapshot!)
             : null;
 
         NaturalLanguageEmbeddingStatus naturalLanguageEmbeddingStatus = syntacticPresent
-            ? ReadNaturalLanguageEmbeddingStatus(syntacticEntries)
+            ? ReadNaturalLanguageEmbeddingStatus(syntacticSnapshot!.Fields)
             : NaturalLanguageEmbeddingStatus.NotApplicable;
 
         string? consistencyNote = NaturalLanguageConsistencyState.BuildConsistencyNote(
@@ -200,152 +232,14 @@ public partial class ConsistencyInspectionService : IConsistencyInspectionServic
         return false;
     }
 
-    /// <summary>
-    /// Preserves the legacy repair-seam validation for Crockford-base32 ULID and GUID identifiers.
-    /// </summary>
-    /// <param name="memoryUnitId">Candidate identifier.</param>
-    /// <exception cref="ArgumentException">
-    /// Thrown when the identifier matches neither the ULID nor a GUID pattern.
-    /// </exception>
-    /// <remarks>
-    /// <c>InspectAsync</c> accepts opaque non-blank identifiers and does not call this method.
-    /// <c>RepairUnitActivity</c> retains the existing normalization behavior through
-    /// <see cref="NormalizeMemoryUnitId"/>.
-    /// </remarks>
-    public static void ValidateMemoryUnitIdFormat(string memoryUnitId)
-        => _ = NormalizeMemoryUnitId(memoryUnitId);
-
-    /// <summary>
-    /// Validates and canonicalizes a memory-unit identifier so backend lookups use the stored key shape.
-    /// ULIDs are returned unchanged; accepted GUIDs normalize to lowercase hyphenated <c>D</c> format.
-    /// </summary>
-    /// <param name="memoryUnitId">Candidate identifier.</param>
-    /// <returns>The canonical lookup key to use against Redis and FalkorDB.</returns>
-    /// <exception cref="ArgumentException">
-    /// Thrown when the identifier matches neither the ULID nor a GUID pattern.
-    /// </exception>
-    public static string NormalizeMemoryUnitId(string memoryUnitId)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(memoryUnitId);
-        if (UlidRegex().IsMatch(memoryUnitId))
-        {
-            return memoryUnitId;
-        }
-
-        if (LegacyGuidRegex().IsMatch(memoryUnitId))
-        {
-            string format = memoryUnitId.Contains('-', StringComparison.Ordinal) ? "D" : "N";
-            return Guid.ParseExact(memoryUnitId, format).ToString("D");
-        }
-
-        throw new ArgumentException(
-            $"Memory unit ID '{memoryUnitId}' must be a 26-character Crockford-base32 ULID or a GUID (D or N format).",
-            nameof(memoryUnitId));
-    }
-
     [GeneratedRegex(@"^[0-9A-HJKMNP-TV-Z]{26}$")]
     private static partial Regex UlidRegex();
 
     [GeneratedRegex(@"^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{32})$")]
     private static partial Regex LegacyGuidRegex();
 
-    private async Task<(bool Exists, ConsistencyGraphDetail? Detail)> ProbeGraphAsync(
-        string tenantId,
-        string memoryUnitId,
-        CancellationToken ct)
+    private static ConsistencySyntacticDetail ExtractSyntacticDetail(IReadOnlyDictionary<string, string> map)
     {
-        ct.ThrowIfCancellationRequested();
-
-        FalkorDB falkor = new(_falkorDb.GetDatabase());
-        (string existsQuery, IDictionary<string, object> existsParams) =
-            _graphQueryBuilder.BuildCheckMemoryUnitExists(memoryUnitId);
-
-        ResultSet existsResult = await falkor
-            .SelectGraph(tenantId).QueryAsync(existsQuery, existsParams)
-            .WaitAsync(GraphOperationTimeout, ct)
-            .ConfigureAwait(false);
-
-        if (existsResult.Count == 0)
-        {
-            return (false, null);
-        }
-
-        (string countQuery, IDictionary<string, object> countParams) =
-            _graphQueryBuilder.BuildCountMemoryUnitEdges(memoryUnitId);
-
-        ResultSet countResult = await falkor
-            .SelectGraph(tenantId).QueryAsync(countQuery, countParams)
-            .WaitAsync(GraphOperationTimeout, ct)
-            .ConfigureAwait(false);
-
-        Record? record = countResult.FirstOrDefault();
-        if (record is null || record.Values.Count < 3)
-        {
-            return (true, new ConsistencyGraphDetail(0, 0, 0));
-        }
-
-        int outgoing = ParseEdgeCount(record.Values[0]);
-        int incoming = ParseEdgeCount(record.Values[1]);
-        int caseEdges = ParseEdgeCount(record.Values[2]);
-
-        return (true, new ConsistencyGraphDetail(outgoing, incoming, caseEdges));
-    }
-
-    private async Task<string?> FindFirstSemanticChunkKeyAsync(IDatabase redisDb, string tenantId, string memoryUnitId, CancellationToken ct)
-    {
-        string chunkZeroKey = IndexSchemaDefinitions.BuildSemanticChunkKey(tenantId, memoryUnitId, 0);
-        if (await redisDb.KeyExistsAsync(chunkZeroKey).WaitAsync(ct).ConfigureAwait(false))
-        {
-            return chunkZeroKey;
-        }
-
-        IServer? server = GetAnyServer(_redis);
-        if (server is null)
-        {
-            return null;
-        }
-
-        await foreach (RedisKey key in server.KeysAsync(pattern: IndexSchemaDefinitions.BuildSemanticChunkKeyPattern(tenantId, memoryUnitId), pageSize: 1000).WithCancellation(ct))
-        {
-            if (IndexSchemaDefinitions.TryParseSemanticChunkKey(tenantId, key, out string parsedId, out _)
-                && string.Equals(parsedId, memoryUnitId, StringComparison.Ordinal))
-            {
-                return key.ToString();
-            }
-        }
-
-        return null;
-    }
-
-    private static IServer? GetAnyServer(IConnectionMultiplexer redis)
-    {
-        foreach (EndPoint endpoint in redis.GetEndPoints())
-        {
-            IServer server = redis.GetServer(endpoint);
-            if (server.IsConnected)
-            {
-                return server;
-            }
-        }
-
-        return null;
-    }
-
-    private static int ParseEdgeCount(object? value)
-    {
-        if (value is null)
-        {
-            return 0;
-        }
-
-        string? text = value.ToString();
-        return int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) ? parsed : 0;
-    }
-
-    private static ConsistencySyntacticDetail ExtractSyntacticDetail(HashEntry[] entries)
-    {
-        Dictionary<string, string> map = HashEntriesToMap(entries);
-
         DateTimeOffset ingestedAt = DateTimeOffset.TryParse(
             GetValue(map, "ingestedAt"),
             CultureInfo.InvariantCulture,
@@ -364,68 +258,56 @@ public partial class ConsistencyInspectionService : IConsistencyInspectionServic
             EmbeddingModel: GetValue(map, "embeddingModel"));
     }
 
-    private static ConsistencySemanticDetail ExtractSemanticDetail(HashEntry[] entries, string vectorHashKey)
+    private static ConsistencySemanticDetail ExtractSemanticDetail(ConsistencyVectorHashSnapshot snapshot)
     {
-        Dictionary<string, string> map = HashEntriesToMap(entries);
-
-        // Vector bytes are stored under the "embedding" field (binary); count dims as bytes / 4.
-        int dims = 0;
-        foreach (HashEntry entry in entries)
-        {
-            if (entry.Name == "embedding")
-            {
-                byte[]? raw = (byte[]?)entry.Value;
-                if (raw is not null)
-                {
-                    dims = raw.Length / sizeof(float);
-                }
-
-                break;
-            }
-        }
+        int dims = snapshot.EmbeddingByteLength.HasValue
+            ? snapshot.EmbeddingByteLength.Value / sizeof(float)
+            : 0;
 
         // If the hash carries a dims field directly, prefer it.
-        if (map.TryGetValue("embeddingDimensions", out string? dimsValue) &&
+        if (TryGetField(snapshot.Fields, "embeddingDimensions", out string? dimsValue) &&
             int.TryParse(dimsValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedDims))
         {
             dims = parsedDims;
         }
 
-        return new ConsistencySemanticDetail(dims, vectorHashKey);
+        return new ConsistencySemanticDetail(dims, snapshot.Key);
     }
 
-    private static NaturalLanguageEmbeddingStatus ReadNaturalLanguageEmbeddingStatus(HashEntry[] syntacticEntries)
-    {
-        Dictionary<string, string> map = HashEntriesToMap(syntacticEntries);
-        return map.TryGetValue("metadataJson", out string? metadataJson)
+    private static NaturalLanguageEmbeddingStatus ReadNaturalLanguageEmbeddingStatus(IReadOnlyDictionary<string, string> syntacticFields)
+        => TryGetField(syntacticFields, "metadataJson", out string? metadataJson)
             ? NaturalLanguageConsistencyState.ReadStatus(metadataJson)
             : NaturalLanguageEmbeddingStatus.NotApplicable;
-    }
 
-    private static Dictionary<string, string> HashEntriesToMap(HashEntry[] entries)
-    {
-        Dictionary<string, string> map = new(StringComparer.OrdinalIgnoreCase);
-        foreach (HashEntry entry in entries)
-        {
-            string? name = entry.Name.ToString();
-            if (!string.IsNullOrEmpty(name))
-            {
-                map[name] = entry.Value.ToString() ?? string.Empty;
-            }
-        }
-
-        return map;
-    }
-
-    private static bool EntriesBelongToMemoryUnit(HashEntry[] entries, string memoryUnitId)
-        => entries.Length > 0
+    private static bool SnapshotBelongsToMemoryUnit(ConsistencyVectorHashSnapshot? snapshot, string memoryUnitId)
+        => snapshot is { Fields.Count: > 0 }
             && string.Equals(
-                GetValue(HashEntriesToMap(entries), "memoryUnitId"),
+                GetValue(snapshot.Fields, "memoryUnitId"),
                 memoryUnitId,
                 StringComparison.Ordinal);
 
-    private static string GetValue(Dictionary<string, string> map, string key)
-        => map.TryGetValue(key, out string? value) ? value : string.Empty;
+    private static bool TryGetField(IReadOnlyDictionary<string, string> map, string key, out string? value)
+    {
+        if (map.TryGetValue(key, out value))
+        {
+            return true;
+        }
+
+        foreach (KeyValuePair<string, string> pair in map)
+        {
+            if (string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase))
+            {
+                value = pair.Value;
+                return true;
+            }
+        }
+
+        value = null;
+        return false;
+    }
+
+    private static string GetValue(IReadOnlyDictionary<string, string> map, string key)
+        => TryGetField(map, key, out string? value) && value is not null ? value : string.Empty;
 
     [LoggerMessage(
         EventId = 8200,

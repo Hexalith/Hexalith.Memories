@@ -11,6 +11,7 @@ using Hexalith.Memories.Benchmarks.Models;
 using Hexalith.Memories.Benchmarks.Reporting;
 using Hexalith.Memories.Benchmarks.Scoring;
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Server.Adapters.Redis;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.Search;
 
@@ -50,7 +51,8 @@ public class BenchmarkSuiteTests
         _embeddingConfig = EmbeddingProviderDefaults.Google();
         _output = output;
         _semanticService = new SemanticSearchService(
-            _fixture.Redis,
+            new RedisSemanticSearchAdapter(_fixture.Redis),
+            new RedisSyntacticEnrichmentAdapter(_fixture.Redis),
             new BenchmarkEmbeddingClient(),
             NullLogger<SemanticSearchService>.Instance);
     }
@@ -128,7 +130,9 @@ public class BenchmarkSuiteTests
     private async Task<BenchmarkSuiteResult> RunFullBenchmarkAsync()
     {
         string tenantId = _fixture.BenchmarkTenantId;
-        SyntacticSearchService syntacticService = new(_fixture.Redis, NullLogger<SyntacticSearchService>.Instance);
+        SyntacticSearchService syntacticService = new(
+            new RedisSyntacticSearchAdapter(_fixture.Redis, NullLogger<RedisSyntacticSearchAdapter>.Instance),
+            NullLogger<SyntacticSearchService>.Instance);
 
         List<BenchmarkQueryResult> queryResults = [];
 

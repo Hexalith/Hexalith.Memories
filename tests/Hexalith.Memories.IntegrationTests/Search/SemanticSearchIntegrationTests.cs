@@ -9,6 +9,7 @@ using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
 using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Activities.Ingestion;
+using Hexalith.Memories.Server.Adapters.Redis;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.Search;
@@ -79,9 +80,13 @@ public partial class SemanticSearchIntegrationTests
 
 
     private SemanticSearchService CreateService()
+        => CreateService(_redis.Connection, _embeddingClient);
+
+    private static SemanticSearchService CreateService(IConnectionMultiplexer connection, EmbeddingClient embeddingClient)
         => new(
-            _redis.Connection,
-            _embeddingClient,
+            new RedisSemanticSearchAdapter(connection),
+            new RedisSyntacticEnrichmentAdapter(connection),
+            embeddingClient,
             NullLogger<SemanticSearchService>.Instance);
 
     private async Task SeedPerformanceDocumentsAsync(string tenantId, int documentCount)

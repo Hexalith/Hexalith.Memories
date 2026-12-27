@@ -5,11 +5,7 @@
 
 namespace Hexalith.Memories.Server.Search;
 
-using System;
-
 using Microsoft.Extensions.Logging;
-
-using StackExchange.Redis;
 
 /// <summary>
 /// Structured warning log events emitted when search endpoints translate backend failures into
@@ -19,56 +15,19 @@ using StackExchange.Redis;
 /// </summary>
 internal static partial class SearchEndpointDegradationLog
 {
+    /// <summary>Describes a provider-neutral search failure reason suitable for structured warning logs.</summary>
+    /// <param name="exception">The failure exception.</param>
+    /// <returns>The normalized failure reason or exception type name.</returns>
     internal static string DescribeFailureReason(Exception exception)
     {
         ArgumentNullException.ThrowIfNull(exception);
 
-        if (exception is RedisServerException redisException
-            && GetTransientRedisReason(redisException) is { } transientReason)
+        if (exception is SearchBackendUnavailableException { Reason: { } reason })
         {
-            return transientReason;
+            return reason;
         }
 
         return exception.GetType().Name;
-    }
-
-    /// <summary>
-    /// Returns <c>true</c> when the Redis server error message indicates a transient, recoverable
-    /// condition (warming up, memory pressure, or temporary busy). These conditions are treated as
-    /// backend-unavailable rather than missing-data. Messages matching "no such index" or
-    /// "Unknown Index name" are explicitly NOT transient — they indicate missing indices, which
-    /// search services handle as empty results.
-    /// </summary>
-    /// <param name="exception">The Redis server exception to classify.</param>
-    /// <returns><c>true</c> for transient LOADING/BUSY/OOM states; <c>false</c> otherwise.</returns>
-    internal static bool IsTransientRedisError(RedisServerException exception)
-    {
-        ArgumentNullException.ThrowIfNull(exception);
-
-        return GetTransientRedisReason(exception) is not null;
-    }
-
-    private static string? GetTransientRedisReason(RedisServerException exception)
-    {
-        string message = exception.Message;
-        if (RediSearchErrorClassifier.IsMissingIndexError(exception))
-        {
-            return null;
-        }
-
-        if (message.Contains("LOADING", StringComparison.OrdinalIgnoreCase))
-        {
-            return "LOADING";
-        }
-
-        if (message.Contains("BUSY", StringComparison.OrdinalIgnoreCase))
-        {
-            return "BUSY";
-        }
-
-        return message.Contains("OOM", StringComparison.OrdinalIgnoreCase)
-            ? "OOM"
-            : null;
     }
 
     [LoggerMessage(

@@ -8,6 +8,8 @@ namespace Hexalith.Memories.Server.Tests.Consistency;
 using System.Text.Json;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Server.Adapters.FalkorDb;
+using Hexalith.Memories.Server.Adapters.Redis;
 using Hexalith.Memories.Server.Consistency;
 using Hexalith.Memories.Server.Graph;
 using Hexalith.Memories.Server.Infrastructure;
@@ -201,9 +203,8 @@ public class ConsistencyInspectionServiceTests
 
         IGraphQueryBuilder builder = CreateMockBuilder();
         ConsistencyInspectionService service = new(
-            redis,
-            CreateFalkorMultiplexer(nodeExists: false),
-            builder,
+            new RedisConsistencyDocumentStoreAdapter(redis),
+            new FalkorDbConsistencyGraphStoreAdapter(CreateFalkorMultiplexer(nodeExists: false), builder),
             Substitute.For<ILogger<ConsistencyInspectionService>>());
 
         ConsistencyInspectionResult result = await service.InspectAsync(TestTenantId, legacyAlias, CancellationToken.None);
@@ -393,9 +394,8 @@ public class ConsistencyInspectionServiceTests
         redis.GetServer(endpoint, Arg.Any<object>()).Returns(server);
 
         ConsistencyInspectionService service = new(
-            redis,
-            CreateFalkorMultiplexer(nodeExists: true),
-            CreateMockBuilder(),
+            new RedisConsistencyDocumentStoreAdapter(redis),
+            new FalkorDbConsistencyGraphStoreAdapter(CreateFalkorMultiplexer(nodeExists: true), CreateMockBuilder()),
             Substitute.For<ILogger<ConsistencyInspectionService>>());
 
         ConsistencyInspectionResult result = await service.InspectAsync(TestTenantId, ValidUlid, CancellationToken.None);
@@ -446,9 +446,8 @@ public class ConsistencyInspectionServiceTests
         IGraphQueryBuilder effectiveBuilder = builder ?? CreateMockBuilder();
 
         return new ConsistencyInspectionService(
-            redis,
-            falkorMux,
-            effectiveBuilder,
+            new RedisConsistencyDocumentStoreAdapter(redis),
+            new FalkorDbConsistencyGraphStoreAdapter(falkorMux, effectiveBuilder),
             Substitute.For<ILogger<ConsistencyInspectionService>>());
     }
 
@@ -458,9 +457,8 @@ public class ConsistencyInspectionServiceTests
         redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(redisDb);
 
         return new ConsistencyInspectionService(
-            redis,
-            CreateFalkorMultiplexer(nodeExists: false),
-            builder,
+            new RedisConsistencyDocumentStoreAdapter(redis),
+            new FalkorDbConsistencyGraphStoreAdapter(CreateFalkorMultiplexer(nodeExists: false), builder),
             Substitute.For<ILogger<ConsistencyInspectionService>>());
     }
 

@@ -24,6 +24,8 @@ using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Activities.Restore;
+using Hexalith.Memories.Server.Adapters.FalkorDb;
+using Hexalith.Memories.Server.Adapters.Redis;
 using Hexalith.Memories.Server.Import;
 using Hexalith.Memories.Server.Actors;
 using Hexalith.Memories.Server.Authentication;
@@ -347,22 +349,18 @@ internal static class MemoriesServerServiceCollectionExtensions
         // only consumes the keyed "redis"/"falkordb" connections below.
         builder.AddKeyedRedisConnections();
         builder.Services.AddSingleton<IGraphQueryBuilder, GraphQueryBuilder>();
-        builder.Services.AddSingleton<SyntacticSearchService>(sp =>
-            new SyntacticSearchService(
-                sp.GetRequiredKeyedService<IConnectionMultiplexer>("redis"),
-                sp.GetRequiredService<ILogger<SyntacticSearchService>>()));
-        builder.Services.AddSingleton<SemanticSearchService>(sp =>
-            new SemanticSearchService(
-                sp.GetRequiredKeyedService<IConnectionMultiplexer>("redis"),
-                sp.GetRequiredService<EmbeddingClient>(),
-                sp.GetRequiredService<ILogger<SemanticSearchService>>()));
+        builder.Services.AddSingleton<ISyntacticEnrichmentAdapter, RedisSyntacticEnrichmentAdapter>();
+        builder.Services.AddSingleton<ISyntacticSearchAdapter, RedisSyntacticSearchAdapter>();
+        builder.Services.AddSingleton<ISemanticSearchAdapter, RedisSemanticSearchAdapter>();
+        builder.Services.AddSingleton<INaturalLanguageSemanticSearchAdapter, RedisNaturalLanguageSemanticSearchAdapter>();
+        builder.Services.AddSingleton<IGraphSearchAdapter, FalkorDbGraphSearchAdapter>();
+        builder.Services.AddSingleton<IConsistencyDocumentStoreAdapter, RedisConsistencyDocumentStoreAdapter>();
+        builder.Services.AddSingleton<IConsistencyGraphStoreAdapter, FalkorDbConsistencyGraphStoreAdapter>();
+        builder.Services.AddSingleton<SyntacticSearchService>();
+        builder.Services.AddSingleton<SemanticSearchService>();
         // Story 9.2 Task 4.9 + Story 22.7: NL semantic search service used directly and by hybrid search.
         // (AC #7 staged rollout) — consumers opt in by requesting this type directly.
-        builder.Services.AddSingleton<NaturalLanguageSemanticSearchService>(sp =>
-            new NaturalLanguageSemanticSearchService(
-                sp.GetRequiredKeyedService<IConnectionMultiplexer>("redis"),
-                sp.GetRequiredService<EmbeddingClient>(),
-                sp.GetRequiredService<ILogger<NaturalLanguageSemanticSearchService>>()));
+        builder.Services.AddSingleton<NaturalLanguageSemanticSearchService>();
         builder.Services.AddSingleton<IResultFuser, IdentityResultFuser>();
 
         // Sweep at startup and periodically for orphan NL indexes left when compensation cannot run.
@@ -390,12 +388,7 @@ internal static class MemoriesServerServiceCollectionExtensions
         {
             builder.Services.AddHostedService<Hexalith.Memories.Server.Hosting.WorkflowReplaySafetyHostedService>();
         }
-        builder.Services.AddSingleton<GraphScopedSearch>(sp =>
-            new GraphScopedSearch(
-                sp.GetRequiredKeyedService<IConnectionMultiplexer>("falkordb"),
-                sp.GetRequiredKeyedService<IConnectionMultiplexer>("redis"),
-                sp.GetRequiredService<IGraphQueryBuilder>(),
-                sp.GetRequiredService<ILogger<GraphScopedSearch>>()));
+        builder.Services.AddSingleton<GraphScopedSearch>();
         builder.Services.AddSingleton<GraphTraversalService>(sp =>
             new GraphTraversalService(
                 sp.GetRequiredKeyedService<IConnectionMultiplexer>("falkordb"),

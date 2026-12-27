@@ -11,6 +11,8 @@ using Hexalith.Memories.IntegrationTests.Fixtures;
 using Hexalith.Memories.Server.Activities.Cases;
 using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Activities.Ingestion;
+using Hexalith.Memories.Server.Adapters.FalkorDb;
+using Hexalith.Memories.Server.Adapters.Redis;
 using Hexalith.Memories.Server.DerivedStores;
 using Hexalith.Memories.Server.Cases;
 using Hexalith.Memories.Server.EventStoreIntegration;
@@ -829,7 +831,11 @@ public sealed class RefreshPublicationIntegrationTests(RedisStackFixture redis, 
         var embedding = Substitute.For<EmbeddingClient>(Substitute.For<IHttpClientFactory>(), Substitute.For<Dapr.Client.DaprClient>(),
             new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(), Substitute.For<Microsoft.Extensions.Hosting.IHostEnvironment>());
         embedding.GenerateAsync(Arg.Any<string>(), tenant, Arg.Any<TenantEmbeddingConfig>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(new float[] { 1, 0, 0 }));
-        var search = new NaturalLanguageSemanticSearchService(redis.Connection, embedding, NullLogger<NaturalLanguageSemanticSearchService>.Instance);
+        var search = new NaturalLanguageSemanticSearchService(
+            new RedisNaturalLanguageSemanticSearchAdapter(redis.Connection),
+            new RedisSyntacticEnrichmentAdapter(redis.Connection),
+            embedding,
+            NullLogger<NaturalLanguageSemanticSearchService>.Instance);
         (await search.SearchAsync(new SearchQuery { TenantId = tenant, CaseId = caseId, Query = "late NL", MaxResults = 1 },
             new TenantEmbeddingConfig("google", "synthetic", 3, 60, "unused"), token)).Results.ShouldHaveSingleItem().MemoryUnitId.ShouldBe(successorUnit);
         using IConnectionMultiplexer restarted = await ConnectionMultiplexer.ConnectAsync(redis.ConnectionString);
@@ -874,7 +880,9 @@ public sealed class RefreshPublicationIntegrationTests(RedisStackFixture redis, 
                 sourceUri: "urn:synthetic:legacy:" + index, content: "legacygreen ordinary unchanged");
             (await legacyIndex.RunAsync(context, legacy)).Backend.ShouldBe("syntactic");
         }
-        var legacySearch = new SyntacticSearchService(redis.Connection, NullLogger<SyntacticSearchService>.Instance);
+        var legacySearch = new SyntacticSearchService(
+            new RedisSyntacticSearchAdapter(redis.Connection, NullLogger<RedisSyntacticSearchAdapter>.Instance),
+            NullLogger<SyntacticSearchService>.Instance);
         SearchResult beforeUpgrade = await legacySearch.SearchAsync(new SearchQuery { TenantId = tenant, CaseId = caseId, Query = "legacygreen", MaxResults = 1, Offset = 1001 });
         beforeUpgrade.TotalCount.ShouldBe(1005);
         beforeUpgrade.Results.ShouldHaveSingleItem();
@@ -974,10 +982,14 @@ public sealed class RefreshPublicationIntegrationTests(RedisStackFixture redis, 
             new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(), Substitute.For<Microsoft.Extensions.Hosting.IHostEnvironment>());
         embeddingClient.GenerateAsync("semantic publication control", tenant, Arg.Any<TenantEmbeddingConfig>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(queryVector));
-        var semantic = new SemanticSearchService(redis.Connection, embeddingClient, NullLogger<SemanticSearchService>.Instance);
+        var semantic = new SemanticSearchService(
+            new RedisSemanticSearchAdapter(redis.Connection),
+            new RedisSyntacticEnrichmentAdapter(redis.Connection),
+            embeddingClient,
+            NullLogger<SemanticSearchService>.Instance);
         SearchResult semanticCurrent = await semantic.SearchAsync(new SearchQuery { TenantId = tenant, CaseId = caseId,
             Query = "semantic publication control", MaxResults = 1 }, new TenantEmbeddingConfig("google", "synthetic", 3, 60, "unused"),
-            sourceUnits.Select(unit => (RedisKey)IndexSchemaDefinitions.BuildSemanticKey(tenant, unit)).ToArray(), token);
+            sourceUnits.Select(unit => IndexSchemaDefinitions.BuildSemanticKey(tenant, unit)).ToArray(), token);
         semanticCurrent.Results.ShouldHaveSingleItem().MemoryUnitId.ShouldBe(current);
 
         // Exercise the NL service's real native TopK. Retired candidates are deliberately closer.
@@ -999,12 +1011,18 @@ public sealed class RefreshPublicationIntegrationTests(RedisStackFixture redis, 
         (await nlDatabase.HashGetAsync(IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(tenant, current), SourcePublicationVisibility.Field)).ToString().ShouldBe("1");
         embeddingClient.GenerateAsync("NL publication control", tenant, Arg.Any<TenantEmbeddingConfig>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(queryVector));
-        var nlService = new NaturalLanguageSemanticSearchService(redis.Connection, embeddingClient, NullLogger<NaturalLanguageSemanticSearchService>.Instance);
+        var nlService = new NaturalLanguageSemanticSearchService(
+            new RedisNaturalLanguageSemanticSearchAdapter(redis.Connection),
+            new RedisSyntacticEnrichmentAdapter(redis.Connection),
+            embeddingClient,
+            NullLogger<NaturalLanguageSemanticSearchService>.Instance);
         SearchResult nlCurrent = await nlService.SearchAsync(new SearchQuery { TenantId = tenant, CaseId = caseId,
             Query = "NL publication control", MaxResults = 1 }, new TenantEmbeddingConfig("google", "synthetic", 3, 60, "unused"), token);
         nlCurrent.Results.ShouldHaveSingleItem().MemoryUnitId.ShouldBe(current);
 
-        var search = new SyntacticSearchService(redis.Connection, NullLogger<SyntacticSearchService>.Instance);
+        var search = new SyntacticSearchService(
+            new RedisSyntacticSearchAdapter(redis.Connection, NullLogger<RedisSyntacticSearchAdapter>.Instance),
+            NullLogger<SyntacticSearchService>.Instance);
         SearchResult candidates = await search.SearchAsync(new SearchQuery { TenantId = tenant, CaseId = caseId, Query = "shared", MaxResults = 1000 });
         candidates.Results.ShouldHaveSingleItem().MemoryUnitId.ShouldBe(current);
         SearchResult visible = await publication.FilterResultAsync(tenant, candidates, 1, 0, null, token);
@@ -1136,7 +1154,10 @@ public sealed class RefreshPublicationIntegrationTests(RedisStackFixture redis, 
         (await redis.Connection.GetDatabase().HashLengthAsync(GraphPublicationReadGate.JournalKey(tenant))).ShouldBe(1);
         var deniedTraversal = new GraphTraversalService(denied, redis.Connection, new GraphQueryBuilder(), NullLogger<GraphTraversalService>.Instance);
         await Should.ThrowAsync<RedisServerException>(() => deniedTraversal.TraverseAsync(tenant, "old", 0, caseId, null, token));
-        var deniedSearch = new GraphScopedSearch(denied, redis.Connection, new GraphQueryBuilder(), NullLogger<GraphScopedSearch>.Instance);
+        var deniedSearch = new GraphScopedSearch(
+            new FalkorDbGraphSearchAdapter(denied, redis.Connection, new GraphQueryBuilder()),
+            new RedisSyntacticEnrichmentAdapter(redis.Connection),
+            NullLogger<GraphScopedSearch>.Instance);
         await Should.ThrowAsync<RedisServerException>(() => deniedSearch.SearchAsync(new SearchQuery { TenantId = tenant, Query = "old" }, "old", 0, cancellationToken: token));
         using IConnectionMultiplexer restartedRedis = await ConnectionMultiplexer.ConnectAsync(redis.ConnectionString);
         var restartedTraversal = new GraphTraversalService(graph.Connection, restartedRedis, new GraphQueryBuilder(), NullLogger<GraphTraversalService>.Instance);

@@ -15,6 +15,7 @@ using Dapr.Workflow;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Actors;
+using Hexalith.Memories.Server.Adapters.Redis;
 using Hexalith.Memories.Server.Admission;
 using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Server.Cases;
@@ -174,7 +175,19 @@ internal static class GraphEndpoints
                 return SearchEndpointDegradationResponses.BuildGraphUnavailableResponse(
                     httpContext, logger, tenantId, startNodeId, ex);
             }
-            catch (RedisServerException ex) when (SearchEndpointDegradationLog.IsTransientRedisError(ex))
+            catch (RedisServerException ex) when (RediSearchErrorClassifier.IsTransientRedisError(ex))
+            {
+                logger.LogWarning(ex, "Graph traversal degraded for tenant {TenantId} and start node {StartNodeId}", tenantId, startNodeId);
+                scope.MarkValidationError("GRAPH_UNAVAILABLE");
+                return SearchEndpointDegradationResponses.BuildGraphUnavailableResponse(
+                    httpContext,
+                    logger,
+                    tenantId,
+                    startNodeId,
+                    ex,
+                    failureReasonOverride: RediSearchErrorClassifier.DescribeFailureReason(ex));
+            }
+            catch (SearchBackendUnavailableException ex)
             {
                 logger.LogWarning(ex, "Graph traversal degraded for tenant {TenantId} and start node {StartNodeId}", tenantId, startNodeId);
                 scope.MarkValidationError("GRAPH_UNAVAILABLE");

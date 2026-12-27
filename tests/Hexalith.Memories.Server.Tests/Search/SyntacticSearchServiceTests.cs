@@ -1,6 +1,7 @@
 namespace Hexalith.Memories.Server.Tests.Search;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Server.Adapters.Redis;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Search;
 
@@ -21,7 +22,7 @@ public class SyntacticSearchServiceTests
     {
         Document doc = CreateDocument(IndexSchemaDefinitions.BuildSyntacticKey("tenant1", "abc123"), 5.0);
 
-        ScoredResult result = SyntacticSearchService.MapDocumentToScoredResult(doc, "tenant1");
+        ScoredResult result = RedisSyntacticSearchAdapter.MapDocumentToScoredResult(doc, "tenant1");
 
         result.MemoryUnitId.ShouldBe("abc123");
     }
@@ -31,7 +32,7 @@ public class SyntacticSearchServiceTests
     {
         Document doc = CreateDocument(IndexSchemaDefinitions.BuildSyntacticKey("tenant1", "mu-001"), 12.5);
 
-        ScoredResult result = SyntacticSearchService.MapDocumentToScoredResult(doc, "tenant1");
+        ScoredResult result = RedisSyntacticSearchAdapter.MapDocumentToScoredResult(doc, "tenant1");
 
         result.Score.ShouldBe(12.5);
     }
@@ -41,7 +42,7 @@ public class SyntacticSearchServiceTests
     {
         Document doc = CreateDocument(IndexSchemaDefinitions.BuildSyntacticKey("tenant1", "mu-001"), 1.0);
 
-        ScoredResult result = SyntacticSearchService.MapDocumentToScoredResult(doc, "tenant1");
+        ScoredResult result = RedisSyntacticSearchAdapter.MapDocumentToScoredResult(doc, "tenant1");
 
         result.Axis.ShouldBe("syntactic");
     }
@@ -56,7 +57,7 @@ public class SyntacticSearchServiceTests
     {
         Document doc = CreateDocument(IndexSchemaDefinitions.BuildSyntacticKey("t", "id"), 1.0, sourceType: sourceTypeValue);
 
-        ScoredResult result = SyntacticSearchService.MapDocumentToScoredResult(doc, "t");
+        ScoredResult result = RedisSyntacticSearchAdapter.MapDocumentToScoredResult(doc, "t");
 
         result.SourceType.ShouldBe(expected);
     }
@@ -66,7 +67,7 @@ public class SyntacticSearchServiceTests
     {
         Document doc = CreateDocument(IndexSchemaDefinitions.BuildSyntacticKey("t", "id"), 1.0, sourceType: "unknownType");
 
-        ScoredResult result = SyntacticSearchService.MapDocumentToScoredResult(doc, "t");
+        ScoredResult result = RedisSyntacticSearchAdapter.MapDocumentToScoredResult(doc, "t");
 
         result.SourceType.ShouldBe(SourceType.File);
     }
@@ -77,7 +78,7 @@ public class SyntacticSearchServiceTests
         string longContent = string.Join(' ', Enumerable.Repeat("word", 100));
         Document doc = CreateDocument(IndexSchemaDefinitions.BuildSyntacticKey("t", "id"), 1.0, content: longContent);
 
-        ScoredResult result = SyntacticSearchService.MapDocumentToScoredResult(doc, "t");
+        ScoredResult result = RedisSyntacticSearchAdapter.MapDocumentToScoredResult(doc, "t");
 
         result.ContentSnippet.Length.ShouldBeLessThanOrEqualTo(203); // 200 + "..."
         result.ContentSnippet.ShouldEndWith("...");
@@ -89,7 +90,7 @@ public class SyntacticSearchServiceTests
         string shortContent = "This is a short snippet.";
         Document doc = CreateDocument(IndexSchemaDefinitions.BuildSyntacticKey("t", "id"), 1.0, content: shortContent);
 
-        ScoredResult result = SyntacticSearchService.MapDocumentToScoredResult(doc, "t");
+        ScoredResult result = RedisSyntacticSearchAdapter.MapDocumentToScoredResult(doc, "t");
 
         result.ContentSnippet.ShouldBe(shortContent);
         result.ContentSnippet.ShouldNotContain("...");
@@ -172,7 +173,7 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildRedisQuery_ShouldRequestContentHighlightAndSummary()
     {
-        Query query = SyntacticSearchService.BuildRedisQuery("terms", 0, 10);
+        Query query = RedisSyntacticSearchAdapter.BuildRedisQuery("terms", 0, 10);
 
         ReadQueryPrivateBool(query, "_wantsHighlight").ShouldBeTrue();
         ReadQueryPrivateBool(query, "_wantsSummarize").ShouldBeTrue();
@@ -181,7 +182,7 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildGraphScopedSearchArguments_ShouldRequestContentHighlightAndSummary()
     {
-        List<object> args = SyntacticSearchService.BuildGraphScopedSearchArguments(
+        List<object> args = RedisSyntacticSearchAdapter.BuildGraphScopedSearchArguments(
             "idx",
             "terms",
             [(RedisKey)"tenant1:mu:mu-001"],
@@ -197,7 +198,7 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildGraphScopedSearchArguments_ShouldReturnOnlyHydratedProjectionFields()
     {
-        List<object> args = SyntacticSearchService.BuildGraphScopedSearchArguments(
+        List<object> args = RedisSyntacticSearchAdapter.BuildGraphScopedSearchArguments(
             "idx",
             "terms",
             [(RedisKey)"tenant1:mu:mu-001"],
@@ -350,7 +351,7 @@ public class SyntacticSearchServiceTests
     {
         Document doc = CreateDocument(IndexSchemaDefinitions.BuildSyntacticKey("tenant1", "abc123"), 5.0, caseId: "case-abc");
 
-        ScoredResult result = SyntacticSearchService.MapDocumentToScoredResult(doc, "tenant1");
+        ScoredResult result = RedisSyntacticSearchAdapter.MapDocumentToScoredResult(doc, "tenant1");
 
         result.CaseId.ShouldBe("case-abc");
     }
@@ -360,7 +361,7 @@ public class SyntacticSearchServiceTests
     {
         Document doc = CreateDocument(IndexSchemaDefinitions.BuildSyntacticKey("tenant1", "abc123"), 5.0);
 
-        ScoredResult result = SyntacticSearchService.MapDocumentToScoredResult(doc, "tenant1");
+        ScoredResult result = RedisSyntacticSearchAdapter.MapDocumentToScoredResult(doc, "tenant1");
 
         result.CaseId.ShouldBeNull();
     }
@@ -368,15 +369,15 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildRedisQuery_ShouldPinBm25FamilyScorer()
     {
-        Query query = SyntacticSearchService.BuildRedisQuery("outage", offset: 0, maxResults: 10);
+        Query query = RedisSyntacticSearchAdapter.BuildRedisQuery("outage", offset: 0, maxResults: 10);
 
-        ReadQueryScorer(query).ShouldBe(SyntacticSearchService.RedisSearchScorerName);
+        ReadQueryScorer(query).ShouldBe(RedisSyntacticSearchAdapter.RedisSearchScorerName);
     }
 
     [Fact]
     public void BuildGraphScopedSearchArguments_ShouldPinScorerBeforeLimit()
     {
-        IReadOnlyList<object> args = SyntacticSearchService.BuildGraphScopedSearchArguments(
+        IReadOnlyList<object> args = RedisSyntacticSearchAdapter.BuildGraphScopedSearchArguments(
             "tenant1:memories:idx:syntactic",
             "outage",
             [
@@ -393,7 +394,7 @@ public class SyntacticSearchServiceTests
         inKeysIndex.ShouldBeGreaterThan(1);
         scorerIndex.ShouldBeGreaterThan(inKeysIndex);
         limitIndex.ShouldBeGreaterThan(scorerIndex);
-        args[scorerIndex + 1].ShouldBe(SyntacticSearchService.RedisSearchScorerName);
+        args[scorerIndex + 1].ShouldBe(RedisSyntacticSearchAdapter.RedisSearchScorerName);
     }
 
     [Fact]
@@ -402,7 +403,9 @@ public class SyntacticSearchServiceTests
         IDatabase db = Substitute.For<IDatabase>();
         IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
         redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
-        var service = new SyntacticSearchService(redis, NullLogger<SyntacticSearchService>.Instance);
+        var service = new SyntacticSearchService(
+            new RedisSyntacticSearchAdapter(redis, NullLogger<RedisSyntacticSearchAdapter>.Instance),
+            NullLogger<SyntacticSearchService>.Instance);
         List<IReadOnlyList<object>> observedArguments = [];
 
         db.ExecuteAsync(
@@ -436,7 +439,7 @@ public class SyntacticSearchServiceTests
         scorerIndex.ShouldBeGreaterThan(inKeysIndex);
         limitIndex.ShouldBeGreaterThan(inKeysIndex);
         limitIndex.ShouldBeGreaterThan(scorerIndex);
-        args[scorerIndex + 1].ShouldBe(SyntacticSearchService.RedisSearchScorerName);
+        args[scorerIndex + 1].ShouldBe(RedisSyntacticSearchAdapter.RedisSearchScorerName);
         args[inKeysIndex + 1].ShouldBe(2);
         args.Select(value => value.ToString()).ShouldContain(IndexSchemaDefinitions.BuildSyntacticKey("tenant1", "mu-001"));
         args.Select(value => value.ToString()).ShouldContain(IndexSchemaDefinitions.BuildSyntacticKey("tenant1", "mu-002"));
@@ -450,7 +453,9 @@ public class SyntacticSearchServiceTests
         IDatabase db = Substitute.For<IDatabase>();
         IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
         redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
-        var service = new SyntacticSearchService(redis, NullLogger<SyntacticSearchService>.Instance);
+        var service = new SyntacticSearchService(
+            new RedisSyntacticSearchAdapter(redis, NullLogger<RedisSyntacticSearchAdapter>.Instance),
+            NullLogger<SyntacticSearchService>.Instance);
 
         await Should.ThrowAsync<ArgumentException>(() => service.SearchAsync(
             new SearchQuery
@@ -460,7 +465,7 @@ public class SyntacticSearchServiceTests
                 Offset = 0,
                 MaxResults = 10,
             },
-            [(RedisKey)"tenant2:mu:mu-001"]));
+            ["tenant2:mu:mu-001"]));
 
         await db.DidNotReceive().ExecuteAsync(
             Arg.Any<string>(),

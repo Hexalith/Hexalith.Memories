@@ -24,6 +24,8 @@ using Hexalith.Memories.Server.Activities.Cases;
 using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Activities.Restore;
+using Hexalith.Memories.Server.Adapters.FalkorDb;
+using Hexalith.Memories.Server.Adapters.Redis;
 using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Cases;
 using Hexalith.Memories.Server.Consistency;
@@ -173,7 +175,10 @@ public sealed class ProjectionRevisionFenceIntegrationTests(RedisStackFixture re
                 [.. SyntacticHashProjection.BuildEntries(unit, tenant, "legacy repair payload", raceWinner.SourceUri,
                     SourceType.File, raceWinner.Metadata, raceWinner.ContentHash, repairCase, raceWinner.EmbeddingProvider,
                     raceWinner.EmbeddingModel, raceWinner.EmbeddingDimensions, raceWinner.IngestedBy, raceWinner.IngestedAt, raceWinner.IngestedAt)]);
-            var merger = new GraphNodeMerger(redis.Connection, graph.Connection, _graphQueries, NullLogger<GraphNodeMerger>.Instance);
+            var merger = new GraphNodeMerger(
+                new RedisConsistencyDocumentStoreAdapter(redis.Connection),
+                new FalkorDbConsistencyGraphStoreAdapter(graph.Connection, _graphQueries),
+                NullLogger<GraphNodeMerger>.Instance);
             InvalidOperationException refused = await Should.ThrowAsync<InvalidOperationException>(
                 () => merger.ReMergeFromSyntacticAsync(tenant, unit, TestContext.Current.CancellationToken));
             refused.Message.ShouldBe("repair-graph-projection-write-refused");

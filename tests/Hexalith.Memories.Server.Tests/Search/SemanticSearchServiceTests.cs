@@ -1,6 +1,7 @@
 namespace Hexalith.Memories.Server.Tests.Search;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Server.Adapters.Redis;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Search;
 
@@ -76,28 +77,28 @@ public class SemanticSearchServiceTests
     [Fact]
     public void HasRequiredEnrichmentFields_WithAllRequiredValues_ShouldReturnTrue()
     {
-        bool result = SemanticSearchService.HasRequiredEnrichmentFields(
-            [new RedisValue("content"), new RedisValue("file:///doc.txt"), new RedisValue("file")]);
-
-        result.ShouldBeTrue();
+        SemanticSearchService.HasRequiredEnrichmentFields(
+            new SyntacticEnrichmentRecord("content", "file:///doc.txt", "file", null, null)).ShouldBeTrue();
+        RedisSyntacticEnrichmentAdapter.HasRequiredEnrichmentFields(
+            [new RedisValue("content"), new RedisValue("file:///doc.txt"), new RedisValue("file")]).ShouldBeTrue();
     }
 
     [Fact]
     public void HasRequiredEnrichmentFields_WithMissingSourceUri_ShouldReturnFalse()
     {
-        bool result = SemanticSearchService.HasRequiredEnrichmentFields(
-            [new RedisValue("content"), RedisValue.Null, new RedisValue("file")]);
-
-        result.ShouldBeFalse();
+        SemanticSearchService.HasRequiredEnrichmentFields(
+            new SyntacticEnrichmentRecord("content", null, "file", null, null)).ShouldBeFalse();
+        RedisSyntacticEnrichmentAdapter.HasRequiredEnrichmentFields(
+            [new RedisValue("content"), RedisValue.Null, new RedisValue("file")]).ShouldBeFalse();
     }
 
     [Fact]
     public void HasRequiredEnrichmentFields_WithMissingSourceType_ShouldReturnFalse()
     {
-        bool result = SemanticSearchService.HasRequiredEnrichmentFields(
-            [new RedisValue("content"), new RedisValue("file:///doc.txt"), RedisValue.Null]);
-
-        result.ShouldBeFalse();
+        SemanticSearchService.HasRequiredEnrichmentFields(
+            new SyntacticEnrichmentRecord("content", "file:///doc.txt", null, null, null)).ShouldBeFalse();
+        RedisSyntacticEnrichmentAdapter.HasRequiredEnrichmentFields(
+            [new RedisValue("content"), new RedisValue("file:///doc.txt"), RedisValue.Null]).ShouldBeFalse();
     }
 
     [Fact]
@@ -283,7 +284,7 @@ public class SemanticSearchServiceTests
     [Fact]
     public void ValidateGraphScopeKeys_WithTenantScopedSemanticKeys_ShouldReturnDistinctKeys()
     {
-        RedisKey[] keys = SemanticSearchService.ValidateGraphScopeKeys(
+        string[] keys = SemanticSearchService.ValidateGraphScopeKeys(
             "tenant-a",
             [
                 IndexSchemaDefinitions.BuildSemanticKey("tenant-a", "mu-1"),
@@ -301,7 +302,7 @@ public class SemanticSearchServiceTests
     [Fact]
     public void ValidateGraphScopeKeys_WithTenantScopedSemanticChunkKeys_ShouldReturnDistinctKeys()
     {
-        RedisKey[] keys = SemanticSearchService.ValidateGraphScopeKeys(
+        string[] keys = SemanticSearchService.ValidateGraphScopeKeys(
             "tenant-a",
             [
                 IndexSchemaDefinitions.BuildSemanticChunkKey("tenant-a", "mu-1", 0),
@@ -362,9 +363,9 @@ public class SemanticSearchServiceTests
     [Fact]
     public void HasRequiredEnrichmentFields_WithExtraFields_ShouldStillReturnTrue()
     {
-        bool result = SemanticSearchService.HasRequiredEnrichmentFields(
-            [new RedisValue("content"), new RedisValue("file:///doc.txt"), new RedisValue("file"), new RedisValue("case-1"), new RedisValue("metadata text")]);
-
-        result.ShouldBeTrue();
+        SemanticSearchService.HasRequiredEnrichmentFields(
+            new SyntacticEnrichmentRecord("content", "file:///doc.txt", "file", "case-1", "metadata text")).ShouldBeTrue();
+        RedisSyntacticEnrichmentAdapter.HasRequiredEnrichmentFields(
+            [new RedisValue("content"), new RedisValue("file:///doc.txt"), new RedisValue("file"), new RedisValue("case-1"), new RedisValue("metadata text")]).ShouldBeTrue();
     }
 }

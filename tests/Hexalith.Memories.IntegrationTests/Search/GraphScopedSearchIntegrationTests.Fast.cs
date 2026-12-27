@@ -8,6 +8,7 @@ using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
 using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Activities.Ingestion;
+using Hexalith.Memories.Server.Adapters.Redis;
 using Hexalith.Memories.Server.Graph;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Ingestion;
@@ -275,8 +276,8 @@ public sealed partial class GraphScopedSearchIntegrationTests
         pureGraphResult.Results.Select(r => r.MemoryUnitId).ShouldNotContain(bridgeNodeId);
         pureGraphResult.Results.Select(r => r.MemoryUnitId).ShouldNotContain(targetNodeId);
 
-        List<IReadOnlyCollection<RedisKey>> observedKeySets = [];
-        Task<SearchResult> InnerSearch(SearchQuery q, IReadOnlyCollection<RedisKey> graphScopeKeys)
+        List<IReadOnlyCollection<string>> observedKeySets = [];
+        Task<SearchResult> InnerSearch(SearchQuery q, IReadOnlyCollection<string> graphScopeKeys)
         {
             observedKeySets.Add(graphScopeKeys);
             return Task.FromResult(new SearchResult
@@ -298,10 +299,10 @@ public sealed partial class GraphScopedSearchIntegrationTests
             graphScopeKeyBuilder: IndexSchemaDefinitions.BuildSyntacticKey);
 
         observedKeySets.Count.ShouldBe(1);
-        observedKeySets[0].ShouldContain((RedisKey)IndexSchemaDefinitions.BuildSyntacticKey(tenantId, startNodeId));
-        observedKeySets[0].ShouldContain((RedisKey)IndexSchemaDefinitions.BuildSyntacticKey(tenantId, directNodeId));
-        observedKeySets[0].ShouldNotContain((RedisKey)IndexSchemaDefinitions.BuildSyntacticKey(tenantId, bridgeNodeId));
-        observedKeySets[0].ShouldNotContain((RedisKey)IndexSchemaDefinitions.BuildSyntacticKey(tenantId, targetNodeId));
+        observedKeySets[0].ShouldContain(IndexSchemaDefinitions.BuildSyntacticKey(tenantId, startNodeId));
+        observedKeySets[0].ShouldContain(IndexSchemaDefinitions.BuildSyntacticKey(tenantId, directNodeId));
+        observedKeySets[0].ShouldNotContain(IndexSchemaDefinitions.BuildSyntacticKey(tenantId, bridgeNodeId));
+        observedKeySets[0].ShouldNotContain(IndexSchemaDefinitions.BuildSyntacticKey(tenantId, targetNodeId));
     }
 
     [Fact]
@@ -364,7 +365,7 @@ public sealed partial class GraphScopedSearchIntegrationTests
             CreateScoredResult("mu-C", 0.85, "syntactic"),
         ];
 
-        Task<SearchResult> InnerSearch(SearchQuery q, IReadOnlyCollection<RedisKey> _) => Task.FromResult(new SearchResult
+        Task<SearchResult> InnerSearch(SearchQuery q, IReadOnlyCollection<string> _) => Task.FromResult(new SearchResult
         {
             Results = scopedResults.Take(q.MaxResults).ToList(),
             TotalCount = scopedResults.Count,
@@ -400,9 +401,9 @@ public sealed partial class GraphScopedSearchIntegrationTests
 
         GraphScopedSearch service = CreateService();
         List<SearchQuery> observedQueries = [];
-        List<IReadOnlyCollection<RedisKey>> observedKeySets = [];
+        List<IReadOnlyCollection<string>> observedKeySets = [];
 
-        Task<SearchResult> InnerSearch(SearchQuery q, IReadOnlyCollection<RedisKey> graphScopeKeys)
+        Task<SearchResult> InnerSearch(SearchQuery q, IReadOnlyCollection<string> graphScopeKeys)
         {
             observedQueries.Add(q);
             observedKeySets.Add(graphScopeKeys);
@@ -430,7 +431,7 @@ public sealed partial class GraphScopedSearchIntegrationTests
         observedQueries[0].Offset.ShouldBe(0);
         observedQueries[0].MaxResults.ShouldBe(1);
         observedKeySets.Count.ShouldBe(1);
-        observedKeySets[0].ShouldContain((RedisKey)IndexSchemaDefinitions.BuildSyntacticKey(tenantId, "mu-target"));
+        observedKeySets[0].ShouldContain(IndexSchemaDefinitions.BuildSyntacticKey(tenantId, "mu-target"));
         result.TotalCount.ShouldBe(1);
         result.Results.Count.ShouldBe(1);
         result.Results[0].MemoryUnitId.ShouldBe("mu-target");
@@ -452,7 +453,7 @@ public sealed partial class GraphScopedSearchIntegrationTests
             CreateScoredResult("mu-page-c", 0.97, "syntactic"),
         ];
 
-        Task<SearchResult> InnerSearch(SearchQuery q, IReadOnlyCollection<RedisKey> _) => Task.FromResult(new SearchResult
+        Task<SearchResult> InnerSearch(SearchQuery q, IReadOnlyCollection<string> _) => Task.FromResult(new SearchResult
         {
             Results = scopedAxisResults.Take(q.MaxResults).ToList(),
             TotalCount = scopedAxisResults.Count,
@@ -513,7 +514,10 @@ public sealed partial class GraphScopedSearchIntegrationTests
 
         GraphScopedSearch service = CreateService();
         SemanticSearchService semanticService = new(
-            _fixture.RedisConnection, embeddingClient, NullLogger<SemanticSearchService>.Instance);
+            new RedisSemanticSearchAdapter(_fixture.RedisConnection),
+            new RedisSyntacticEnrichmentAdapter(_fixture.RedisConnection),
+            embeddingClient,
+            NullLogger<SemanticSearchService>.Instance);
         TenantEmbeddingConfig config = EmbeddingProviderDefaults.Google();
 
         SearchResult result = await service.SearchAsync(
@@ -557,7 +561,10 @@ public sealed partial class GraphScopedSearchIntegrationTests
 
         GraphScopedSearch service = CreateService();
         SemanticSearchService semanticService = new(
-            _fixture.RedisConnection, embeddingClient, NullLogger<SemanticSearchService>.Instance);
+            new RedisSemanticSearchAdapter(_fixture.RedisConnection),
+            new RedisSyntacticEnrichmentAdapter(_fixture.RedisConnection),
+            embeddingClient,
+            NullLogger<SemanticSearchService>.Instance);
         TenantEmbeddingConfig config = EmbeddingProviderDefaults.Google();
 
         SearchQuery firstPageQuery = new()
@@ -623,7 +630,8 @@ public sealed partial class GraphScopedSearchIntegrationTests
 
         GraphScopedSearch service = CreateService();
         SemanticSearchService semanticService = new(
-            _fixture.RedisConnection,
+            new RedisSemanticSearchAdapter(_fixture.RedisConnection),
+            new RedisSyntacticEnrichmentAdapter(_fixture.RedisConnection),
             embeddingClient,
             NullLogger<SemanticSearchService>.Instance);
         TenantEmbeddingConfig config = EmbeddingProviderDefaults.Google();

@@ -5,55 +5,52 @@
 
 namespace Hexalith.Memories.Server.Search;
 
-using System.Diagnostics;
-
 using Hexalith.Memories.Contracts.V1;
-using Hexalith.Memories.Server.Graph;
+using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Infrastructure;
 
 using Microsoft.Extensions.Logging;
 
-using NFalkorDB;
-
-using StackExchange.Redis;
-
 /// <summary>
-/// Graph-scoped search: traverses FalkorDB to find structurally connected memory units,
-/// then either enriches from Redis hashes (Mode 1: pure graph traversal) or runs an inner
-/// search and post-filters to the graph scope (Mode 2: graph-scoped syntactic/semantic).
+/// Graph-scoped search: traverses the tenant graph via <see cref="IGraphSearchAdapter"/> to find
+/// structurally connected memory units, then either enriches via <see cref="ISyntacticEnrichmentAdapter"/>
+/// (Mode 1: pure graph traversal) or runs an inner search and scopes results to the graph neighborhood
+/// (Mode 2: graph-scoped syntactic/semantic).
 /// </summary>
 public sealed partial class GraphScopedSearch
 {
-    private static readonly TimeSpan GraphOperationTimeout = TimeSpan.FromSeconds(10);
-    private static readonly long GraphOperationTimeoutMilliseconds =
-        GraphQueryExecutionOptions.ToServerTimeoutMilliseconds(GraphOperationTimeout);
-
-    private readonly IConnectionMultiplexer _falkorDb;
-    private readonly IConnectionMultiplexer _redis;
-    private readonly IGraphQueryBuilder _graphQueryBuilder;
+    private readonly IGraphSearchAdapter _graphAdapter;
+    private readonly ISyntacticEnrichmentAdapter _enrichmentAdapter;
     private readonly ILogger<GraphScopedSearch> _logger;
 
+    /// <summary>Initializes a new instance of the <see cref="GraphScopedSearch"/> class.</summary>
+    /// <param name="graphAdapter">The provider-neutral graph search adapter.</param>
+    /// <param name="enrichmentAdapter">The provider-neutral syntactic enrichment adapter.</param>
+    /// <param name="logger">The logger instance.</param>
     public GraphScopedSearch(
-        [FromKeyedServices("falkordb")] IConnectionMultiplexer falkorDb,
-        [FromKeyedServices("redis")] IConnectionMultiplexer redis,
-        IGraphQueryBuilder graphQueryBuilder,
+        IGraphSearchAdapter graphAdapter,
+        ISyntacticEnrichmentAdapter enrichmentAdapter,
         ILogger<GraphScopedSearch> logger)
     {
-        _falkorDb = falkorDb;
-        _redis = redis;
-        _graphQueryBuilder = graphQueryBuilder;
+        ArgumentNullException.ThrowIfNull(graphAdapter);
+        ArgumentNullException.ThrowIfNull(enrichmentAdapter);
+        ArgumentNullException.ThrowIfNull(logger);
+        _graphAdapter = graphAdapter;
+        _enrichmentAdapter = enrichmentAdapter;
         _logger = logger;
     }
 
     /// <summary>
-    /// Graph-scoped search: traverses FalkorDB, then either enriches from Redis hashes (Mode 1)
-    /// or runs an inner search and post-filters to graph scope (Mode 2).
+    /// Graph-scoped search: traverses the tenant graph, then either enriches from syntactic records (Mode 1)
+    /// or runs an inner search scoped to the graph neighborhood (Mode 2).
     /// </summary>
     /// <param name="query">The search query parameters.</param>
     /// <param name="startNodeId">The memory unit ID to start graph traversal from.</param>
     /// <param name="depth">Maximum traversal depth (0-10).</param>
     /// <param name="innerSearch">Optional delegate for inner axis search (Mode 2). If null, performs pure graph traversal (Mode 1).</param>
     /// <param name="cancellationToken">A cancellation token.</param>
+    /// <param name="scopedInnerSearch">Optional delegate for key-scoped inner axis search (Mode 2).</param>
+    /// <param name="graphScopeKeyBuilder">Key builder translating <c>(tenantId, nodeId)</c> into a storage key for <paramref name="scopedInnerSearch"/>.</param>
     /// <returns>Search results constrained to the graph scope.</returns>
     public Task<SearchResult> SearchAsync(
         SearchQuery query,
@@ -61,7 +58,7 @@ public sealed partial class GraphScopedSearch
         int depth,
         Func<SearchQuery, Task<SearchResult>>? innerSearch = null,
         CancellationToken cancellationToken = default,
-        Func<SearchQuery, IReadOnlyCollection<RedisKey>, Task<SearchResult>>? scopedInnerSearch = null,
+        Func<SearchQuery, IReadOnlyCollection<string>, Task<SearchResult>>? scopedInnerSearch = null,
         Func<string, string, string>? graphScopeKeyBuilder = null)
         => SearchAsync(query, startNodeId, depth, innerSearch, cancellationToken, scopedInnerSearch, graphScopeKeyBuilder, SearchPaginationOptions.MaxPageSize);
 
@@ -74,22 +71,50 @@ public sealed partial class GraphScopedSearch
     internal Task<SearchResult> SearchCandidatesAsync(SearchQuery query, string startNodeId, int depth, CancellationToken cancellationToken)
         => SearchAsync(query, startNodeId, depth, innerSearch: null, cancellationToken, scopedInnerSearch: null, graphScopeKeyBuilder: null, SearchPaginationOptions.MaxCandidateWindow);
 
-    private async Task<SearchResult> SearchAsync(
+    /// <summary>Computes the normalized proximity score for a graph hop distance.</summary>
+    /// <param name="hopDistance">The non-negative hop distance.</param>
+    /// <returns>A normalized proximity score in (0, 1].</returns>
+    internal static double ComputeProximityScore(int hopDistance)
+        => ScoreNormalizer.NormalizeGraphProximity(hopDistance);
+
+    /// <summary>Filters inner search results to those whose memory unit identifier appears in <paramref name="nodeIds"/>.</summary>
+    /// <param name="results">The inner search results.</param>
+    /// <param name="nodeIds">The allowed graph node identifiers.</param>
+    /// <returns>The filtered results preserving input order.</returns>
+    internal static List<ScoredResult> FilterToGraphScope(
+        IReadOnlyList<ScoredResult> results,
+        HashSet<string> nodeIds)
+    {
+        List<ScoredResult> filtered = [];
+        foreach (ScoredResult result in results)
+        {
+            if (nodeIds.Contains(result.MemoryUnitId))
+            {
+                filtered.Add(result);
+            }
+        }
+
+        return filtered;
+    }
+
+    private Task<SearchResult> SearchAsync(
         SearchQuery query,
         string startNodeId,
         int depth,
         Func<SearchQuery, Task<SearchResult>>? innerSearch,
         CancellationToken cancellationToken,
-        Func<SearchQuery, IReadOnlyCollection<RedisKey>, Task<SearchResult>>? scopedInnerSearch,
+        Func<SearchQuery, IReadOnlyCollection<string>, Task<SearchResult>>? scopedInnerSearch,
         Func<string, string, string>? graphScopeKeyBuilder,
         int maxPageSize)
     {
         ArgumentNullException.ThrowIfNull(query);
+        TenantIdGuard.Validate(query.TenantId);
         ArgumentException.ThrowIfNullOrWhiteSpace(startNodeId);
-        RedisValue epoch = await Hexalith.Memories.Server.Ingestion.GraphPublicationReadGate.BeginAsync(_redis, _falkorDb, query.TenantId, cancellationToken).ConfigureAwait(false);
-        SearchResult result = await SearchCoreAsync(query, startNodeId, depth, innerSearch, cancellationToken, scopedInnerSearch, graphScopeKeyBuilder, maxPageSize).ConfigureAwait(false);
-        await Hexalith.Memories.Server.Ingestion.GraphPublicationReadGate.EndAsync(_redis, query.TenantId, epoch, cancellationToken).ConfigureAwait(false);
-        return result;
+
+        return _graphAdapter.ExecuteWithinReadGateAsync(
+            query.TenantId,
+            ct => SearchCoreAsync(query, startNodeId, depth, innerSearch, ct, scopedInnerSearch, graphScopeKeyBuilder, maxPageSize),
+            cancellationToken);
     }
 
     private async Task<SearchResult> SearchCoreAsync(
@@ -98,7 +123,7 @@ public sealed partial class GraphScopedSearch
         int depth,
         Func<SearchQuery, Task<SearchResult>>? innerSearch,
         CancellationToken cancellationToken,
-        Func<SearchQuery, IReadOnlyCollection<RedisKey>, Task<SearchResult>>? scopedInnerSearch,
+        Func<SearchQuery, IReadOnlyCollection<string>, Task<SearchResult>>? scopedInnerSearch,
         Func<string, string, string>? graphScopeKeyBuilder,
         int maxPageSize)
     {
@@ -116,32 +141,15 @@ public sealed partial class GraphScopedSearch
             normalizedQuery.MaxResults,
             maxPageSize);
 
-        // Stage 1: Traverse FalkorDB graph
-        FalkorDB falkor = new(_falkorDb.GetDatabase());
-        string graphId = normalizedQuery.TenantId;
+        // Stage 1: Traverse tenant graph via adapter
+        GraphTraversalResult traversal = await _graphAdapter.TraverseFromNodeAsync(
+            normalizedQuery.TenantId,
+            startNodeId,
+            depth,
+            normalizedQuery.CaseId,
+            cancellationToken).ConfigureAwait(false);
 
-        (string cypherQuery, IDictionary<string, object> parameters) =
-            _graphQueryBuilder.BuildTraverseFromNode(startNodeId, depth, normalizedQuery.CaseId);
-
-        List<(string NodeId, int HopDistance)> traversedNodes;
-        long traversalElapsedMs;
-        try
-        {
-            long traversalStart = Stopwatch.GetTimestamp();
-            ResultSet resultSet = await falkor.SelectGraph(graphId).QueryAsync(cypherQuery, parameters, timeout: GraphOperationTimeoutMilliseconds)
-                .WaitAsync(GraphOperationTimeout, cancellationToken)
-                .ConfigureAwait(false);
-            traversalElapsedMs = (long)Stopwatch.GetElapsedTime(traversalStart).TotalMilliseconds;
-
-            traversedNodes = [];
-            foreach (Record record in resultSet)
-            {
-                string nodeId = record.GetValue<string>("nodeId");
-                long hopDistance = record.GetValue<long>("hopDistance");
-                traversedNodes.Add((nodeId, (int)hopDistance));
-            }
-        }
-        catch (RedisServerException ex) when (IsGraphNotFoundError(ex))
+        if (!traversal.GraphFound)
         {
             LogGraphNotFound(_logger, normalizedQuery.TenantId);
             return new SearchResult
@@ -158,16 +166,16 @@ public sealed partial class GraphScopedSearch
             normalizedQuery.TenantId,
             startNodeId,
             depth,
-            traversedNodes.Count,
-            traversalElapsedMs);
+            traversal.Nodes.Count,
+            traversal.ElapsedMilliseconds);
 
-        if (traversedNodes.Count == 0)
+        if (traversal.Nodes.Count == 0)
         {
             return new SearchResult
             {
                 Results = [],
                 TotalCount = 0,
-                HasIndexedMemoryUnits = await HasIndexedMemoryUnitsAsync(falkor, graphId, cancellationToken).ConfigureAwait(false),
+                HasIndexedMemoryUnits = await _graphAdapter.HasIndexedMemoryUnitsAsync(normalizedQuery.TenantId, cancellationToken).ConfigureAwait(false),
                 Query = innerSearch is not null || scopedInnerSearch is not null ? normalizedQuery.Query : startNodeId,
             };
         }
@@ -175,7 +183,7 @@ public sealed partial class GraphScopedSearch
         // Mode 2: Graph-scoped inner search.
         if (innerSearch is not null)
         {
-            HashSet<string> graphSet = new(traversedNodes.Select(n => n.NodeId));
+            HashSet<string> graphSet = new(traversal.Nodes.Select(static n => n.NodeId), StringComparer.Ordinal);
             return await SearchWithinGraphScopeAsync(
                 normalizedQuery,
                 graphSet,
@@ -188,9 +196,9 @@ public sealed partial class GraphScopedSearch
         {
             ArgumentNullException.ThrowIfNull(graphScopeKeyBuilder);
 
-            RedisKey[] graphScopeKeys = [.. traversedNodes
-                .Select(n => (RedisKey)graphScopeKeyBuilder(normalizedQuery.TenantId, n.NodeId))
-                .Distinct()];
+            string[] graphScopeKeys = [.. traversal.Nodes
+                .Select(n => graphScopeKeyBuilder(normalizedQuery.TenantId, n.NodeId))
+                .Distinct(StringComparer.Ordinal)];
 
             return await SearchWithinGraphScopeAsync(
                 normalizedQuery,
@@ -201,13 +209,16 @@ public sealed partial class GraphScopedSearch
         }
 
         // Mode 1: Pure graph traversal — sort by hop distance, enrich/filter, then paginate.
-        List<(string NodeId, int HopDistance)> sorted = traversedNodes
-            .OrderBy(n => n.HopDistance)
-            .ThenBy(n => n.NodeId, StringComparer.Ordinal)
-            .ToList();
+        List<GraphTraversedNode> sorted = [.. traversal.Nodes
+            .OrderBy(static n => n.HopDistance)
+            .ThenBy(static n => n.NodeId, StringComparer.Ordinal)];
 
         List<ScoredResult> enrichableResults = await EnrichResultsAsync(
-            _redis.GetDatabase(), normalizedQuery.TenantId, sorted, normalizedQuery.SourceTypeFilter, normalizedQuery.MetadataQuery).ConfigureAwait(false);
+            normalizedQuery.TenantId,
+            sorted,
+            normalizedQuery.SourceTypeFilter,
+            normalizedQuery.MetadataQuery,
+            cancellationToken).ConfigureAwait(false);
 
         return new SearchResult
         {
@@ -218,42 +229,6 @@ public sealed partial class GraphScopedSearch
             HasIndexedMemoryUnits = true,
             Query = startNodeId,
         };
-    }
-
-    internal static double ComputeProximityScore(int hopDistance)
-        => ScoreNormalizer.NormalizeGraphProximity(hopDistance);
-
-    internal static List<ScoredResult> FilterToGraphScope(
-        IReadOnlyList<ScoredResult> results, HashSet<string> nodeIds)
-    {
-        List<ScoredResult> filtered = [];
-        foreach (ScoredResult result in results)
-        {
-            if (nodeIds.Contains(result.MemoryUnitId))
-            {
-                filtered.Add(result);
-            }
-        }
-
-        return filtered;
-    }
-
-    private async Task<bool> HasIndexedMemoryUnitsAsync(
-        FalkorDB falkor,
-        string graphId,
-        CancellationToken cancellationToken)
-    {
-        (string countQuery, IDictionary<string, object> countParameters) = _graphQueryBuilder.BuildCountMemoryUnits();
-        ResultSet resultSet = await falkor.SelectGraph(graphId).QueryAsync(countQuery, countParameters, timeout: GraphOperationTimeoutMilliseconds)
-            .WaitAsync(GraphOperationTimeout, cancellationToken)
-            .ConfigureAwait(false);
-
-        foreach (Record record in resultSet)
-        {
-            return record.GetValue<long>("count") > 0;
-        }
-
-        return false;
     }
 
     private async Task<SearchResult> SearchWithinGraphScopeAsync(
@@ -291,8 +266,8 @@ public sealed partial class GraphScopedSearch
 
     private static async Task<SearchResult> SearchWithinGraphScopeAsync(
         SearchQuery query,
-        IReadOnlyCollection<RedisKey> graphScopeKeys,
-        Func<SearchQuery, IReadOnlyCollection<RedisKey>, Task<SearchResult>> scopedInnerSearch,
+        IReadOnlyCollection<string> graphScopeKeys,
+        Func<SearchQuery, IReadOnlyCollection<string>, Task<SearchResult>> scopedInnerSearch,
         int candidateWindow,
         CancellationToken cancellationToken)
     {
@@ -320,52 +295,52 @@ public sealed partial class GraphScopedSearch
         };
     }
 
-    private static bool IsGraphNotFoundError(RedisServerException ex)
-        => ex.Message.Contains("Graph not found", StringComparison.OrdinalIgnoreCase)
-        || ex.Message.Contains("ERR Invalid graph operation", StringComparison.OrdinalIgnoreCase);
-
-    private static bool HasRequiredEnrichmentFields(IReadOnlyList<RedisValue> fields)
-        => fields.Count >= 3
-        && !fields[0].IsNullOrEmpty
-        && !fields[1].IsNullOrEmpty
-        && !fields[2].IsNullOrEmpty;
+    private static bool HasRequiredEnrichmentFields(SyntacticEnrichmentRecord? record)
+        => record is not null
+        && !string.IsNullOrEmpty(record.Content)
+        && !string.IsNullOrEmpty(record.SourceUri)
+        && !string.IsNullOrEmpty(record.SourceType);
 
     private async Task<List<ScoredResult>> EnrichResultsAsync(
-        IDatabase db,
         string tenantId,
-        List<(string NodeId, int HopDistance)> nodes,
-        string? sourceTypeFilter = null,
-        string? metadataQuery = null)
+        List<GraphTraversedNode> nodes,
+        string? sourceTypeFilter,
+        string? metadataQuery,
+        CancellationToken cancellationToken)
     {
-        IBatch batch = db.CreateBatch();
-        Task<RedisValue[]>[] tasks = nodes.Select(n =>
-            batch.HashGetAsync(
-                IndexSchemaDefinitions.BuildSyntacticKey(tenantId, n.NodeId),
-                [new RedisValue("content"), new RedisValue("sourceUri"), new RedisValue("sourceType"), new RedisValue("caseId"), new RedisValue("metadataText")])).ToArray();
-        batch.Execute();
-        RedisValue[][] hashResults = await Task.WhenAll(tasks).ConfigureAwait(false);
+        string[] nodeIds = new string[nodes.Count];
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            nodeIds[i] = nodes[i].NodeId;
+        }
+
+        IReadOnlyList<SyntacticEnrichmentRecord?> records = await _enrichmentAdapter.GetEnrichmentRecordsAsync(
+            tenantId,
+            nodeIds,
+            includeMetadataText: !string.IsNullOrWhiteSpace(metadataQuery),
+            cancellationToken).ConfigureAwait(false);
 
         var results = new List<ScoredResult>(nodes.Count);
         for (int i = 0; i < nodes.Count; i++)
         {
-            (string nodeId, int hopDistance) = nodes[i];
-            RedisValue[] fields = hashResults[i];
+            GraphTraversedNode node = nodes[i];
+            SyntacticEnrichmentRecord? record = i < records.Count ? records[i] : null;
 
-            if (!HasRequiredEnrichmentFields(fields))
+            if (!HasRequiredEnrichmentFields(record))
             {
-                LogEnrichmentSkipped(_logger, nodeId, "syntactic hash missing required fields");
+                LogEnrichmentSkipped(_logger, node.NodeId, "syntactic hash missing required fields");
                 continue;
             }
 
-            string content = (string)fields[0]!;
-            string sourceUri = (string)fields[1]!;
-            string sourceTypeValue = (string)fields[2]!;
-            string? caseIdValue = fields.Length > 3 && fields[3].HasValue ? (string)fields[3]! : null;
-            string? metadataText = fields.Length > 4 && fields[4].HasValue ? (string)fields[4]! : null;
+            string content = record!.Content!;
+            string sourceUri = record.SourceUri!;
+            string sourceTypeValue = record.SourceType!;
+            string? caseIdValue = record.CaseId;
+            string? metadataText = record.MetadataText;
 
             if (!Enum.TryParse(sourceTypeValue, ignoreCase: true, out SourceType sourceType))
             {
-                LogEnrichmentSkipped(_logger, nodeId, $"invalid sourceType '{sourceTypeValue}'");
+                LogEnrichmentSkipped(_logger, node.NodeId, $"invalid sourceType '{sourceTypeValue}'");
                 continue;
             }
 
@@ -385,8 +360,8 @@ public sealed partial class GraphScopedSearch
 
             results.Add(new ScoredResult
             {
-                MemoryUnitId = nodeId,
-                Score = ComputeProximityScore(hopDistance),
+                MemoryUnitId = node.NodeId,
+                Score = ComputeProximityScore(node.HopDistance),
                 ContentSnippet = SearchSnippetBuilder.FromStoredContent(content),
                 SourceUri = sourceUri,
                 SourceType = sourceType,

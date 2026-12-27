@@ -20,6 +20,7 @@ using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Actors;
+using Hexalith.Memories.Server.Adapters.Redis;
 using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Server.Admission;
 using Hexalith.Memories.Server.Cases;
@@ -411,7 +412,7 @@ internal static class SearchEndpoints
                     }
                     catch (Exception ex) when (
                         ex is RedisConnectionException or RedisTimeoutException
-                        || ex is RedisServerException redis && SearchEndpointDegradationLog.IsTransientRedisError(redis)
+                        || ex is RedisServerException redis && RediSearchErrorClassifier.IsTransientRedisError(redis)
                         || ex is OperationCanceledException && controlPlaneTimeout.IsCancellationRequested)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
@@ -472,7 +473,19 @@ internal static class SearchEndpoints
                             "GRAPH_UNAVAILABLE",
                             SearchEndpointDegradationResponses.BuildGraphUnavailableResponse(httpContext, logger, tenantId, validatedStartNodeId, ex));
                     }
-                    catch (RedisServerException ex) when (SearchEndpointDegradationLog.IsTransientRedisError(ex))
+                    catch (RedisServerException ex) when (RediSearchErrorClassifier.IsTransientRedisError(ex))
+                    {
+                        return SearchError(
+                            "GRAPH_UNAVAILABLE",
+                            SearchEndpointDegradationResponses.BuildGraphUnavailableResponse(
+                                httpContext,
+                                logger,
+                                tenantId,
+                                validatedStartNodeId,
+                                ex,
+                                failureReasonOverride: RediSearchErrorClassifier.DescribeFailureReason(ex)));
+                    }
+                    catch (SearchBackendUnavailableException ex)
                     {
                         return SearchError(
                             "GRAPH_UNAVAILABLE",
@@ -743,7 +756,19 @@ internal static class SearchEndpoints
                             "BACKEND_UNAVAILABLE",
                             SearchEndpointDegradationResponses.BuildBackendUnavailableResponse(httpContext, logger, "nl", tenantId, ex));
                     }
-                    catch (RedisServerException ex) when (SearchEndpointDegradationLog.IsTransientRedisError(ex))
+                    catch (RedisServerException ex) when (RediSearchErrorClassifier.IsTransientRedisError(ex))
+                    {
+                        return SearchError(
+                            "BACKEND_UNAVAILABLE",
+                            SearchEndpointDegradationResponses.BuildBackendUnavailableResponse(
+                                httpContext,
+                                logger,
+                                "nl",
+                                tenantId,
+                                ex,
+                                failureReasonOverride: RediSearchErrorClassifier.DescribeFailureReason(ex)));
+                    }
+                    catch (SearchBackendUnavailableException ex)
                     {
                         return SearchError(
                             "BACKEND_UNAVAILABLE",
@@ -857,7 +882,21 @@ internal static class SearchEndpoints
                                     innerSearchStarted,
                                     ex));
                         }
-                        catch (RedisServerException ex) when (SearchEndpointDegradationLog.IsTransientRedisError(ex))
+                        catch (RedisServerException ex) when (RediSearchErrorClassifier.IsTransientRedisError(ex))
+                        {
+                            return SearchError(
+                                innerSearchStarted ? "BACKEND_UNAVAILABLE" : "GRAPH_UNAVAILABLE",
+                                SearchEndpointDegradationResponses.BuildGraphScopedAxisFailureResponse(
+                                    httpContext,
+                                    logger,
+                                    "semantic",
+                                    tenantId,
+                                    startNodeId,
+                                    innerSearchStarted,
+                                    ex,
+                                    failureReasonOverride: RediSearchErrorClassifier.DescribeFailureReason(ex)));
+                        }
+                        catch (SearchBackendUnavailableException ex)
                         {
                             return SearchError(
                                 innerSearchStarted ? "BACKEND_UNAVAILABLE" : "GRAPH_UNAVAILABLE",
@@ -940,7 +979,21 @@ internal static class SearchEndpoints
                                 innerSyntacticStarted,
                                 ex));
                     }
-                    catch (RedisServerException ex) when (SearchEndpointDegradationLog.IsTransientRedisError(ex))
+                    catch (RedisServerException ex) when (RediSearchErrorClassifier.IsTransientRedisError(ex))
+                    {
+                        return SearchError(
+                            innerSyntacticStarted ? "BACKEND_UNAVAILABLE" : "GRAPH_UNAVAILABLE",
+                            SearchEndpointDegradationResponses.BuildGraphScopedAxisFailureResponse(
+                                httpContext,
+                                logger,
+                                "syntactic",
+                                tenantId,
+                                startNodeId,
+                                innerSyntacticStarted,
+                                ex,
+                                failureReasonOverride: RediSearchErrorClassifier.DescribeFailureReason(ex)));
+                    }
+                    catch (SearchBackendUnavailableException ex)
                     {
                         return SearchError(
                             innerSyntacticStarted ? "BACKEND_UNAVAILABLE" : "GRAPH_UNAVAILABLE",
@@ -1036,7 +1089,19 @@ internal static class SearchEndpoints
                             "BACKEND_UNAVAILABLE",
                             SearchEndpointDegradationResponses.BuildBackendUnavailableResponse(httpContext, logger, "semantic", tenantId, ex));
                     }
-                    catch (RedisServerException ex) when (SearchEndpointDegradationLog.IsTransientRedisError(ex))
+                    catch (RedisServerException ex) when (RediSearchErrorClassifier.IsTransientRedisError(ex))
+                    {
+                        return SearchError(
+                            "BACKEND_UNAVAILABLE",
+                            SearchEndpointDegradationResponses.BuildBackendUnavailableResponse(
+                                httpContext,
+                                logger,
+                                "semantic",
+                                tenantId,
+                                ex,
+                                failureReasonOverride: RediSearchErrorClassifier.DescribeFailureReason(ex)));
+                    }
+                    catch (SearchBackendUnavailableException ex)
                     {
                         return SearchError(
                             "BACKEND_UNAVAILABLE",
@@ -1078,7 +1143,19 @@ internal static class SearchEndpoints
                         "BACKEND_UNAVAILABLE",
                         SearchEndpointDegradationResponses.BuildBackendUnavailableResponse(httpContext, logger, "syntactic", tenantId, ex));
                 }
-                catch (RedisServerException ex) when (SearchEndpointDegradationLog.IsTransientRedisError(ex))
+                catch (RedisServerException ex) when (RediSearchErrorClassifier.IsTransientRedisError(ex))
+                {
+                    return SearchError(
+                        "BACKEND_UNAVAILABLE",
+                        SearchEndpointDegradationResponses.BuildBackendUnavailableResponse(
+                            httpContext,
+                            logger,
+                            "syntactic",
+                            tenantId,
+                            ex,
+                            failureReasonOverride: RediSearchErrorClassifier.DescribeFailureReason(ex)));
+                }
+                catch (SearchBackendUnavailableException ex)
                 {
                     return SearchError(
                         "BACKEND_UNAVAILABLE",

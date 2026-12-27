@@ -7,6 +7,7 @@ using DotNet.Testcontainers.Builders;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
 using Hexalith.Memories.Server.Activities.Indexing;
+using Hexalith.Memories.Server.Adapters.Redis;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Search;
@@ -73,7 +74,7 @@ public partial class SyntacticSearchIntegrationTests
             .Returns(call => execute(call.Arg<string>(), [.. call.Arg<ICollection<object>>() ]));
         IConnectionMultiplexer forwarded = Substitute.For<IConnectionMultiplexer>();
         forwarded.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(forwardedDb);
-        return new SyntacticSearchService(forwarded, NullLogger<SyntacticSearchService>.Instance);
+        return CreateService(forwarded);
     }
 
     private static RedisResult ProfileQueryResult(RedisResult profile, bool resp3)
@@ -152,7 +153,12 @@ public partial class SyntacticSearchIntegrationTests
             .Concat(Enumerable.Repeat("filler", 2 - index % 3)));
 
     private SyntacticSearchService CreateService()
-        => new(_redis.Connection, NullLogger<SyntacticSearchService>.Instance);
+        => CreateService(_redis.Connection);
+
+    private static SyntacticSearchService CreateService(IConnectionMultiplexer connection)
+        => new(
+            new RedisSyntacticSearchAdapter(connection, NullLogger<RedisSyntacticSearchAdapter>.Instance),
+            NullLogger<SyntacticSearchService>.Instance);
 
     private static void AssertHighlightedSnippet(ScoredResult result)
     {
