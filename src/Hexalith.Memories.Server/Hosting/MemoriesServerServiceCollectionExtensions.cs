@@ -46,6 +46,7 @@ using Hexalith.Memories.Server.RateLimiting;
 using Hexalith.Memories.Server.Search;
 using Hexalith.Memories.Server.Telemetry;
 using Hexalith.Memories.Server.Telemetry.AccessTelemetryLifecycle;
+using Hexalith.Memories.Server.Telemetry.Retention;
 using Hexalith.Memories.Server.Tenants;
 using Hexalith.Memories.ServiceDefaults;
 
@@ -119,6 +120,8 @@ internal static class MemoriesServerServiceCollectionExtensions
             services.GetRequiredService<IAuthoritativeEventStreamReader>));
         builder.Services.AddTransient<TrustedInternalAdmission>();
         builder.Services.AddSingleton<TrustedInternalTransport>();
+        builder.Services.AddEventStoreReadModelStore();
+        builder.Services.AddScoped<TelemetryRetention>();
         builder.Services.AddTransient<TrustedInternalProvisioningAdmission>();
         builder.Services.TryAddSingleton<IOperatorArtifactPublicationStore, ReadOnlyOperatorArtifactPublicationStore>();
         builder.Services.AddSingleton<IOperatorIdentityArtifactPublisher, OperatorIdentityArtifactPublisher>();
