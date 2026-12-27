@@ -185,6 +185,27 @@ public class SearchEndpointDegradationTests
         logger.Entries[0].EventId.Id.ShouldBe(5601);
     }
 
+    [Theory]
+    [InlineData("INDEX_SCHEMA_INCOMPATIBLE", "upgrade")]
+    [InlineData("INDEX_REBUILD_IN_PROGRESS", "rebuild")]
+    public async Task BuildBackendUnavailableResponse_IndexFailure_GivesSpecificGuidance(string reason, string action)
+    {
+        DefaultHttpContext context = new();
+        CapturingLogger logger = new();
+        IResult result = SearchEndpointDegradationResponses.BuildBackendUnavailableResponse(
+            context, logger, "nl", "tenant-a", new SearchBackendUnavailableException("internal detail", reason));
+
+        var (status, error, headers) = await ExecuteErrorResultAsync(result, context);
+
+        status.ShouldBe(StatusCodes.Status503ServiceUnavailable);
+        error.ShouldNotBeNull();
+        error.Code.ShouldBe("BACKEND_UNAVAILABLE");
+        error.Suggestion.ShouldContain(action);
+        error.Suggestion.ShouldNotContain("reconnect");
+        headers["Retry-After"].ToString().ShouldBe("5");
+        logger.Entries.ShouldHaveSingleItem().Message.ShouldContain(reason);
+    }
+
     [Fact]
     public async Task BuildGraphUnavailableResponse_ShouldReturn503WithRetryAfter()
     {

@@ -231,6 +231,11 @@ internal sealed partial class TenantIndexReadinessVerifier : ITenantIndexReadine
             problems.Add($"expected fields [{string.Join(", ", expectedFields.OrderBy(v => v))}] but found [{string.Join(", ", actualFields.OrderBy(v => v))}]");
         }
 
+        if (family == TenantIndexFamily.NaturalLanguageSemantic && IndexSchemaDefinitions.GetNaturalLanguageCaseField(info) is null)
+        {
+            problems.Add(IndexSchemaDefinitions.NaturalLanguageCaseRequirement);
+        }
+
         if (RequiresVectorDimensions(family))
         {
             if (!IndexSchemaDefinitions.TryGetVectorDimensions(info, "embedding", out int actualDimensions))

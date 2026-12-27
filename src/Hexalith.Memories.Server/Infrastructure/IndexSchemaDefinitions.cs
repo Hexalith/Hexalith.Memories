@@ -497,7 +497,7 @@ internal static class IndexSchemaDefinitions
 
     /// <summary>Story 9.2: Creates the schema for the natural-language Redis Vector semantic index.
     /// Mirrors <see cref="CreateSemanticSchema"/> (same HNSW/FLOAT32/COSINE shape at the same dimensions)
-    /// plus a TEXT field for the LLM-authored description (business-meaning search surface). Delegates
+    /// plus an ordinal case TAG and a TEXT field for the LLM-authored description. Delegates
     /// to the shared core helper so schema drift across both indexes is prevented (Risk #5).</summary>
     /// <param name="dimensions">The number of embedding dimensions.</param>
     /// <returns>The schema with vector, tag, and natural-language text fields.</returns>
@@ -517,7 +517,7 @@ internal static class IndexSchemaDefinitions
                     ["DISTANCE_METRIC"] = "COSINE",
                 })
             .AddTagField("memoryUnitId")
-            .AddTagField("caseId");
+            .AddTagField("caseId", caseSensitive: includeNaturalLanguageText);
 
         if (includeCloudEventSubject)
         {
@@ -576,6 +576,11 @@ internal static class IndexSchemaDefinitions
             problems.Add($"expected fields [{string.Join(", ", expected.OrderBy(v => v))}] but found [{string.Join(", ", actualFields.OrderBy(v => v))}]");
         }
 
+        if (expected.Contains("naturalLanguageDescription") && GetNaturalLanguageCaseField(info) is null)
+        {
+            problems.Add(NaturalLanguageCaseRequirement);
+        }
+
         if (!TryGetVectorDimensions(info, "embedding", out int actualDimensions))
         {
             problems.Add("embedding vector dimensions are missing from FT.INFO");
@@ -586,6 +591,79 @@ internal static class IndexSchemaDefinitions
         }
 
         return problems;
+    }
+
+    /// <summary>Allows a short initial scan to settle. Callers must still check the final indexing state.</summary>
+    internal static async Task<RedisResult> ReadIndexInfoAfterScanAsync(IDatabase db, string index, CancellationToken cancellationToken)
+    {
+        RedisResult info = await db.ExecuteAsync("FT.INFO", index).WaitAsync(cancellationToken).ConfigureAwait(false);
+        for (int attempt = 0; attempt < 20 && IsIndexing(info); attempt++)
+        {
+            await Task.Delay(50, cancellationToken).ConfigureAwait(false);
+            info = await db.ExecuteAsync("FT.INFO", index).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        return info;
+    }
+
+    /// <summary>True while Redis is populating an added field from existing hashes.</summary>
+    internal static bool IsIndexing(RedisResult info) => TryGetTopLevelValue(info, "indexing")?.ToString() == "1";
+
+    /// <summary>Resolves an inspected NL alias to a physical index and key prefix owned by the tenant.</summary>
+    internal static string? GetNaturalLanguageSearchTarget(string tenantId, RedisResult info)
+    {
+        string? name = TryGetTopLevelValue(info, "index_name")?.ToString();
+        string expectedPrefix;
+        if (name == GetNaturalLanguageSemanticIndexName(tenantId))
+        {
+            expectedPrefix = GetNaturalLanguageSemanticKeyPrefix(tenantId);
+        }
+        else
+        {
+            string staging = tenantId + StagingNaturalLanguageSemanticIndexSuffixPrefix;
+            if (name is null || !name.StartsWith(staging, StringComparison.Ordinal)
+                || !IsMigrationVersion(name[staging.Length..]))
+            {
+                return null;
+            }
+
+            expectedPrefix = GetNaturalLanguageSemanticStagingKeyPrefix(tenantId, name[staging.Length..]);
+        }
+
+        return GetIndexPrefixes(info) is [var prefix] && prefix == expectedPrefix ? name : null;
+    }
+
+    /// <summary>Explains the exact TAG requirements shared by provisioning, readiness and verification.</summary>
+    internal const string NaturalLanguageCaseRequirement =
+        "Natural-language caseId needs an indexed CASESENSITIVE TAG with a separator outside ASCII letters, digits and hyphens.";
+
+    /// <summary>Returns the exact case TAG on a new NL index or its additive alias on an upgraded index.</summary>
+    internal static string? GetNaturalLanguageCaseField(RedisResult info)
+    {
+        foreach (RedisResult attribute in TryGetTopLevelArray(info, "attributes") ?? [])
+        {
+            string? field = TryGetTopLevelValue(attribute, "attribute")?.ToString();
+            if (TryGetTopLevelValue(attribute, "identifier")?.ToString() != "caseId"
+                || TryGetTopLevelValue(attribute, "type")?.ToString() != "TAG"
+                || field is not ("caseId" or "caseIdExact"))
+            {
+                continue;
+            }
+
+            // RESP2 appends bare flags after the key/value pairs. RESP3 groups them under flags.
+            RedisResult[] flags = TryGetTopLevelArray(attribute, "flags") ?? TryGetArray(attribute) ?? [];
+            // Case IDs contain ASCII letters, digits and hyphens. A separator in that
+            // alphabet splits one identifier into several tags before KNN ranking.
+            if (TryGetTopLevelValue(attribute, "SEPARATOR")?.ToString() is { Length: 1 } separator
+                && !char.IsAsciiLetterOrDigit(separator[0]) && separator[0] != '-'
+                && flags.Any(static flag => flag.ToString() == "CASESENSITIVE")
+                && !flags.Any(static flag => flag.ToString() == "NOINDEX"))
+            {
+                return field;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>Validates the optional source-publication capability field without changing the legacy base schema.</summary>
@@ -616,16 +694,16 @@ internal static class IndexSchemaDefinitions
 
         foreach (RedisResult attribute in attributes)
         {
-            Dictionary<string, string> values = ParseKeyValuePairs(attribute);
-            if (values.TryGetValue("identifier", out string? identifier) && !string.IsNullOrWhiteSpace(identifier))
+            // A trailing flag such as CASESENSITIVE makes a RESP2 attribute list odd-length.
+            string? identifier = TryGetTopLevelValue(attribute, "identifier")?.ToString();
+            if (string.IsNullOrWhiteSpace(identifier))
             {
-                identifiers.Add(identifier);
-                continue;
+                identifier = TryGetTopLevelValue(attribute, "attribute")?.ToString();
             }
 
-            if (values.TryGetValue("attribute", out string? alias) && !string.IsNullOrWhiteSpace(alias))
+            if (!string.IsNullOrWhiteSpace(identifier))
             {
-                identifiers.Add(alias);
+                identifiers.Add(identifier);
             }
         }
 
@@ -822,18 +900,17 @@ internal static class IndexSchemaDefinitions
         return escaped.ToString();
     }
 
+    private static bool IsMigrationVersion(string version)
+        => version.Length > 0 && version.All(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.');
+
     private static string ValidateMigrationVersion(string version)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(version);
-        foreach (char c in version)
+        if (!IsMigrationVersion(version))
         {
-            bool allowed = char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.';
-            if (!allowed)
-            {
-                throw new ArgumentException(
-                    "Migration version may contain only ASCII letters, digits, dash, underscore, or dot.",
-                    nameof(version));
-            }
+            throw new ArgumentException(
+                "Migration version may contain only ASCII letters, digits, dash, underscore, or dot.",
+                nameof(version));
         }
 
         return version;

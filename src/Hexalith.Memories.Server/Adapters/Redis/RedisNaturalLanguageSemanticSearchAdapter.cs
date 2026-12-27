@@ -38,11 +38,11 @@ internal sealed class RedisNaturalLanguageSemanticSearchAdapter(
         IDatabase db = redis.GetDatabase();
         var ft = db.FT();
 
-        async Task<Query> BuildQueryAsync(int count)
+        async Task<Query> BuildQueryAsync(int count, string caseField, string target)
         {
-            string queryString = $"*=>[KNN {count} @embedding $query_vec AS __vector_score]";
+            string queryString = RedisSemanticSearchAdapter.BuildKnnCandidateQueryString(count, request.CaseId, caseField: caseField);
             queryString = await SourcePublicationVisibility.FilterQueryAsync(
-                db, request.TenantId, queryString, activeIndexName, fallbackIndexName).ConfigureAwait(false);
+                db, request.TenantId, queryString, target, fallbackIndexName).ConfigureAwait(false);
             return new Query(queryString)
                 .AddParam("query_vec", request.QueryVectorBytes)
                 .SetSortBy("__vector_score", true)
@@ -50,10 +50,31 @@ internal sealed class RedisNaturalLanguageSemanticSearchAdapter(
                 .Dialect(2);
         }
 
-        Query redisQuery = await BuildQueryAsync(request.TopK).ConfigureAwait(false);
-
         async Task<RedisSearchResult> ExecuteKnnAsync(string selectedIndex)
         {
+            // The active alias and fallback can have different schemas during an upgrade.
+            string caseField = "caseId";
+            if (!string.IsNullOrWhiteSpace(request.CaseId))
+            {
+                RedisResult info = await IndexSchemaDefinitions.ReadIndexInfoAfterScanAsync(db, selectedIndex, cancellationToken).ConfigureAwait(false);
+                if (IndexSchemaDefinitions.IsIndexing(info))
+                {
+                    throw new SearchBackendUnavailableException(
+                        "Natural-language index rebuild is in progress.", SearchBackendUnavailableException.RebuildInProgress);
+                }
+
+                // Cutover or rollback can move the alias after FT.INFO. Keep both
+                // attempts and the visibility check on the inspected physical target.
+                selectedIndex = IndexSchemaDefinitions.GetNaturalLanguageSearchTarget(request.TenantId, info)
+                    ?? throw new SearchBackendUnavailableException(
+                        "Unexpected natural-language index target.", SearchBackendUnavailableException.IncompatibleSchema);
+                caseField = IndexSchemaDefinitions.GetNaturalLanguageCaseField(info)
+                    ?? throw new SearchBackendUnavailableException(
+                        IndexSchemaDefinitions.NaturalLanguageCaseRequirement, SearchBackendUnavailableException.IncompatibleSchema);
+            }
+
+            Query redisQuery = await BuildQueryAsync(request.TopK, caseField, selectedIndex).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 return await ft.SearchAsync(selectedIndex, redisQuery).ConfigureAwait(false);
@@ -61,7 +82,7 @@ internal sealed class RedisNaturalLanguageSemanticSearchAdapter(
             catch (RedisServerException ex) when (request.AllowLowerResultLimit
                 && RediSearchErrorClassifier.TryGetLowerResultLimit(ex, request.TopK, out int resultLimit))
             {
-                Query boundedQuery = await BuildQueryAsync(resultLimit).ConfigureAwait(false);
+                Query boundedQuery = await BuildQueryAsync(resultLimit, caseField, selectedIndex).ConfigureAwait(false);
                 return await ft.SearchAsync(selectedIndex, boundedQuery).ConfigureAwait(false);
             }
         }

@@ -10,4 +10,26 @@ namespace Hexalith.Memories.Server.Consistency;
 /// <param name="Fields">Case-insensitive field map read from the stored document.</param>
 public sealed record ConsistencyHashSnapshot(
     string Key,
-    IReadOnlyDictionary<string, string> Fields);
+    IReadOnlyDictionary<string, string> Fields)
+{
+    /// <summary>Reads a snapshot field even when the adapter supplies a case-sensitive map.</summary>
+    internal static bool TryGetField(IReadOnlyDictionary<string, string> map, string key, out string? value)
+    {
+        if (map.TryGetValue(key, out value))
+        {
+            return true;
+        }
+
+        foreach (KeyValuePair<string, string> pair in map)
+        {
+            if (string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase))
+            {
+                value = pair.Value;
+                return true;
+            }
+        }
+
+        value = null;
+        return false;
+    }
+}

@@ -32,16 +32,19 @@ internal static class SearchEndpointDegradationResponses
         Exception exception,
         string? failureReasonOverride = null)
     {
-        SearchEndpointDegradationLog.LogBackendUnavailable(
-            logger,
-            axis,
-            tenantId,
-            ResolveFailureReason(exception, failureReasonOverride),
-            PerAxisDegradationType);
+        string reason = ResolveFailureReason(exception, failureReasonOverride);
+        SearchEndpointDegradationLog.LogBackendUnavailable(logger, axis, tenantId, reason, PerAxisDegradationType);
         AppendRetryAfter(httpContext);
         return ErrorResults.BackendUnavailableResult(
             "Search backend is unavailable.",
-            "Retry the request; the backend auto-recovers when Redis reconnects.");
+            reason switch
+            {
+                SearchBackendUnavailableException.IncompatibleSchema =>
+                    "Ask the index operator to verify the tenant's natural-language index and upgrade its case field before retrying.",
+                SearchBackendUnavailableException.RebuildInProgress =>
+                    "Retry after the natural-language index rebuild finishes.",
+                _ => "Retry the request; the backend auto-recovers when Redis reconnects.",
+            });
     }
 
     internal static IResult BuildGraphScopedAxisFailureResponse(

@@ -201,7 +201,7 @@ public class ProvisionRedisVectorActivityTests
                 RedisResult.Create(new RedisValue(dimensions.ToString())),
             ]),
             CreateTagAttribute("memoryUnitId"),
-            CreateTagAttribute("caseId"),
+            CreateTagAttribute("caseId", caseSensitive: true),
             RedisResult.Create(
             [
                 RedisResult.Create(new RedisValue("identifier")),
@@ -214,7 +214,7 @@ public class ProvisionRedisVectorActivityTests
         ]),
     ]);
 
-    private static RedisResult CreateTagAttribute(string identifier) => RedisResult.Create(
+    private static RedisResult CreateTagAttribute(string identifier, bool caseSensitive = false) => RedisResult.Create(
     [
         RedisResult.Create(new RedisValue("identifier")),
         RedisResult.Create(new RedisValue(identifier)),
@@ -222,5 +222,8 @@ public class ProvisionRedisVectorActivityTests
         RedisResult.Create(new RedisValue(identifier)),
         RedisResult.Create(new RedisValue("type")),
         RedisResult.Create(new RedisValue("TAG")),
+        RedisResult.Create(new RedisValue("SEPARATOR")),
+        RedisResult.Create(new RedisValue(",")),
+        .. caseSensitive ? new[] { RedisResult.Create(new RedisValue("CASESENSITIVE")) } : Array.Empty<RedisResult>(),
     ]);
 }

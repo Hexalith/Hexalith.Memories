@@ -99,7 +99,7 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildSearchTermsQuery_SingleTerm_ShouldReturnEscapedTerm()
     {
-        string result = SyntacticSearchService.BuildSearchTermsQuery("claim-denied");
+        string result = RedisSyntacticSearchAdapter.BuildSearchTermsQuery("claim-denied");
 
         result.ShouldBe(@"claim\-denied");
     }
@@ -107,7 +107,7 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildSearchTermsQuery_KeywordPhrase_ShouldPreservePhraseSemantics()
     {
-        string result = SyntacticSearchService.BuildSearchTermsQuery("payment processing outage");
+        string result = RedisSyntacticSearchAdapter.BuildSearchTermsQuery("payment processing outage");
 
         result.ShouldBe("payment processing outage");
     }
@@ -115,7 +115,7 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildSearchTermsQuery_NaturalLanguageQuestion_ShouldUseOrSemantics()
     {
-        string result = SyntacticSearchService.BuildSearchTermsQuery("what caused the payment outage in march?");
+        string result = RedisSyntacticSearchAdapter.BuildSearchTermsQuery("what caused the payment outage in march?");
 
         result.ShouldBe("(what | caused | the | payment | outage | in | march\\?)");
     }
@@ -123,7 +123,7 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildSearchTermsQuery_NaturalLanguagePromptWithDuplicateTerms_ShouldDeduplicate()
     {
-        string result = SyntacticSearchService.BuildSearchTermsQuery("show show the outage findings now");
+        string result = RedisSyntacticSearchAdapter.BuildSearchTermsQuery("show show the outage findings now");
 
         result.ShouldBe("(show | the | outage | findings | now)");
     }
@@ -131,7 +131,7 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildQueryString_WithoutCaseId_ShouldReturnSearchTermsOnly()
     {
-        string result = SyntacticSearchService.BuildQueryString("escaped terms", null);
+        string result = RedisSyntacticSearchAdapter.BuildQueryString("escaped terms", null);
 
         result.ShouldBe("escaped terms");
     }
@@ -139,7 +139,7 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildQueryString_WithCaseId_ShouldAddTagFilter()
     {
-        string result = SyntacticSearchService.BuildQueryString(@"claim\-denied", "case-1");
+        string result = RedisSyntacticSearchAdapter.BuildQueryString(@"claim\-denied", "case-1");
 
         result.ShouldBe(@"@caseId:{case\-1} claim\-denied");
     }
@@ -147,7 +147,7 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildQueryString_WithEmptyCaseId_ShouldReturnSearchTermsOnly()
     {
-        string result = SyntacticSearchService.BuildQueryString("terms", "");
+        string result = RedisSyntacticSearchAdapter.BuildQueryString("terms", "");
 
         result.ShouldBe("terms");
     }
@@ -155,7 +155,7 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildQueryString_CaseIdInjection_ShouldEscapeSpecialChars()
     {
-        string result = SyntacticSearchService.BuildQueryString("terms", "} @content:{secret");
+        string result = RedisSyntacticSearchAdapter.BuildQueryString("terms", "} @content:{secret");
 
         result.ShouldNotContain("@content:{secret");
         result.ShouldContain(@"\}");
@@ -165,7 +165,7 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildQueryString_WithSourceTypeFilter_ShouldAddTagFilter()
     {
-        string result = SyntacticSearchService.BuildQueryString("terms", null, "file");
+        string result = RedisSyntacticSearchAdapter.BuildQueryString("terms", null, "file");
 
         result.ShouldBe("@sourceType:{file} terms");
     }
@@ -216,7 +216,7 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildQueryString_WithAdversarialSourceType_ShouldEscapeTagOperators()
     {
-        string result = SyntacticSearchService.BuildQueryString(
+        string result = RedisSyntacticSearchAdapter.BuildQueryString(
             "terms",
             null,
             "file} @caseId:{other}|*");
@@ -227,7 +227,7 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildQueryString_WithMetadataQuery_ShouldAddTextFilter()
     {
-        string result = SyntacticSearchService.BuildQueryString("terms", null, null, "important");
+        string result = RedisSyntacticSearchAdapter.BuildQueryString("terms", null, null, "important");
 
         result.ShouldBe("@metadataText:(important) terms");
     }
@@ -235,7 +235,7 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildQueryString_WithCloudEventSubject_ShouldAddExactMatchTagFilter()
     {
-        string result = SyntacticSearchService.BuildQueryString("terms", null, null, null, "claim-42");
+        string result = RedisSyntacticSearchAdapter.BuildQueryString("terms", null, null, null, "claim-42");
 
         result.ShouldBe(@"@cloudeventSubject:{claim\-42} terms");
     }
@@ -243,7 +243,7 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildQueryString_WithAttributeFilters_ShouldAddExactMatchTagFilters()
     {
-        string result = SyntacticSearchService.BuildQueryString(
+        string result = RedisSyntacticSearchAdapter.BuildQueryString(
             "terms",
             null,
             attributeFilters: new Dictionary<string, string>(StringComparer.Ordinal)
@@ -260,7 +260,7 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildQueryString_WithAdversarialMetadataQuery_ShouldEscapeTextOperators()
     {
-        string result = SyntacticSearchService.BuildQueryString(
+        string result = RedisSyntacticSearchAdapter.BuildQueryString(
             "terms",
             null,
             metadataQuery: "@content:{secret} | * -");
@@ -271,7 +271,7 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildQueryString_WithAdversarialAttributeFilters_ShouldEscapeTagComposite()
     {
-        string result = SyntacticSearchService.BuildQueryString(
+        string result = RedisSyntacticSearchAdapter.BuildQueryString(
             "terms",
             null,
             attributeFilters: new Dictionary<string, string>(StringComparer.Ordinal)
@@ -285,7 +285,7 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildQueryString_WithAdversarialSubject_ShouldEscapeTagOperators()
     {
-        string result = SyntacticSearchService.BuildQueryString(
+        string result = RedisSyntacticSearchAdapter.BuildQueryString(
             "terms",
             null,
             cloudEventSubject: "claim} @content:{secret}");
@@ -296,7 +296,7 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildSearchTermsQuery_WithNegationOnlyText_ShouldNotEmitNegativeClause()
     {
-        string result = SyntacticSearchService.BuildSearchTermsQuery("-");
+        string result = RedisSyntacticSearchAdapter.BuildSearchTermsQuery("-");
 
         result.ShouldBe(@"\-");
     }
@@ -304,7 +304,7 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildSearchTermsQuery_WithWildcardOnlyText_ShouldNotEmitWildcardClause()
     {
-        string result = SyntacticSearchService.BuildSearchTermsQuery("*");
+        string result = RedisSyntacticSearchAdapter.BuildSearchTermsQuery("*");
 
         result.ShouldBe(@"\*");
     }
@@ -312,7 +312,7 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildQueryString_WithAllFilters_ShouldCombineWithAnd()
     {
-        string result = SyntacticSearchService.BuildQueryString(
+        string result = RedisSyntacticSearchAdapter.BuildQueryString(
             "terms",
             "case-1",
             "file",
@@ -331,7 +331,7 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildQueryString_WithCaseIdAndSourceType_ShouldCombineBoth()
     {
-        string result = SyntacticSearchService.BuildQueryString("terms", "case-1", "url");
+        string result = RedisSyntacticSearchAdapter.BuildQueryString("terms", "case-1", "url");
 
         result.ShouldContain(@"@caseId:{case\-1}");
         result.ShouldContain("@sourceType:{url}");
@@ -341,7 +341,7 @@ public class SyntacticSearchServiceTests
     [Fact]
     public void BuildQueryString_WithEmptySourceTypeFilter_ShouldIgnore()
     {
-        string result = SyntacticSearchService.BuildQueryString("terms", null, "");
+        string result = RedisSyntacticSearchAdapter.BuildQueryString("terms", null, "");
 
         result.ShouldBe("terms");
     }

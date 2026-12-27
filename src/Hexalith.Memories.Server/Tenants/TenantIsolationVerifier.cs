@@ -381,6 +381,11 @@ public sealed partial class TenantIsolationVerifier
                 naturalLanguageIndex,
                 naturalLanguagePrefix,
                 IndexSchemaDefinitions.GetNaturalLanguageSemanticFieldIdentifiers());
+            if (IndexSchemaDefinitions.GetNaturalLanguageCaseField(naturalLanguageInfo) is null)
+            {
+                problems.Add($"Index '{naturalLanguageIndex}'. {IndexSchemaDefinitions.NaturalLanguageCaseRequirement}");
+            }
+
             AppendConfiguredDimensionProblem(
                 problems,
                 rawIndex,

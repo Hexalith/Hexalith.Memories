@@ -56,9 +56,9 @@ public sealed class ConsistencyAdapterSubstitutionContractTests
         docs.GetSemanticVectorHashAsync(TenantId, UnitId, Arg.Any<CancellationToken>())
             .Returns(new ConsistencyVectorHashSnapshot(
                 IndexSchemaDefinitions.BuildSemanticChunkKey(TenantId, UnitId, 0),
-                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                new Dictionary<string, string>(StringComparer.Ordinal)
                 {
-                    ["memoryUnitId"] = UnitId,
+                    ["MEMORYUNITID"] = UnitId,
                 },
                 EmbeddingByteLength: 768 * sizeof(float)));
         docs.GetNaturalLanguageVectorHashAsync(TenantId, UnitId, Arg.Any<CancellationToken>())
@@ -173,9 +173,9 @@ public sealed class ConsistencyAdapterSubstitutionContractTests
         docs.GetSyntacticHashAsync(TenantId, UnitId, Arg.Any<CancellationToken>())
             .Returns(new ConsistencyHashSnapshot(
                 IndexSchemaDefinitions.BuildSyntacticKey(TenantId, UnitId),
-                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                new Dictionary<string, string>(StringComparer.Ordinal)
                 {
-                    [RedisProjectionFence.SourceVersionField] = "5",
+                    [RedisProjectionFence.SourceVersionField.ToUpperInvariant()] = "5",
                 }));
         InvalidOperationException fenced = await Should.ThrowAsync<InvalidOperationException>(
             () => merger.ReMergeFromSyntacticAsync(TenantId, UnitId, CancellationToken.None));

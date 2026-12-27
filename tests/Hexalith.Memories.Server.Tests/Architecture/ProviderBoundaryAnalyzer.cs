@@ -29,17 +29,19 @@ internal static class ProviderBoundaryAnalyzer
         NFalkorDbProvider,
     ];
 
-    /// <summary>Collects all declared namespaces in <paramref name="tree"/>.</summary>
+    /// <summary>Collects the effective namespaces of type declarations in <paramref name="tree"/>.</summary>
     /// <param name="tree">The parsed C# syntax tree.</param>
     /// <returns>Declared namespace names in source order.</returns>
     internal static IReadOnlyList<string> FindDeclaredNamespaces(SyntaxTree tree)
     {
         ArgumentNullException.ThrowIfNull(tree);
 
-        return [.. tree.GetRoot()
-            .DescendantNodes()
-            .OfType<BaseNamespaceDeclarationSyntax>()
-            .Select(static ns => ns.Name.ToString())
+        // A block namespace can share a file with global types. Resolve each declaration
+        // separately so an adapter namespace cannot exempt its global siblings.
+        return [.. tree.GetRoot().DescendantNodes()
+            .Where(static node => node is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax)
+            .Select(static node => string.Join(".", node.Ancestors().OfType<BaseNamespaceDeclarationSyntax>()
+                .Reverse().Select(static ns => ns.Name.ToString())))
             .Distinct(StringComparer.Ordinal)];
     }
 
@@ -228,17 +230,18 @@ internal static class ProviderBoundaryAnalyzer
             bool inRedisAdapterDir = relativePath.StartsWith(ProviderBoundaryAllowlist.RedisAdapterDirectoryPrefix, StringComparison.Ordinal);
             bool inFalkorAdapterDir = relativePath.StartsWith(ProviderBoundaryAllowlist.FalkorDbAdapterDirectoryPrefix, StringComparison.Ordinal);
 
-            if (inRedisAdapterDir && namespaces.Count == 0)
+            bool hasGlobalType = namespaces.Count == 0 || namespaces.Contains(string.Empty, StringComparer.Ordinal);
+            if (inRedisAdapterDir && hasGlobalType)
             {
                 violations.Add($"Adapter file '{relativePath}' must declare namespace '{ProviderBoundaryAllowlist.RedisAdapterNamespace}', found global namespace.");
             }
 
-            if (inFalkorAdapterDir && namespaces.Count == 0)
+            if (inFalkorAdapterDir && hasGlobalType)
             {
                 violations.Add($"Adapter file '{relativePath}' must declare namespace '{ProviderBoundaryAllowlist.FalkorDbAdapterNamespace}', found global namespace.");
             }
 
-            foreach (string ns in namespaces)
+            foreach (string ns in namespaces.Where(static name => name.Length > 0))
             {
                 bool isRedisAdapterNs = IsNamespaceOrChild(ns, ProviderBoundaryAllowlist.RedisAdapterNamespace);
                 bool isFalkorAdapterNs = IsNamespaceOrChild(ns, ProviderBoundaryAllowlist.FalkorDbAdapterNamespace);

@@ -4,6 +4,8 @@ using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Adapters.Redis;
 using Hexalith.Memories.Server.Search;
 
+using NSubstitute;
+
 using Shouldly;
 
 using StackExchange.Redis;
@@ -11,12 +13,30 @@ using StackExchange.Redis;
 public class NaturalLanguageSemanticSearchServiceTests
 {
     [Fact]
+    public async Task ScopedSearch_ScanStillRunning_ReportsRebuildWithoutSearching()
+    {
+        IDatabase db = Substitute.For<IDatabase>();
+        IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
+        redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
+        db.ExecuteAsync("FT.INFO", Arg.Any<object[]>()).Returns(RedisResult.Create(
+            [RedisResult.Create((RedisValue)"indexing"), RedisResult.Create((RedisValue)1)]));
+
+        SearchBackendUnavailableException error = await Should.ThrowAsync<SearchBackendUnavailableException>(
+            () => new RedisNaturalLanguageSemanticSearchAdapter(redis)
+                .SearchAsync(new("tenant-a", "case-a", new byte[4], 1, false), TestContext.Current.CancellationToken));
+
+        error.Reason.ShouldBe("INDEX_REBUILD_IN_PROGRESS");
+        await db.Received(21).ExecuteAsync("FT.INFO", Arg.Any<object[]>());
+        await db.DidNotReceive().ExecuteAsync("FT.SEARCH", Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>());
+    }
+
+    [Fact]
     public void HasRequiredEnrichmentFields_AllRequiredFieldsPresent_ShouldReturnTrue()
     {
         RedisValue[] fields = ["content", "file:///source.md", "file"];
 
         RedisSyntacticEnrichmentAdapter.HasRequiredEnrichmentFields(fields).ShouldBeTrue();
-        NaturalLanguageSemanticSearchService.HasRequiredEnrichmentFields(
+        SyntacticEnrichmentRecord.HasRequiredEnrichmentFields(
             new SyntacticEnrichmentRecord("content", "file:///source.md", "file", null, null)).ShouldBeTrue();
     }
 
@@ -26,7 +46,7 @@ public class NaturalLanguageSemanticSearchServiceTests
         RedisValue[] fields = [RedisValue.Null, "file:///source.md", "file"];
 
         RedisSyntacticEnrichmentAdapter.HasRequiredEnrichmentFields(fields).ShouldBeFalse();
-        NaturalLanguageSemanticSearchService.HasRequiredEnrichmentFields(
+        SyntacticEnrichmentRecord.HasRequiredEnrichmentFields(
             new SyntacticEnrichmentRecord(null, "file:///source.md", "file", null, null)).ShouldBeFalse();
     }
 

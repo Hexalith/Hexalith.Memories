@@ -5,6 +5,8 @@
 
 namespace Hexalith.Memories.Server.Tests.Architecture;
 
+using System.Reflection;
+
 using Hexalith.Memories.Server.Consistency;
 using Hexalith.Memories.Server.Search;
 using Hexalith.Memories.TestHelpers.Documentation;
@@ -22,6 +24,11 @@ using Shouldly;
 /// </summary>
 public sealed class ProviderBoundaryGuardTests
 {
+    private static readonly CSharpParseOptions ServerParseOptions = CSharpParseOptions.Default.WithPreprocessorSymbols(
+        typeof(SyntacticSearchService).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+            .Single(static attribute => attribute.Key == "ServerDefineConstants").Value!
+            .Split([';', ',', ' '], StringSplitOptions.RemoveEmptyEntries));
+
     private static readonly MetadataReference[] References = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
         .Split(Path.PathSeparator)
         .Where(static path => !string.Equals(
@@ -55,17 +62,18 @@ public sealed class ProviderBoundaryGuardTests
     {
         string repoRoot = TestRepository.Root;
         string serverRoot = Path.Combine(repoRoot, "src", "Hexalith.Memories.Server");
-        (string RelativePath, string Text)[] sources = Directory.EnumerateFiles(serverRoot, "*.cs", SearchOption.AllDirectories)
-            .Select(path => (RelativePath: NormalizeRelativePath(serverRoot, path), FullPath: path))
-            .Where(static item => !IsBuildOutputPath(item.RelativePath))
-            .OrderBy(static item => item.RelativePath, StringComparer.Ordinal)
-            .Select(static item => (item.RelativePath, File.ReadAllText(item.FullPath)))
+        IEnumerable<string> linkedSources = typeof(SyntacticSearchService).Assembly
+            .GetCustomAttributes<AssemblyMetadataAttribute>()
+            .Where(static attribute => attribute.Key == "ServerLinkedSource")
+            .Select(static attribute => attribute.Value!);
+        (string RelativePath, string Text)[] sources = ServerSourcePaths(serverRoot, linkedSources)
+            .Select(path => (NormalizeRelativePath(serverRoot, path), File.ReadAllText(path)))
             .ToArray();
 
         sources.Length.ShouldBeGreaterThan(0);
 
         SyntaxTree[] trees = sources
-            .Select(static s => CSharpSyntaxTree.ParseText(s.Text, path: s.RelativePath))
+            .Select(static s => ParseServerSource(s.Text, s.RelativePath))
             .ToArray();
         CSharpCompilation compilation = CSharpCompilation.Create(
             "ProviderBoundaryGuard",
@@ -94,6 +102,48 @@ public sealed class ProviderBoundaryGuardTests
     }
 
     [Fact]
+    public void ServerSourcePaths_LinkedProviderOutsideServer_IsCheckedByPhysicalPath()
+    {
+        string root = Path.Combine(TestRepository.Root, "src", "Hexalith.Memories.Server");
+        const string Linked = "../Shared/LinkedProvider.cs";
+        string path = ServerSourcePaths(root, [Linked])
+            .Select(file => NormalizeRelativePath(root, file))
+            .Single(file => file == Linked);
+        SyntaxTree tree = ParseServerSource("""
+            namespace Hexalith.Memories.Server.Search;
+            internal static class LinkedProvider
+            {
+                internal static object Open() => StackExchange.Redis.ConnectionMultiplexer.Connect("localhost");
+            }
+            """, path);
+
+        IReadOnlyList<string> violations = ProviderBoundaryAnalyzer.EvaluateBoundary(
+            new Dictionary<string, IReadOnlyList<string>> { [path] = ProviderBoundaryAnalyzer.FindProviderReferencesInSyntax(tree) },
+            new Dictionary<string, IReadOnlyList<string>> { [path] = ProviderBoundaryAnalyzer.FindDeclaredNamespaces(tree) },
+            allowlist: [],
+            maximumAllowedFiles: 0);
+
+        violations.ShouldHaveSingleItem().ShouldContain(Linked);
+    }
+
+    [Fact]
+    public void ServerParseOptions_IncludeActiveFrameworkBranches()
+    {
+        SyntaxTree tree = ParseServerSource("""
+            namespace Hexalith.Memories.Server.Search;
+            internal static class ConditionalReference
+            {
+            #if NET11_0
+                internal static System.Type Key() => typeof(StackExchange.Redis.RedisKey);
+            #endif
+            }
+            """, "Search/ConditionalReference.cs");
+
+        ProviderBoundaryAnalyzer.FindProviderReferencesInSyntax(tree)
+            .ShouldContain(ProviderBoundaryAnalyzer.StackExchangeRedisProvider);
+    }
+
+    [Fact]
     public void ServerCompiledAssembly_SearchAndConsistencyNamespacesHaveZeroProviderSdkReferences()
     {
         IReadOnlyList<string> violations = ProviderBoundaryAnalyzer.FindCompiledAssemblyViolations(
@@ -108,6 +158,19 @@ public sealed class ProviderBoundaryGuardTests
         violations.ShouldBeEmpty(
             "Compiled types in Hexalith.Memories.Server.Search and Hexalith.Memories.Server.Consistency must contain zero Redis/NRedisStack/FalkorDB SDK references:\n"
             + string.Join("\n", violations));
+    }
+
+    [Fact]
+    public void ProviderBoundaryAllowlist_ContainsOnlyApprovedLegacyPaths()
+    {
+        // Independent of the mutable ceiling. Remove the matching fixture line when
+        // retiring an exception, so a later swap cannot restore the retired path.
+        string[] approved = File.ReadAllLines(Path.Combine(
+            AppContext.BaseDirectory, "Fixtures", "Architecture", "ProviderBoundaryApprovedPaths.txt"));
+        string[] current = [.. ProviderBoundaryAllowlist.Entries.Select(static entry => entry.RelativePath)];
+
+        current.Except(approved, StringComparer.Ordinal).ShouldBeEmpty("New provider exceptions are forbidden.");
+        approved.Except(current, StringComparer.Ordinal).ShouldBeEmpty("Remove retired paths from the approved fixture.");
     }
 
     [Fact]
@@ -211,6 +274,7 @@ public sealed class ProviderBoundaryGuardTests
     }
 
     [Theory]
+    [InlineData("Adapters/Redis/MixedScope.cs", "namespace Hexalith.Memories.Server.Adapters.Redis { } internal class GlobalHelper { public System.Type Key() => typeof(StackExchange.Redis.RedisKey); }", ProviderBoundaryAllowlist.RedisAdapterNamespace)]
     [InlineData("Adapters/Redis/GlobalRedisHelper.cs", "using StackExchange.Redis; internal static class GlobalRedisHelper { public static RedisKey Key(string k) => k; }", ProviderBoundaryAllowlist.RedisAdapterNamespace)]
     [InlineData("Adapters/FalkorDb/GlobalFalkorHelper.cs", "using NFalkorDB; internal static class GlobalFalkorHelper { public static FalkorDB? Graph => null; }", ProviderBoundaryAllowlist.FalkorDbAdapterNamespace)]
     public void EvaluateBoundary_NamespaceLessFileInsideAdapterDirectory_ShouldFail(
@@ -484,6 +548,16 @@ public sealed class ProviderBoundaryGuardTests
 
         violations.ShouldBeEmpty();
     }
+
+    private static SyntaxTree ParseServerSource(string text, string path)
+        => CSharpSyntaxTree.ParseText(text, ServerParseOptions, path);
+
+    private static IEnumerable<string> ServerSourcePaths(string serverRoot, IEnumerable<string> linkedSources)
+        => Directory.EnumerateFiles(serverRoot, "*.cs", SearchOption.AllDirectories)
+            .Where(path => !IsBuildOutputPath(NormalizeRelativePath(serverRoot, path)))
+            .Concat(linkedSources.Select(path => Path.GetFullPath(path.Replace('\\', '/'), serverRoot)))
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal);
 
     private static string NormalizeRelativePath(string rootPath, string fullPath)
         => Path.GetRelativePath(rootPath, fullPath).Replace('\\', '/');

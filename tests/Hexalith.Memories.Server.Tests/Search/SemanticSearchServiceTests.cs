@@ -35,7 +35,7 @@ public class SemanticSearchServiceTests
     [Fact]
     public void BuildKnnCandidateQueryString_WithoutCaseId_ShouldReturnWildcardKnn()
     {
-        string result = SemanticSearchService.BuildKnnCandidateQueryString(10, null);
+        string result = RedisSemanticSearchAdapter.BuildKnnCandidateQueryString(10, null);
 
         result.ShouldBe("*=>[KNN 10 @embedding $query_vec AS __vector_score]");
     }
@@ -43,7 +43,7 @@ public class SemanticSearchServiceTests
     [Fact]
     public void BuildKnnCandidateQueryString_WithEmptyCaseId_ShouldReturnWildcardKnn()
     {
-        string result = SemanticSearchService.BuildKnnCandidateQueryString(10, "");
+        string result = RedisSemanticSearchAdapter.BuildKnnCandidateQueryString(10, "");
 
         result.ShouldBe("*=>[KNN 10 @embedding $query_vec AS __vector_score]");
     }
@@ -51,7 +51,7 @@ public class SemanticSearchServiceTests
     [Fact]
     public void BuildKnnCandidateQueryString_WithCaseId_ShouldAddTagFilter()
     {
-        string result = SemanticSearchService.BuildKnnCandidateQueryString(10, "case-1");
+        string result = RedisSemanticSearchAdapter.BuildKnnCandidateQueryString(10, "case-1");
 
         result.ShouldBe(@"@caseId:{case\-1}=>[KNN 10 @embedding $query_vec AS __vector_score]");
     }
@@ -59,7 +59,7 @@ public class SemanticSearchServiceTests
     [Fact]
     public void BuildKnnCandidateQueryString_WithCaseIdContainingSpecialChars_ShouldEscapeProperly()
     {
-        string result = SemanticSearchService.BuildKnnCandidateQueryString(5, "case@special|value");
+        string result = RedisSemanticSearchAdapter.BuildKnnCandidateQueryString(5, "case@special|value");
 
         result.ShouldContain(@"\@");
         result.ShouldContain(@"\|");
@@ -69,7 +69,7 @@ public class SemanticSearchServiceTests
     [Fact]
     public void BuildKnnCandidateQueryString_DifferentCandidateCount_ShouldReflectInQuery()
     {
-        string result = SemanticSearchService.BuildKnnCandidateQueryString(25, null);
+        string result = RedisSemanticSearchAdapter.BuildKnnCandidateQueryString(25, null);
 
         result.ShouldBe("*=>[KNN 25 @embedding $query_vec AS __vector_score]");
     }
@@ -77,7 +77,7 @@ public class SemanticSearchServiceTests
     [Fact]
     public void HasRequiredEnrichmentFields_WithAllRequiredValues_ShouldReturnTrue()
     {
-        SemanticSearchService.HasRequiredEnrichmentFields(
+        SyntacticEnrichmentRecord.HasRequiredEnrichmentFields(
             new SyntacticEnrichmentRecord("content", "file:///doc.txt", "file", null, null)).ShouldBeTrue();
         RedisSyntacticEnrichmentAdapter.HasRequiredEnrichmentFields(
             [new RedisValue("content"), new RedisValue("file:///doc.txt"), new RedisValue("file")]).ShouldBeTrue();
@@ -86,7 +86,7 @@ public class SemanticSearchServiceTests
     [Fact]
     public void HasRequiredEnrichmentFields_WithMissingSourceUri_ShouldReturnFalse()
     {
-        SemanticSearchService.HasRequiredEnrichmentFields(
+        SyntacticEnrichmentRecord.HasRequiredEnrichmentFields(
             new SyntacticEnrichmentRecord("content", null, "file", null, null)).ShouldBeFalse();
         RedisSyntacticEnrichmentAdapter.HasRequiredEnrichmentFields(
             [new RedisValue("content"), RedisValue.Null, new RedisValue("file")]).ShouldBeFalse();
@@ -95,7 +95,7 @@ public class SemanticSearchServiceTests
     [Fact]
     public void HasRequiredEnrichmentFields_WithMissingSourceType_ShouldReturnFalse()
     {
-        SemanticSearchService.HasRequiredEnrichmentFields(
+        SyntacticEnrichmentRecord.HasRequiredEnrichmentFields(
             new SyntacticEnrichmentRecord("content", "file:///doc.txt", null, null, null)).ShouldBeFalse();
         RedisSyntacticEnrichmentAdapter.HasRequiredEnrichmentFields(
             [new RedisValue("content"), new RedisValue("file:///doc.txt"), RedisValue.Null]).ShouldBeFalse();
@@ -107,7 +107,7 @@ public class SemanticSearchServiceTests
         // Story 22.6 (A49): sourceType is not indexed on the raw semantic vector hash, so the builder
         // must never emit a @sourceType KNN pre-filter (it would silently drop matches). Source-type
         // recall is handled by a bounded service-side post-filter during enrichment instead.
-        string result = SemanticSearchService.BuildKnnCandidateQueryString(10, "case-1", "claim-42");
+        string result = RedisSemanticSearchAdapter.BuildKnnCandidateQueryString(10, "case-1", "claim-42");
 
         result.ShouldNotContain("@sourceType");
         result.ShouldBe(@"@caseId:{case\-1} @cloudeventSubject:{claim\-42}=>[KNN 10 @embedding $query_vec AS __vector_score]");
@@ -116,7 +116,7 @@ public class SemanticSearchServiceTests
     [Fact]
     public void BuildKnnCandidateQueryString_WithCloudEventSubject_ShouldAddTagFilter()
     {
-        string result = SemanticSearchService.BuildKnnCandidateQueryString(10, null, "claim-42");
+        string result = RedisSemanticSearchAdapter.BuildKnnCandidateQueryString(10, null, "claim-42");
 
         result.ShouldBe(@"@cloudeventSubject:{claim\-42}=>[KNN 10 @embedding $query_vec AS __vector_score]");
     }
@@ -124,7 +124,7 @@ public class SemanticSearchServiceTests
     [Fact]
     public void BuildKnnCandidateQueryString_WithCaseIdAndCloudEventSubject_ShouldCombineFilters()
     {
-        string result = SemanticSearchService.BuildKnnCandidateQueryString(10, "case-1", "claim-42");
+        string result = RedisSemanticSearchAdapter.BuildKnnCandidateQueryString(10, "case-1", "claim-42");
 
         result.ShouldContain(@"@caseId:{case\-1}");
         result.ShouldContain(@"@cloudeventSubject:{claim\-42}");
@@ -135,7 +135,7 @@ public class SemanticSearchServiceTests
     [Fact]
     public void BuildKnnCandidateQueryString_WithEmptyCloudEventSubject_ShouldIgnore()
     {
-        string result = SemanticSearchService.BuildKnnCandidateQueryString(10, null, "");
+        string result = RedisSemanticSearchAdapter.BuildKnnCandidateQueryString(10, null, "");
 
         result.ShouldBe("*=>[KNN 10 @embedding $query_vec AS __vector_score]");
     }
@@ -143,7 +143,7 @@ public class SemanticSearchServiceTests
     [Fact]
     public void BuildKnnCandidateQueryString_WithAdversarialSubject_ShouldEscapeTagOperatorsBeforeKnnClause()
     {
-        string result = SemanticSearchService.BuildKnnCandidateQueryString(
+        string result = RedisSemanticSearchAdapter.BuildKnnCandidateQueryString(
             10,
             null,
             "claim} @content:{secret}|*");
@@ -154,7 +154,7 @@ public class SemanticSearchServiceTests
     [Fact]
     public void BuildKnnCandidateQueryString_WithAdversarialCaseAndSubject_ShouldEscapeTagOperatorsBeforeKnnClause()
     {
-        string result = SemanticSearchService.BuildKnnCandidateQueryString(
+        string result = RedisSemanticSearchAdapter.BuildKnnCandidateQueryString(
             10,
             "case} | @sourceType:{event}",
             "subject=>[KNN 100 @embedding $query_vec]");
@@ -363,7 +363,7 @@ public class SemanticSearchServiceTests
     [Fact]
     public void HasRequiredEnrichmentFields_WithExtraFields_ShouldStillReturnTrue()
     {
-        SemanticSearchService.HasRequiredEnrichmentFields(
+        SyntacticEnrichmentRecord.HasRequiredEnrichmentFields(
             new SyntacticEnrichmentRecord("content", "file:///doc.txt", "file", "case-1", "metadata text")).ShouldBeTrue();
         RedisSyntacticEnrichmentAdapter.HasRequiredEnrichmentFields(
             [new RedisValue("content"), new RedisValue("file:///doc.txt"), new RedisValue("file"), new RedisValue("case-1"), new RedisValue("metadata text")]).ShouldBeTrue();

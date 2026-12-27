@@ -2878,7 +2878,7 @@ public class TenantIsolationVerifierTests
         int? dimensions = null)
     {
         RedisResult[] attributes = fields
-            .Select(field => CreateAttribute(field, dimensions))
+            .Select(field => CreateAttribute(field, dimensions, fields.Contains("naturalLanguageDescription")))
             .ToArray();
 
         return RedisResult.Create(
@@ -2896,7 +2896,7 @@ public class TenantIsolationVerifierTests
         ]);
     }
 
-    private static RedisResult CreateAttribute(string field, int? dimensions)
+    private static RedisResult CreateAttribute(string field, int? dimensions, bool naturalLanguage)
     {
         string type = string.Equals(field, "embedding", StringComparison.Ordinal)
             ? "VECTOR"
@@ -2908,6 +2908,15 @@ public class TenantIsolationVerifierTests
             RedisResult.Create(new RedisValue("type")),
             RedisResult.Create(new RedisValue(type)),
         ];
+
+        if (naturalLanguage && field == "caseId")
+        {
+            values.Add(RedisResult.Create(new RedisValue("attribute")));
+            values.Add(RedisResult.Create(new RedisValue(field)));
+            values.Add(RedisResult.Create(new RedisValue("SEPARATOR")));
+            values.Add(RedisResult.Create(new RedisValue(",")));
+            values.Add(RedisResult.Create(new RedisValue("CASESENSITIVE")));
+        }
 
         if (string.Equals(field, "embedding", StringComparison.Ordinal) && dimensions is not null)
         {

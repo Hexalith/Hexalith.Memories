@@ -89,7 +89,7 @@ public partial class GraphNodeMerger : IGraphNodeMerger
         string embeddingProvider = GetRequired(map, "embeddingProvider");
         string embeddingModel = GetRequired(map, "embeddingModel");
         string ingestedBy = GetRequired(map, "ingestedBy");
-        string metadataJson = TryGetField(map, "metadataJson", out string? metadata) && metadata is not null ? metadata : "{}";
+        string metadataJson = ConsistencyHashSnapshot.TryGetField(map, "metadataJson", out string? metadata) && metadata is not null ? metadata : "{}";
 
         DateTimeOffset ingestedAt = DateTimeOffset.TryParse(
             GetRequired(map, "ingestedAt"),
@@ -133,31 +133,11 @@ public partial class GraphNodeMerger : IGraphNodeMerger
     }
 
     private static bool ContainsField(IReadOnlyDictionary<string, string> map, string key)
-        => TryGetField(map, key, out _);
-
-    private static bool TryGetField(IReadOnlyDictionary<string, string> map, string key, out string? value)
-    {
-        if (map.TryGetValue(key, out value))
-        {
-            return true;
-        }
-
-        foreach (KeyValuePair<string, string> pair in map)
-        {
-            if (string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase))
-            {
-                value = pair.Value;
-                return true;
-            }
-        }
-
-        value = null;
-        return false;
-    }
+        => ConsistencyHashSnapshot.TryGetField(map, key, out _);
 
     private static string GetRequired(IReadOnlyDictionary<string, string> map, string key)
     {
-        if (!TryGetField(map, key, out string? value) || string.IsNullOrEmpty(value))
+        if (!ConsistencyHashSnapshot.TryGetField(map, key, out string? value) || string.IsNullOrEmpty(value))
         {
             throw new InvalidOperationException(
                 $"Syntactic hash is missing required field '{key}'; cannot re-merge graph node.");

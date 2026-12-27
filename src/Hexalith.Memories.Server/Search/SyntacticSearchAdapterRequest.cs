@@ -5,17 +5,13 @@
 
 namespace Hexalith.Memories.Server.Search;
 
-/// <summary>Provider-neutral request passed from <see cref="SyntacticSearchService"/> to <see cref="ISyntacticSearchAdapter"/>.</summary>
-/// <param name="TenantId">The validated tenant identifier.</param>
-/// <param name="QueryString">The escaped syntactic query expression including filters.</param>
-/// <param name="GraphScopeKeys">Optional validated tenant-scoped syntactic keys restricting the search.</param>
-/// <param name="Offset">The normalized zero-based offset.</param>
-/// <param name="MaxResults">The normalized candidate window size.</param>
+using Hexalith.Memories.Contracts.V1;
+
+/// <summary>Validated search inputs for a syntactic search adapter.</summary>
+/// <param name="Query">The tenant, search terms, filters and normalized page window.</param>
+/// <param name="GraphScopeKeys">Optional validated tenant-scoped keys restricting the search.</param>
 /// <param name="AllowBoundedPrefix">Whether the adapter may retry with a smaller backend-imposed prefix limit.</param>
 public sealed record SyntacticSearchAdapterRequest(
-    string TenantId,
-    string QueryString,
+    SearchQuery Query,
     IReadOnlyCollection<string>? GraphScopeKeys,
-    int Offset,
-    int MaxResults,
     bool AllowBoundedPrefix);
