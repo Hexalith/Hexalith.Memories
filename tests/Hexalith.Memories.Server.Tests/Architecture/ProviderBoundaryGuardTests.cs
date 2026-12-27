@@ -210,6 +210,104 @@ public sealed class ProviderBoundaryGuardTests
         violations[0].ShouldContain(ProviderBoundaryAnalyzer.StackExchangeRedisProvider);
     }
 
+    [Theory]
+    [InlineData("Adapters/Redis/GlobalRedisHelper.cs", "using StackExchange.Redis; internal static class GlobalRedisHelper { public static RedisKey Key(string k) => k; }", ProviderBoundaryAllowlist.RedisAdapterNamespace)]
+    [InlineData("Adapters/FalkorDb/GlobalFalkorHelper.cs", "using NFalkorDB; internal static class GlobalFalkorHelper { public static FalkorDB? Graph => null; }", ProviderBoundaryAllowlist.FalkorDbAdapterNamespace)]
+    public void EvaluateBoundary_NamespaceLessFileInsideAdapterDirectory_ShouldFail(
+        string relativePath,
+        string sourceCode,
+        string expectedNamespace)
+    {
+        SyntaxTree tree = CSharpSyntaxTree.ParseText(sourceCode, path: relativePath);
+        Dictionary<string, IReadOnlyList<string>> refs = new(StringComparer.Ordinal)
+        {
+            [relativePath] = ProviderBoundaryAnalyzer.FindProviderReferencesInSyntax(tree),
+        };
+        Dictionary<string, IReadOnlyList<string>> namespaces = new(StringComparer.Ordinal)
+        {
+            [relativePath] = ProviderBoundaryAnalyzer.FindDeclaredNamespaces(tree),
+        };
+
+        IReadOnlyList<string> violations = ProviderBoundaryAnalyzer.EvaluateBoundary(
+            refs,
+            namespaces,
+            allowlist: [],
+            maximumAllowedFiles: 0);
+
+        violations.ShouldContain(v => v.Contains(relativePath, StringComparison.Ordinal)
+            && v.Contains(expectedNamespace, StringComparison.Ordinal)
+            && v.Contains("global namespace", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void EvaluateBoundary_ImplicitRedisKeyConversionInBaseConstructors_ShouldFail()
+    {
+        const string basePath = "Adapters/Redis/KeyedBase.cs";
+        const string classicDerivedPath = "Search/ClassicDerivedLeak.cs";
+        const string primaryDerivedPath = "Consistency/PrimaryDerivedLeak.cs";
+
+        SyntaxTree baseTree = CSharpSyntaxTree.ParseText(
+            """
+            namespace Hexalith.Memories.Server.Adapters.Redis;
+            using StackExchange.Redis;
+            internal abstract class KeyedBase
+            {
+                protected KeyedBase(RedisKey key) => Key = key;
+                protected RedisKey Key { get; }
+            }
+            """,
+            path: basePath);
+        SyntaxTree classicDerivedTree = CSharpSyntaxTree.ParseText(
+            """
+            namespace Hexalith.Memories.Server.Search;
+            using Hexalith.Memories.Server.Adapters.Redis;
+            internal sealed class ClassicDerivedLeak : KeyedBase
+            {
+                public ClassicDerivedLeak(string raw) : base(raw)
+                {
+                }
+            }
+            """,
+            path: classicDerivedPath);
+        SyntaxTree primaryDerivedTree = CSharpSyntaxTree.ParseText(
+            """
+            namespace Hexalith.Memories.Server.Consistency;
+            using Hexalith.Memories.Server.Adapters.Redis;
+            internal sealed class PrimaryDerivedLeak(string raw) : KeyedBase(raw);
+            """,
+            path: primaryDerivedPath);
+
+        CSharpCompilation compilation = CSharpCompilation.Create(
+            "BaseCtorConversionGuardTest",
+            [ImplicitServerGlobalUsings, baseTree, classicDerivedTree, primaryDerivedTree],
+            References);
+
+        Dictionary<string, IReadOnlyList<string>> refs = new(StringComparer.Ordinal)
+        {
+            [basePath] = ProviderBoundaryAnalyzer.FindProviderReferencesInCompilation(compilation, baseTree),
+            [classicDerivedPath] = ProviderBoundaryAnalyzer.FindProviderReferencesInCompilation(compilation, classicDerivedTree),
+            [primaryDerivedPath] = ProviderBoundaryAnalyzer.FindProviderReferencesInCompilation(compilation, primaryDerivedTree),
+        };
+        Dictionary<string, IReadOnlyList<string>> namespaces = new(StringComparer.Ordinal)
+        {
+            [basePath] = ProviderBoundaryAnalyzer.FindDeclaredNamespaces(baseTree),
+            [classicDerivedPath] = ProviderBoundaryAnalyzer.FindDeclaredNamespaces(classicDerivedTree),
+            [primaryDerivedPath] = ProviderBoundaryAnalyzer.FindDeclaredNamespaces(primaryDerivedTree),
+        };
+
+        IReadOnlyList<string> violations = ProviderBoundaryAnalyzer.EvaluateBoundary(
+            refs,
+            namespaces,
+            allowlist: [],
+            maximumAllowedFiles: 0);
+
+        violations.Count.ShouldBe(2);
+        violations.ShouldContain(static v => v.Contains(classicDerivedPath, StringComparison.Ordinal)
+            && v.Contains(ProviderBoundaryAnalyzer.StackExchangeRedisProvider, StringComparison.Ordinal));
+        violations.ShouldContain(static v => v.Contains(primaryDerivedPath, StringComparison.Ordinal)
+            && v.Contains(ProviderBoundaryAnalyzer.StackExchangeRedisProvider, StringComparison.Ordinal));
+    }
+
     [Fact]
     public void EvaluateBoundary_GrowingAllowlistPastCeiling_ShouldFail()
     {

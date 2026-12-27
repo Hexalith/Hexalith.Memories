@@ -101,12 +101,10 @@ internal static class ProviderBoundaryAnalyzer
         {
             switch (node)
             {
-                case TypeSyntax typeSyntax:
-                    CollectFromTypeSymbol(model.GetTypeInfo(typeSyntax).Type, found);
-                    CollectFromSymbol(model.GetSymbolInfo(typeSyntax).Symbol, found);
-                    break;
-
                 case ExpressionSyntax expressionSyntax:
+                    // Note: TypeSyntax derives from ExpressionSyntax in Roslyn, so handling ExpressionSyntax
+                    // directly covers both type references and identifier/name expressions without shadowing
+                    // ConvertedType or IConversionOperation checks.
                     Microsoft.CodeAnalysis.TypeInfo exprType = model.GetTypeInfo(expressionSyntax);
                     CollectFromTypeSymbol(exprType.Type, found);
                     CollectFromTypeSymbol(exprType.ConvertedType, found);
@@ -126,6 +124,14 @@ internal static class ProviderBoundaryAnalyzer
                         }
                     }
 
+                    break;
+
+                case ConstructorInitializerSyntax constructorInitializer:
+                    CollectFromSymbol(model.GetSymbolInfo(constructorInitializer).Symbol, found);
+                    break;
+
+                case PrimaryConstructorBaseTypeSyntax primaryBase:
+                    CollectFromSymbol(model.GetSymbolInfo(primaryBase).Symbol, found);
                     break;
             }
         }
@@ -221,6 +227,16 @@ internal static class ProviderBoundaryAnalyzer
         {
             bool inRedisAdapterDir = relativePath.StartsWith(ProviderBoundaryAllowlist.RedisAdapterDirectoryPrefix, StringComparison.Ordinal);
             bool inFalkorAdapterDir = relativePath.StartsWith(ProviderBoundaryAllowlist.FalkorDbAdapterDirectoryPrefix, StringComparison.Ordinal);
+
+            if (inRedisAdapterDir && namespaces.Count == 0)
+            {
+                violations.Add($"Adapter file '{relativePath}' must declare namespace '{ProviderBoundaryAllowlist.RedisAdapterNamespace}', found global namespace.");
+            }
+
+            if (inFalkorAdapterDir && namespaces.Count == 0)
+            {
+                violations.Add($"Adapter file '{relativePath}' must declare namespace '{ProviderBoundaryAllowlist.FalkorDbAdapterNamespace}', found global namespace.");
+            }
 
             foreach (string ns in namespaces)
             {

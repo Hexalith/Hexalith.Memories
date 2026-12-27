@@ -7,6 +7,7 @@ namespace Hexalith.Memories.Server.Adapters.FalkorDb;
 
 using System.Diagnostics;
 
+using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Graph;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.Search;
@@ -33,7 +34,7 @@ internal sealed class FalkorDbGraphSearchAdapter(
         Func<CancellationToken, Task<TResult>> operation,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
+        TenantIdGuard.Validate(tenantId);
         ArgumentNullException.ThrowIfNull(operation);
 
         RedisValue epoch = await GraphPublicationReadGate.BeginAsync(redis, falkorDb, tenantId, cancellationToken).ConfigureAwait(false);
@@ -50,7 +51,7 @@ internal sealed class FalkorDbGraphSearchAdapter(
         string? caseId,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
+        TenantIdGuard.Validate(tenantId);
         ArgumentException.ThrowIfNullOrWhiteSpace(startNodeId);
 
         FalkorDB falkor = new(falkorDb.GetDatabase());
@@ -87,7 +88,7 @@ internal sealed class FalkorDbGraphSearchAdapter(
         string tenantId,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
+        TenantIdGuard.Validate(tenantId);
 
         FalkorDB falkor = new(falkorDb.GetDatabase());
         (string countQuery, IDictionary<string, object> countParameters) = graphQueryBuilder.BuildCountMemoryUnits();

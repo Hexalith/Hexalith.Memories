@@ -207,7 +207,7 @@ public sealed partial class NaturalLanguageSemanticSearchService
         CancellationToken cancellationToken,
         bool allowLowerResultLimit = false)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
+        TenantIdGuard.Validate(tenantId);
         if (queryVector.IsEmpty)
         {
             throw new ArgumentException("Query vector must not be empty.", nameof(queryVector));

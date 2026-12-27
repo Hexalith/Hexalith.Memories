@@ -5,6 +5,7 @@
 
 namespace Hexalith.Memories.Server.Consistency;
 
+using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Infrastructure;
 
 using Microsoft.Extensions.Logging;
@@ -62,7 +63,7 @@ public partial class SemanticIndexer : ISemanticIndexer
     /// </exception>
     public virtual async Task ReIndexFromSyntacticAsync(string tenantId, string memoryUnitId, CancellationToken ct)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
+        TenantIdGuard.Validate(tenantId);
         ArgumentException.ThrowIfNullOrWhiteSpace(memoryUnitId);
         ct.ThrowIfCancellationRequested();
 

@@ -10,6 +10,8 @@ using System.Runtime.InteropServices;
 using Dapr.Client;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Server.Adapters.FalkorDb;
+using Hexalith.Memories.Server.Graph;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.Search;
@@ -23,6 +25,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 
 using Shouldly;
+
+using StackExchange.Redis;
 
 /// <summary>
 /// Story 34.37 AC2 contract tests proving that substituting provider-neutral search adapters
@@ -310,6 +314,48 @@ public sealed class SearchAdapterSubstitutionContractTests
             CancellationToken.None);
         missing.Results.ShouldBeEmpty();
         missing.HasIndexedMemoryUnits.ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData("INVALID TENANT!")]
+    [InlineData("tenant-a:tenant-b")]
+    [InlineData("admin")]
+    public async Task NaturalLanguageSemanticSearchService_VectorOverload_RejectsInvalidTenantBeforeAdapterCall(string invalidTenantId)
+    {
+        INaturalLanguageSemanticSearchAdapter adapter = Substitute.For<INaturalLanguageSemanticSearchAdapter>();
+        ISyntacticEnrichmentAdapter enrichment = Substitute.For<ISyntacticEnrichmentAdapter>();
+        EmbeddingClient embeddingClient = CreateStubEmbeddingClient("tenant-alpha", [1.0f, 0.0f, 0.0f]);
+        NaturalLanguageSemanticSearchService service = new(
+            adapter,
+            enrichment,
+            embeddingClient,
+            NullLogger<NaturalLanguageSemanticSearchService>.Instance);
+
+        await Should.ThrowAsync<ArgumentException>(
+            () => service.SearchAsync(invalidTenantId, new float[] { 1.0f, 0.0f, 0.0f }, topK: 5, CancellationToken.None));
+
+        await adapter.DidNotReceive().SearchAsync(Arg.Any<NaturalLanguageSearchAdapterRequest>(), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("INVALID TENANT!")]
+    [InlineData("tenant-a:tenant-b")]
+    [InlineData("admin")]
+    public async Task FalkorDbGraphSearchAdapter_RejectsInvalidTenantBeforeBackendCall(string invalidTenantId)
+    {
+        IConnectionMultiplexer falkor = Substitute.For<IConnectionMultiplexer>();
+        IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
+        FalkorDbGraphSearchAdapter adapter = new(falkor, redis, Substitute.For<IGraphQueryBuilder>());
+
+        await Should.ThrowAsync<ArgumentException>(
+            () => adapter.ExecuteWithinReadGateAsync(invalidTenantId, _ => Task.FromResult(1), CancellationToken.None));
+        await Should.ThrowAsync<ArgumentException>(
+            () => adapter.TraverseFromNodeAsync(invalidTenantId, "mu-start", depth: 1, caseId: null, CancellationToken.None));
+        await Should.ThrowAsync<ArgumentException>(
+            () => adapter.HasIndexedMemoryUnitsAsync(invalidTenantId, CancellationToken.None));
+
+        _ = falkor.DidNotReceive().GetDatabase(Arg.Any<int>(), Arg.Any<object>());
+        _ = redis.DidNotReceive().GetDatabase(Arg.Any<int>(), Arg.Any<object>());
     }
 
     [Fact]

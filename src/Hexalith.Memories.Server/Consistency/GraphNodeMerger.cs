@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.Consistency;
 using System.Globalization;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Infrastructure;
 
 using Microsoft.Extensions.Logging;
@@ -58,7 +59,7 @@ public partial class GraphNodeMerger : IGraphNodeMerger
     /// <exception cref="KeyNotFoundException">Thrown when the syntactic hash is absent.</exception>
     public virtual async Task ReMergeFromSyntacticAsync(string tenantId, string memoryUnitId, CancellationToken ct)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
+        TenantIdGuard.Validate(tenantId);
         ArgumentException.ThrowIfNullOrWhiteSpace(memoryUnitId);
         ct.ThrowIfCancellationRequested();
 

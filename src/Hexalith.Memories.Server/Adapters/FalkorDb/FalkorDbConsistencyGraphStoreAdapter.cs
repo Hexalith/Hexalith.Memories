@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.Adapters.FalkorDb;
 using System.Globalization;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Consistency;
 using Hexalith.Memories.Server.Graph;
 
@@ -30,7 +31,7 @@ internal sealed class FalkorDbConsistencyGraphStoreAdapter(
         string memoryUnitId,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
+        TenantIdGuard.Validate(tenantId);
         ArgumentException.ThrowIfNullOrWhiteSpace(memoryUnitId);
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -75,7 +76,7 @@ internal sealed class FalkorDbConsistencyGraphStoreAdapter(
         ConsistencyGraphNodeMergeRequest request,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
+        TenantIdGuard.Validate(tenantId);
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
 

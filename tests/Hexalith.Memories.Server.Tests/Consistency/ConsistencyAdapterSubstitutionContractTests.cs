@@ -6,7 +6,9 @@
 namespace Hexalith.Memories.Server.Tests.Consistency;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Server.Adapters.FalkorDb;
 using Hexalith.Memories.Server.Consistency;
+using Hexalith.Memories.Server.Graph;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Ingestion;
 
@@ -15,6 +17,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 
 using Shouldly;
+
+using StackExchange.Redis;
 
 /// <summary>
 /// Story 34.37 AC2 contract tests proving that substituting provider-neutral consistency adapters
@@ -74,6 +78,84 @@ public sealed class ConsistencyAdapterSubstitutionContractTests
         result.SemanticDetail.EmbeddingDimensions.ShouldBe(768);
         result.SemanticDetail.SemanticIndexKey.ShouldBe(IndexSchemaDefinitions.BuildSemanticChunkKey(TenantId, UnitId, 0));
         result.GraphDetail.ShouldBe(new ConsistencyGraphDetail(2, 1, 1));
+    }
+
+    [Fact]
+    public async Task ConsistencyInspectionService_SubstitutedAdapters_PreserveGuidNFallbackToGuidD()
+    {
+        const string legacyGuidN = "E8B1D6C27E3F4A219F2D3C4E5A6B7C80";
+        const string storedGuidD = "e8b1d6c2-7e3f-4a21-9f2d-3c4e5a6b7c80";
+
+        IConsistencyDocumentStoreAdapter docs = Substitute.For<IConsistencyDocumentStoreAdapter>();
+        IConsistencyGraphStoreAdapter graph = Substitute.For<IConsistencyGraphStoreAdapter>();
+        docs.GetSyntacticHashAsync(TenantId, legacyGuidN, Arg.Any<CancellationToken>()).Returns((ConsistencyHashSnapshot?)null);
+        docs.GetSyntacticHashAsync(TenantId, storedGuidD, Arg.Any<CancellationToken>())
+            .Returns(new ConsistencyHashSnapshot(
+                IndexSchemaDefinitions.BuildSyntacticKey(TenantId, storedGuidD),
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["contentHash"] = "hash-guid",
+                    ["ingestedAt"] = "2026-04-20T10:00:00+00:00",
+                    ["sourceUri"] = "file:///legacy.md",
+                    ["sourceType"] = "file",
+                    ["caseId"] = "case-1",
+                    ["embeddingProvider"] = "google",
+                    ["embeddingModel"] = "gemini-embedding-001",
+                }));
+        docs.GetSemanticVectorHashAsync(TenantId, Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns((ConsistencyVectorHashSnapshot?)null);
+        docs.GetNaturalLanguageVectorHashAsync(TenantId, Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns((ConsistencyVectorHashSnapshot?)null);
+        graph.ProbeMemoryUnitAsync(TenantId, Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(new ConsistencyGraphProbeResult(Exists: false, Detail: null));
+
+        ConsistencyInspectionService service = new(docs, graph, NullLogger<ConsistencyInspectionService>.Instance);
+
+        ConsistencyInspectionResult result = await service.InspectAsync(TenantId, legacyGuidN, CancellationToken.None);
+
+        result.MemoryUnitId.ShouldBe(storedGuidD);
+        result.SyntacticPresent.ShouldBeTrue();
+        await docs.Received(1).GetSyntacticHashAsync(TenantId, legacyGuidN, Arg.Any<CancellationToken>());
+        await docs.Received(1).GetSyntacticHashAsync(TenantId, storedGuidD, Arg.Any<CancellationToken>());
+        await graph.Received(1).ProbeMemoryUnitAsync(TenantId, legacyGuidN, Arg.Any<CancellationToken>());
+        await graph.Received(1).ProbeMemoryUnitAsync(TenantId, storedGuidD, Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("INVALID TENANT!")]
+    [InlineData("tenant-a:tenant-b")]
+    [InlineData("admin")]
+    public async Task ConsistencyServicesAndFalkorDbAdapter_RejectInvalidTenantBeforeBackendCall(string invalidTenantId)
+    {
+        IConsistencyDocumentStoreAdapter docs = Substitute.For<IConsistencyDocumentStoreAdapter>();
+        IConsistencyGraphStoreAdapter graph = Substitute.For<IConsistencyGraphStoreAdapter>();
+        GraphNodeMerger merger = new(docs, graph, NullLogger<GraphNodeMerger>.Instance);
+        SemanticIndexer indexer = new(docs, NullLogger<SemanticIndexer>.Instance);
+
+        await Should.ThrowAsync<ArgumentException>(() => merger.ReMergeFromSyntacticAsync(invalidTenantId, UnitId, CancellationToken.None));
+        await Should.ThrowAsync<ArgumentException>(() => indexer.ReIndexFromSyntacticAsync(invalidTenantId, UnitId, CancellationToken.None));
+        await docs.DidNotReceive().GetSyntacticHashAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await graph.DidNotReceive().ReMergeMemoryUnitAsync(Arg.Any<string>(), Arg.Any<ConsistencyGraphNodeMergeRequest>(), Arg.Any<CancellationToken>());
+
+        IConnectionMultiplexer falkor = Substitute.For<IConnectionMultiplexer>();
+        FalkorDbConsistencyGraphStoreAdapter falkorAdapter = new(falkor, Substitute.For<IGraphQueryBuilder>());
+        ConsistencyGraphNodeMergeRequest request = new(
+            UnitId,
+            "case-1",
+            "body",
+            "hash",
+            "file:///doc.md",
+            SourceType.File,
+            "google",
+            "gemini-embedding-001",
+            0,
+            "op@test.com",
+            DateTimeOffset.UtcNow,
+            "{}");
+
+        await Should.ThrowAsync<ArgumentException>(() => falkorAdapter.ProbeMemoryUnitAsync(invalidTenantId, UnitId, CancellationToken.None));
+        await Should.ThrowAsync<ArgumentException>(() => falkorAdapter.ReMergeMemoryUnitAsync(invalidTenantId, request, CancellationToken.None));
+        _ = falkor.DidNotReceive().GetDatabase(Arg.Any<int>(), Arg.Any<object>());
     }
 
     [Fact]
