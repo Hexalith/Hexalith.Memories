@@ -16,4 +16,14 @@ public sealed record SyntacticEnrichmentRecord(
     string? SourceUri,
     string? SourceType,
     string? CaseId,
-    string? MetadataText);
+    string? MetadataText)
+{
+    /// <summary>Checks whether an enrichment record contains all required syntactic fields.</summary>
+    /// <param name="record">The enrichment record returned by <see cref="ISyntacticEnrichmentAdapter"/>.</param>
+    /// <returns><see langword="true"/> when content, sourceUri, and sourceType are all non-empty; otherwise <see langword="false"/>.</returns>
+    internal static bool HasRequiredEnrichmentFields(SyntacticEnrichmentRecord? record)
+        => record is not null
+        && !string.IsNullOrEmpty(record.Content)
+        && !string.IsNullOrEmpty(record.SourceUri)
+        && !string.IsNullOrEmpty(record.SourceType);
+}

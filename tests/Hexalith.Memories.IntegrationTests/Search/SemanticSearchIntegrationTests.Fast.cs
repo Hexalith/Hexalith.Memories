@@ -99,6 +99,168 @@ public sealed partial class SemanticSearchIntegrationTests
         await Should.ThrowAsync<RedisServerException>(() => naturalLanguage.SearchAsync(candidates, _embeddingConfig, cancellationToken));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ScopedNaturalLanguageSearch_AliasMovesAfterInfo_UsesInspectedIndex(bool rollback, bool retry)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var started = await RedisContainerStartup.StartAsync(
+            RedisStackFixture.RedisStackImage, ct,
+            configure: static builder => builder.WithEnvironment("REDISEARCH_ARGS", "MAXSEARCHRESULTS 1"));
+        await using var container = started.Container;
+        using ConnectionMultiplexer connection = started.Connection;
+        IDatabase db = connection.GetDatabase();
+        const string Tenant = "tenant-switch";
+        string alias = IndexSchemaDefinitions.GetNaturalLanguageSemanticActiveAliasName(Tenant);
+        string previous = IndexSchemaDefinitions.GetNaturalLanguageSemanticIndexName(Tenant);
+        string next = IndexSchemaDefinitions.GetNaturalLanguageSemanticStagingIndexName(Tenant, "v2");
+        db.FT().Create(previous, IndexSchemaDefinitions.CreateNaturalLanguageSemanticParams(Tenant),
+            new NRedisStack.Search.Schema()
+                .AddVectorField("embedding", NRedisStack.Search.Schema.VectorField.VectorAlgo.HNSW,
+                    new Dictionary<string, object> { ["TYPE"] = "FLOAT32", ["DIM"] = TestDimensions, ["DISTANCE_METRIC"] = "COSINE" })
+                .AddTagField("caseId"));
+        await db.ExecuteAsync("FT.ALTER", previous, "SCHEMA", "ADD", "caseId", "AS", "caseIdExact", "TAG", "CASESENSITIVE");
+        db.FT().Create(next, IndexSchemaDefinitions.CreateNaturalLanguageSemanticStagingParams(Tenant, "v2"),
+            IndexSchemaDefinitions.CreateNaturalLanguageSemanticSchema(TestDimensions));
+        await db.ExecuteAsync("FT.ALIASADD", alias, rollback ? next : previous);
+        byte[] vector = MemoryMarshal.AsBytes(CreateVector(1, 0, 0).AsSpan()).ToArray();
+        await db.HashSetAsync(IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(Tenant, "old"),
+            [new("embedding", vector), new("memoryUnitId", "old"), new("caseId", "case-a")]);
+        // The base prefix also covers staging keys. Keep the old document strictly closer.
+        byte[] stagingVector = MemoryMarshal.AsBytes(CreateVector(1, 0.4f, 0).AsSpan()).ToArray();
+        await db.HashSetAsync(IndexSchemaDefinitions.BuildNaturalLanguageSemanticStagingKey(Tenant, "v2", "new"),
+            [new("embedding", stagingVector), new("memoryUnitId", "new"), new("caseId", "case-a")]);
+
+        await WaitForInitialScanAsync(db, previous);
+        await WaitForInitialScanAsync(db, next);
+
+        // Change the real alias after Redis produced FT.INFO, before the adapter consumes it.
+        IDatabase forwarded = Substitute.For<IDatabase>();
+        forwarded.Multiplexer.Returns(connection);
+        forwarded.ExecuteAsync("FT.INFO", Arg.Any<object[]>()).Returns(async call =>
+        {
+            RedisResult info = await db.ExecuteAsync("FT.INFO", call.Arg<object[]>());
+            await db.ExecuteAsync("FT.ALIASUPDATE", alias, rollback ? previous : next);
+            return info;
+        });
+        List<string> targets = [];
+        forwarded.ExecuteAsync("FT.SEARCH", Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>())
+            .Returns(call =>
+            {
+                ICollection<object> args = call.Arg<ICollection<object>>();
+                targets.Add(args.First().ToString()!);
+                return db.ExecuteAsync("FT.SEARCH", args, call.Arg<CommandFlags>());
+            });
+        IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
+        redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(forwarded);
+
+        NaturalLanguageSearchAdapterResult result = await new RedisNaturalLanguageSemanticSearchAdapter(redis)
+            .SearchAsync(new(Tenant, "case-a", vector, retry ? 2 : 1, retry), ct);
+
+        targets.ShouldBe(Enumerable.Repeat(rollback ? next : previous, retry ? 2 : 1));
+        result.Hits.ShouldHaveSingleItem().MemoryUnitId.ShouldBe(rollback ? "new" : "old");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ScopedNaturalLanguageSearch_ForeignIndexNameOrPrefix_RejectsAlias(bool foreignName)
+    {
+        string tenant = $"tenant-{Guid.NewGuid():N}";
+        string other = $"tenant-{Guid.NewGuid():N}";
+        IDatabase db = _redis.Connection.GetDatabase();
+        string index = IndexSchemaDefinitions.GetNaturalLanguageSemanticIndexName(foreignName ? other : tenant);
+        db.FT().Create(index, IndexSchemaDefinitions.CreateNaturalLanguageSemanticParams(foreignName ? tenant : other),
+            IndexSchemaDefinitions.CreateNaturalLanguageSemanticSchema(TestDimensions));
+        await db.ExecuteAsync("FT.ALIASADD", IndexSchemaDefinitions.GetNaturalLanguageSemanticActiveAliasName(tenant), index);
+        await WaitForInitialScanAsync(db, index);
+        byte[] vector = MemoryMarshal.AsBytes(CreateVector(1, 0, 0).AsSpan()).ToArray();
+
+        SearchBackendUnavailableException error = await Should.ThrowAsync<SearchBackendUnavailableException>(
+            () => new RedisNaturalLanguageSemanticSearchAdapter(_redis.Connection)
+                .SearchAsync(new(tenant, "case-a", vector, 1, false), TestContext.Current.CancellationToken));
+
+        error.Reason.ShouldBe("INDEX_SCHEMA_INCOMPATIBLE");
+    }
+
+    [Theory]
+    [InlineData("case-b", false)]
+    [InlineData("Case-A", false)]
+    [InlineData("Case-A", true)]
+    public async Task NaturalLanguageSearch_CaseScopePrecedesRankingForStandaloneAndHybridCandidates(
+        string nearerCase, bool upgradeLegacyIndex)
+    {
+        string tenant = $"tenant-{Guid.NewGuid():N}";
+        IDatabase db = _redis.Connection.GetDatabase();
+        string index = IndexSchemaDefinitions.GetNaturalLanguageSemanticIndexName(tenant);
+        if (upgradeLegacyIndex)
+        {
+            // The old NL schema folded case. Exercise the additive rebuild on existing hashes.
+            db.FT().Create(index, IndexSchemaDefinitions.CreateNaturalLanguageSemanticParams(tenant),
+                new NRedisStack.Search.Schema()
+                    .AddVectorField("embedding", NRedisStack.Search.Schema.VectorField.VectorAlgo.HNSW,
+                        new Dictionary<string, object> { ["TYPE"] = "FLOAT32", ["DIM"] = TestDimensions, ["DISTANCE_METRIC"] = "COSINE" })
+                    .AddTagField("memoryUnitId").AddTagField("caseId").AddTextField("naturalLanguageDescription"));
+            await db.ExecuteAsync("FT.ALIASADD", IndexSchemaDefinitions.GetNaturalLanguageSemanticActiveAliasName(tenant), index);
+        }
+        else
+        {
+            ProvisionTenantIndexes(db, tenant, TestDimensions);
+        }
+
+        OverrideEmbeddingClient embeddings = new();
+        embeddings.SetVector("incident", CreateVector(1, 0, 0));
+        foreach ((string id, string caseId, float distance) in new[] { ("nearest", nearerCase, 0f), ("scoped", "case-a", 0.4f) })
+        {
+            byte[] vector = MemoryMarshal.AsBytes(CreateVector(1, distance, 0).AsSpan()).ToArray();
+            await db.HashSetAsync(IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(tenant, id),
+                [new("embedding", vector), new("memoryUnitId", id), new("caseId", caseId)]);
+            await db.HashSetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, id),
+                [new("content", "incident"), new("sourceUri", $"file:///{id}"), new("sourceType", "file"), new("caseId", caseId)]);
+        }
+
+        NaturalLanguageSemanticSearchService service = new(
+            new RedisNaturalLanguageSemanticSearchAdapter(_redis.Connection),
+            new RedisSyntacticEnrichmentAdapter(_redis.Connection),
+            embeddings, NullLogger<NaturalLanguageSemanticSearchService>.Instance);
+        SearchQuery query = new() { TenantId = tenant, Query = "incident", MaxResults = 1 };
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await WaitForInitialScanAsync(db, index);
+        SearchResult all = await service.SearchAsync(query, _embeddingConfig, ct);
+        all.Results.ShouldHaveSingleItem().MemoryUnitId.ShouldBe("nearest");
+
+        SearchQuery scoped = query with { CaseId = "case-a" };
+        if (upgradeLegacyIndex)
+        {
+            SearchBackendUnavailableException missing = await Should.ThrowAsync<SearchBackendUnavailableException>(
+                () => service.SearchAsync(scoped, _embeddingConfig, ct));
+            missing.Reason.ShouldBe("INDEX_SCHEMA_INCOMPATIBLE");
+            await db.ExecuteAsync("FT.ALTER", index, "SCHEMA", "ADD", "caseId", "AS", "caseIdExact", "TAG", "CASESENSITIVE");
+            await WaitForInitialScanAsync(db, index);
+        }
+
+        SearchResult direct = await service.SearchAsync(scoped, _embeddingConfig, ct);
+        direct.Results.ShouldHaveSingleItem().MemoryUnitId.ShouldBe("scoped");
+        SearchResult candidates = await service.SearchCandidatesAsync(scoped, _embeddingConfig, ct);
+        candidates.Results.ShouldHaveSingleItem().MemoryUnitId.ShouldBe("scoped");
+    }
+
+    private static async Task WaitForInitialScanAsync(IDatabase db, string index)
+    {
+        // Other tests populate the shared Redis instance. FT.CREATE and FT.ALTER
+        // can scan those keys for longer than the production search wait budget.
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        while (IndexSchemaDefinitions.IsIndexing(
+            await IndexSchemaDefinitions.ReadIndexInfoAfterScanAsync(db, index, timeout.Token)))
+        {
+            // ReadIndexInfoAfterScanAsync already delays between polls.
+        }
+    }
+
     [Fact]
     public async Task SearchAsync_KnnRanking_ShouldReturnClosestVectorFirst()
     {

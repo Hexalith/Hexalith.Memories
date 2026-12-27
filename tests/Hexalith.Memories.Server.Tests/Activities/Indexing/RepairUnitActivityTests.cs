@@ -31,6 +31,44 @@ public class RepairUnitActivityTests
     private const string TestMemoryUnitId = "01HM5Q9WXGK6T8Q4Z5Y6V7W8X9";
 
     [Fact]
+    public async Task RunAsync_SyntacticWriteDuringChunkDiscovery_DoesNotRemoveLiveProjections()
+    {
+        IConsistencyDocumentStoreAdapter docs = Substitute.For<IConsistencyDocumentStoreAdapter>();
+        IConsistencyGraphStoreAdapter graph = Substitute.For<IConsistencyGraphStoreAdapter>();
+        ConsistencyHashSnapshot? syntactic = null;
+        var discovery = new TaskCompletionSource<ConsistencyVectorHashSnapshot?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        docs.GetSemanticVectorHashAsync(TestTenantId, TestMemoryUnitId, Arg.Any<CancellationToken>())
+            .Returns(discovery.Task);
+        docs.GetSyntacticHashAsync(TestTenantId, TestMemoryUnitId, Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult(syntactic));
+        docs.GetNaturalLanguageVectorHashAsync(TestTenantId, TestMemoryUnitId, Arg.Any<CancellationToken>())
+            .Returns((ConsistencyVectorHashSnapshot?)null);
+        graph.ProbeMemoryUnitAsync(TestTenantId, TestMemoryUnitId, Arg.Any<CancellationToken>())
+            .Returns(new ConsistencyGraphProbeResult(true, null));
+
+        IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
+        IConnectionMultiplexer falkor = Substitute.For<IConnectionMultiplexer>();
+        RepairUnitActivity activity = new(
+            new ConsistencyInspectionService(docs, graph, Substitute.For<ILogger<ConsistencyInspectionService>>()),
+            Substitute.For<ISemanticIndexer>(), Substitute.For<IGraphNodeMerger>(),
+            redis, falkor, Substitute.For<IGraphQueryBuilder>(), Substitute.For<ILogger<RepairUnitActivity>>());
+
+        Task<RepairActionRecord> repair = activity.RunAsync(Substitute.For<WorkflowActivityContext>(),
+            new RepairUnitInput(TestTenantId, TestMemoryUnitId, ConsistencyRepairRecommendation.RemoveOrphanedGraph));
+        repair.IsCompleted.ShouldBeFalse();
+        syntactic = new ConsistencyHashSnapshot(IndexSchemaDefinitions.BuildSyntacticKey(TestTenantId, TestMemoryUnitId),
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["caseId"] = "case-a" });
+        discovery.SetResult(new ConsistencyVectorHashSnapshot(IndexSchemaDefinitions.BuildSemanticKey(TestTenantId, TestMemoryUnitId),
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["memoryUnitId"] = TestMemoryUnitId }, 12));
+
+        RepairActionRecord result = await repair;
+        result.Applied.ShouldBe(ConsistencyRepairRecommendation.NoOp);
+        result.Succeeded.ShouldBeTrue();
+        _ = redis.DidNotReceive().GetDatabase(Arg.Any<int>(), Arg.Any<object>());
+        _ = falkor.DidNotReceive().GetDatabase(Arg.Any<int>(), Arg.Any<object>());
+    }
+
+    [Fact]
     public async Task RunAsync_ReVerifyReturnsConsistent_SkipsAction()
     {
         // Stale recommendation said RemoveOrphanedSemantic; fresh re-verify reports (T,T,T).

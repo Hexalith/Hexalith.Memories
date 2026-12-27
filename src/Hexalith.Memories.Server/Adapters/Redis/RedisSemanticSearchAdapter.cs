@@ -43,7 +43,7 @@ internal sealed class RedisSemanticSearchAdapter(
             => SourcePublicationVisibility.FilterQueryAsync(
                 db,
                 request.TenantId,
-                $"{request.PreFilterExpression}=>[KNN {count} @embedding $query_vec AS __vector_score]",
+                BuildKnnCandidateQueryString(count, request.CaseId, request.CloudEventSubject),
                 activeIndexName,
                 fallbackIndexName);
 
@@ -134,6 +134,49 @@ SearchSucceeded:
 
         return new SemanticSearchAdapterResult(hits, true, SemanticSearchBackendStatus.Ok, indexName);
     }
+
+    /// <summary>Builds the escaped KNN pre-filter expression for indexed TAG fields (<c>caseId</c> and <c>cloudeventSubject</c>).</summary>
+    /// <param name="caseId">An optional case identifier for TAG filtering.</param>
+    /// <param name="cloudEventSubject">An optional CloudEvent subject for TAG filtering.</param>
+    /// <param name="caseField">The indexed case TAG selected from the schema.</param>
+    /// <returns>The pre-filter expression, or <c>*</c> when no indexed pre-filters are specified.</returns>
+    private static string BuildKnnPreFilterExpression(
+        string? caseId,
+        string? cloudEventSubject = null,
+        string caseField = "caseId")
+    {
+        List<string> filterParts = [];
+
+        if (!string.IsNullOrWhiteSpace(caseId))
+        {
+            filterParts.Add($"@{caseField}:{{{RediSearchQueryEscaper.EscapeTag(caseId)}}}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(cloudEventSubject))
+        {
+            filterParts.Add($"@cloudeventSubject:{{{RediSearchQueryEscaper.EscapeTag(cloudEventSubject)}}}");
+        }
+
+        return filterParts.Count > 0 ? string.Join(" ", filterParts) : "*";
+    }
+
+    /// <summary>Builds a KNN candidate query string with the indexed case and CloudEvent-subject TAG pre-filters.</summary>
+    /// <param name="candidateCount">The number of nearest-neighbor candidates to return before service-side pagination.</param>
+    /// <param name="caseId">An optional case identifier for TAG filtering.</param>
+    /// <param name="cloudEventSubject">An optional CloudEvent subject for TAG filtering.</param>
+    /// <param name="caseField">The indexed case TAG selected from the schema.</param>
+    /// <returns>The KNN query string.</returns>
+    /// <remarks>Story 22.6 (A49): <c>caseId</c> and <c>cloudeventSubject</c> are real indexed TAG fields on the raw
+    /// semantic vector hash, so they remain KNN primary filters. <c>sourceType</c> is deliberately NOT emitted here —
+    /// it is not indexed on the semantic vector hash, so a <c>@sourceType</c> pre-filter would silently return false
+    /// negatives. Source-type recall is instead applied as a bounded service-side post-filter in
+    /// the search service over the syntactic hash's <c>sourceType</c> value.</remarks>
+    internal static string BuildKnnCandidateQueryString(
+        int candidateCount,
+        string? caseId,
+        string? cloudEventSubject = null,
+        string caseField = "caseId")
+        => $"{BuildKnnPreFilterExpression(caseId, cloudEventSubject, caseField)}=>[KNN {candidateCount} @embedding $query_vec AS __vector_score]";
 
     private static Query CreateKnnQuery(string query, byte[] queryVectorBytes, int candidateCount)
         => new Query(query)

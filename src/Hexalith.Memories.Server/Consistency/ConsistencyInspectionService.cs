@@ -144,13 +144,15 @@ public partial class ConsistencyInspectionService : IConsistencyInspectionServic
     {
         ct.ThrowIfCancellationRequested();
 
+        // Chunk discovery can scan the keyspace. Read the authoritative hash afterwards
+        // so a write completed during that scan cannot trigger orphan removal.
+        ConsistencyVectorHashSnapshot? semanticSnapshot = await _documentStore
+            .GetSemanticVectorHashAsync(tenantId, memoryUnitId, ct).ConfigureAwait(false);
         Task<ConsistencyHashSnapshot?> syntacticTask = _documentStore.GetSyntacticHashAsync(tenantId, memoryUnitId, ct);
-        Task<ConsistencyVectorHashSnapshot?> semanticTask = _documentStore.GetSemanticVectorHashAsync(tenantId, memoryUnitId, ct);
         Task<ConsistencyVectorHashSnapshot?> naturalLanguageSemanticTask = _documentStore.GetNaturalLanguageVectorHashAsync(tenantId, memoryUnitId, ct);
         Task<ConsistencyGraphProbeResult> graphTask = _graphStore.ProbeMemoryUnitAsync(tenantId, memoryUnitId, ct);
 
         ConsistencyHashSnapshot? syntacticSnapshot = await syntacticTask.ConfigureAwait(false);
-        ConsistencyVectorHashSnapshot? semanticSnapshot = await semanticTask.ConfigureAwait(false);
         ConsistencyVectorHashSnapshot? naturalLanguageSemanticSnapshot = await naturalLanguageSemanticTask.ConfigureAwait(false);
         ConsistencyGraphProbeResult graphProbe = await graphTask.ConfigureAwait(false);
 
@@ -265,7 +267,7 @@ public partial class ConsistencyInspectionService : IConsistencyInspectionServic
             : 0;
 
         // If the hash carries a dims field directly, prefer it.
-        if (TryGetField(snapshot.Fields, "embeddingDimensions", out string? dimsValue) &&
+        if (ConsistencyHashSnapshot.TryGetField(snapshot.Fields, "embeddingDimensions", out string? dimsValue) &&
             int.TryParse(dimsValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedDims))
         {
             dims = parsedDims;
@@ -275,7 +277,7 @@ public partial class ConsistencyInspectionService : IConsistencyInspectionServic
     }
 
     private static NaturalLanguageEmbeddingStatus ReadNaturalLanguageEmbeddingStatus(IReadOnlyDictionary<string, string> syntacticFields)
-        => TryGetField(syntacticFields, "metadataJson", out string? metadataJson)
+        => ConsistencyHashSnapshot.TryGetField(syntacticFields, "metadataJson", out string? metadataJson)
             ? NaturalLanguageConsistencyState.ReadStatus(metadataJson)
             : NaturalLanguageEmbeddingStatus.NotApplicable;
 
@@ -286,28 +288,8 @@ public partial class ConsistencyInspectionService : IConsistencyInspectionServic
                 memoryUnitId,
                 StringComparison.Ordinal);
 
-    private static bool TryGetField(IReadOnlyDictionary<string, string> map, string key, out string? value)
-    {
-        if (map.TryGetValue(key, out value))
-        {
-            return true;
-        }
-
-        foreach (KeyValuePair<string, string> pair in map)
-        {
-            if (string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase))
-            {
-                value = pair.Value;
-                return true;
-            }
-        }
-
-        value = null;
-        return false;
-    }
-
     private static string GetValue(IReadOnlyDictionary<string, string> map, string key)
-        => TryGetField(map, key, out string? value) && value is not null ? value : string.Empty;
+        => ConsistencyHashSnapshot.TryGetField(map, key, out string? value) && value is not null ? value : string.Empty;
 
     [LoggerMessage(
         EventId = 8200,

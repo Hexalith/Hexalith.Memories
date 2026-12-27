@@ -86,16 +86,7 @@ public sealed partial class NaturalLanguageSemanticSearchService
         ReadOnlyMemory<float> queryVector,
         int topK,
         CancellationToken cancellationToken)
-        => (await SearchCoreAsync(tenantId, queryVector, topK, cancellationToken).ConfigureAwait(false)).Hits;
-
-    /// <summary>Checks whether an enrichment record contains all required syntactic fields.</summary>
-    /// <param name="record">The enrichment record returned by <see cref="ISyntacticEnrichmentAdapter"/>.</param>
-    /// <returns><see langword="true"/> when content, sourceUri, and sourceType are all non-empty; otherwise <see langword="false"/>.</returns>
-    internal static bool HasRequiredEnrichmentFields(SyntacticEnrichmentRecord? record)
-        => record is not null
-        && !string.IsNullOrEmpty(record.Content)
-        && !string.IsNullOrEmpty(record.SourceUri)
-        && !string.IsNullOrEmpty(record.SourceType);
+        => (await SearchCoreAsync(tenantId, caseId: null, queryVector, topK, cancellationToken).ConfigureAwait(false)).Hits;
 
     /// <summary>Adapts a natural-language semantic hit and its syntactic enrichment fields into a <see cref="ScoredResult"/>.</summary>
     /// <param name="hit">The raw natural-language search hit.</param>
@@ -168,6 +159,7 @@ public sealed partial class NaturalLanguageSemanticSearchService
 
         (IReadOnlyList<NaturalLanguageSemanticSearchHit> hits, bool hasNlIndex) = await SearchCoreAsync(
             query.TenantId,
+            query.CaseId,
             queryVector,
             candidateCount,
             cancellationToken,
@@ -186,6 +178,7 @@ public sealed partial class NaturalLanguageSemanticSearchService
 
         List<ScoredResult> candidates = await EnrichResultsAsync(
             query.TenantId,
+            query.CaseId,
             hits,
             query.SourceTypeFilter,
             query.MetadataQuery,
@@ -202,6 +195,7 @@ public sealed partial class NaturalLanguageSemanticSearchService
 
     private async Task<(IReadOnlyList<NaturalLanguageSemanticSearchHit> Hits, bool HasIndex)> SearchCoreAsync(
         string tenantId,
+        string? caseId,
         ReadOnlyMemory<float> queryVector,
         int topK,
         CancellationToken cancellationToken,
@@ -218,7 +212,7 @@ public sealed partial class NaturalLanguageSemanticSearchService
 
         cancellationToken.ThrowIfCancellationRequested();
         NaturalLanguageSearchAdapterResult adapterResult = await _adapter.SearchAsync(
-            new NaturalLanguageSearchAdapterRequest(tenantId, queryVectorBytes, clamped, allowLowerResultLimit),
+            new NaturalLanguageSearchAdapterRequest(tenantId, caseId, queryVectorBytes, clamped, allowLowerResultLimit),
             cancellationToken).ConfigureAwait(false);
 
         if (!adapterResult.HasIndex)
@@ -241,6 +235,7 @@ public sealed partial class NaturalLanguageSemanticSearchService
 
     private async Task<List<ScoredResult>> EnrichResultsAsync(
         string tenantId,
+        string? caseId,
         IReadOnlyList<NaturalLanguageSemanticSearchHit> hits,
         string? sourceTypeFilter,
         string? metadataQuery,
@@ -264,9 +259,14 @@ public sealed partial class NaturalLanguageSemanticSearchService
             NaturalLanguageSemanticSearchHit hit = hits[i];
             SyntacticEnrichmentRecord? record = i < records.Count ? records[i] : null;
 
-            if (!HasRequiredEnrichmentFields(record))
+            if (!SyntacticEnrichmentRecord.HasRequiredEnrichmentFields(record))
             {
                 LogEnrichmentSkipped(_logger, hit.MemoryUnitId, "syntactic hash missing required fields");
+                continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(caseId) && !string.Equals(record!.CaseId, caseId, StringComparison.Ordinal))
+            {
                 continue;
             }
 

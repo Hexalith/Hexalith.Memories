@@ -118,6 +118,50 @@ Use this operator decision path:
    consistency or restore path in the matrix below. Do not use
    the additive upgrade allowance to conceal unrelated schema drift.
 
+### Upgrade natural-language case matching before rollout
+
+New natural-language (NL) indexes use a case-sensitive `caseId` TAG. Existing
+indexes that fold case need one additive field rebuild. This keeps the original
+field available to older readers and indexes the same hash value under
+`caseIdExact`. No embeddings, source hashes or aliases change.
+
+1. Follow the [authorization and backup steps](#prerequisites-and-authorization).
+   Use an authorized Redis Stack operator session. Quiesce writes and migrations
+   for the tenant. Check available memory and schedule one index at a time.
+2. Run `FT.INFO` against the tenant's `{tenantId}:memories:vec:nl:active` alias
+   and `{tenantId}:memories:vec:nl` fallback. Record the concrete `index_name`,
+   HASH prefix, dimensions, document count and indexing failures for each distinct
+   target. Include any retained target before making it active again. Stop for
+   unknown ownership, unexpected prefixes, schema drift or a missing required index.
+3. Inspect the `attributes` entry with identifier `caseId`. If a `TAG` named
+   `caseId` or `caseIdExact` has the `CASESENSITIVE` flag, confirm that it has no
+   `NOINDEX` flag and that `SEPARATOR` is a single character outside the case ID
+   alphabet (ASCII letters, digits and hyphens). The default comma works.
+   Stop if either check fails. Otherwise skip to verification.
+   If only the original case-folding `caseId` TAG exists, use the following
+   command once per approved concrete NL index. Replace the placeholder with
+   its verified name. Stop on any conflicting field or command error.
+
+   ```text
+   FT.ALTER <concrete-nl-index> SCHEMA ADD caseId AS caseIdExact TAG CASESENSITIVE
+   ```
+
+4. Wait for `FT.INFO` to report `indexing` equal to zero. Confirm the exact TAG,
+   unchanged document count and no new indexing failures. Verify a one-result
+   case-scoped NL search, hybrid search and a control tenant before resuming.
+   If verification fails, keep intake paused and preserve the original field.
+   The previous reader can still use it. Escalate failures to the index owner.
+
+Run this upgrade before deploying readers and writers. Scoped NL search allows
+up to 20 waits of 50 ms for indexing to finish. It reports backend unavailability
+if the scan is still running or the exact TAG is absent. For
+`INDEX_REBUILD_IN_PROGRESS`, retry after the scan. For `INDEX_SCHEMA_INCOMPATIBLE`,
+check the physical index name, tenant prefix and exact field before retrying.
+Scoped queries and their result-limit retries use the inspected concrete index
+even if the alias moves. Write
+readiness rejects an incompatible index. A missing active alias still falls back
+to the tenant's base index. Tenant-wide search needs no case field.
+
 ## Procedure
 
 ### 1. Select a supported path

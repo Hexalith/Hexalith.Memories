@@ -24,6 +24,24 @@ internal sealed partial class RedisSyntacticSearchAdapter(
     [FromKeyedServices("redis")] IConnectionMultiplexer redis,
     ILogger<RedisSyntacticSearchAdapter> logger) : ISyntacticSearchAdapter
 {
+    private static readonly HashSet<string> s_naturalLanguageLeadingTerms = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "describe",
+        "explain",
+        "find",
+        "how",
+        "list",
+        "show",
+        "summarize",
+        "tell",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "why",
+    };
+
     /// <summary>Explicit RediSearch BM25-family scorer used by all syntactic search paths.</summary>
     internal const string RedisSearchScorerName = "BM25STD";
 
@@ -35,12 +53,16 @@ internal sealed partial class RedisSyntacticSearchAdapter(
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
 
+        SearchQuery query = request.Query;
+        string expression = BuildQueryString(
+            BuildSearchTermsQuery(query.Query), query.CaseId, query.SourceTypeFilter,
+            query.MetadataQuery, query.CloudEventSubject, query.AttributeFilters);
         IDatabase db = redis.GetDatabase();
-        string indexName = IndexSchemaDefinitions.GetSyntacticIndexName(request.TenantId);
+        string indexName = IndexSchemaDefinitions.GetSyntacticIndexName(query.TenantId);
         string queryString = await SourcePublicationVisibility.FilterQueryAsync(
             db,
-            request.TenantId,
-            request.QueryString,
+            query.TenantId,
+            expression,
             indexName).ConfigureAwait(false);
 
         RedisKey[]? scopedKeys = null;
@@ -58,8 +80,8 @@ internal sealed partial class RedisSyntacticSearchAdapter(
             }
         }
 
-        int maxResults = request.MaxResults;
-        int offset = request.Offset;
+        int maxResults = query.MaxResults;
+        int offset = query.Offset;
 
         try
         {
@@ -121,7 +143,7 @@ internal sealed partial class RedisSyntacticSearchAdapter(
                 }
 
                 ValidateHydratedKeys(hydrated, orderedKeys);
-                (long hydratedCount, List<ScoredResult> hydratedResults) = ParseRawSearchResult(hydrated, request.TenantId);
+                (long hydratedCount, List<ScoredResult> hydratedResults) = ParseRawSearchResult(hydrated, query.TenantId);
                 if (hydratedCount != orderedKeys.Length)
                 {
                     throw new RedisConnectionException(
@@ -139,7 +161,7 @@ internal sealed partial class RedisSyntacticSearchAdapter(
                 results = new List<ScoredResult>(orderedKeys.Length);
                 foreach (RedisKey key in orderedKeys)
                 {
-                    string memoryUnitId = IndexSchemaDefinitions.TryParseSyntacticMemoryUnitId(request.TenantId, key, out string parsedId)
+                    string memoryUnitId = IndexSchemaDefinitions.TryParseSyntacticMemoryUnitId(query.TenantId, key, out string parsedId)
                         ? parsedId
                         : key.ToString();
                     if (byId.TryGetValue(memoryUnitId, out ScoredResult? result))
@@ -161,6 +183,98 @@ internal sealed partial class RedisSyntacticSearchAdapter(
             return new SyntacticSearchAdapterResult([], 0, true, SyntacticSearchBackendStatus.QuerySyntaxError, indexName);
         }
     }
+
+    /// <summary>Builds the syntactic query string with optional case, source type, metadata, subject, and attribute filters.</summary>
+    /// <param name="searchTerms">The escaped search terms.</param>
+    /// <param name="caseId">An optional case identifier for TAG filtering.</param>
+    /// <param name="sourceTypeFilter">An optional source type for TAG filtering.</param>
+    /// <param name="metadataQuery">An optional metadata text query for TEXT filtering.</param>
+    /// <param name="cloudEventSubject">An optional CloudEvent subject for TAG filtering.</param>
+    /// <param name="attributeFilters">Optional attribute filter key/value pairs.</param>
+    /// <returns>The escaped query string for syntactic execution.</returns>
+    internal static string BuildQueryString(
+        string searchTerms,
+        string? caseId,
+        string? sourceTypeFilter = null,
+        string? metadataQuery = null,
+        string? cloudEventSubject = null,
+        IReadOnlyDictionary<string, string>? attributeFilters = null)
+    {
+        List<string> parts = [];
+
+        if (!string.IsNullOrWhiteSpace(caseId))
+        {
+            parts.Add($"@caseId:{{{RediSearchQueryEscaper.EscapeTag(caseId)}}}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(sourceTypeFilter))
+        {
+            parts.Add($"@sourceType:{{{RediSearchQueryEscaper.EscapeTag(sourceTypeFilter)}}}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(cloudEventSubject))
+        {
+            parts.Add($"@cloudeventSubject:{{{RediSearchQueryEscaper.EscapeTag(cloudEventSubject)}}}");
+        }
+
+        if (attributeFilters is { Count: > 0 })
+        {
+            foreach ((string key, string value) in attributeFilters.OrderBy(static pair => pair.Key, StringComparer.Ordinal))
+            {
+                if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(value))
+                {
+                    continue;
+                }
+
+                parts.Add($"@attributeTags:{{{RediSearchQueryEscaper.EscapeTagComposite(key, value)}}}");
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(metadataQuery))
+        {
+            parts.Add($"@metadataText:({RediSearchQueryEscaper.EscapeText(metadataQuery)})");
+        }
+
+        parts.Add(searchTerms);
+        return string.Join(" ", parts);
+    }
+
+    /// <summary>
+    /// Builds a query-safe token expression for natural-language input.
+    /// Multiple terms are combined with OR semantics so sentence-like user queries do not require every token
+    /// to appear in the same document to contribute syntactic signal.
+    /// </summary>
+    /// <param name="input">The raw user query text.</param>
+    /// <returns>An escaped syntactic query over the input tokens.</returns>
+    internal static string BuildSearchTermsQuery(string input)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(input);
+
+        string[] rawTerms = input
+            .Split([' ', '\r', '\n', '\t'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToArray();
+
+        if (!LooksLikeNaturalLanguageQuery(input, rawTerms))
+        {
+            return RediSearchQueryEscaper.EscapeText(input);
+        }
+
+        string[] terms = rawTerms
+            .Select(RediSearchQueryEscaper.EscapeText)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+        return terms.Length switch
+        {
+            0 => RediSearchQueryEscaper.EscapeText(input),
+            1 => terms[0],
+            _ => $"({string.Join(" | ", terms)})",
+        };
+    }
+
+    private static bool LooksLikeNaturalLanguageQuery(string input, IReadOnlyList<string> terms)
+        => input.Contains('?')
+        || (terms.Count >= 5 && s_naturalLanguageLeadingTerms.Contains(terms[0]));
 
     /// <summary>Maps a RediSearch document to a scored result record.</summary>
     /// <param name="doc">The RediSearch document.</param>

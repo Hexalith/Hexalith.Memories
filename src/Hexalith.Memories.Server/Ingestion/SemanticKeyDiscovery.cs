@@ -154,12 +154,7 @@ internal static class SemanticKeyDiscovery
     private static async Task<string[]> FindKeysAsync(IDatabase db, string index, string prefix, string field, string value,
         CancellationToken cancellationToken)
     {
-        RedisResult info = await db.ExecuteAsync("FT.INFO", index).WaitAsync(cancellationToken).ConfigureAwait(false);
-        for (int attempt = 0; attempt < 20 && ResultMap((RedisResult[]?)info ?? []).TryGetValue("indexing", out var pending) && pending.ToString() == "1"; attempt++)
-        {
-            await Task.Delay(50, cancellationToken).ConfigureAwait(false);
-            info = await db.ExecuteAsync("FT.INFO", index).WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
+        RedisResult info = await IndexSchemaDefinitions.ReadIndexInfoAfterScanAsync(db, index, cancellationToken).ConfigureAwait(false);
         ValidateCoverage(info ?? throw new InvalidOperationException("source-publication-legacy-owner-reconciliation-required"), prefix, field, value);
         RedisResult[] policies = (RedisResult[])(await db.ExecuteAsync("FT.CONFIG", "GET", "ON_TIMEOUT").WaitAsync(cancellationToken).ConfigureAwait(false))!;
         // RESP2 returns one nested pair; RESP3 represents the configuration map as a flat pair.

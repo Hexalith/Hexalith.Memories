@@ -295,12 +295,6 @@ public sealed partial class GraphScopedSearch
         };
     }
 
-    private static bool HasRequiredEnrichmentFields(SyntacticEnrichmentRecord? record)
-        => record is not null
-        && !string.IsNullOrEmpty(record.Content)
-        && !string.IsNullOrEmpty(record.SourceUri)
-        && !string.IsNullOrEmpty(record.SourceType);
-
     private async Task<List<ScoredResult>> EnrichResultsAsync(
         string tenantId,
         List<GraphTraversedNode> nodes,
@@ -326,7 +320,7 @@ public sealed partial class GraphScopedSearch
             GraphTraversedNode node = nodes[i];
             SyntacticEnrichmentRecord? record = i < records.Count ? records[i] : null;
 
-            if (!HasRequiredEnrichmentFields(record))
+            if (!SyntacticEnrichmentRecord.HasRequiredEnrichmentFields(record))
             {
                 LogEnrichmentSkipped(_logger, node.NodeId, "syntactic hash missing required fields");
                 continue;

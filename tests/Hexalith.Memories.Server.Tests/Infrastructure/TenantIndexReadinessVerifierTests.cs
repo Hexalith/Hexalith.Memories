@@ -173,6 +173,35 @@ public sealed class TenantIndexReadinessVerifierTests
     }
 
     [Fact]
+    public async Task EnsureReadyAsync_FoldedCaseTag_RejectsUntilUpgraded()
+    {
+        IDatabase db = MockDb(_ => NaturalLanguageInfo("tenant-a", dimensions: 3, caseSensitive: false));
+
+        TenantIndexSchemaMismatchException error = await Should.ThrowAsync<TenantIndexSchemaMismatchException>(
+            () => CreateVerifier().EnsureReadyAsync(db, "tenant-a", TenantIndexFamily.NaturalLanguageSemantic, 3, CancellationToken.None));
+
+        error.Message.ShouldContain("CASESENSITIVE");
+        db.DidNotReceive().Execute("FT.ALTER", Arg.Any<object[]>());
+    }
+
+    [Theory]
+    [InlineData(false, ",", true)]
+    [InlineData(true, ",", true)]
+    [InlineData(false, "-", false)]
+    [InlineData(true, "a", false)]
+    [InlineData(true, "0", false)]
+    [InlineData(false, null, false)]
+    public async Task EnsureReadyAsync_UnusableExactCaseTag_RejectsIndex(bool resp3, string? separator, bool noIndex)
+    {
+        IDatabase db = MockDb(_ => NaturalLanguageInfo("tenant-a", 3, resp3: resp3, separator: separator, noIndex: noIndex));
+
+        TenantIndexSchemaMismatchException error = await Should.ThrowAsync<TenantIndexSchemaMismatchException>(
+            () => CreateVerifier().EnsureReadyAsync(db, "tenant-a", TenantIndexFamily.NaturalLanguageSemantic, 3, CancellationToken.None));
+
+        error.Message.ShouldContain("CASESENSITIVE");
+    }
+
+    [Fact]
     public async Task EnsureReadyAsync_VectorFamilyWithoutDimensions_Throws()
     {
         IDatabase db = MockDb(_ => SemanticInfo("tenant-a", dimensions: 3));
@@ -243,7 +272,8 @@ public sealed class TenantIndexReadinessVerifierTests
                 ("cloudeventSubject", "TAG", null),
             ]);
 
-    private static RedisResult NaturalLanguageInfo(string tenantId, int dimensions)
+    private static RedisResult NaturalLanguageInfo(string tenantId, int dimensions, bool caseSensitive = true,
+        bool resp3 = true, string? separator = ",", bool noIndex = false)
         => Info(
             IndexSchemaDefinitions.GetNaturalLanguageSemanticKeyPrefix(tenantId),
             [
@@ -251,9 +281,10 @@ public sealed class TenantIndexReadinessVerifierTests
                 ("memoryUnitId", "TAG", null),
                 ("caseId", "TAG", null),
                 ("naturalLanguageDescription", "TEXT", null),
-            ]);
+            ], caseSensitive, resp3, separator, noIndex);
 
-    private static RedisResult Info(string prefix, IReadOnlyList<(string Id, string Type, int? Dim)> attributes)
+    private static RedisResult Info(string prefix, IReadOnlyList<(string Id, string Type, int? Dim)> attributes, bool caseSensitive = false,
+        bool resp3 = true, string? separator = ",", bool noIndex = false)
     {
         List<RedisResult> attributeResults = [];
         foreach ((string id, string type, int? dim) in attributes)
@@ -272,6 +303,31 @@ public sealed class TenantIndexReadinessVerifierTests
             {
                 keyValues.Add(RedisResult.Create(new RedisValue("dim")));
                 keyValues.Add(RedisResult.Create(new RedisValue(dimensions.ToString())));
+            }
+
+            if (caseSensitive && id == "caseId")
+            {
+                if (separator is not null)
+                {
+                    keyValues.Add(RedisResult.Create(new RedisValue("SEPARATOR")));
+                    keyValues.Add(RedisResult.Create(new RedisValue(separator)));
+                }
+
+                List<RedisResult> flags = [RedisResult.Create(new RedisValue("CASESENSITIVE"))];
+                if (noIndex)
+                {
+                    flags.Add(RedisResult.Create(new RedisValue("NOINDEX")));
+                }
+
+                if (resp3)
+                {
+                    keyValues.Add(RedisResult.Create(new RedisValue("flags")));
+                    keyValues.Add(RedisResult.Create(flags.ToArray()));
+                }
+                else
+                {
+                    keyValues.AddRange(flags);
+                }
             }
 
             attributeResults.Add(RedisResult.Create([.. keyValues]));

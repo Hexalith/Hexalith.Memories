@@ -80,17 +80,8 @@ public sealed class SearchAdapterSubstitutionContractTests
         SearchResult result = await service.SearchAsync(query, [key1, key1, key2]);
 
         captured.ShouldNotBeNull();
-        captured.TenantId.ShouldBe("tenant-alpha");
-        captured.QueryString.ShouldBe(SyntacticSearchService.BuildQueryString(
-            SyntacticSearchService.BuildSearchTermsQuery(query.Query),
-            query.CaseId,
-            query.SourceTypeFilter,
-            query.MetadataQuery,
-            query.CloudEventSubject,
-            query.AttributeFilters));
+        captured.Query.ShouldBe(query);
         captured.GraphScopeKeys.ShouldBe([key1, key2]);
-        captured.Offset.ShouldBe(5);
-        captured.MaxResults.ShouldBe(25);
         captured.AllowBoundedPrefix.ShouldBeFalse();
         result.TotalCount.ShouldBe(2);
         result.HasIndexedMemoryUnits.ShouldBeTrue();
@@ -216,7 +207,8 @@ public sealed class SearchAdapterSubstitutionContractTests
 
         captured.ShouldNotBeNull();
         captured.TenantId.ShouldBe("tenant-alpha");
-        captured.PreFilterExpression.ShouldBe(SemanticSearchService.BuildKnnPreFilterExpression("case-1", "claim-42"));
+        captured.CaseId.ShouldBe("case-1");
+        captured.CloudEventSubject.ShouldBe("claim-42");
         captured.QueryVectorBytes.ShouldBe(MemoryMarshal.AsBytes(queryVector.AsSpan()).ToArray());
         captured.CandidateCount.ShouldBe(SearchPaginationOptions.MaxCandidateWindow);
         captured.AllowLowerResultLimit.ShouldBeFalse();
@@ -273,10 +265,13 @@ public sealed class SearchAdapterSubstitutionContractTests
         float[] queryVector = [0.5f, 0.5f, 0.0f];
         EmbeddingClient embeddingClient = CreateStubEmbeddingClient("tenant-alpha", queryVector);
         INaturalLanguageSemanticSearchAdapter adapter = Substitute.For<INaturalLanguageSemanticSearchAdapter>();
-        adapter.SearchAsync(Arg.Any<NaturalLanguageSearchAdapterRequest>(), Arg.Any<CancellationToken>())
+        NaturalLanguageSearchAdapterRequest? captured = null;
+        adapter.SearchAsync(Arg.Do<NaturalLanguageSearchAdapterRequest>(request => captured = request), Arg.Any<CancellationToken>())
             .Returns(new NaturalLanguageSearchAdapterResult(
                 [
+                    new NaturalLanguageSemanticSearchHit("other-case", 0.99, "Other case", 0.9f, "logprobs"),
                     new NaturalLanguageSemanticSearchHit("mu-nl-1", 0.88, "Incident escalated", 0.9f, "logprobs"),
+                    new NaturalLanguageSemanticSearchHit("mu-nl-3", 0.78, "Follow-up", 0.9f, "logprobs"),
                     new NaturalLanguageSemanticSearchHit("mu-nl-2", 0.72, "Other event", 0.8f, "logprobs"),
                 ],
                 HasIndex: true));
@@ -285,7 +280,9 @@ public sealed class SearchAdapterSubstitutionContractTests
         enrichment.GetEnrichmentRecordsAsync("tenant-alpha", Arg.Any<IReadOnlyList<string>>(), false, Arg.Any<CancellationToken>())
             .Returns(
             [
+                new SyntacticEnrichmentRecord("Different case", "file:///other.md", "file", "case-2", null),
                 new SyntacticEnrichmentRecord("First content", "file:///1.md", "file", "case-1", null),
+                new SyntacticEnrichmentRecord("Follow-up", "file:///3.md", "file", "case-1", null),
                 new SyntacticEnrichmentRecord("Second content", "file:///2.md", "event", "case-1", null),
             ]);
 
@@ -296,13 +293,19 @@ public sealed class SearchAdapterSubstitutionContractTests
             NullLogger<NaturalLanguageSemanticSearchService>.Instance);
 
         SearchResult result = await service.SearchAsync(
-            new SearchQuery { TenantId = "tenant-alpha", Query = "incident escalation", SourceTypeFilter = "file", MaxResults = 5 },
+            new SearchQuery { TenantId = "tenant-alpha", Query = "incident escalation", CaseId = "case-1", SourceTypeFilter = "file", MaxResults = 5 },
             DefaultEmbeddingConfig,
             CancellationToken.None);
 
-        result.TotalCount.ShouldBe(1);
+        captured.ShouldNotBeNull();
+        captured.TenantId.ShouldBe("tenant-alpha");
+        captured.CaseId.ShouldBe("case-1");
+        captured.QueryVectorBytes.ShouldBe(MemoryMarshal.AsBytes(queryVector.AsSpan()).ToArray());
+        captured.TopK.ShouldBe(100); // Source filtering expands the window up to the NL cap.
+        captured.AllowLowerResultLimit.ShouldBeFalse();
+        result.TotalCount.ShouldBe(2);
         result.HasIndexedMemoryUnits.ShouldBeTrue();
-        result.Results.ShouldHaveSingleItem().MemoryUnitId.ShouldBe("mu-nl-1");
+        result.Results.Select(static hit => (hit.MemoryUnitId, hit.Score)).ShouldBe([("mu-nl-1", 0.88), ("mu-nl-3", 0.78)]);
         result.Results[0].Axis.ShouldBe("nl");
 
         adapter.SearchAsync(Arg.Any<NaturalLanguageSearchAdapterRequest>(), Arg.Any<CancellationToken>())

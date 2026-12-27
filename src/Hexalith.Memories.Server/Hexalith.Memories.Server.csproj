@@ -64,6 +64,20 @@
     <PackageReference Include="StackExchange.Redis" />
   </ItemGroup>
 
+  <!-- Let the architecture test parse the same conditional branches as the Server compiler. -->
+  <Target Name="CaptureServerCompilationSymbols" BeforeTargets="GetAssemblyAttributes" DependsOnTargets="AddImplicitDefineConstants">
+    <ItemGroup>
+      <AssemblyMetadata Include="ServerDefineConstants" Value="$(DefineConstants)" />
+      <!-- A linked Compile item can be outside the tree scanned by the architecture test.
+           Record its physical path relative to Server, independent of its display Link. -->
+      <_ServerSource Include="@(Compile)">
+        <ServerPath>$([MSBuild]::MakeRelative('$(MSBuildProjectDirectory)', '%(Compile.FullPath)'))</ServerPath>
+      </_ServerSource>
+      <AssemblyMetadata Include="ServerLinkedSource" Value="%(_ServerSource.ServerPath)"
+                        Condition="$([System.String]::Copy('%(_ServerSource.ServerPath)').StartsWith('..')) Or $([System.IO.Path]::IsPathRooted('%(_ServerSource.ServerPath)'))" />
+    </ItemGroup>
+  </Target>
+
   <Import Project="Hexalith.Memories.Server.QualificationCurl.targets" />
 
 
