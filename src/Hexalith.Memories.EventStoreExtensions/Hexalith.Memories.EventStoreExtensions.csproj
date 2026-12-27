@@ -13,7 +13,8 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../Hexalith.Memories.EventStore/Hexalith.Memories.EventStore.csproj" />
+    <ProjectReference Include="../Hexalith.Memories.EventStore/Hexalith.Memories.EventStore.csproj" Condition="'$(HexalithCandidatePackages)' != 'true'" />
+    <PackageReference Include="Hexalith.Memories.EventStore" Condition="'$(HexalithCandidatePackages)' == 'true'" />
     <ProjectReference Include="$(HexalithEventStoreRoot)/src/Hexalith.EventStore.DomainService/Hexalith.EventStore.DomainService.csproj" Condition="'$(HexalithEventStoreFromSource)' == 'true'" />
     <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <PackageReference Include="Hexalith.EventStore.DomainService" Condition="'$(HexalithEventStoreFromSource)' != 'true'" />

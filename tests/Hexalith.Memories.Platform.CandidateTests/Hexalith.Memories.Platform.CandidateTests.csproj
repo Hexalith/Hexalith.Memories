@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsTestProject>true</IsTestProject>
+    <UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="Hexalith.Memories.Contracts" />
+    <PackageReference Include="Hexalith.Memories.AccessTelemetry.Contracts" />
+  </ItemGroup>
+  <Target Name="RequireCandidatePackages" BeforeTargets="PrepareForBuild" Condition="'$(HexalithCandidatePackages)' != 'true'">
+    <Error Text="Run platform-candidate through the private Release package mapping." />
+  </Target>
+</Project>

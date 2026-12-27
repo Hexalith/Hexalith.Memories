@@ -23,6 +23,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="../Hexalith.Memories.Platform.CandidateTests/CandidateOperations.cs" Link="Ingestion/CandidateOperations.cs" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 

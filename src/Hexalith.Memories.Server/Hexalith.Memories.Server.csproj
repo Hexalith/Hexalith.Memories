@@ -2,6 +2,7 @@
 
   <PropertyGroup>
     <IsPackable>false</IsPackable>
+    <DefineConstants Condition="'$(HexalithCandidatePackages)' == 'true'">$(DefineConstants);MEMORIES_CANDIDATE</DefineConstants>
     <EnableContainer>true</EnableContainer>
     <HexalithPublishContainer>true</HexalithPublishContainer>
     <ContainerRepository>memories</ContainerRepository>
@@ -34,7 +35,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Hexalith.Memories.AccessTelemetry.Contracts\Hexalith.Memories.AccessTelemetry.Contracts.csproj" />
+    <ProjectReference Include="..\Hexalith.Memories.AccessTelemetry.Contracts\Hexalith.Memories.AccessTelemetry.Contracts.csproj" Condition="'$(HexalithCandidatePackages)' != 'true'" />
+    <PackageReference Include="Hexalith.Memories.AccessTelemetry.Contracts" Condition="'$(HexalithCandidatePackages)' == 'true'" />
     <ProjectReference Include="..\Hexalith.Memories.Contracts\Hexalith.Memories.Contracts.csproj" Condition="'$(MemoriesPublishedHostedTestProfile)' != 'true'" />
     <ProjectReference Include="..\Hexalith.Memories.EventStore\Hexalith.Memories.EventStore.csproj" Condition="'$(MemoriesPublishedHostedTestProfile)' != 'true'" />
     <ProjectReference

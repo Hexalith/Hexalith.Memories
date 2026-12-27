@@ -1,5 +1,9 @@
 # Normalize detected text to LF in Git and materialize CRLF by default.
 * text=auto eol=crlf
+# The private runner compares these raw inputs to the committed blobs.
+.config/dotnet-tools.json text eol=lf
+module/hexalith.module-manifest.v2.json text eol=lf
+tests/Hexalith.Memories.Platform.CandidateTests/*.csproj text eol=lf
 
 # Repository metadata and Unix-executed/tooling files stay LF.
 .gitattributes text eol=lf

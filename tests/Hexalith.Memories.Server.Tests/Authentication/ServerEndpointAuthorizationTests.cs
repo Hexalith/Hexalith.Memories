@@ -30,6 +30,27 @@ public sealed class ServerEndpointAuthorizationTests : IDisposable
     private readonly EventStoreWebAppFactory _factory = new();
 
     [Fact]
+    public async Task AnonymousSyntacticSearchReturnsOnlyTheApplicationChallenge()
+    {
+        using HttpClient client = CreateClient();
+        using HttpResponseMessage response = await client.GetAsync(
+            "/api/v1/search?tenantId=abcd0123456789abcdef&axis=syntactic&query=candidate",
+            TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        response.Content.Headers.ContentType?.MediaType.ShouldBe("application/problem+json");
+        response.Headers.WwwAuthenticate.ToString().ShouldBe("Bearer realm=\"hexalith-memories-server\"");
+        using var document = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(TestContext.Current.CancellationToken));
+        System.Text.Json.JsonElement body = document.RootElement;
+        body.EnumerateObject().Count().ShouldBe(5);
+        body.GetProperty("type").GetString().ShouldBe("https://hexalith.dev/problems/authentication-required");
+        body.GetProperty("title").GetString().ShouldBe("Unauthorized");
+        body.GetProperty("status").GetInt32().ShouldBe(401);
+        body.GetProperty("instance").GetString().ShouldBe("/api/v1/search");
+        body.GetProperty("detail").GetString().ShouldBe("Bearer authentication is required to access the Memories Server API.");
+    }
+
+    [Fact]
     public async Task ApiEndpoint_WithoutBearer_ReturnsBearerChallenge()
     {
         using HttpClient client = CreateClient();

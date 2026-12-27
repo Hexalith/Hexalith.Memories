@@ -51,12 +51,21 @@ public static partial class EmbeddingProviderDefaults
             Models:
             [
                 new(GoogleModelName, [768, 1536, 3072]),
+#if MEMORIES_CANDIDATE
+                // The Development candidate always uses the deterministic local embedding client.
+                new("candidate-deterministic", [3]),
+#endif
             ],
             CreateDefaultConfig: () => new TenantEmbeddingConfig
             {
                 Provider = GoogleProviderName,
+#if MEMORIES_CANDIDATE
+                Model = "candidate-deterministic",
+                Dimensions = 3,
+#else
                 Model = GoogleModelName,
                 Dimensions = 768,
+#endif
                 RateLimitPerMinute = 1500,
                 ApiSecretKeyName = "google-embedding-api-key",
                 ReindexRequired = false,

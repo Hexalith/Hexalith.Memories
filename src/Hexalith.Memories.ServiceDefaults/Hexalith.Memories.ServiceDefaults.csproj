@@ -28,8 +28,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Hexalith.Memories.Contracts\Hexalith.Memories.Contracts.csproj" />
-    <ProjectReference Include="..\Hexalith.Memories.Telemetry\Hexalith.Memories.Telemetry.csproj" />
+    <ProjectReference Include="..\Hexalith.Memories.Contracts\Hexalith.Memories.Contracts.csproj" Condition="'$(HexalithCandidatePackages)' != 'true'" />
+    <PackageReference Include="Hexalith.Memories.Contracts" Condition="'$(HexalithCandidatePackages)' == 'true'" />
+    <ProjectReference Include="..\Hexalith.Memories.Telemetry\Hexalith.Memories.Telemetry.csproj" Condition="'$(HexalithCandidatePackages)' != 'true'" />
+    <PackageReference Include="Hexalith.Memories.Telemetry" Condition="'$(HexalithCandidatePackages)' == 'true'" />
   </ItemGroup>
 
   <ItemGroup>

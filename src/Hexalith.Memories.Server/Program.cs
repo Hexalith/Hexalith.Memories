@@ -20,6 +20,16 @@ WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
 
 builder.AddServiceDefaults();
 builder.AddMemoriesServerServices();
+#if MEMORIES_CANDIDATE
+if (!builder.Environment.IsDevelopment())
+{
+    throw new InvalidOperationException("The private Memories candidate requires Development.");
+}
+
+// Exercise real syntactic indexing without contacting an external embedding provider.
+builder.Configuration["Memories:Testing:UseFakeEmbedding"] = "true";
+builder.Services.AddHostedService<CandidateCaseFixture>();
+#endif
 #if HEXALITH_DEVELOPMENT_CATALOG_SOURCE
 Hexalith.EventStore.ServiceDefaults.Routing.DevelopmentRouteCatalogBootstrap.AddEventStoreDevelopmentRouteCatalogBootstrap(
     builder.Services, builder.Configuration, async (services, token) =>

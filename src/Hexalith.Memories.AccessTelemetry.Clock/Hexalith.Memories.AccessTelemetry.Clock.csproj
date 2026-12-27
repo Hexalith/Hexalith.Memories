@@ -16,8 +16,10 @@
 
   <ItemGroup>
     <PackageReference Include="Dapr.Client" />
-    <ProjectReference Include="..\Hexalith.Memories.AccessTelemetry.Contracts\Hexalith.Memories.AccessTelemetry.Contracts.csproj" />
-    <ProjectReference Include="..\Hexalith.Memories.ServiceDefaults\Hexalith.Memories.ServiceDefaults.csproj" />
+    <ProjectReference Include="..\Hexalith.Memories.AccessTelemetry.Contracts\Hexalith.Memories.AccessTelemetry.Contracts.csproj" Condition="'$(HexalithCandidatePackages)' != 'true'" />
+    <PackageReference Include="Hexalith.Memories.AccessTelemetry.Contracts" Condition="'$(HexalithCandidatePackages)' == 'true'" />
+    <ProjectReference Include="..\Hexalith.Memories.ServiceDefaults\Hexalith.Memories.ServiceDefaults.csproj" Condition="'$(HexalithCandidatePackages)' != 'true'" />
+    <PackageReference Include="Hexalith.Memories.ServiceDefaults" Condition="'$(HexalithCandidatePackages)' == 'true'" />
   </ItemGroup>
 
 </Project>
