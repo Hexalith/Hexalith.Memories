@@ -24,9 +24,10 @@ the contract default of 768. Use the REST body when another dimension is require
 - Offboarding approvals: tenant/business owner, retention/legal owner, data owner, identity/secret owner,
   and platform operator. Record retention, export destination, deletion window, and rollback limits.
 - Use the approved bearer/OIDC flow. Supply `OPERATOR_TOKEN` for onboarding with an operator granted
-  `TenantProvisioning` in the current artifact and carrying zero tenant claims. Supply `TOKEN` with
-  the matching tenant claim for registry reads, isolation verification, the canary, and offboarding.
-  Keep both credentials out of shell history and evidence.
+  `TenantProvisioning` in the current artifact and carrying zero tenant claims. Use tenant-free
+  operator tokens with `TenantVerification` for isolation checks and `TenantDeletion` for deletion.
+  Supply `TOKEN` with the matching tenant claim for registry reads, the canary and deletion status.
+  Keep credentials out of shell history and evidence.
 - Initialize the non-secret scope and require the tenant bearer.
 
   ```bash
@@ -166,11 +167,12 @@ subsequent deletion-status and tenant requests can return `404 TENANT_NOT_FOUND`
 5. Configure/verify provider, model, dimensions, secret-store reference, allowed-secret scope, and
    provider quota through [Embedding Providers](./embedding-providers.md). Never send a secret value in
    tenant configuration.
-6. Run tenant isolation verification with the matching tenant bearer and require every result to pass.
+6. Run tenant isolation verification with the verification operator bearer and require every result to pass.
 
    ```bash
+   : "${VERIFY_TOKEN:?Supply the TenantVerification operator bearer}"
    curl -fsS -X POST "$MEMORIES_BASE_URL/api/v1/tenants/$TENANT_ID/verify" \
-     -H "Authorization: Bearer $TOKEN" | jq -e '.allPassed == true'
+     -H "Authorization: Bearer $VERIFY_TOKEN" | jq -e '.allPassed == true'
    ```
 
 7. Create an approved canary case, ingest a non-sensitive canary through the canonical routes, poll its
@@ -290,14 +292,16 @@ Record this result separately from the authenticated canary traversal in onboard
 2. Obtain retention/legal and stakeholder approval. Produce a tenant logical export and a physically
    consistent paired Redis/FalkorDB backup per [Backup and Restore](./backup-restore.md). Verify both
    before deletion.
-3. Submit authenticated delete and retain its returned `Location`/workflow ID:
+3. Submit deletion and retain the returned `Location` and workflow ID. Use the same operator
+   identity and tenant on every retry.
 
    ```bash
+   : "${DELETE_TOKEN:?Supply the TenantDeletion operator bearer}"
    DELETE_HEADERS="$(mktemp)"
    DELETE_BODY="$(mktemp)"
    trap 'rm -f "$DELETE_HEADERS" "$DELETE_BODY"' EXIT HUP INT TERM
    HTTP_STATUS="$(curl -sS -X DELETE "$MEMORIES_BASE_URL/api/v1/tenants/$TENANT_ID" \
-     -H "Authorization: Bearer $TOKEN" -D "$DELETE_HEADERS" -o "$DELETE_BODY" \
+     -H "Authorization: Bearer $DELETE_TOKEN" -D "$DELETE_HEADERS" -o "$DELETE_BODY" \
      --write-out '%{http_code}')"
    test "$HTTP_STATUS" = 202 || { printf 'tenant delete returned HTTP %s\n' "$HTTP_STATUS" >&2; exit 1; }
    WORKFLOW_ID="$(jq -er '.workflowInstanceId | select(type == "string" and length > 0)' "$DELETE_BODY")"

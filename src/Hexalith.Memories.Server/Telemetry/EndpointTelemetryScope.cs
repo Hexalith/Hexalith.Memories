@@ -28,6 +28,8 @@ internal sealed class EndpointTelemetryScope : IDisposable
 
     private static readonly HashSet<string> RejectedTenantErrorCodes = new(StringComparer.Ordinal)
     {
+        "OPERATOR_FORBIDDEN",
+        "OPERATOR_AUTHORITY_UNAVAILABLE",
         "INVALID_TENANT_ID",
         "TENANT_NOT_FOUND",
         "TENANT_DELETING",

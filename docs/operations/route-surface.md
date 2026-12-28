@@ -74,9 +74,9 @@ recovery contract in [Directory Ingestion Operations](./directory-ingestion.md).
 | Tenants | `GET /api/v1/tenants/{tenantId}/configuration` | Read the resolved tenant configuration. |
 | Tenants | `PATCH /api/v1/tenants/{tenantId}/grant` | Amend an Active tenant's workload grant as a tenant-free operator with `GrantAmendment`. |
 | Tenants | `PATCH /api/v1/tenants/{tenantId}` | Update the tenant display name. |
-| Tenants | `DELETE /api/v1/tenants/{tenantId}` | Start tenant deletion. |
+| Tenants | `DELETE /api/v1/tenants/{tenantId}` | Start tenant deletion with a tenant-free operator granted `TenantDeletion`. |
 | Tenants | `GET /api/v1/tenants/{tenantId}/deletion-status/{instanceId}` | Read tenant-deletion workflow status. |
-| Tenants | `POST /api/v1/tenants/{tenantId}/verify` | Verify a tenant. |
+| Tenants | `POST /api/v1/tenants/{tenantId}/verify` | Verify isolation with a tenant-free operator granted `TenantVerification`. |
 | Consistency | `POST /api/v1/tenants/{tenantId}/consistency/verify` | Start a consistency-verification run. |
 | Consistency | `GET /api/v1/tenants/{tenantId}/consistency/verify/{instanceId}` | Read consistency-verification status. |
 | Consistency | `GET /api/v1/tenants/{tenantId}/consistency/inspect/{memoryUnitId}` | Inspect a memory unit's consistency. |
@@ -168,6 +168,19 @@ All Server replicas and workflow workers must share a persistent, access-control
 key ring and application discriminator. Retain the issuing keys across deployments
 and rotation for as long as an attempt can resume. A missing key prevents that
 attempt from projecting the grant.
+
+## Tenant deletion and verification authorization
+
+Use an authenticated operator bearer without tenant claims. The current operator artifact must grant
+`TenantDeletion` for DELETE or `TenantVerification` for POST to the isolation verifier. Each grant
+covers only its named operation. The route selects one tenant. A matching tenant claim, an unknown
+operator or a missing grant returns `403 OPERATOR_FORBIDDEN` before tenant lookup. An unavailable
+authority source returns `503 OPERATOR_AUTHORITY_UNAVAILABLE`.
+
+Retry a deletion with the original operator, issuer, subject and tenant. A replacement workflow
+retains that binding. Drain older deletion workflows before rollout. The new worker refuses a
+deletion without operator evidence. To read deletion status, use the matching tenant bearer while
+the tenant registry entry exists. The separate consistency verification routes still use tenant claims.
 
 ## Tenant provisioning authorization
 

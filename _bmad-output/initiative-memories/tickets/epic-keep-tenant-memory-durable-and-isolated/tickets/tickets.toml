@@ -388,7 +388,7 @@ after = [33, 41, 42, 43, 44, 48, 9]
 hitl = false
 risk = "low"
 v6_key = "34-46-revalidate-captured-tenant-authority-in-workflows-and-activities"
-notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 34.46)", "Existing slice proof and strict gates are preserved in the description. Board position is not acceptance."]
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 34.46)", "Existing slice proof and strict gates are preserved in the description. Board position is not acceptance.", "34.48 binds TenantDeletionInput.InitiationEvidence and WorkflowInstanceId to the registry claim. Revalidate TenantDeletion for the exact canonical principal and issuer/subject fingerprint on resume and at activity boundaries, independently of provisioning authority."]
 
 [[entry]]
 id = 12

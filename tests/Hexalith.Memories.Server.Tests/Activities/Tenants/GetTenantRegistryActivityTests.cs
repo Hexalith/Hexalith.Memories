@@ -15,49 +15,50 @@ using Shouldly;
 
 public class GetTenantRegistryActivityTests
 {
-    [Fact]
-    public async Task RunAsync_TenantExists_ShouldReturnTenantInfo()
+    [Theory]
+    [InlineData("matching")]
+    [InlineData("missing")]
+    [InlineData("principal")]
+    [InlineData("identity")]
+    [InlineData("tenant")]
+    [InlineData("workflow")]
+    public async Task RunAsync_RequiresTheClaimedOperatorAndTenant(string scenario)
     {
+        const string tenant = "test-tenant";
+        const string owner = "delete-test-tenant-1";
+        TenantDeletionEvidence original = new(tenant, "system:deleter", new string('A', 64), 1);
+        var input = new TenantDeletionInput(tenant)
+        {
+            InitiationEvidence = original,
+            WorkflowInstanceId = owner,
+        };
+        var info = new TenantInfo(tenant, "Test Tenant", TenantStatus.Deleting, DateTimeOffset.UtcNow);
+        var entry = new TenantRegistryEntry(info, owner) { DeletionEvidence = original };
+        TenantRegistryEntry? stored = scenario switch
+        {
+            "missing" => null,
+            "principal" => entry with { DeletionEvidence = original with { InitiatingPrincipal = "system:other" } },
+            "identity" => entry with { DeletionEvidence = original with { IdentityFingerprint = new string('B', 64) } },
+            "tenant" => entry with { Tenant = info with { Id = "other" } },
+            "workflow" => entry with { WorkflowInstanceId = "delete-test-tenant-2" },
+            _ => entry,
+        };
         DaprClient daprClient = Substitute.For<DaprClient>();
-        ILogger<TenantRegistryService> serviceLogger = Substitute.For<ILogger<TenantRegistryService>>();
-        TenantRegistryService registry = new(daprClient, serviceLogger);
-
-        var expected = new TenantInfo("test-tenant", "Test Tenant", TenantStatus.Active, DateTimeOffset.UtcNow);
-        var entry = new TenantRegistryEntry(expected, null);
         daprClient.GetStateAsync<StoredTenantRegistryEntry?>(
-                "statestore",
-                "tenant-registry-test-tenant",
-                cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(entry);
-
+                "statestore", "tenant-registry-test-tenant", ConsistencyMode.Strong, cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(stored is null ? null : PersistenceModelMapper.ToStored(stored));
+        TenantRegistryService registry = new(daprClient, Substitute.For<ILogger<TenantRegistryService>>());
         GetTenantRegistryActivity activity = new(registry);
         WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
+        context.InstanceId.Returns(owner);
 
-        TenantInfo? result = await activity.RunAsync(context, "test-tenant");
-
-        result.ShouldNotBeNull();
-        result.Id.ShouldBe("test-tenant");
-        result.Status.ShouldBe(TenantStatus.Active);
-    }
-
-    [Fact]
-    public async Task RunAsync_TenantNotFound_ShouldReturnNull()
-    {
-        DaprClient daprClient = Substitute.For<DaprClient>();
-        ILogger<TenantRegistryService> serviceLogger = Substitute.For<ILogger<TenantRegistryService>>();
-        TenantRegistryService registry = new(daprClient, serviceLogger);
-
-        daprClient.GetStateAsync<StoredTenantRegistryEntry?>(
-                "statestore",
-                "tenant-registry-nonexistent",
-                cancellationToken: Arg.Any<CancellationToken>())
-            .Returns((StoredTenantRegistryEntry?)null);
-
-        GetTenantRegistryActivity activity = new(registry);
-        WorkflowActivityContext context = Substitute.For<WorkflowActivityContext>();
-
-        TenantInfo? result = await activity.RunAsync(context, "nonexistent");
-
-        result.ShouldBeNull();
+        if (scenario == "matching")
+        {
+            (await activity.RunAsync(context, input)).ShouldBe(info);
+        }
+        else
+        {
+            await Should.ThrowAsync<InvalidOperationException>(() => activity.RunAsync(context, input));
+        }
     }
 }

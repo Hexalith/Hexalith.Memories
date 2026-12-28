@@ -137,7 +137,10 @@ public sealed class MutationAuditLogStreamTests : IDisposable
     [Fact]
     public async Task TenantDelete_UnknownTenant_EmitsDeleteAudit()
     {
+        TenantProvisioningOperatorAuthorityTests.ConfigureLifecycleOperators(_factory.DaprClient);
         using HttpClient client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer", ServerTestBearerToken.Create("deleter", []));
 
         using HttpResponseMessage response = await client.DeleteAsync(
             "/api/v1/tenants/unknown-tenant",

@@ -20,6 +20,9 @@ internal sealed class TenantLifecycleAuthority(
     /// <summary>Gets the tenant resolved from the matched route.</summary>
     internal string TenantId => tenantId;
 
+    /// <summary>Checks that the captured resolution permits this operation.</summary>
+    internal bool Allows(OperatorLifecycleOperation operation) => principal.AllowsLifecycleOperation(operation);
+
     /// <summary>Creates the durable binding without persisting bearer credentials or raw claims.</summary>
     internal TenantDeletionEvidence DeletionEvidence { get; } = new(
         tenantId, principal.CanonicalPrincipal, ProvisioningInitiationEvidence.FingerprintIdentity(principal.Identity),
@@ -27,7 +30,8 @@ internal sealed class TenantLifecycleAuthority(
 
     /// <summary>Requires a matching owner on every retry, including failed deletions.</summary>
     internal bool CanClaim(TenantRegistryEntry entry)
-        => entry.Tenant.Id == TenantId
+        => Allows(OperatorLifecycleOperation.TenantDeletion)
+            && entry.Tenant.Id == TenantId
             && (entry.DeletionEvidence is { } original
                 ? MemoriesTenantAggregate.IsDeletionEvidenceValid(TenantId, original)
                     && MemoriesTenantAggregate.SameDeletionOperator(original, DeletionEvidence)
@@ -38,9 +42,19 @@ internal sealed class TenantLifecycleAuthority(
                     && (entry.ProvisioningAttemptId is null || entry.DeletionWorkflowInstanceId == owner)));
 
     /// <summary>Checks the clock again after each asynchronous admission step.</summary>
-    internal bool IsFresh()
+    internal bool IsFresh() => IsFresh(out _);
+
+    /// <summary>Bounds synchronous verification by the remaining artifact lifetime.</summary>
+    internal CancellationTokenSource? CreateVerificationDeadline()
+        => Allows(OperatorLifecycleOperation.TenantVerification)
+            && IsFresh(out TimeSpan remaining)
+            && AdmissionAuthorityFreshness.TryCreateDeadline(remaining, clock, out var deadline)
+                ? deadline
+                : null;
+
+    private bool IsFresh(out TimeSpan remaining)
     {
-        if (!AdmissionAuthorityFreshness.IsFresh(principal, clock, out DateTimeOffset now, out _) || now < _watermark)
+        if (!AdmissionAuthorityFreshness.IsFresh(principal, clock, out DateTimeOffset now, out remaining) || now < _watermark)
         {
             return false;
         }

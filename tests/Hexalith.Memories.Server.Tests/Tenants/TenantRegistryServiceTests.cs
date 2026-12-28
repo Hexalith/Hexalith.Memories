@@ -17,6 +17,8 @@ using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore.Domain.Commands;
 using Hexalith.Memories.EventStore.Domain.Results;
 using Hexalith.Memories.Server.Activities.Tenants;
+using Hexalith.Memories.Server.Authentication;
+using Hexalith.Memories.Server.Authentication.OperatorArtifact;
 using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Tenants;
 
@@ -427,12 +429,22 @@ public class TenantRegistryServiceTests
             cancellationToken: Arg.Any<CancellationToken>());
     }
 
-    [Fact]
-    public async Task BeginTenantDeletionAsync_ActiveTenant_TransitionsToDeletingAndStoresWorkflowId()
+    private static TenantLifecycleAuthority DeletionAuthority()
     {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        return new("tenant-1", new HumanOperatorResolution(
+            new("issuer", "operator"), OperatorPrincipal, true,
+            new HashSet<OperatorLifecycleOperation> { OperatorLifecycleOperation.TenantDeletion },
+            OperatorArtifactRevision, now, now.AddMinutes(5), 60, now), TimeProvider.System, now);
+    }
+
+    [Fact]
+    public async Task ClaimTenantDeletionAsync_ActiveTenant_TransitionsToDeletingAndStoresWorkflowId()
+    {
+        TenantLifecycleAuthority authority = DeletionAuthority();
         DaprClient daprClient = Substitute.For<DaprClient>();
         CapturingCommandStore commandStore = new();
-        TenantRegistryEntry existing = CreateEntry("tenant-1", "Test", TenantStatus.Active);
+        TenantRegistryEntry existing = CreateEntry("tenant-1", "Test", TenantStatus.Active) with { DeletionEvidence = authority.DeletionEvidence };
         daprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>("statestore", "tenant-registry-tenant-1", cancellationToken: Arg.Any<CancellationToken>())
             .Returns((existing, "etag-1"));
         daprClient.TrySaveStateAsync("statestore", "tenant-registry-tenant-1", Arg.Any<StoredTenantRegistryEntry>(), "etag-1", cancellationToken: Arg.Any<CancellationToken>())
@@ -440,7 +452,7 @@ public class TenantRegistryServiceTests
 
         TenantRegistryService service = CreateService(daprClient, commandStore);
 
-        TenantRegistryEntry? result = await service.BeginTenantDeletionAsync("tenant-1", "delete-tenant-1-abc", false, null, CancellationToken.None);
+        TenantRegistryEntry? result = (await service.ClaimTenantDeletionAsync(authority, "delete-tenant-1-abc", false, null, CancellationToken.None)).Entry;
 
         result.ShouldNotBeNull();
         result.Tenant.Status.ShouldBe(TenantStatus.Deleting);
@@ -459,16 +471,17 @@ public class TenantRegistryServiceTests
     }
 
     [Fact]
-    public async Task BeginTenantDeletionAsync_DeletingTenantWithoutRetry_ReturnsExistingOwner()
+    public async Task ClaimTenantDeletionAsync_DeletingTenantWithoutRetry_ReturnsExistingOwner()
     {
+        TenantLifecycleAuthority authority = DeletionAuthority();
         DaprClient daprClient = Substitute.For<DaprClient>();
-        TenantRegistryEntry existing = CreateEntry("tenant-1", "Test", TenantStatus.Deleting, "delete-existing");
+        TenantRegistryEntry existing = CreateEntry("tenant-1", "Test", TenantStatus.Deleting, "delete-tenant-1-existing") with { DeletionEvidence = authority.DeletionEvidence };
         daprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>("statestore", "tenant-registry-tenant-1", cancellationToken: Arg.Any<CancellationToken>())
             .Returns((existing, "etag-1"));
 
         TenantRegistryService service = CreateService(daprClient);
 
-        TenantRegistryEntry? result = await service.BeginTenantDeletionAsync("tenant-1", "delete-new", false, "delete-existing", CancellationToken.None);
+        TenantRegistryEntry? result = (await service.ClaimTenantDeletionAsync(authority, "delete-tenant-1-new", false, "delete-tenant-1-existing", CancellationToken.None)).Entry;
 
         result.ShouldBe(existing);
         await daprClient.DidNotReceive().TrySaveStateAsync(
@@ -480,16 +493,17 @@ public class TenantRegistryServiceTests
     }
 
     [Fact]
-    public async Task BeginTenantDeletionAsync_ProvisioningTenant_ReturnsExistingEntryWithoutSaving()
+    public async Task ClaimTenantDeletionAsync_ProvisioningTenant_ReturnsExistingEntryWithoutSaving()
     {
+        TenantLifecycleAuthority authority = DeletionAuthority();
         DaprClient daprClient = Substitute.For<DaprClient>();
-        TenantRegistryEntry existing = CreateEntry("tenant-1", "Test", TenantStatus.Provisioning, "provision-1");
+        TenantRegistryEntry existing = CreateEntry("tenant-1", "Test", TenantStatus.Provisioning, "provision-1") with { DeletionEvidence = authority.DeletionEvidence };
         daprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>("statestore", "tenant-registry-tenant-1", cancellationToken: Arg.Any<CancellationToken>())
             .Returns((existing, "etag-1"));
 
         TenantRegistryService service = CreateService(daprClient);
 
-        TenantRegistryEntry? result = await service.BeginTenantDeletionAsync("tenant-1", "delete-new", false, existing.WorkflowInstanceId, CancellationToken.None);
+        TenantRegistryEntry? result = (await service.ClaimTenantDeletionAsync(authority, "delete-tenant-1-new", false, existing.WorkflowInstanceId, CancellationToken.None)).Entry;
 
         result.ShouldBe(existing);
         await daprClient.DidNotReceive().TrySaveStateAsync(
@@ -501,10 +515,11 @@ public class TenantRegistryServiceTests
     }
 
     [Fact]
-    public async Task BeginTenantDeletionAsync_DeletingTenantWithRetry_ReassignsWorkflowId()
+    public async Task ClaimTenantDeletionAsync_DeletingTenantWithRetry_ReassignsWorkflowId()
     {
+        TenantLifecycleAuthority authority = DeletionAuthority();
         DaprClient daprClient = Substitute.For<DaprClient>();
-        TenantRegistryEntry existing = CreateEntry("tenant-1", "Test", TenantStatus.Deleting, "delete-old");
+        TenantRegistryEntry existing = CreateEntry("tenant-1", "Test", TenantStatus.Deleting, "delete-tenant-1-old") with { DeletionEvidence = authority.DeletionEvidence };
         daprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>("statestore", "tenant-registry-tenant-1", cancellationToken: Arg.Any<CancellationToken>())
             .Returns((existing, "etag-1"));
         daprClient.TrySaveStateAsync("statestore", "tenant-registry-tenant-1", Arg.Any<StoredTenantRegistryEntry>(), "etag-1", cancellationToken: Arg.Any<CancellationToken>())
@@ -512,24 +527,25 @@ public class TenantRegistryServiceTests
 
         TenantRegistryService service = CreateService(daprClient);
 
-        TenantRegistryEntry? result = await service.BeginTenantDeletionAsync("tenant-1", "delete-new", true, "delete-old", CancellationToken.None);
+        TenantRegistryEntry? result = (await service.ClaimTenantDeletionAsync(authority, "delete-tenant-1-new", true, "delete-tenant-1-old", CancellationToken.None)).Entry;
 
         result.ShouldNotBeNull();
         result.Tenant.Status.ShouldBe(TenantStatus.Deleting);
-        result.WorkflowInstanceId.ShouldBe("delete-new");
+        result.WorkflowInstanceId.ShouldBe("delete-tenant-1-new");
     }
 
     [Fact]
-    public async Task BeginTenantDeletionAsync_DeletingTenantWithRetry_WhenOwnerChanged_ReturnsCurrentOwner()
+    public async Task ClaimTenantDeletionAsync_DeletingTenantWithRetry_WhenOwnerChanged_ReturnsCurrentOwner()
     {
+        TenantLifecycleAuthority authority = DeletionAuthority();
         DaprClient daprClient = Substitute.For<DaprClient>();
-        TenantRegistryEntry existing = CreateEntry("tenant-1", "Test", TenantStatus.Deleting, "delete-current");
+        TenantRegistryEntry existing = CreateEntry("tenant-1", "Test", TenantStatus.Deleting, "delete-tenant-1-current") with { DeletionEvidence = authority.DeletionEvidence };
         daprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>("statestore", "tenant-registry-tenant-1", cancellationToken: Arg.Any<CancellationToken>())
             .Returns((existing, "etag-1"));
 
         TenantRegistryService service = CreateService(daprClient);
 
-        TenantRegistryEntry? result = await service.BeginTenantDeletionAsync("tenant-1", "delete-new", true, "delete-old", CancellationToken.None);
+        TenantRegistryEntry? result = (await service.ClaimTenantDeletionAsync(authority, "delete-tenant-1-new", true, "delete-tenant-1-old", CancellationToken.None)).Entry;
 
         result.ShouldBe(existing);
         await daprClient.DidNotReceive().TrySaveStateAsync(
@@ -1357,6 +1373,7 @@ public class TenantRegistryServiceTests
         {
             Status = TenantStatus.Deleting,
             InitiatingPrincipal = null,
+            DeletionEvidence = new(tenant, "system:deleter", new string('B', 64), 1),
             ExpectedDeletionSourceStatus = TenantStatus.Active,
             DeletionWorkflowInstanceId = staleOwner,
         };
@@ -1375,6 +1392,7 @@ public class TenantRegistryServiceTests
             OperatorArtifactRevision = OperatorArtifactRevision,
             ProvisioningAttemptId = originalAttempt,
             DeletionWorkflowInstanceId = staleOwner,
+            DeletionEvidence = firstClaim.DeletionEvidence,
             AllowProvisioningRetry = false,
         };
         DaprClient daprClient = Substitute.For<DaprClient>();

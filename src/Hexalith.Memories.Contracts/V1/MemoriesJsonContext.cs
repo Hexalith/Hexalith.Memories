@@ -109,6 +109,7 @@ using Hexalith.Memories.Contracts.V1.DerivedStores;
 [JsonSerializable(typeof(TenantProvisioningResult))]
 [JsonSerializable(typeof(TenantProvisioningWorkflowStatus))]
 [JsonSerializable(typeof(TenantStatusUpdateInput))]
+[JsonSerializable(typeof(TenantDeletionEvidence))]
 [JsonSerializable(typeof(TenantDeletionInput))]
 [JsonSerializable(typeof(TenantDeletionResult))]
 [JsonSerializable(typeof(IReadOnlyList<TenantInfo>))]

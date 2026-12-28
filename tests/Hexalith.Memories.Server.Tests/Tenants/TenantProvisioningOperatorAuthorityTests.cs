@@ -95,6 +95,135 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
             ])));
 
     [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task Lifecycle_ExpiredDuringRegistryReadStopsBeforeCommitOrProbe(bool delete, bool exists)
+    {
+        ConfigureLifecycleOperators(_factory.DaprClient);
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        _factory.DaprClient.GetStateAsync<StoredTenantRegistryEntry?>("statestore", $"tenant-registry-{TenantId}",
+            cancellationToken: Arg.Any<CancellationToken>()).Returns(_ =>
+            {
+                clock.Advance(TimeSpan.FromSeconds(60));
+                return exists ? new StoredTenantRegistryEntry(new(TenantId, "Test", TenantStatus.Active, clock.GetUtcNow()), null) : null;
+            });
+        using WebApplicationFactory<Program> host = CreateHost(services => services.AddSingleton<TimeProvider>(clock));
+        using HttpClient client = CreateOperatorClient(host, delete ? "deleter" : "verifier", []);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using HttpResponseMessage response = delete
+            ? await client.DeleteAsync($"/api/v1/tenants/{TenantId}", ct)
+            : await client.PostAsync($"/api/v1/tenants/{TenantId}/verify", null, ct);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        (await response.Content.ReadAsStringAsync(ct)).ShouldContain("OPERATOR_AUTHORITY_UNAVAILABLE");
+        if (delete)
+        {
+            AccessTelemetryEvent audit = _factory.AuditLogs.AccessTelemetryCaptures
+                .Select(capture => capture.AuditEvent).OfType<AccessTelemetryEvent>().ShouldHaveSingleItem();
+            audit.EventId.ShouldBe(7515);
+            audit.TenantId.ShouldBe(RejectedTenant);
+            audit.ErrorCode.ShouldBe("OPERATOR_AUTHORITY_UNAVAILABLE");
+        }
+
+        _factory.RedisDatabase.ReceivedCalls().ShouldBeEmpty();
+        _factory.FalkorDbDatabase.ReceivedCalls().ShouldBeEmpty();
+        _workflowClient.ReceivedCalls().ShouldBeEmpty();
+        _commandStore.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task Lifecycle_DistinguishesMalformedCallerFromInvalidArtifact(bool delete, bool caller)
+    {
+        SetArtifactJson(_factory.DaprClient, OperatorIdentityArtifactJson.Serialize(CreateArtifact(
+            DateTimeOffset.UtcNow, [ProvisioningOperator(AuthorizedSubject) with { CanonicalPrincipal = "system:*" }])));
+        using WebApplicationFactory<Program> host = CreateHost();
+        using HttpClient client = CreateOperatorClient(host, caller ? "*" : AuthorizedSubject, []);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using HttpResponseMessage response = delete
+            ? await client.DeleteAsync($"/api/v1/tenants/{TenantId}", ct)
+            : await client.PostAsync($"/api/v1/tenants/{TenantId}/verify", null, ct);
+
+        response.StatusCode.ShouldBe(caller ? HttpStatusCode.Forbidden : HttpStatusCode.ServiceUnavailable);
+        string body = await response.Content.ReadAsStringAsync(ct);
+        body.ShouldContain(caller ? "OPERATOR_FORBIDDEN" : "OPERATOR_AUTHORITY_UNAVAILABLE");
+        body.ShouldNotContain(TenantId);
+        body.ShouldNotContain(AuthorizedSubject);
+        _workflowClient.ReceivedCalls().ShouldBeEmpty();
+        _commandStore.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Verification_ExpiryDuringEnumerationCancelsBackendProbes()
+    {
+        ConfigureLifecycleOperators(_factory.DaprClient);
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        _factory.DaprClient.GetStateAsync<StoredTenantRegistryEntry?>("statestore", $"tenant-registry-{TenantId}",
+            cancellationToken: Arg.Any<CancellationToken>()).Returns(
+                new StoredTenantRegistryEntry(new(TenantId, "Test", TenantStatus.Active, clock.GetUtcNow()), null));
+        _factory.DaprClient.GetStateAsync<List<string>?>("statestore", "tenant-registry-index",
+            cancellationToken: Arg.Any<CancellationToken>()).Returns(_ =>
+            {
+                clock.Advance(TimeSpan.FromSeconds(60));
+                return new List<string>();
+            });
+        using WebApplicationFactory<Program> host = CreateHost(services => services.AddSingleton<TimeProvider>(clock));
+        using HttpClient client = CreateOperatorClient(host, "verifier", []);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using HttpResponseMessage response = await client.PostAsync($"/api/v1/tenants/{TenantId}/verify", null, ct);
+
+        _factory.RedisDatabase.ReceivedCalls().ShouldBeEmpty();
+        _factory.FalkorDbDatabase.ReceivedCalls().ShouldBeEmpty();
+        response.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        (await response.Content.ReadAsStringAsync(ct)).ShouldContain("OPERATOR_AUTHORITY_UNAVAILABLE");
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("tenant")]
+    [InlineData("principal")]
+    [InlineData("identity")]
+    [InlineData("instance")]
+    public async Task DeleteTenant_RejectsConflictingClaimBeforeWorkflowLookup(string scenario)
+    {
+        ConfigureLifecycleOperators(_factory.DaprClient);
+        TenantDeletionEvidence original = DeletionEvidence(TenantId);
+        string owner = scenario == "instance" ? "delete-victim-tenant-other-1" : $"delete-{TenantId}-1";
+        StoredTenantRegistryEntry current = new(new(TenantId, "A tenant", TenantStatus.Deleting, DateTimeOffset.UtcNow), owner)
+        {
+            DeletionEvidence = scenario switch
+            {
+                "missing" => null,
+                "tenant" => original with { BoundTenantId = "other" },
+                "principal" => original with { InitiatingPrincipal = "system:another" },
+                "identity" => original with { IdentityFingerprint = new string('C', 64) },
+                _ => original,
+            },
+        };
+        _factory.DaprClient.GetStateAsync<StoredTenantRegistryEntry?>("statestore", $"tenant-registry-{TenantId}",
+            cancellationToken: Arg.Any<CancellationToken>()).Returns(current);
+        using WebApplicationFactory<Program> host = CreateHost();
+        using HttpClient client = CreateOperatorClient(host, "deleter", []);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using HttpResponseMessage response = await client.DeleteAsync($"/api/v1/tenants/{TenantId}", ct);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        response.Headers.Location.ShouldBeNull();
+        string body = await response.Content.ReadAsStringAsync(ct);
+        body.ShouldContain("OPERATOR_FORBIDDEN");
+        body.ShouldNotContain(TenantId);
+        _workflowClient.ReceivedCalls().ShouldBeEmpty();
+        _commandStore.ReceivedCalls().ShouldBeEmpty();
+        _factory.DaprClient.ReceivedCalls().ShouldNotContain(call =>
+            call.GetMethodInfo().Name.StartsWith("TrySaveState", StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData(true, "deleter", true)]
     [InlineData(false, "verifier", true)]
     [InlineData(true, "tenant-user", true)]
@@ -116,6 +245,8 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
         body.ShouldContain("OPERATOR_FORBIDDEN");
         body.ShouldNotContain(TenantId);
         body.ShouldNotContain(subject);
+        _factory.RedisDatabase.ReceivedCalls().ShouldBeEmpty();
+        _factory.FalkorDbDatabase.ReceivedCalls().ShouldBeEmpty();
         _workflowClient.ReceivedCalls().ShouldBeEmpty();
         _commandStore.ReceivedCalls().ShouldBeEmpty();
         _factory.DaprClient.ReceivedCalls().ShouldNotContain(call =>
@@ -582,6 +713,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
                 Tenant = initial.Tenant with { Status = TenantStatus.Deleting },
                 WorkflowInstanceId = winningWorkflow,
                 DeletionWorkflowInstanceId = winningWorkflow,
+                DeletionEvidence = DeletionEvidence(TenantId),
             }
             : initial;
         _factory.DaprClient.GetStateAsync<StoredTenantRegistryEntry?>("statestore", stateKey, cancellationToken: CancellationToken.None)
@@ -589,7 +721,8 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
         _factory.DaprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>("statestore", stateKey, cancellationToken: CancellationToken.None)
             .Returns((initial, "initial-etag"), (current, "current-etag"));
         using WebApplicationFactory<Program> host = CreateHost();
-        using HttpClient client = CreateOperatorClient(host, AuthorizedSubject, [TenantId]);
+        ConfigureLifecycleOperators(_factory.DaprClient);
+        using HttpClient client = CreateOperatorClient(host, "deleter", []);
 
         using HttpResponseMessage response = await client.DeleteAsync($"/api/v1/tenants/{TenantId}", TestContext.Current.CancellationToken);
 
@@ -641,6 +774,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
             Status = TenantStatus.Deleting,
             InitiatingPrincipal = null,
             ExpectedDeletionSourceStatus = TenantStatus.Active,
+            DeletionEvidence = DeletionEvidence(TenantId),
             DeletionWorkflowInstanceId = reclaim ? previousOwner : committedOwner,
         };
         (await store.CommitTenantLifecycleAsync(TenantId, firstClaim, firstClaim.DeletionWorkflowInstanceId, ct)).ShouldNotBeNull();
@@ -663,6 +797,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
             InitiatingIdentityFingerprint = identityFingerprint,
             ProvisioningAttemptId = provisioningAttempt,
             DeletionWorkflowInstanceId = storedOwner,
+            DeletionEvidence = reclaim ? DeletionEvidence(TenantId) : null,
             AllowProvisioningRetry = false,
         };
         var gate = new object();
@@ -710,7 +845,8 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
         _workflowClient.ScheduleNewWorkflowAsync(nameof(TenantDeletionWorkflow), committedOwner, Arg.Any<TenantDeletionInput>())
             .Returns(committedOwner);
         using WebApplicationFactory<Program> host = CreateHost();
-        using HttpClient client = CreateOperatorClient(host, AuthorizedSubject, [TenantId]);
+        ConfigureLifecycleOperators(_factory.DaprClient);
+        using HttpClient client = CreateOperatorClient(host, "deleter", []);
 
         using HttpResponseMessage lostReceipt = await client.DeleteAsync($"/api/v1/tenants/{TenantId}", ct);
         lostReceipt.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
@@ -730,8 +866,12 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
         secondResponse.Headers.Location?.OriginalString.ShouldBe(location);
         current.WorkflowInstanceId.ShouldBe(committedOwner);
         current.DeletionWorkflowInstanceId.ShouldBe(committedOwner);
+        current.DeletionEvidence.ShouldBe(DeletionEvidence(TenantId));
+        current.InitiatingPrincipal.ShouldBe(principal);
         await _workflowClient.Received(1).ScheduleNewWorkflowAsync(
-            nameof(TenantDeletionWorkflow), committedOwner, Arg.Any<TenantDeletionInput>());
+            nameof(TenantDeletionWorkflow), committedOwner, Arg.Is<TenantDeletionInput>(input =>
+                input.TenantId == TenantId && input.WorkflowInstanceId == committedOwner
+                && input.InitiationEvidence == DeletionEvidence(TenantId)));
         _workflowClient.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IDaprWorkflowClient.ScheduleNewWorkflowAsync)).ShouldBe(1);
     }
 
@@ -808,11 +948,19 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
                 services.AddSingleton<IMemoriesCommandStore>(store);
             }
         });
-        using HttpClient client = CreateOperatorClient(host, AuthorizedSubject, [TenantId]);
+        ConfigureLifecycleOperators(_factory.DaprClient);
+        using HttpClient client = CreateOperatorClient(host, "deleter", []);
         using HttpResponseMessage failure = await client.DeleteAsync($"/api/v1/tenants/{TenantId}", ct);
 
         failure.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
         failure.Headers.Location.ShouldBeNull();
+        current.DeletionEvidence.ShouldBe(DeletionEvidence(TenantId));
+        using HttpClient other = CreateOperatorClient(host, "second", []);
+        using HttpResponseMessage takeover = await other.DeleteAsync($"/api/v1/tenants/{TenantId}", ct);
+        takeover.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        takeover.Headers.Location.ShouldBeNull();
+        current.DeletionEvidence.ShouldBe(DeletionEvidence(TenantId));
+        _workflowClient.ReceivedCalls().Count().ShouldBe(1);
         if (!bound)
         {
             current.Tenant.Status.ShouldBe(TenantStatus.Active);
@@ -829,6 +977,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
             Status = TenantStatus.Deleting,
             ExpectedDeletionSourceStatus = TenantStatus.Deleting,
             DeletionWorkflowInstanceId = owner,
+            DeletionEvidence = DeletionEvidence(TenantId),
             ExpectedDeletionWorkflowInstanceId = owner,
         }, owner, ct);
         retainedClaim.ShouldNotBeNull().DeletionWorkflowInstanceId.ShouldBe(owner);
@@ -1270,6 +1419,11 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
     internal static void ConfigureOperatorArtifact(DaprClient dapr, params string[] subjects)
         => SetArtifactJson(dapr, OperatorIdentityArtifactJson.Serialize(
             CreateArtifact(DateTimeOffset.UtcNow, subjects.Select(ProvisioningOperator).ToArray())));
+
+    /// <summary>Returns the expected durable binding for the test deletion operator.</summary>
+    internal static TenantDeletionEvidence DeletionEvidence(string tenantId)
+        => new(tenantId, "system:deleter",
+            ProvisioningInitiationEvidence.FingerprintIdentity(new(ServerTestBearerToken.Issuer, "deleter")), ArtifactRevision);
 
     private static OperatorHumanPrincipalEntry ProvisioningOperator(string subject)
         => new(ServerTestBearerToken.Issuer, subject, $"system:{subject}", true,

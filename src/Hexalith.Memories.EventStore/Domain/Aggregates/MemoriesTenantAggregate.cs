@@ -181,7 +181,7 @@ public static class MemoriesTenantAggregate
     public static bool IsDeletionEvidenceValid(string tenantId, TenantDeletionEvidence evidence)
         => evidence.BoundTenantId == tenantId
             && IsIdentityFingerprint(evidence.IdentityFingerprint)
-            && HasProvisioningAuthority(evidence.InitiatingPrincipal, evidence.OperatorArtifactRevision, tenantId);
+            && IsOperator(evidence.InitiatingPrincipal, evidence.OperatorArtifactRevision);
 
     /// <summary>Matches the exact human identity across authorized artifact revisions.</summary>
     public static bool SameDeletionOperator(TenantDeletionEvidence original, TenantDeletionEvidence candidate)
@@ -203,12 +203,14 @@ public static class MemoriesTenantAggregate
 
     /// <summary>Determines whether a new provisioning decision supplies its required authority.</summary>
     public static bool HasProvisioningAuthority(string? principal, long? revision, string? attemptId)
+        => IsOperator(principal, revision) && !string.IsNullOrWhiteSpace(attemptId);
+
+    private static bool IsOperator(string? principal, long? revision)
         => revision is >= 1
             && principal is { Length: > 7 and <= 256 }
             && principal.StartsWith("system:", StringComparison.Ordinal)
             && !principal.Contains('*', StringComparison.Ordinal)
-            && !principal.Any(static character => char.IsWhiteSpace(character) || char.IsControl(character))
-            && !string.IsNullOrWhiteSpace(attemptId);
+            && !principal.Any(static character => char.IsWhiteSpace(character) || char.IsControl(character));
 
     /// <summary>Determines whether a tenant can be considered for an authorized retry.</summary>
     public static bool IsFailedProvisioning(TenantStatus status)

@@ -44,6 +44,7 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
 {
     private const string StateStoreName = "statestore";
     private const string TenantRegistryIndexKey = "tenant-registry-index";
+    private const string LifecycleOperatorSubject = "integration-test-lifecycle-operator";
     private const string GrantOperatorSubject = "integration-test-grant-operator";
     private const string ProvisioningOperatorSubject = "integration-test-provisioning-operator";
 
@@ -372,7 +373,7 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
 
     /// <summary>
     /// Attaches a per-request Memories Server bearer token to outbound <see cref="MemoriesClient"/> requests. The
-    /// provisioning route uses the fixture operator. Other calls derive the tenant claim from the route,
+    /// lifecycle start routes use their fixture operators. Other calls derive the tenant claim from the route,
     /// query string, or JSON body.
     /// Requests that already carry an <c>Authorization</c> header are left untouched, letting individual tests inject
     /// their own token (e.g. expired- or wrong-tenant-token scenarios).
@@ -385,11 +386,18 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
         {
             if (request.Headers.Authorization is null)
             {
-                bool provisionsTenant = request.Method == HttpMethod.Post
-                    && string.Equals(request.RequestUri?.AbsolutePath.TrimEnd('/'), MemoriesRoutes.Tenants, StringComparison.OrdinalIgnoreCase);
-                string bearer = provisionsTenant
-                    ? MintProvisioningOperatorBearer()
-                    : MintServerBearer(await ResolveRequestTenantAsync(request, cancellationToken).ConfigureAwait(false));
+                string path = request.RequestUri?.AbsolutePath.TrimEnd('/') ?? string.Empty;
+                string[] segments = path.Split('/');
+                string bearer = segments switch
+                {
+                    ["", "api", "v1", "tenants"] when request.Method == HttpMethod.Post
+                        => MintProvisioningOperatorBearer(),
+                    ["", "api", "v1", "tenants", _] when request.Method == HttpMethod.Delete
+                        => MintServerBearer(LifecycleOperatorSubject, tenantId: null, lifetime: null),
+                    ["", "api", "v1", "tenants", _, "verify"] when request.Method == HttpMethod.Post
+                        => MintServerBearer(LifecycleOperatorSubject, tenantId: null, lifetime: null),
+                    _ => MintServerBearer(await ResolveRequestTenantAsync(request, cancellationToken).ConfigureAwait(false)),
+                };
                 request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", bearer);
             }
 
@@ -2599,6 +2607,12 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
                     OperatorIdentityArtifact.CanonicalSystemPrincipalPrefix + ProvisioningOperatorSubject,
                     OperatorScoped: true,
                     [OperatorLifecycleOperation.TenantProvisioning]),
+                new OperatorHumanPrincipalEntry(
+                    ServerDevIssuer,
+                    LifecycleOperatorSubject,
+                    OperatorIdentityArtifact.CanonicalSystemPrincipalPrefix + LifecycleOperatorSubject,
+                    OperatorScoped: true,
+                    [OperatorLifecycleOperation.TenantDeletion, OperatorLifecycleOperation.TenantVerification]),
                 new OperatorHumanPrincipalEntry(
                     ServerDevIssuer,
                     GrantOperatorSubject,

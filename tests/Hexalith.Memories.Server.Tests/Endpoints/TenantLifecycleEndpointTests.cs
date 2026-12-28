@@ -18,6 +18,7 @@ using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Tenants;
 using Hexalith.Memories.Server.Tests.Authentication;
 using Hexalith.Memories.Server.Tests.EventStoreIntegration;
+using Hexalith.Memories.Server.Tests.Tenants;
 using Hexalith.Memories.Server.Workflows;
 
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -233,7 +234,7 @@ public sealed class TenantLifecycleEndpointTests : IDisposable
                 persisted.Tenant.Status.ShouldBe(TenantStatus.Deleting);
                 return Task.FromException<string>(failure);
             });
-        using HttpClient client = CreateAuthorizedClient();
+        using HttpClient client = CreateDeletionClient();
 
         using HttpResponseMessage response = await client.DeleteAsync(
             $"/api/v1/tenants/{TenantId}", TestContext.Current.CancellationToken);
@@ -262,14 +263,17 @@ public sealed class TenantLifecycleEndpointTests : IDisposable
     {
         string instanceId = $"delete-{TenantId}-{Guid.NewGuid():N}";
         TenantRegistryEntry entry = new(
-            new TenantInfo(TenantId, TenantId, TenantStatus.Deleting, DateTimeOffset.UtcNow), instanceId);
+            new TenantInfo(TenantId, TenantId, TenantStatus.Deleting, DateTimeOffset.UtcNow), instanceId)
+        {
+            DeletionEvidence = TenantProvisioningOperatorAuthorityTests.DeletionEvidence(TenantId),
+        };
         _factory.DaprClient.GetStateAsync<StoredTenantRegistryEntry?>(
                 StateStore, StateKey, cancellationToken: Arg.Any<CancellationToken>())
             .Returns(entry);
         _workflowClient.GetWorkflowStateAsync(instanceId, true, Arg.Any<CancellationToken>())
             .Returns(Task.FromException<WorkflowState>(
                 new RpcException(new Status(StatusCode.Unavailable, InternalError))));
-        using HttpClient client = CreateAuthorizedClient();
+        using HttpClient client = CreateDeletionClient();
 
         using HttpResponseMessage response = await client.DeleteAsync(
             $"/api/v1/tenants/{TenantId}", TestContext.Current.CancellationToken);
@@ -290,7 +294,7 @@ public sealed class TenantLifecycleEndpointTests : IDisposable
         using HttpResponseMessage response = await client.DeleteAsync(
             "/api/v1/tenants/tenant-b", TestContext.Current.CancellationToken);
 
-        await AssertErrorAsync(response, HttpStatusCode.Forbidden, "TENANT_FORBIDDEN");
+        await AssertErrorAsync(response, HttpStatusCode.Forbidden, "OPERATOR_FORBIDDEN");
         _factory.DaprClient.ReceivedCalls().ShouldBeEmpty();
         _workflowClient.ReceivedCalls().ShouldBeEmpty();
     }
@@ -307,6 +311,15 @@ public sealed class TenantLifecycleEndpointTests : IDisposable
         _factory.DaprClient.GetStateAsync<StoredTenantRegistryEntry?>(
                 StateStore, StateKey, cancellationToken: Arg.Any<CancellationToken>())
             .Returns(entry);
+    }
+
+    private HttpClient CreateDeletionClient()
+    {
+        TenantProvisioningOperatorAuthorityTests.ConfigureLifecycleOperators(_factory.DaprClient);
+        HttpClient client = _host.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer", ServerTestBearerToken.Create("deleter", []));
+        return client;
     }
 
     private HttpClient CreateAuthorizedClient()

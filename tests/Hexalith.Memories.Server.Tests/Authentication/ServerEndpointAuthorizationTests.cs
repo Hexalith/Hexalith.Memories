@@ -126,7 +126,7 @@ public sealed class ServerEndpointAuthorizationTests : IDisposable
     }
 
     [Fact]
-    public async Task TenantVerifyPost_WithMismatchedTenant_ReturnsTenantForbiddenBeforeDependencies()
+    public async Task TenantVerifyPost_WithMismatchedTenant_ReturnsOperatorForbiddenBeforeDependencies()
     {
         using HttpClient client = CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
@@ -141,7 +141,7 @@ public sealed class ServerEndpointAuthorizationTests : IDisposable
 
         response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
         ErrorResponse error = await ReadErrorResponseAsync(response);
-        error.Code.ShouldBe("TENANT_FORBIDDEN");
+        error.Code.ShouldBe("OPERATOR_FORBIDDEN");
         _factory.DaprClient.ReceivedCalls().ShouldBeEmpty();
         _factory.ActorProxyFactory.ReceivedCalls().ShouldBeEmpty();
         _factory.RedisDatabase.ReceivedCalls().ShouldBeEmpty();

@@ -5,18 +5,18 @@
 
 namespace Hexalith.Memories.Server.Workflows;
 
-using System.Diagnostics;
-
 using Dapr.Workflow;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.EventStore.Domain.Aggregates;
 using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Activities.Tenants;
+using Hexalith.Memories.Server.Tenants;
 
 using Microsoft.Extensions.Logging;
 
 /// <summary>
-/// Orchestrates tenant deletion: validate -> check registry -> set Deleting ->
+/// Orchestrates tenant deletion: validate -> confirm deletion claim ->
 /// drop RediSearch -> drop RedisVector -> batched FalkorDB delete -> graph finalize ->
 /// clean data keys -> remove from registry. Non-reversible; partial failures resume on re-trigger.
 /// </summary>
@@ -28,11 +28,16 @@ public sealed partial class TenantDeletionWorkflow : Workflow<TenantDeletionInpu
         TenantDeletionInput input)
     {
         var logger = context.CreateReplaySafeLogger<TenantDeletionWorkflow>();
-        string workflowInstanceId = string.IsNullOrWhiteSpace(context.InstanceId)
-            ? context.NewGuid().ToString()
-            : context.InstanceId;
-        long deletionStartedTimestamp = Stopwatch.GetTimestamp();
-        bool resumedDeletion = false;
+        string workflowInstanceId = context.InstanceId;
+        if (input.InitiationEvidence is not { } evidence
+            || !MemoriesTenantAggregate.IsDeletionEvidenceValid(input.TenantId, evidence)
+            || string.IsNullOrWhiteSpace(workflowInstanceId) || input.WorkflowInstanceId != workflowInstanceId
+            || !TenantRegistryService.IsDeletionWorkflowForTenant(input.TenantId, workflowInstanceId))
+        {
+            return new TenantDeletionResult(input.TenantId, TenantStatus.Failed, "Deletion authority mismatch.");
+        }
+
+        DateTime deletionStarted = context.CurrentUtcDateTime;
 
         // 1. Validate input
         try
@@ -54,47 +59,17 @@ public sealed partial class TenantDeletionWorkflow : Workflow<TenantDeletionInpu
         // 2. Check tenant registry
         TenantInfo? tenant = await context.CallActivityAsync<TenantInfo?>(
             nameof(GetTenantRegistryActivity),
-            input.TenantId,
+            input,
             retryOptions);
 
-        if (tenant is null)
+        if (tenant?.Id != input.TenantId || tenant.Status != TenantStatus.Deleting)
         {
-            // Technical ownership may still exist independently of the native registry.
-            await context.CallActivityAsync<bool>(nameof(DeleteTenantDataKeysActivity), input, retryOptions);
-            await context.CallActivityAsync<bool>(nameof(DeleteFalkorDbGraphFinalizerActivity), input, retryOptions);
-            return new TenantDeletionResult(input.TenantId, TenantStatus.Active, "Tenant already deleted.");
+            return new TenantDeletionResult(input.TenantId, TenantStatus.Failed, "Deletion claim unavailable.");
         }
 
-        switch (tenant.Status)
-        {
-            case TenantStatus.Provisioning:
-                return new TenantDeletionResult(input.TenantId, TenantStatus.Provisioning,
-                    $"Cannot delete tenant '{input.TenantId}' while provisioning is in progress.");
+        LogDeletionResumed(logger, input.TenantId, context.CurrentUtcDateTime);
 
-            case TenantStatus.Deleting:
-                resumedDeletion = true;
-                break;
-
-            default:
-                // Active, Failed, CompensationFailed — proceed normally
-                // 3. Set status to Deleting
-                await context.CallActivityAsync<bool>(
-                    nameof(UpdateTenantStatusActivity),
-                    new TenantStatusUpdateInput(input.TenantId, TenantStatus.Deleting, workflowInstanceId),
-                    retryOptions);
-                break;
-        }
-
-        if (resumedDeletion)
-        {
-            LogDeletionResumed(logger, input.TenantId, DateTimeOffset.UtcNow);
-        }
-        else
-        {
-            LogDeletionStarted(logger, input.TenantId, DateTimeOffset.UtcNow);
-        }
-
-        // 4. Sequential backend cleanup
+        // 3. Sequential backend cleanup
         List<string> deletedBackends = [];
 
         try
@@ -165,8 +140,8 @@ public sealed partial class TenantDeletionWorkflow : Workflow<TenantDeletionInpu
                             logger,
                             input.TenantId,
                             failureMessage,
-                            Stopwatch.GetElapsedTime(deletionStartedTimestamp).TotalMilliseconds,
-                            DateTimeOffset.UtcNow);
+                            (context.CurrentUtcDateTime - deletionStarted).TotalMilliseconds,
+                            context.CurrentUtcDateTime);
 
                         return new TenantDeletionResult(input.TenantId, TenantStatus.Failed, failureMessage)
                         {
@@ -188,18 +163,18 @@ public sealed partial class TenantDeletionWorkflow : Workflow<TenantDeletionInpu
             deletedBackends.Add("state");
             LogBackendDeleted(logger, input.TenantId, "state");
 
-            // 5. Remove from registry
+            // 4. Remove from registry
             await context.CallActivityAsync<bool>(
                 nameof(RemoveTenantRegistryActivity),
                 input.TenantId,
                 retryOptions);
 
-            // 6. Success
+            // 5. Success
             LogDeletionCompleted(
                 logger,
                 input.TenantId,
-                Stopwatch.GetElapsedTime(deletionStartedTimestamp).TotalMilliseconds,
-                DateTimeOffset.UtcNow);
+                (context.CurrentUtcDateTime - deletionStarted).TotalMilliseconds,
+                context.CurrentUtcDateTime);
 
             return new TenantDeletionResult(input.TenantId, TenantStatus.Active, "Tenant deleted successfully.")
             {
@@ -214,8 +189,8 @@ public sealed partial class TenantDeletionWorkflow : Workflow<TenantDeletionInpu
                 logger,
                 input.TenantId,
                 failureMessage,
-                Stopwatch.GetElapsedTime(deletionStartedTimestamp).TotalMilliseconds,
-                DateTimeOffset.UtcNow);
+                (context.CurrentUtcDateTime - deletionStarted).TotalMilliseconds,
+                context.CurrentUtcDateTime);
 
             // Mark as Failed — operator can re-trigger to resume
             try
@@ -250,11 +225,8 @@ public sealed partial class TenantDeletionWorkflow : Workflow<TenantDeletionInpu
             ? ex.Message
             : ex.FailureDetails.ErrorMessage;
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "DeletionStarted tenant '{TenantId}' at {Timestamp:O}")]
-    private static partial void LogDeletionStarted(ILogger logger, string tenantId, DateTimeOffset timestamp);
-
     [LoggerMessage(Level = LogLevel.Information, Message = "DeletionResumed tenant '{TenantId}' (idempotent re-entry) at {Timestamp:O}")]
-    private static partial void LogDeletionResumed(ILogger logger, string tenantId, DateTimeOffset timestamp);
+    private static partial void LogDeletionResumed(ILogger logger, string tenantId, DateTime timestamp);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "BackendDeleted tenant '{TenantId}' backend {BackendName}")]
     private static partial void LogBackendDeleted(ILogger logger, string tenantId, string backendName);
@@ -263,8 +235,8 @@ public sealed partial class TenantDeletionWorkflow : Workflow<TenantDeletionInpu
     private static partial void LogGraphBatchCompleted(ILogger logger, string tenantId, int batchNumber, long remainingNodes);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "DeletionCompleted tenant '{TenantId}' in {DurationMs} ms at {Timestamp:O}")]
-    private static partial void LogDeletionCompleted(ILogger logger, string tenantId, double durationMs, DateTimeOffset timestamp);
+    private static partial void LogDeletionCompleted(ILogger logger, string tenantId, double durationMs, DateTime timestamp);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "DeletionFailed tenant '{TenantId}' after {DurationMs} ms at {Timestamp:O}: {Error}")]
-    private static partial void LogDeletionFailed(ILogger logger, string tenantId, string error, double durationMs, DateTimeOffset timestamp);
+    private static partial void LogDeletionFailed(ILogger logger, string tenantId, string error, double durationMs, DateTime timestamp);
 }

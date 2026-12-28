@@ -25,35 +25,52 @@ internal static class TenantDiagnosticsEndpoints
         // Story 5.3: Tenant isolation verification
         app.MapPost(MemoriesRoutes.TenantVerify, async (
             TenantIsolationVerifier verifier,
+            TenantRegistryService registry,
             HttpContext context,
             CancellationToken cancellationToken) =>
         {
-            var authority = context.Features.GetRequiredFeature<TenantLifecycleAuthority>();
-            if (!authority.IsFresh())
+            var authority = context.Features.Get<TenantLifecycleAuthority>();
+            using CancellationTokenSource? deadline = authority?.CreateVerificationDeadline();
+            if (authority is null || deadline is null)
             {
                 return ErrorResults.LifecycleAuthorityUnavailable();
             }
 
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
             try
             {
-                TenantIsolationVerificationResult result = await verifier.VerifyAsync(authority.TenantId, cancellationToken);
-                return Results.Ok(result);
+                // A diagnostic may inspect any registered status, but only the exact authorized tenant.
+                TenantInfo? tenant = await registry.GetTenantForStatusGuardAsync(authority.TenantId, linked.Token);
+                if (deadline.IsCancellationRequested || !authority.IsFresh())
+                {
+                    return ErrorResults.LifecycleAuthorityUnavailable();
+                }
+
+                if (tenant is null || tenant.Id != authority.TenantId)
+                {
+                    return ErrorResults.TenantStatusResult(ErrorResults.TenantNotFound(authority.TenantId));
+                }
+
+                TenantIsolationVerificationResult result = await verifier.VerifyAsync(authority.TenantId, linked.Token);
+                return deadline.IsCancellationRequested || !authority.IsFresh()
+                    ? ErrorResults.LifecycleAuthorityUnavailable()
+                    : Results.Ok(result);
             }
-            catch (Dapr.DaprException ex)
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
             {
-                return ErrorResults.DaprUnavailableResult(
-                    $"DAPR sidecar unavailable: {ex.Message}",
-                    "Check DAPR sidecar connectivity and retry.");
+                return ErrorResults.LifecycleAuthorityUnavailable();
             }
-            catch (RedisException ex)
+            catch (Dapr.DaprException)
             {
-                return ErrorResults.BackendUnavailableResult($"Backend unavailable: {ex.Message}");
+                return ErrorResults.DaprUnavailableResult();
+            }
+            catch (RedisException)
+            {
+                return ErrorResults.BackendUnavailableResult();
             }
         }).WithName(TenantAuthorizationMiddleware.VerificationEndpointName)
             .AddEndpointFilter(TenantLifecycleEndpoints.RequireOperator(OperatorLifecycleOperation.TenantVerification))
-            .AddEndpointFilter(TenantIdValidationEndpointFilter.For())
-            // Verification is diagnostic: non-active registered tenants still reach the verifier.
-            .AddEndpointFilter(TenantStatusEndpointFilter.ExistsOnly());
+            .AddEndpointFilter(TenantIdValidationEndpointFilter.For());
 
         // Story 7.5 — telemetry summary endpoint (AC #6). Operator-facing read-only poke; DOES NOT emit
         // an AccessTelemetryEvent for itself (Task 5.5 — self-referential audit noise).

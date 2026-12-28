@@ -81,6 +81,7 @@ public sealed class TenantGrantAmendmentTests
         state.GrantAppIdsFingerprint.ShouldBe(TenantProvisioningGrant.Fingerprint(["App"]));
         var deletion = new UpdateTenantLifecycleStatusCommand("tenant-a", TenantStatus.Deleting, DateTimeOffset.UtcNow)
         {
+            DeletionEvidence = new("tenant-a", "system:deleter", new string('B', 64), 1),
             ExpectedDeletionSourceStatus = TenantStatus.Active,
             DeletionWorkflowInstanceId = "delete-tenant-a-1",
             ProvisioningAttemptId = "original",

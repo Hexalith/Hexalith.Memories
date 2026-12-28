@@ -44,7 +44,12 @@ public sealed class AspireOperatorSecretsFixtureTests
             workload.OperatorScoped.ShouldBeFalse();
             workload.AllowedLifecycleOperations.ShouldBeEmpty();
             artifact.RoutesByChannel.ShouldBeEmpty();
-            artifact.HumanOperatorsByIdentity.Count.ShouldBe(2);
+            artifact.HumanOperatorsByIdentity.Count.ShouldBe(3);
+            HumanOperatorResolution lifecycle = artifact.HumanOperatorsByIdentity.Values
+                .Single(human => human.CanonicalPrincipal == "system:integration-test-lifecycle-operator");
+            lifecycle.OperatorScoped.ShouldBeTrue();
+            lifecycle.AllowedLifecycleOperations.Order().ShouldBe(
+                [OperatorLifecycleOperation.TenantVerification, OperatorLifecycleOperation.TenantDeletion]);
             JsonWebToken grantBearer = new(AspireIngestionPipelineFixture.MintGrantOperatorBearer());
             grantBearer.Claims.Any(claim => claim.Type == "tenant_id").ShouldBeFalse();
             HumanOperatorResolution amendment = artifact.HumanOperatorsByIdentity[new(grantBearer.Issuer, grantBearer.Subject)];

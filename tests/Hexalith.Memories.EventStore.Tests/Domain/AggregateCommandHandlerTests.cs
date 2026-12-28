@@ -322,12 +322,14 @@ public sealed class AggregateCommandHandlerTests
             Status = TenantStatus.Deleting,
             InitiatingPrincipal = null,
             ExpectedDeletionSourceStatus = TenantStatus.Failed,
+            DeletionEvidence = new(tenant, "system:deleter", new string('B', 64), 1),
             DeletionWorkflowInstanceId = "delete-1",
         }, state).Events.Single().ShouldBeOfType<TenantLifecycleStatusUpdatedEvent>());
         state.Apply(MemoriesTenantAggregate.Handle(failed with
         {
             InitiatingPrincipal = null,
             ExpectedDeletionSourceStatus = TenantStatus.Deleting,
+            DeletionEvidence = new(tenant, "system:deleter", new string('B', 64), 1),
             DeletionWorkflowInstanceId = "delete-1",
             ExpectedDeletionWorkflowInstanceId = "delete-1",
             IsDeletionSchedulingRollback = schedulingRollback,
@@ -391,6 +393,7 @@ public sealed class AggregateCommandHandlerTests
             Status = TenantStatus.Deleting,
             InitiatingPrincipal = null,
             ExpectedDeletionSourceStatus = TenantStatus.Active,
+            DeletionEvidence = new(tenant, "system:deleter", new string('B', 64), 1),
             DeletionWorkflowInstanceId = "delete-1",
         };
         state.Apply(MemoriesTenantAggregate.Handle(firstClaim, state).Events.Single().ShouldBeOfType<TenantLifecycleStatusUpdatedEvent>());
@@ -406,7 +409,28 @@ public sealed class AggregateCommandHandlerTests
             DeletionWorkflowInstanceId = "delete-2",
             ExpectedDeletionWorkflowInstanceId = "delete-1",
         };
+        TenantDeletionEvidence original = firstClaim.DeletionEvidence.ShouldNotBeNull();
+        state.DeletionEvidence.ShouldBe(original);
+        foreach (TenantDeletionEvidence? other in new TenantDeletionEvidence?[]
+        {
+            null,
+            original with { BoundTenantId = "tenant-2" },
+            original with { InitiatingPrincipal = "system:other" },
+            original with { IdentityFingerprint = new string('C', 64) },
+        })
+        {
+            foreach (var claim in new[] { firstClaim, reclaim })
+            {
+                var denied = MemoriesTenantAggregate.Handle(claim with { DeletionEvidence = other }, state);
+                denied.Events.ShouldBeEmpty();
+                denied.ProvisioningReceipt.ShouldBeNull();
+            }
+        }
+
+        reclaim = reclaim with { DeletionEvidence = original with { OperatorArtifactRevision = 2 } };
         state.Apply(MemoriesTenantAggregate.Handle(reclaim, state).Events.Single().ShouldBeOfType<TenantLifecycleStatusUpdatedEvent>());
+        state.DeletionEvidence.ShouldBe(original);
+        reclaim = reclaim with { DeletionEvidence = original };
         MemoriesTenantAggregate.Handle(reclaim, state).ProvisioningReceipt.ShouldNotBeNull().DeletionWorkflowInstanceId.ShouldBe("delete-2");
         MemoriesDomainResult replayedReclaim = MemoriesTenantAggregate.Handle(
             reclaim with { DeletionWorkflowInstanceId = "competing-reclaim" }, state);
@@ -423,6 +447,7 @@ public sealed class AggregateCommandHandlerTests
         UpdateTenantLifecycleStatusCommand staleFailure = reclaim with
         {
             Status = TenantStatus.Failed,
+            DeletionEvidence = new(tenant, "system:deleter", new string('B', 64), 1),
             DeletionWorkflowInstanceId = "delete-1",
         };
         MemoriesTenantAggregate.Handle(staleFailure, state).ProvisioningReceipt.ShouldBeNull();
@@ -446,7 +471,10 @@ public sealed class AggregateCommandHandlerTests
         state.Apply(new TenantLifecycleStatusUpdatedEvent("tenant-1", TenantStatus.Active, FixedNow));
 
         MemoriesDomainResult result = MemoriesTenantAggregate.Handle(
-            new UpdateTenantLifecycleStatusCommand("tenant-1", TenantStatus.Deleting, FixedNow),
+            new UpdateTenantLifecycleStatusCommand("tenant-1", TenantStatus.Deleting, FixedNow)
+            {
+                DeletionEvidence = new("tenant-1", "system:deleter", new string('B', 64), 1),
+            },
             state);
 
         TenantLifecycleStatusUpdatedEvent @event =

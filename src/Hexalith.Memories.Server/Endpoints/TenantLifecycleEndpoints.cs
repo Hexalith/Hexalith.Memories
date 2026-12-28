@@ -461,27 +461,17 @@ internal static partial class TenantLifecycleEndpoints
             HttpContext httpContext,
             string tenantId) =>
         {
-            using EndpointTelemetryScope scope = CreateEndpointAuditScope(
-                auditLogger,
-                httpContext,
-                MemoriesActivitySource.DeleteRequest,
-                AccessTelemetryLog.OperationDelete,
-                successEventId: 7505,
-                errorEventId: 7515,
-                tenantId,
-                caseId: null,
-                CreateAuditQueryParams("tenant-delete"));
-
-            try
-            {
             ErrorResponse? tenantValidationError = ValidateTenantId(tenantId);
             if (tenantValidationError is not null)
             {
-                scope.MarkValidationError(tenantValidationError.Code);
                 return Results.BadRequest(tenantValidationError);
             }
 
-            var authority = httpContext.Features.GetRequiredFeature<TenantLifecycleAuthority>();
+            if (httpContext.Features.Get<TenantLifecycleAuthority>() is not { } authority || authority.TenantId != tenantId)
+            {
+                return ErrorResults.LifecycleForbidden();
+            }
+
             TenantRegistryEntry? tenantEntry = await registry.GetTenantEntryAsync(tenantId, CancellationToken.None);
             if (!authority.IsFresh())
             {
@@ -490,7 +480,6 @@ internal static partial class TenantLifecycleEndpoints
 
             if (tenantEntry is null)
             {
-                scope.MarkTenantRejected("TENANT_NOT_FOUND");
                 return Results.NotFound(new ErrorResponse(
                     "TENANT_NOT_FOUND",
                     $"Tenant '{tenantId}' not found.",
@@ -499,13 +488,17 @@ internal static partial class TenantLifecycleEndpoints
 
             if (!authority.CanClaim(tenantEntry))
             {
-                scope.MarkTenantRejected("OPERATOR_FORBIDDEN");
                 return ErrorResults.LifecycleForbidden();
+            }
+
+            if (httpContext.Features.Get<EndpointTelemetryScope>() is { } scope)
+            {
+                scope.TenantIdTag = tenantId;
+                scope.Activity?.SetTag(MemoriesActivitySource.TagTenantId, tenantId);
             }
 
             if (tenantEntry.Tenant.Status == TenantStatus.Provisioning)
             {
-                scope.MarkValidationError("TENANT_PROVISIONING");
                 return Results.Conflict(new ErrorResponse(
                     "TENANT_PROVISIONING",
                     $"Tenant '{tenantId}' is still provisioning.",
@@ -536,7 +529,6 @@ internal static partial class TenantLifecycleEndpoints
                 }
                 catch (Exception ex) when (ex is Dapr.DaprException || IsDaprRpcStatus(ex, StatusCode.Unavailable))
                 {
-                    scope.MarkValidationError("DAPR_UNAVAILABLE");
                     return ErrorResults.DaprUnavailableResult(
                         suggestion: $"Check service readiness via {HealthEndpointPaths.Ready} and retry.");
                 }
@@ -548,17 +540,15 @@ internal static partial class TenantLifecycleEndpoints
             try
             {
                 (deletionClaim, projectedFromStatus) = await registry.ClaimTenantDeletionAsync(
-                    tenantId,
+                    authority,
                     candidateInstanceId,
                     allowRetryFromDeleting: tenantEntry.Tenant.Status == TenantStatus.Deleting,
                     tenantEntry.WorkflowInstanceId,
-                    CancellationToken.None,
-                    authority);
+                    CancellationToken.None);
             }
             catch (Exception ex) when (ex is TenantProvisioningProjectionException or Dapr.DaprException
                 || IsDaprRpcStatus(ex, StatusCode.Unavailable))
             {
-                scope.MarkValidationError("DAPR_UNAVAILABLE");
                 return ErrorResults.DaprUnavailableResult();
             }
 
@@ -569,7 +559,6 @@ internal static partial class TenantLifecycleEndpoints
 
             if (deletionClaim is null)
             {
-                scope.MarkTenantRejected("TENANT_NOT_FOUND");
                 return Results.NotFound(new ErrorResponse(
                     "TENANT_NOT_FOUND",
                     $"Tenant '{tenantId}' not found.",
@@ -578,13 +567,11 @@ internal static partial class TenantLifecycleEndpoints
 
             if (!authority.CanClaim(deletionClaim))
             {
-                scope.MarkTenantRejected("OPERATOR_FORBIDDEN");
                 return ErrorResults.LifecycleForbidden();
             }
 
             if (deletionClaim.Tenant.Status == TenantStatus.Provisioning)
             {
-                scope.MarkValidationError("TENANT_PROVISIONING");
                 return Results.Conflict(new ErrorResponse(
                     "TENANT_PROVISIONING",
                     $"Tenant '{tenantId}' is still provisioning.",
@@ -593,7 +580,6 @@ internal static partial class TenantLifecycleEndpoints
 
             if (deletionClaim.Tenant.Status != TenantStatus.Deleting || string.IsNullOrWhiteSpace(deletionClaim.WorkflowInstanceId))
             {
-                scope.MarkValidationError("DAPR_UNAVAILABLE");
                 return ErrorResults.DaprUnavailableResult();
             }
 
@@ -620,7 +606,6 @@ internal static partial class TenantLifecycleEndpoints
             }
             catch (Exception ex) when (ex is Dapr.DaprException || IsDaprRpcStatus(ex, StatusCode.Unavailable))
             {
-                scope.MarkValidationError("DAPR_UNAVAILABLE");
                 // Retain EventStore-bound claims for retry. A lost scheduling acknowledgement can follow a durable start.
                 if (ex is Dapr.DaprException
                     && previousStatus != TenantStatus.Deleting
@@ -646,13 +631,14 @@ internal static partial class TenantLifecycleEndpoints
 
             return Results.Accepted(MemoriesRoutes.TenantDeletionStatusLocation(tenantId, instanceId),
                 new { workflowInstanceId = instanceId });
-            }
-            catch (Exception ex)
-            {
-                scope.MarkUnhandledException(ex);
-                throw;
-            }
         }).WithName(TenantAuthorizationMiddleware.DeletionEndpointName)
+            .AddEndpointFilter(EndpointTelemetryFilter.For(new EndpointTelemetryDescriptor(
+                AccessTelemetryLog.OperationDelete, MemoriesActivitySource.DeleteRequest, 7505, 7515)
+            {
+                TenantIdResolver = static _ => null,
+                ConfigureActivity = static (_, invocation, scope) => invocation.HttpContext.Features.Set(scope),
+                QueryParamsFactory = static _ => CreateAuditQueryParams("tenant-delete"),
+            }))
             .AddEndpointFilter(RequireOperator(OperatorLifecycleOperation.TenantDeletion));
 
         app.MapGet(MemoriesRoutes.TenantDeletionStatus, (
@@ -683,7 +669,8 @@ internal static partial class TenantLifecycleEndpoints
             var authority = await lookup.AuthorizeHumanLifecycleOperationAsync(context.User, operation, context.RequestAborted);
             if (authority.Value is not { } principal)
             {
-                return IsForbiddenOperatorDiagnostic(authority.DiagnosticCode)
+                var options = context.RequestServices.GetRequiredService<IOptions<MemoriesServerAuthenticationOptions>>();
+                return IsOperatorRefusal(authority.DiagnosticCode, context, options.Value.TenantClaimName)
                     ? ErrorResults.LifecycleForbidden()
                     : ErrorResults.LifecycleAuthorityUnavailable();
             }
@@ -693,7 +680,9 @@ internal static partial class TenantLifecycleEndpoints
                 return ErrorResults.LifecycleAuthorityUnavailable();
             }
 
-            if (context.Request.RouteValues["tenantId"] is not string tenantId)
+            if (context.Request.RouteValues["tenantId"] is not string tenantId
+                || !TenantAuthorizationEndpointFilter.IsWellFormedTenantId(tenantId)
+                || tenantId == "index")
             {
                 return ErrorResults.InvalidTenantIdResult();
             }
@@ -949,19 +938,23 @@ internal static partial class TenantLifecycleEndpoints
         return true;
     }
 
+    private static bool IsOperatorRefusal(
+        OperatorArtifactDiagnosticCode diagnostic, HttpContext httpContext, string? tenantClaimName)
+        => diagnostic is OperatorArtifactDiagnosticCode.UnknownIdentity
+            or OperatorArtifactDiagnosticCode.LifecycleOperationNotAllowed
+            or OperatorArtifactDiagnosticCode.UnauthenticatedPrincipal
+            or OperatorArtifactDiagnosticCode.TenantClaimForbiddenForOperator
+            || (diagnostic == OperatorArtifactDiagnosticCode.WildcardNotAllowed
+                && !OperatorPrincipalClaimHelper.TryExtractOperatorPrincipal(
+                    httpContext.User, tenantClaimName, out _, out _, out _));
+
     private static IResult RejectOperatorAuthority(
         EndpointTelemetryScope scope,
         OperatorArtifactDiagnosticCode diagnostic,
         HttpContext httpContext,
         MemoriesServerAuthenticationOptions authenticationOptions)
     {
-        if (diagnostic is OperatorArtifactDiagnosticCode.UnknownIdentity
-            or OperatorArtifactDiagnosticCode.LifecycleOperationNotAllowed
-            or OperatorArtifactDiagnosticCode.UnauthenticatedPrincipal
-            or OperatorArtifactDiagnosticCode.TenantClaimForbiddenForOperator
-            || (diagnostic == OperatorArtifactDiagnosticCode.WildcardNotAllowed
-                && !OperatorPrincipalClaimHelper.TryExtractOperatorPrincipal(
-                    httpContext.User, authenticationOptions.TenantClaimName, out _, out _, out _)))
+        if (IsOperatorRefusal(diagnostic, httpContext, authenticationOptions.TenantClaimName))
         {
             scope.MarkTenantRejected("OPERATOR_FORBIDDEN");
             return ErrorResults.OperatorForbiddenResult();

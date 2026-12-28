@@ -32,6 +32,49 @@ public sealed class TenantDeletionIntegrationTests
     public TenantDeletionIntegrationTests(AspireIngestionPipelineFixture fixture) => _fixture = fixture;
 
     [Fact]
+    public async Task Lifecycle_DeniesTenantAndProvisionerWithoutChangingTheRegisteredTenant()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        string tenant = await ProvisionTenantAsync();
+        string path = $"/api/v1/tenants/{tenant}";
+        var before = (await _fixture.GetTenantRegistryEntryAsync(tenant, ct)).ShouldNotBeNull();
+        before.Tenant.Status.ShouldBe(TenantStatus.Active);
+        foreach (string bearer in new[]
+        {
+            AspireIngestionPipelineFixture.MintServerBearer(tenant),
+            AspireIngestionPipelineFixture.MintServerBearer("other-tenant"),
+            AspireIngestionPipelineFixture.MintProvisioningOperatorBearer(),
+        })
+        {
+            foreach (var (method, route) in new[] { (HttpMethod.Delete, path), (HttpMethod.Post, path + "/verify") })
+            {
+                using var request = new HttpRequestMessage(method, route);
+                request.Headers.Authorization = new("Bearer", bearer);
+                using HttpResponseMessage denial = await _fixture.MemoriesClient.SendAsync(request, ct);
+                denial.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+                string body = await denial.Content.ReadAsStringAsync(ct);
+                body.ShouldContain("OPERATOR_FORBIDDEN");
+                body.ShouldNotContain(tenant);
+            }
+        }
+
+        var after = (await _fixture.GetTenantRegistryEntryAsync(tenant, ct)).ShouldNotBeNull();
+        after.Tenant.ShouldBe(before.Tenant);
+        after.LastUpdated.ShouldBe(before.LastUpdated);
+        after.DeletionEvidence.ShouldBeNull();
+        after.DeletionWorkflowInstanceId.ShouldBeNull();
+
+        using HttpResponseMessage verification = await _fixture.MemoriesClient.PostAsync(path + "/verify", null, ct);
+        verification.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var report = await verification.Content.ReadFromJsonAsync<TenantIsolationVerificationResult>(MemoriesJsonContext.Options, ct);
+        report.ShouldNotBeNull().TenantId.ShouldBe(tenant);
+        using HttpResponseMessage accepted = await _fixture.MemoriesClient.DeleteAsync(path, ct);
+        accepted.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+        await _fixture.WaitForTenantDeletedAsync(tenant);
+        (await _fixture.GetTenantRegistryEntryAsync(tenant, ct)).ShouldBeNull();
+    }
+
+    [Fact]
     public async Task DeleteTenant_NonExistent_Returns404()
     {
         string tenantId = $"tenant-{Guid.NewGuid():N}";

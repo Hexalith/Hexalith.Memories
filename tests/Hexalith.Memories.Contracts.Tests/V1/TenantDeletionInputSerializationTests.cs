@@ -20,6 +20,22 @@ public class TenantDeletionInputSerializationTests
     }
 
     [Fact]
+    public void BoundInput_PreservesTheOperatorAndTenantWhileHistoricalInputHasNoAuthority()
+    {
+        TenantDeletionInput input = new("tenant-1")
+        {
+            InitiationEvidence = new("tenant-1", "system:deleter", new string('A', 64), 5),
+            WorkflowInstanceId = "delete-tenant-1-attempt",
+        };
+        string json = JsonSerializer.Serialize(input, MemoriesJsonContext.Options);
+        JsonSerializer.Deserialize<TenantDeletionInput>(json, MemoriesJsonContext.Options).ShouldBe(input);
+        var historical = JsonSerializer.Deserialize<TenantDeletionInput>(
+            """{"tenantId":"tenant-1"}""", MemoriesJsonContext.Options);
+        historical.ShouldNotBeNull().InitiationEvidence.ShouldBeNull();
+        historical.WorkflowInstanceId.ShouldBeNull();
+    }
+
+    [Fact]
     public void PropertyNames_ShouldBeCamelCase()
     {
         var original = new TenantDeletionInput("tenant-1");

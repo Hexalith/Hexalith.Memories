@@ -28,7 +28,7 @@ public class TenantDeletionWorkflowTests
     [Fact]
     public async Task DeletionWorkflow_HappyPath_CallsAllActivitiesInOrder()
     {
-        TenantDeletionInput input = new(TestTenantId);
+        TenantDeletionInput input = BoundInput();
         TestLogger logger = new();
         WorkflowContext context = CreateContext(logger);
         SetupHappyPath(context);
@@ -45,8 +45,7 @@ public class TenantDeletionWorkflowTests
         // Verify activity call order
         Received.InOrder(() =>
         {
-            context.CallActivityAsync<TenantInfo?>(nameof(GetTenantRegistryActivity), Arg.Any<string>(), Arg.Any<WorkflowTaskOptions>());
-            context.CallActivityAsync<bool>(nameof(UpdateTenantStatusActivity), Arg.Any<TenantStatusUpdateInput>(), Arg.Any<WorkflowTaskOptions>());
+            context.CallActivityAsync<TenantInfo?>(nameof(GetTenantRegistryActivity), Arg.Any<TenantDeletionInput>(), Arg.Any<WorkflowTaskOptions>());
             context.CallActivityAsync<bool>(nameof(DeleteTenantDataKeysActivity), Arg.Any<TenantDeletionInput>(), Arg.Any<WorkflowTaskOptions>());
             context.CallActivityAsync<bool>(nameof(DeleteRediSearchActivity), Arg.Any<TenantDeletionInput>(), Arg.Any<WorkflowTaskOptions>());
             context.CallActivityAsync<bool>(nameof(DeleteRedisVectorActivity), Arg.Any<TenantDeletionInput>(), Arg.Any<WorkflowTaskOptions>());
@@ -56,49 +55,38 @@ public class TenantDeletionWorkflowTests
         });
 
         logger.Messages.ShouldContain(message => message.Contains("GraphBatchCompleted", StringComparison.Ordinal));
-        await context.Received().CallActivityAsync<bool>(
-            nameof(UpdateTenantStatusActivity),
-            Arg.Is<TenantStatusUpdateInput>(i =>
-                i!.TenantId == TestTenantId
-                && i.Status == TenantStatus.Deleting
-                && i.WorkflowInstanceId == TestWorkflowInstanceId),
-            Arg.Any<WorkflowTaskOptions>());
+        await context.Received().CallActivityAsync<TenantInfo?>(
+            nameof(GetTenantRegistryActivity), input, Arg.Any<WorkflowTaskOptions>());
     }
 
-    [Fact]
-    public async Task DeletionWorkflow_TenantNotFound_ReturnsSuccess()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(TenantStatus.Active)]
+    [InlineData(TenantStatus.Failed)]
+    [InlineData(TenantStatus.Provisioning)]
+    public async Task DeletionWorkflow_MissingClaimStopsBeforeCleanup(TenantStatus? status)
     {
-        TenantDeletionInput input = new(TestTenantId);
         WorkflowContext context = CreateContext();
-
-        // GetTenantRegistryActivity returns null (tenant already deleted)
+        TenantInfo? tenant = status is null ? null : new(TestTenantId, "Test", status.Value, DateTimeOffset.UtcNow);
         context.CallActivityAsync<TenantInfo?>(
-                nameof(GetTenantRegistryActivity), Arg.Any<string>(), Arg.Any<WorkflowTaskOptions>())
-            .Returns((TenantInfo?)null);
+            nameof(GetTenantRegistryActivity), Arg.Any<TenantDeletionInput>(), Arg.Any<WorkflowTaskOptions>())
+            .Returns(tenant);
 
-        TenantDeletionWorkflow workflow = new();
-        TenantDeletionResult result = await workflow.RunAsync(context, input);
+        TenantDeletionResult result = await new TenantDeletionWorkflow().RunAsync(context, BoundInput());
 
-        result.Status.ShouldBe(TenantStatus.Active);
-        result.Message.ShouldContain("already deleted");
-
-        await context.Received(1).CallActivityAsync<bool>(nameof(DeleteTenantDataKeysActivity), Arg.Any<TenantDeletionInput>(), Arg.Any<WorkflowTaskOptions>());
-
-        // No native backend cleanup is needed when the native registry is absent.
-        await context.DidNotReceive().CallActivityAsync<bool>(
-            nameof(DeleteRediSearchActivity), Arg.Any<TenantDeletionInput>(), Arg.Any<WorkflowTaskOptions>());
+        result.Status.ShouldBe(TenantStatus.Failed);
+        context.ReceivedCalls().Count(call => call.GetMethodInfo().Name == "CallActivityAsync").ShouldBe(1);
     }
 
     [Fact]
     public async Task DeletionWorkflow_BatchedLoop_TerminatesWhenComplete()
     {
-        TenantDeletionInput input = new(TestTenantId);
+        TenantDeletionInput input = BoundInput();
         WorkflowContext context = CreateContext();
 
-        // Setup tenant as Active
-        TenantInfo tenant = new(TestTenantId, "Test", TenantStatus.Active, DateTimeOffset.UtcNow);
+        TenantInfo tenant = new(TestTenantId, "Test", TenantStatus.Deleting, DateTimeOffset.UtcNow);
         context.CallActivityAsync<TenantInfo?>(
-                nameof(GetTenantRegistryActivity), Arg.Any<string>(), Arg.Any<WorkflowTaskOptions>())
+                nameof(GetTenantRegistryActivity), Arg.Any<TenantDeletionInput>(), Arg.Any<WorkflowTaskOptions>())
             .Returns(tenant);
         context.CallActivityAsync<bool>(nameof(UpdateTenantStatusActivity), Arg.Any<TenantStatusUpdateInput>(), Arg.Any<WorkflowTaskOptions>())
             .Returns(true);
@@ -136,12 +124,12 @@ public class TenantDeletionWorkflowTests
     [Fact]
     public async Task DeletionWorkflow_PartialFailure_SetsStatusToFailed()
     {
-        TenantDeletionInput input = new(TestTenantId);
+        TenantDeletionInput input = BoundInput();
         WorkflowContext context = CreateContext();
 
-        TenantInfo tenant = new(TestTenantId, "Test", TenantStatus.Active, DateTimeOffset.UtcNow);
+        TenantInfo tenant = new(TestTenantId, "Test", TenantStatus.Deleting, DateTimeOffset.UtcNow);
         context.CallActivityAsync<TenantInfo?>(
-                nameof(GetTenantRegistryActivity), Arg.Any<string>(), Arg.Any<WorkflowTaskOptions>())
+                nameof(GetTenantRegistryActivity), Arg.Any<TenantDeletionInput>(), Arg.Any<WorkflowTaskOptions>())
             .Returns(tenant);
         context.CallActivityAsync<bool>(nameof(UpdateTenantStatusActivity), Arg.Any<TenantStatusUpdateInput>(), Arg.Any<WorkflowTaskOptions>())
             .Returns(true);
@@ -172,20 +160,13 @@ public class TenantDeletionWorkflowTests
     [Fact]
     public async Task DeletionWorkflow_WhenStatusUpdateToFailedAlsoFails_ReturnsCompensationFailed()
     {
-        TenantDeletionInput input = new(TestTenantId);
+        TenantDeletionInput input = BoundInput();
         WorkflowContext context = CreateContext();
 
-        TenantInfo tenant = new(TestTenantId, "Test", TenantStatus.Active, DateTimeOffset.UtcNow);
+        TenantInfo tenant = new(TestTenantId, "Test", TenantStatus.Deleting, DateTimeOffset.UtcNow);
         context.CallActivityAsync<TenantInfo?>(
-                nameof(GetTenantRegistryActivity), Arg.Any<string>(), Arg.Any<WorkflowTaskOptions>())
+                nameof(GetTenantRegistryActivity), Arg.Any<TenantDeletionInput>(), Arg.Any<WorkflowTaskOptions>())
             .Returns(tenant);
-        context.CallActivityAsync<bool>(
-                nameof(UpdateTenantStatusActivity),
-                Arg.Is<TenantStatusUpdateInput>(i =>
-                    i!.Status == TenantStatus.Deleting
-                    && i.WorkflowInstanceId == TestWorkflowInstanceId),
-                Arg.Any<WorkflowTaskOptions>())
-            .Returns(true);
         context.CallActivityAsync<bool>(nameof(DeleteRediSearchActivity), Arg.Any<TenantDeletionInput>(), Arg.Any<WorkflowTaskOptions>())
             .Returns(true);
         context.CallActivityAsync<bool>(nameof(DeleteRedisVectorActivity), Arg.Any<TenantDeletionInput>(), Arg.Any<WorkflowTaskOptions>())
@@ -210,14 +191,14 @@ public class TenantDeletionWorkflowTests
     [Fact]
     public async Task DeletionWorkflow_AlreadyDeleting_ContinuesIdempotently()
     {
-        TenantDeletionInput input = new(TestTenantId);
+        TenantDeletionInput input = BoundInput();
         TestLogger logger = new();
         WorkflowContext context = CreateContext(logger);
 
         // Tenant is already in Deleting status (replay safety)
         TenantInfo tenant = new(TestTenantId, "Test", TenantStatus.Deleting, DateTimeOffset.UtcNow);
         context.CallActivityAsync<TenantInfo?>(
-                nameof(GetTenantRegistryActivity), Arg.Any<string>(), Arg.Any<WorkflowTaskOptions>())
+                nameof(GetTenantRegistryActivity), Arg.Any<TenantDeletionInput>(), Arg.Any<WorkflowTaskOptions>())
             .Returns(tenant);
 
         // First batch returns complete immediately
@@ -250,37 +231,15 @@ public class TenantDeletionWorkflowTests
     }
 
     [Fact]
-    public async Task DeletionWorkflow_ProvisioningTenant_ReturnsError()
-    {
-        TenantDeletionInput input = new(TestTenantId);
-        WorkflowContext context = CreateContext();
-
-        TenantInfo tenant = new(TestTenantId, "Test", TenantStatus.Provisioning, DateTimeOffset.UtcNow);
-        context.CallActivityAsync<TenantInfo?>(
-                nameof(GetTenantRegistryActivity), Arg.Any<string>(), Arg.Any<WorkflowTaskOptions>())
-            .Returns(tenant);
-
-        TenantDeletionWorkflow workflow = new();
-        TenantDeletionResult result = await workflow.RunAsync(context, input);
-
-        result.Status.ShouldBe(TenantStatus.Provisioning);
-        result.Message.ShouldContain("provisioning");
-
-        // Provisioning cannot authorize tenant cleanup.
-        await context.DidNotReceive().CallActivityAsync<bool>(
-            nameof(DeleteRediSearchActivity), Arg.Any<TenantDeletionInput>(), Arg.Any<WorkflowTaskOptions>());
-    }
-
-    [Fact]
     public async Task DeletionWorkflow_BatchLoopMaxIterations_SetsStatusToFailed()
     {
-        TenantDeletionInput input = new(TestTenantId);
+        TenantDeletionInput input = BoundInput();
         TestLogger logger = new();
         WorkflowContext context = CreateContext(logger);
 
-        TenantInfo tenant = new(TestTenantId, "Test", TenantStatus.Active, DateTimeOffset.UtcNow);
+        TenantInfo tenant = new(TestTenantId, "Test", TenantStatus.Deleting, DateTimeOffset.UtcNow);
         context.CallActivityAsync<TenantInfo?>(
-                nameof(GetTenantRegistryActivity), Arg.Any<string>(), Arg.Any<WorkflowTaskOptions>())
+                nameof(GetTenantRegistryActivity), Arg.Any<TenantDeletionInput>(), Arg.Any<WorkflowTaskOptions>())
             .Returns(tenant);
         context.CallActivityAsync<bool>(nameof(UpdateTenantStatusActivity), Arg.Any<TenantStatusUpdateInput>(), Arg.Any<WorkflowTaskOptions>())
             .Returns(true);
@@ -315,10 +274,39 @@ public class TenantDeletionWorkflowTests
         logger.Messages.ShouldContain(message => message.Contains("DeletionFailed", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("tenant")]
+    [InlineData("workflow")]
+    [InlineData("principal")]
+    public async Task DeletionWorkflow_InvalidBindingStopsBeforeActivities(string mismatch)
+    {
+        WorkflowContext context = CreateContext();
+        TenantDeletionInput input = BoundInput();
+        input = mismatch switch
+        {
+            "missing" => new(TestTenantId),
+            "tenant" => input with { TenantId = "tenant-2" },
+            "workflow" => input with { WorkflowInstanceId = "delete-tenant-1-different" },
+            _ => input with { InitiationEvidence = input.InitiationEvidence! with { InitiatingPrincipal = "" } },
+        };
+        var result = await new TenantDeletionWorkflow().RunAsync(context, input);
+        result.Status.ShouldBe(TenantStatus.Failed);
+        context.ReceivedCalls().ShouldNotContain(call => call.GetMethodInfo().Name == "CallActivityAsync");
+    }
+
+    private static TenantDeletionInput BoundInput()
+        => new(TestTenantId)
+        {
+            WorkflowInstanceId = TestWorkflowInstanceId,
+            InitiationEvidence = new(TestTenantId, "system:deleter", new string('A', 64), 1),
+        };
+
     private static WorkflowContext CreateContext(ILogger? logger = null)
     {
         WorkflowContext context = Substitute.For<WorkflowContext>();
         context.InstanceId.Returns(TestWorkflowInstanceId);
+        context.CurrentUtcDateTime.Returns(DateTime.UnixEpoch);
         context.CreateReplaySafeLogger<TenantDeletionWorkflow>()
             .Returns(logger ?? Substitute.For<ILogger>());
         return context;
@@ -333,10 +321,10 @@ public class TenantDeletionWorkflowTests
 
     private static void SetupHappyPath(WorkflowContext context)
     {
-        TenantInfo tenant = new(TestTenantId, "Test Tenant", TenantStatus.Active, DateTimeOffset.UtcNow);
+        TenantInfo tenant = new(TestTenantId, "Test Tenant", TenantStatus.Deleting, DateTimeOffset.UtcNow);
 
         context.CallActivityAsync<TenantInfo?>(
-                nameof(GetTenantRegistryActivity), Arg.Any<string>(), Arg.Any<WorkflowTaskOptions>())
+                nameof(GetTenantRegistryActivity), Arg.Any<TenantDeletionInput>(), Arg.Any<WorkflowTaskOptions>())
             .Returns(tenant);
         context.CallActivityAsync<bool>(nameof(UpdateTenantStatusActivity), Arg.Any<TenantStatusUpdateInput>(), Arg.Any<WorkflowTaskOptions>())
             .Returns(true);
