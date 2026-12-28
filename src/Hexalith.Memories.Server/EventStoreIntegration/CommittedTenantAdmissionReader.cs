@@ -46,7 +46,8 @@ internal sealed class CommittedTenantAdmissionReader(
     {
         if (!MemoriesTenantAggregate.IsCanonicalProvisioningTenant(tenantId)
             || revocationMaxAgeSeconds != AdmissionAuthorityFreshness.RequiredMaxAgeSeconds
-            || !AdmissionAuthorityFreshness.TryGetUtcNow(clock, out DateTimeOffset readStartedUtc))
+            || !AdmissionAuthorityFreshness.TryGetUtcNow(clock, out DateTimeOffset readStartedUtc)
+            || !AdmissionAuthorityFreshness.TryGetMonotonicTimestamp(clock, out long readStartedTimestamp))
         {
             return null;
         }
@@ -63,46 +64,69 @@ internal sealed class CommittedTenantAdmissionReader(
         }
 
         var expected = new AggregateIdentity(tenantId, MemoriesDomain.Tenants, tenantId);
+        if (!AdmissionAuthorityFreshness.TryCreateDeadline(readBound, clock, out CancellationTokenSource? readDeadline))
+        {
+            return null;
+        }
+
         try
         {
-            using var readDeadline = new CancellationTokenSource(readBound, clock!);
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, readDeadline.Token);
-
-            AuthoritativeStreamReadResult result = await createSource().ReadAsync(expected, linkedCts.Token).ConfigureAwait(false);
-            if (!AdmissionAuthorityFreshness.TryGetUtcNow(clock, out DateTimeOffset readCompletedUtc)
-                || readCompletedUtc < readStartedUtc)
+            using (readDeadline!)
+            using (var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, readDeadline.Token))
             {
-                return null;
-            }
+                AuthoritativeStreamReadResult result = await createSource().ReadAsync(expected, linkedCts.Token).ConfigureAwait(false);
+                if (!AdmissionAuthorityFreshness.TryGetUtcNow(clock, out DateTimeOffset readCompletedUtc)
+                    || readCompletedUtc < readStartedUtc
+                    || !AdmissionAuthorityFreshness.TryGetMonotonicElapsed(clock, readStartedTimestamp, out TimeSpan monotonicReadElapsed)
+                    || monotonicReadElapsed < TimeSpan.Zero
+                    || monotonicReadElapsed >= readBound)
+                {
+                    return null;
+                }
 
-            if (!result.IsAuthoritative
-                || result.Stream is not { NativeProof: { Erased: false, RetainedFloor: 1 } proof } stream
-                || stream.Identity != expected || proof.TenantId != tenantId || proof.Domain != expected.Domain
-                || proof.AggregateId != tenantId || proof.HeadSequence != stream.Head || stream.Head <= 0
-                || stream.Head != stream.Events.Count
-                || !AdmissionAuthorityFreshness.IsValidTimestamp(stream.ObservedAt)
-                || stream.ObservedAt > readCompletedUtc)
-            {
-                return null;
-            }
+                if (!result.IsAuthoritative
+                    || result.Stream is not { NativeProof: { Erased: false, RetainedFloor: 1 } proof } stream
+                    || stream.Identity != expected || proof.TenantId != tenantId || proof.Domain != expected.Domain
+                    || proof.AggregateId != tenantId || proof.HeadSequence != stream.Head || stream.Head <= 0
+                    || stream.Head != stream.Events.Count
+                    || !AdmissionAuthorityFreshness.IsValidTimestamp(stream.ObservedAt)
+                    || stream.ObservedAt > readCompletedUtc)
+                {
+                    return null;
+                }
 
-            DateTimeOffset effectiveObservedUtc = stream.ObservedAt < readStartedUtc
-                ? stream.ObservedAt
-                : readStartedUtc;
-            if (!AdmissionAuthorityFreshness.TryComputeFreshUntil(
+                DateTimeOffset effectiveObservedUtc = stream.ObservedAt < readStartedUtc
+                    ? stream.ObservedAt
+                    : readStartedUtc;
+                if (!AdmissionAuthorityFreshness.TryComputeFreshUntil(
+                        effectiveObservedUtc,
+                        DateTimeOffset.MaxValue,
+                        revocationMaxAgeSeconds,
+                        out DateTimeOffset freshUntilUtc)
+                    || readCompletedUtc >= freshUntilUtc)
+                {
+                    return null;
+                }
+
+                TimeSpan observedMonotonicWindow = freshUntilUtc - readStartedUtc;
+                if (observedMonotonicWindow <= TimeSpan.Zero
+                    || observedMonotonicWindow > AdmissionAuthorityFreshness.RequiredMaxAge
+                    || monotonicReadElapsed >= observedMonotonicWindow)
+                {
+                    return null;
+                }
+
+                return Fold(
+                    stream,
+                    tenantId,
                     effectiveObservedUtc,
-                    DateTimeOffset.MaxValue,
+                    readStartedTimestamp,
+                    observedMonotonicWindow,
                     revocationMaxAgeSeconds,
-                    out DateTimeOffset freshUntilUtc)
-                || readCompletedUtc >= freshUntilUtc)
-            {
-                return null;
+                    cancellationToken);
             }
-
-            return Fold(stream, tenantId, effectiveObservedUtc, revocationMaxAgeSeconds, cancellationToken);
         }
-        catch (Exception exception) when (exception is JsonException or HttpRequestException or InvalidOperationException
-            || (exception is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
             return null;
         }
@@ -112,6 +136,8 @@ internal sealed class CommittedTenantAdmissionReader(
         AuthoritativeEventStream stream,
         string tenantId,
         DateTimeOffset effectiveObservedUtc,
+        long readStartedTimestamp,
+        TimeSpan observedMonotonicWindow,
         int revocationMaxAgeSeconds,
         CancellationToken cancellationToken)
     {
@@ -125,7 +151,7 @@ internal sealed class CommittedTenantAdmissionReader(
             if (item.SequenceNumber != index + 1L || item.SerializationFormat != "json"
                 || item.PayloadVersion is not (null or 1)
                 || !AdmissionAuthorityFreshness.IsValidTimestamp(item.Timestamp)
-                || item.Timestamp > stream.ObservedAt + AdmissionAuthorityFreshness.MaxEventClockSkew)
+                || item.Timestamp - stream.ObservedAt > AdmissionAuthorityFreshness.MaxEventClockSkew)
             {
                 return null;
             }
@@ -190,7 +216,9 @@ internal sealed class CommittedTenantAdmissionReader(
                 : null,
             effectiveObservedUtc,
             lastCommittedChangeAtUtc,
-            revocationMaxAgeSeconds);
+            revocationMaxAgeSeconds,
+            readStartedTimestamp,
+            observedMonotonicWindow);
     }
 
     private static bool IsValidRegistration(TenantRegisteredEvent registration, string tenantId)

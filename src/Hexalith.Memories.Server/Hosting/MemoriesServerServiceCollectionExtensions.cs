@@ -168,14 +168,13 @@ internal static class MemoriesServerServiceCollectionExtensions
         builder.Services.AddScoped<ICaseProjectionWorkflowScheduler, DaprCaseProjectionWorkflowScheduler>();
         builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             .AddJwtBearer();
+        builder.Services.AddSingleton<IAuthorizationMiddlewareResultHandler, TrustedInternalAuthorizationResultHandler>();
         builder.Services.AddAuthorizationBuilder()
             .AddPolicy(TrustedInternalAdmissionMiddleware.PolicyName, policy => policy.RequireAssertion(context =>
                 context.Resource is HttpContext workloadContext
                 && TrustedInternalAdmissionMiddleware.HasWorkloadAdmissionContext(workloadContext)
                     ? TrustedInternalAdmissionMiddleware.GetPrincipal(workloadContext) is not null
-                    : context.User.Identities.Any(identity => identity.IsAuthenticated)
-                        || (context.Resource is HttpContext httpContext
-                            && TrustedInternalAdmissionMiddleware.GetPrincipal(httpContext) is not null)))
+                    : context.User.Identities.Any(identity => identity.IsAuthenticated)))
             .SetFallbackPolicy(new AuthorizationPolicyBuilder()
                 .RequireAuthenticatedUser()
                 .Build());

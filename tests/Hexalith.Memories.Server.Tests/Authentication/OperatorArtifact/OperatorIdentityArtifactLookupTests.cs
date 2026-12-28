@@ -1087,8 +1087,11 @@ public sealed class OperatorIdentityArtifactLookupTests
 
     private static TimeProvider CreateMutableTimeProvider(Func<DateTimeOffset> getUtcNow)
     {
+        long monotonicTicks = 1_000_000;
         TimeProvider provider = Substitute.For<TimeProvider>();
+        provider.TimestampFrequency.Returns(TimeSpan.TicksPerSecond);
         provider.GetUtcNow().Returns(_ => getUtcNow());
+        provider.GetTimestamp().Returns(_ => Interlocked.Add(ref monotonicTicks, TimeSpan.TicksPerMillisecond));
         provider.CreateTimer(Arg.Any<TimerCallback>(), Arg.Any<object?>(), Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>())
             .Returns(_ => Substitute.For<ITimer>());
         return provider;

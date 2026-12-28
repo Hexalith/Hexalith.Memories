@@ -68,7 +68,8 @@ public sealed class TrustedInternalAdmissionTests
             return Task.CompletedTask;
         });
 
-        await middleware.InvokeAsync(request, Transport(dapr), Gate(source), _authentication, new FakeTimeProvider(DateTimeOffset.UnixEpoch));
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        await middleware.InvokeAsync(request, Transport(dapr), Gate(source), _authentication, clock);
 
         observed.ShouldBe(new TrustedInternalPrincipal(
             Tenant,
@@ -76,7 +77,9 @@ public sealed class TrustedInternalAdmissionTests
             "delegated-user",
             DateTimeOffset.UnixEpoch.AddSeconds(60),
             DateTimeOffset.UnixEpoch,
-            DateTimeOffset.UnixEpoch));
+            DateTimeOffset.UnixEpoch,
+            TenantObservedTimestamp: clock.GetTimestamp(),
+            TenantMonotonicWindow: TimeSpan.FromSeconds(60)));
         await source.Received(1).ReadAsync(Arg.Is<AggregateIdentity>(identity => identity.TenantId == Tenant), Arg.Any<CancellationToken>());
     }
 

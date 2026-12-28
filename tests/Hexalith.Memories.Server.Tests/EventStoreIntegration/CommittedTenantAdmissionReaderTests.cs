@@ -16,6 +16,7 @@ using Hexalith.Memories.EventStore.Domain.Aggregates;
 using Hexalith.Memories.EventStore.Domain.Commands;
 using Hexalith.Memories.EventStore.Domain.Events;
 using Hexalith.Memories.Server.Actors;
+using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Server.EventStoreIntegration;
 
 using Microsoft.Extensions.Time.Testing;
@@ -213,6 +214,117 @@ public sealed class CommittedTenantAdmissionReaderTests
         (await reader.ReadAsync(Tenant, TestContext.Current.CancellationToken, maxAge)).ShouldBeNull();
     }
 
+    [Fact]
+    public async Task CancelsHangingStreamReadAtFreshnessBoundAndHandlesClockFaultsAndNearMaxSkew()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var clock = new FakeTimeProvider(_now.AddMinutes(10));
+
+        // (a) Hanging stream read cancels at tighter maxReadWindow (10s) and returns null.
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        IAuthoritativeEventStreamReader hangingSource = Substitute.For<IAuthoritativeEventStreamReader>();
+        hangingSource.ReadAsync(new AggregateIdentity(Tenant, MemoriesDomain.Tenants, Tenant), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                entered.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, call.Arg<CancellationToken>());
+                return new AuthoritativeStreamReadResult(null, "unreachable");
+            });
+
+        var reader = new CommittedTenantAdmissionReader(() => hangingSource, clock);
+        Task<CommittedTenantAdmissionState?> readTask = reader.ReadAsync(Tenant, ct, 60, TimeSpan.FromSeconds(10));
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        clock.Advance(TimeSpan.FromSeconds(10));
+        (await readTask.WaitAsync(TimeSpan.FromSeconds(5), ct)).ShouldBeNull();
+
+        // (b) Invalid maxReadWindow (<= 0 or > 60s) fails closed without touching source.
+        hangingSource.ClearReceivedCalls();
+        (await reader.ReadAsync(Tenant, ct, 60, TimeSpan.Zero)).ShouldBeNull();
+        (await reader.ReadAsync(Tenant, ct, 60, TimeSpan.FromSeconds(61))).ShouldBeNull();
+        hangingSource.ReceivedCalls().ShouldBeEmpty();
+
+        // (c) Faulted TimeProvider.CreateTimer fails closed without throwing.
+        TimeProvider badTimerClock = Substitute.For<TimeProvider>();
+        badTimerClock.TimestampFrequency.Returns(TimeSpan.TicksPerSecond);
+        badTimerClock.GetUtcNow().Returns(_now.AddMinutes(10));
+        badTimerClock.GetTimestamp().Returns(1_000_000);
+        badTimerClock.CreateTimer(Arg.Any<TimerCallback>(), Arg.Any<object?>(), Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>())
+            .Returns(_ => throw new NotSupportedException("timer-fault"));
+        var badTimerReader = new CommittedTenantAdmissionReader(() => hangingSource, badTimerClock);
+        (await badTimerReader.ReadAsync(Tenant, ct)).ShouldBeNull();
+
+        // (d) F7/F30: Near-MaxValue ObservedAt / event Timestamp actually reaches Fold:138 without throwing ArgumentOutOfRangeException on ObservedAt + MaxEventClockSkew.
+        DateTimeOffset nearMaxStart = DateTimeOffset.MaxValue.AddMilliseconds(-60_500);
+        var nearMaxClock = new FakeTimeProvider(nearMaxStart);
+        IAuthoritativeEventStreamReader nearMaxSource = Substitute.For<IAuthoritativeEventStreamReader>();
+        nearMaxSource.ReadAsync(new AggregateIdentity(Tenant, MemoriesDomain.Tenants, Tenant), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                nearMaxClock.Advance(TimeSpan.FromMilliseconds(59_900)); // now = MaxValue - 600ms (< FreshUntilUtc MaxValue - 500ms), ObservedAt + 1s would overflow!
+                DateTimeOffset nearMaxObserved = nearMaxClock.GetUtcNow();
+                AuthoritativeEventStream nearMaxStream = StreamAt(
+                    nearMaxObserved,
+                    Registration([Worker]) with { RegisteredAt = nearMaxStart.AddSeconds(-10) },
+                    Status(TenantStatus.Active) with { UpdatedAt = nearMaxStart.AddSeconds(-5) });
+                return Task.FromResult(new AuthoritativeStreamReadResult(nearMaxStream, null));
+            });
+        var nearMaxReader = new CommittedTenantAdmissionReader(() => nearMaxSource, nearMaxClock);
+        CommittedTenantAdmissionState? nearMaxResult = await nearMaxReader.ReadAsync(Tenant, ct);
+        nearMaxResult.ShouldNotBeNull();
+        nearMaxResult.FreshUntilUtc.ShouldBe(DateTimeOffset.MaxValue.AddMilliseconds(-500));
+
+        // (e) Backward wall-clock step during slow stream read still enforces 60 real monotonic seconds.
+        DateTimeOffset stepWall = _now.AddMinutes(10);
+        long stepTicks = 1_000_000;
+        TimeProvider stepClock = Substitute.For<TimeProvider>();
+        stepClock.TimestampFrequency.Returns(TimeSpan.TicksPerSecond);
+        stepClock.GetUtcNow().Returns(_ => stepWall);
+        stepClock.GetTimestamp().Returns(_ => stepTicks);
+        stepClock.CreateTimer(Arg.Any<TimerCallback>(), Arg.Any<object?>(), Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>())
+            .Returns(_ => Substitute.For<ITimer>());
+        IAuthoritativeEventStreamReader slowStepSource = Substitute.For<IAuthoritativeEventStreamReader>();
+        slowStepSource.ReadAsync(new AggregateIdentity(Tenant, MemoriesDomain.Tenants, Tenant), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                // 50 real seconds pass while NTP steps wall clock back 30s -> wall reads +20s (> readStartedUtc, < +60s)!
+                stepWall = stepWall.AddSeconds(20);
+                stepTicks += 50 * TimeSpan.TicksPerSecond;
+                return Task.FromResult(new AuthoritativeStreamReadResult(
+                    StreamAt(stepWall, Registration([Worker]) with { RegisteredAt = _now }, Status(TenantStatus.Active) with { UpdatedAt = _now.AddSeconds(1) }),
+                    null));
+            });
+        var stepReader = new CommittedTenantAdmissionReader(() => slowStepSource, stepClock);
+        CommittedTenantAdmissionState? steppedState = await stepReader.ReadAsync(Tenant, ct);
+        steppedState.ShouldNotBeNull();
+        // Advance 15 more real seconds (65 real seconds since read start, wall reads only +35s < +60s!): MUST be expired!
+        stepWall = stepWall.AddSeconds(15);
+        stepTicks += 15 * TimeSpan.TicksPerSecond;
+        AdmissionAuthorityFreshness.IsFresh(steppedState, stepClock, out _, out _).ShouldBeFalse();
+
+        // (f) F28: Pre-aged stream snapshot (stream.ObservedAt = t0 - 40s, FreshUntilUtc = t0 + 20s) enforces its tighter 20s monotonic window across a backward wall-clock step.
+        DateTimeOffset preAgedBase = _now.AddMinutes(20);
+        DateTimeOffset preAgedWall = preAgedBase;
+        long preAgedTicks = 2_000_000;
+        TimeProvider preAgedClock = Substitute.For<TimeProvider>();
+        preAgedClock.TimestampFrequency.Returns(TimeSpan.TicksPerSecond);
+        preAgedClock.GetUtcNow().Returns(_ => preAgedWall);
+        preAgedClock.GetTimestamp().Returns(_ => preAgedTicks);
+        preAgedClock.CreateTimer(Arg.Any<TimerCallback>(), Arg.Any<object?>(), Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>())
+            .Returns(_ => Substitute.For<ITimer>());
+        IAuthoritativeEventStreamReader preAgedSource = Substitute.For<IAuthoritativeEventStreamReader>();
+        preAgedSource.ReadAsync(new AggregateIdentity(Tenant, MemoriesDomain.Tenants, Tenant), Arg.Any<CancellationToken>())
+            .Returns(new AuthoritativeStreamReadResult(
+                StreamAt(preAgedBase.AddSeconds(-40), Registration([Worker]) with { RegisteredAt = preAgedBase.AddMinutes(-2) }, Status(TenantStatus.Active) with { UpdatedAt = preAgedBase.AddMinutes(-1) }),
+                null));
+        var preAgedReader = new CommittedTenantAdmissionReader(() => preAgedSource, preAgedClock);
+        CommittedTenantAdmissionState? preAgedState = await preAgedReader.ReadAsync(Tenant, ct);
+        preAgedState.ShouldNotBeNull();
+        // 25 real seconds elapse while NTP steps wall back 10s (wall = base + 15s < FreshUntilUtc base + 20s): MUST be expired (65s since ObservedAt)!
+        preAgedWall = preAgedBase.AddSeconds(15);
+        preAgedTicks += 25 * TimeSpan.TicksPerSecond;
+        AdmissionAuthorityFreshness.IsFresh(preAgedState, preAgedClock, out _, out _).ShouldBeFalse();
+    }
+
     internal static AuthoritativeEventStream StreamAt(DateTimeOffset at, params object[] payloads)
     {
         StreamReadEvent[] events = [.. payloads.Select((payload, index) => new StreamReadEvent(
@@ -282,8 +394,11 @@ public sealed class CommittedTenantAdmissionReaderTests
 
     private static TimeProvider CreateMutableClock(Func<DateTimeOffset> getNow)
     {
+        long monotonicTicks = 1_000_000;
         TimeProvider provider = Substitute.For<TimeProvider>();
+        provider.TimestampFrequency.Returns(TimeSpan.TicksPerSecond);
         provider.GetUtcNow().Returns(_ => getNow());
+        provider.GetTimestamp().Returns(_ => Interlocked.Add(ref monotonicTicks, TimeSpan.TicksPerMillisecond));
         provider.CreateTimer(Arg.Any<TimerCallback>(), Arg.Any<object?>(), Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>())
             .Returns(_ => Substitute.For<ITimer>());
         return provider;

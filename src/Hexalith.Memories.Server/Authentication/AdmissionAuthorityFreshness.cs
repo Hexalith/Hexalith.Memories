@@ -5,6 +5,8 @@
 
 namespace Hexalith.Memories.Server.Authentication;
 
+using System.Diagnostics.CodeAnalysis;
+
 using Hexalith.Memories.Server.Authentication.OperatorArtifact;
 using Hexalith.Memories.Server.EventStoreIntegration;
 
@@ -52,6 +54,90 @@ internal static class AdmissionAuthorityFreshness
             }
 
             nowUtc = candidate;
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Captures a monotonic clock timestamp safely, failing closed when unavailable or non-positive frequency.</summary>
+    /// <param name="clock">The injected <see cref="TimeProvider"/>.</param>
+    /// <param name="timestamp">The monotonic timestamp on success.</param>
+    /// <returns><see langword="true"/> when monotonic clock evidence is available; otherwise <see langword="false"/>.</returns>
+    internal static bool TryGetMonotonicTimestamp(TimeProvider? clock, out long timestamp)
+    {
+        timestamp = 0;
+        if (clock is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (clock.TimestampFrequency <= 0)
+            {
+                return false;
+            }
+
+            timestamp = clock.GetTimestamp();
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Computes monotonic elapsed time safely, failing closed when unavailable or non-positive frequency.</summary>
+    /// <param name="clock">The injected <see cref="TimeProvider"/>.</param>
+    /// <param name="startingTimestamp">The monotonic timestamp captured at load or observation start.</param>
+    /// <param name="elapsed">The monotonic elapsed duration on success.</param>
+    /// <returns><see langword="true"/> when monotonic elapsed time could be computed; otherwise <see langword="false"/>.</returns>
+    internal static bool TryGetMonotonicElapsed(TimeProvider? clock, long startingTimestamp, out TimeSpan elapsed)
+    {
+        elapsed = TimeSpan.Zero;
+        if (clock is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (clock.TimestampFrequency <= 0)
+            {
+                return false;
+            }
+
+            elapsed = clock.GetElapsedTime(startingTimestamp);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Creates a freshness-bounded <see cref="CancellationTokenSource"/> safely, failing closed if timer creation faults.</summary>
+    /// <param name="delay">The positive remaining freshness bound (at most 60 seconds).</param>
+    /// <param name="clock">The injected <see cref="TimeProvider"/>.</param>
+    /// <param name="deadlineCts">The created deadline token source on success.</param>
+    /// <returns><see langword="true"/> when the timer-backed deadline was created; otherwise <see langword="false"/>.</returns>
+    internal static bool TryCreateDeadline(
+        TimeSpan delay,
+        TimeProvider? clock,
+        [NotNullWhen(true)] out CancellationTokenSource? deadlineCts)
+    {
+        deadlineCts = null;
+        if (clock is null || delay <= TimeSpan.Zero || delay > RequiredMaxAge)
+        {
+            return false;
+        }
+
+        try
+        {
+            deadlineCts = new CancellationTokenSource(delay, clock);
             return true;
         }
         catch (Exception)
@@ -117,6 +203,8 @@ internal static class AdmissionAuthorityFreshness
             artifact.LoadedAtUtc,
             artifact.ExpiresAtUtc,
             artifact.RevocationMaxAgeSeconds,
+            artifact.LoadedTimestamp,
+            clock,
             nowUtc,
             out remaining,
             out _);
@@ -146,6 +234,8 @@ internal static class AdmissionAuthorityFreshness
             resolution.LoadedAtUtc,
             resolution.ExpiresAtUtc,
             resolution.RevocationMaxAgeSeconds,
+            resolution.LoadedTimestamp,
+            clock,
             nowUtc,
             out remaining,
             out _);
@@ -175,6 +265,8 @@ internal static class AdmissionAuthorityFreshness
             resolution.LoadedAtUtc,
             resolution.ExpiresAtUtc,
             resolution.RevocationMaxAgeSeconds,
+            resolution.LoadedTimestamp,
+            clock,
             nowUtc,
             out remaining,
             out _);
@@ -204,6 +296,8 @@ internal static class AdmissionAuthorityFreshness
             resolution.LoadedAtUtc,
             resolution.ExpiresAtUtc,
             resolution.RevocationMaxAgeSeconds,
+            resolution.LoadedTimestamp,
+            clock,
             nowUtc,
             out remaining,
             out _);
@@ -227,7 +321,7 @@ internal static class AdmissionAuthorityFreshness
             || tenant.RevocationMaxAgeSeconds != RequiredMaxAgeSeconds
             || !IsValidTimestamp(tenant.ObservedAtUtc)
             || !IsValidTimestamp(tenant.LastCommittedChangeAtUtc)
-            || tenant.LastCommittedChangeAtUtc > nowUtc + MaxEventClockSkew
+            || tenant.LastCommittedChangeAtUtc - nowUtc > MaxEventClockSkew
             || nowUtc < tenant.ObservedAtUtc
             || !TryComputeFreshUntil(tenant.ObservedAtUtc, DateTimeOffset.MaxValue, tenant.RevocationMaxAgeSeconds, out DateTimeOffset expectedFreshUntil)
             || !IsValidTimestamp(tenant.FreshUntilUtc)
@@ -239,7 +333,17 @@ internal static class AdmissionAuthorityFreshness
             return false;
         }
 
-        remaining = tenant.FreshUntilUtc - nowUtc;
+        TimeSpan tenantMonotonicBudget = tenant.ObservedMonotonicWindow ?? RequiredMaxAge;
+        if (tenantMonotonicBudget <= TimeSpan.Zero
+            || tenantMonotonicBudget > RequiredMaxAge
+            || !TryValidateMonotonicRemaining(clock, tenant.ObservedTimestamp, tenantMonotonicBudget, out TimeSpan monotonicRemaining))
+        {
+            nowUtc = default;
+            return false;
+        }
+
+        TimeSpan wallRemaining = tenant.FreshUntilUtc - nowUtc;
+        remaining = wallRemaining < monotonicRemaining ? wallRemaining : monotonicRemaining;
         return remaining > TimeSpan.Zero && remaining <= RequiredMaxAge;
     }
 
@@ -248,7 +352,7 @@ internal static class AdmissionAuthorityFreshness
     /// <param name="clock">The clock proving current UTC time.</param>
     /// <returns><see langword="true"/> when the principal is provably fresh; otherwise <see langword="false"/>.</returns>
     internal static bool IsFresh(TrustedInternalPrincipal? principal, TimeProvider? clock)
-        => IsFresh(principal, clock, out _);
+        => IsFresh(principal, clock, out _, out _);
 
     /// <summary>Checks whether an admitted workload principal remains within its combined 60-second freshness window.</summary>
     /// <param name="principal">The admitted workload principal.</param>
@@ -259,7 +363,21 @@ internal static class AdmissionAuthorityFreshness
         TrustedInternalPrincipal? principal,
         TimeProvider? clock,
         out DateTimeOffset nowUtc)
+        => IsFresh(principal, clock, out nowUtc, out _);
+
+    /// <summary>Checks whether an admitted workload principal remains within its combined 60-second freshness window.</summary>
+    /// <param name="principal">The admitted workload principal.</param>
+    /// <param name="clock">The clock proving current UTC time.</param>
+    /// <param name="nowUtc">The observed current UTC time when fresh.</param>
+    /// <param name="remaining">The remaining positive freshness window capped by wall and monotonic bounds.</param>
+    /// <returns><see langword="true"/> when the principal is provably fresh; otherwise <see langword="false"/>.</returns>
+    internal static bool IsFresh(
+        TrustedInternalPrincipal? principal,
+        TimeProvider? clock,
+        out DateTimeOffset nowUtc,
+        out TimeSpan remaining)
     {
+        remaining = TimeSpan.Zero;
         if (principal is null
             || !TryGetUtcNow(clock, out nowUtc)
             || !IsValidTimestamp(principal.ArtifactLoadedAtUtc)
@@ -281,6 +399,31 @@ internal static class AdmissionAuthorityFreshness
             return false;
         }
 
+        TimeSpan artifactMonotonicBudget = principal.ArtifactMonotonicWindow ?? (principal.FreshUntilUtc - principal.ArtifactLoadedAtUtc);
+        TimeSpan tenantMonotonicBudget = principal.TenantMonotonicWindow ?? (principal.FreshUntilUtc - principal.TenantObservedAtUtc);
+        if (artifactMonotonicBudget <= TimeSpan.Zero
+            || artifactMonotonicBudget > RequiredMaxAge
+            || tenantMonotonicBudget <= TimeSpan.Zero
+            || tenantMonotonicBudget > RequiredMaxAge
+            || !TryValidateMonotonicRemaining(clock, principal.ArtifactLoadedTimestamp, artifactMonotonicBudget, out TimeSpan artifactMonotonicRemaining)
+            || !TryValidateMonotonicRemaining(clock, principal.TenantObservedTimestamp, tenantMonotonicBudget, out TimeSpan tenantMonotonicRemaining))
+        {
+            nowUtc = default;
+            return false;
+        }
+
+        TimeSpan wallRemaining = principal.FreshUntilUtc - nowUtc;
+        TimeSpan monotonicMin = artifactMonotonicRemaining < tenantMonotonicRemaining
+            ? artifactMonotonicRemaining
+            : tenantMonotonicRemaining;
+        remaining = wallRemaining < monotonicMin ? wallRemaining : monotonicMin;
+        if (remaining <= TimeSpan.Zero || remaining > RequiredMaxAge)
+        {
+            nowUtc = default;
+            remaining = TimeSpan.Zero;
+            return false;
+        }
+
         return true;
     }
 
@@ -289,6 +432,8 @@ internal static class AdmissionAuthorityFreshness
         DateTimeOffset loadedAtUtc,
         DateTimeOffset expiresAtUtc,
         int revocationMaxAgeSeconds,
+        long? loadedTimestamp,
+        TimeProvider? clock,
         DateTimeOffset nowUtc,
         out TimeSpan remaining,
         out DateTimeOffset freshUntilUtc)
@@ -308,7 +453,40 @@ internal static class AdmissionAuthorityFreshness
             return false;
         }
 
-        remaining = freshUntilUtc - nowUtc;
+        TimeSpan monotonicBudget = freshUntilUtc - loadedAtUtc;
+        if (monotonicBudget <= TimeSpan.Zero
+            || monotonicBudget > RequiredMaxAge
+            || !TryValidateMonotonicRemaining(clock, loadedTimestamp, monotonicBudget, out TimeSpan monotonicRemaining))
+        {
+            return false;
+        }
+
+        TimeSpan wallRemaining = freshUntilUtc - nowUtc;
+        remaining = wallRemaining < monotonicRemaining ? wallRemaining : monotonicRemaining;
         return remaining > TimeSpan.Zero && remaining <= RequiredMaxAge;
+    }
+
+    private static bool TryValidateMonotonicRemaining(
+        TimeProvider? clock,
+        long? startedTimestamp,
+        TimeSpan maxWindow,
+        out TimeSpan remaining)
+    {
+        if (startedTimestamp is not { } timestamp)
+        {
+            remaining = maxWindow;
+            return true;
+        }
+
+        if (!TryGetMonotonicElapsed(clock, timestamp, out TimeSpan elapsed)
+            || elapsed < TimeSpan.Zero
+            || elapsed >= maxWindow)
+        {
+            remaining = TimeSpan.Zero;
+            return false;
+        }
+
+        remaining = maxWindow - elapsed;
+        return remaining > TimeSpan.Zero && remaining <= maxWindow;
     }
 }

@@ -25,7 +25,11 @@ public sealed class OperatorIdentityArtifactLookupService : IOperatorIdentityArt
     /// <param name="reader">The freshness-enforced AD-5 operator artifact reader.</param>
     /// <param name="authOptions">Server authentication options supplying the configured tenant claim name.</param>
     /// <param name="logger">The structured logger for sanitized lookup denial diagnostics.</param>
-    /// <param name="timeProvider">Optional clock used to verify freshness on every returned artifact snapshot.</param>
+    /// <param name="timeProvider">
+    /// Clock used to verify 60-second freshness on every returned artifact snapshot. Required whenever
+    /// <paramref name="reader"/> is not a <see cref="DaprOperatorIdentityArtifactReader"/>; omitting it
+    /// without a reader-supplied clock fails closed with <see cref="OperatorArtifactDiagnosticCode.ArtifactStale"/>.
+    /// </param>
     public OperatorIdentityArtifactLookupService(
         IOperatorIdentityArtifactReader reader,
         IOptions<MemoriesServerAuthenticationOptions> authOptions,
@@ -238,7 +242,7 @@ public sealed class OperatorIdentityArtifactLookupService : IOperatorIdentityArt
         string lookupOperation,
         CancellationToken cancellationToken)
     {
-        if (!AdmissionAuthorityFreshness.TryGetUtcNow(_timeProvider, out _))
+        if (!AdmissionAuthorityFreshness.TryGetUtcNow(_timeProvider, out DateTimeOffset checkStartedUtc))
         {
             return Deny<ValidatedOperatorIdentityArtifact>(
                 lookupOperation,
@@ -256,7 +260,8 @@ public sealed class OperatorIdentityArtifactLookupService : IOperatorIdentityArt
                 artifactResult.SanitizedMessage ?? "Operator identity artifact is unavailable.");
         }
 
-        if (!AdmissionAuthorityFreshness.IsFresh(artifactResult.Value, _timeProvider, out _, out _))
+        if (!AdmissionAuthorityFreshness.IsFresh(artifactResult.Value, _timeProvider, out DateTimeOffset afterReadUtc, out _)
+            || afterReadUtc < checkStartedUtc)
         {
             return Deny<ValidatedOperatorIdentityArtifact>(
                 lookupOperation,

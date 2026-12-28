@@ -23,15 +23,18 @@ public sealed class ValidatedOperatorIdentityArtifact
     /// <param name="workloadsByAppId">Compiled ordinal workload lookup index.</param>
     /// <param name="humanOperatorsByIdentity">Compiled ordinal human operator lookup index.</param>
     /// <param name="routesByChannel">Compiled ordinal pub/sub channel route lookup index.</param>
+    /// <param name="loadedTimestamp">Optional monotonic <see cref="TimeProvider.GetTimestamp"/> captured when fetch started.</param>
     internal ValidatedOperatorIdentityArtifact(
         OperatorIdentityArtifact source,
         DateTimeOffset loadedAtUtc,
         FrozenDictionary<string, WorkloadIdentityResolution> workloadsByAppId,
         FrozenDictionary<OperatorPrincipalIdentity, HumanOperatorResolution> humanOperatorsByIdentity,
-        FrozenDictionary<PubSubChannelRouteKey, PubSubCandidateRouteResolution> routesByChannel)
+        FrozenDictionary<PubSubChannelRouteKey, PubSubCandidateRouteResolution> routesByChannel,
+        long? loadedTimestamp = null)
     {
         Source = source;
         LoadedAtUtc = loadedAtUtc;
+        LoadedTimestamp = loadedTimestamp;
         _workloadsByAppId = workloadsByAppId;
         _humanOperatorsByIdentity = humanOperatorsByIdentity;
         _routesByChannel = routesByChannel;
@@ -57,6 +60,9 @@ public sealed class ValidatedOperatorIdentityArtifact
 
     /// <summary>Gets the UTC timestamp when the artifact load began.</summary>
     public DateTimeOffset LoadedAtUtc { get; }
+
+    /// <summary>Gets the optional monotonic <see cref="TimeProvider.GetTimestamp"/> captured when the artifact load began.</summary>
+    internal long? LoadedTimestamp { get; }
 
     /// <summary>Gets the earliest UTC instant at which this snapshot expires: <c>min(LoadedAtUtc + RevocationMaxAgeSeconds, ExpiresAtUtc)</c>.</summary>
     public DateTimeOffset FreshUntilUtc

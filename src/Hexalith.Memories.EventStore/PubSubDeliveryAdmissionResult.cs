@@ -9,4 +9,8 @@ namespace Hexalith.Memories.EventStore;
 /// <param name="TenantId">The admitted tenant, or null on refusal.</param>
 /// <param name="Retry">Whether the delivery can be retried after refusal.</param>
 /// <param name="ReasonCode">A sanitized code for a refusal.</param>
-public sealed record PubSubDeliveryAdmissionResult(string? TenantId, bool Retry, string? ReasonCode);
+public sealed record PubSubDeliveryAdmissionResult(string? TenantId, bool Retry, string? ReasonCode)
+{
+    /// <summary>Gets an optional internal freshness guard carried from admission through event intake dispatch.</summary>
+    internal IPubSubAdmissionFreshness? Freshness { get; init; }
+}

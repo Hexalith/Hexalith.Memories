@@ -22,6 +22,7 @@ internal sealed class TrustedInternalAdmissionMiddleware(RequestDelegate next)
     internal static readonly object CaseList = new();
 
     private static readonly object _principalKey = new();
+    private static readonly object _lastObservedUtcKey = new();
 
     /// <summary>Applies admission before tenant-scoped handlers or endpoint filters.</summary>
     public async Task InvokeAsync(
@@ -46,13 +47,14 @@ internal sealed class TrustedInternalAdmissionMiddleware(RequestDelegate next)
             || !TryResolveDelegation(context, tenantId, authenticationOptions.Value.TenantClaimName, out string? subject)
             || await admission.AuthorizeAsync(appId, tenantId, subject, null, context.RequestAborted).ConfigureAwait(false)
                 is not { } principal
-            || !AdmissionAuthorityFreshness.IsFresh(principal, effectiveClock))
+            || !AdmissionAuthorityFreshness.IsFresh(principal, effectiveClock, out DateTimeOffset admittedUtc, out _))
         {
             await ErrorResults.TenantForbiddenResult().ExecuteAsync(context).ConfigureAwait(false);
             return;
         }
 
         context.Items[_principalKey] = (principal, effectiveClock);
+        context.Items[_lastObservedUtcKey] = admittedUtc;
         await next(context).ConfigureAwait(false);
     }
 
@@ -62,15 +64,38 @@ internal sealed class TrustedInternalAdmissionMiddleware(RequestDelegate next)
 
     /// <summary>Reads the admitted workload principal only for the matching enrolled operation while freshness still holds.</summary>
     internal static TrustedInternalPrincipal? GetPrincipal(HttpContext context)
+        => TryGetFreshPrincipal(context, out TrustedInternalPrincipal? principal, out _, out _) ? principal : null;
+
+    /// <summary>Reads the admitted workload principal, remaining freshness window, and governing clock when freshness still holds.</summary>
+    internal static bool TryGetFreshPrincipal(
+        HttpContext context,
+        out TrustedInternalPrincipal? principal,
+        out TimeSpan remaining,
+        out TimeProvider? clock)
     {
+        principal = null;
+        remaining = TimeSpan.Zero;
+        clock = null;
         if (!IsCaseList(context)
             || !context.Items.TryGetValue(_principalKey, out object? value)
-            || value is not (TrustedInternalPrincipal principal, TimeProvider clock))
+            || value is not (TrustedInternalPrincipal candidate, TimeProvider effectiveClock)
+            || !AdmissionAuthorityFreshness.IsFresh(candidate, effectiveClock, out DateTimeOffset nowUtc, out TimeSpan currentRemaining))
         {
-            return null;
+            return false;
         }
 
-        return AdmissionAuthorityFreshness.IsFresh(principal, clock) ? principal : null;
+        if (context.Items.TryGetValue(_lastObservedUtcKey, out object? watermarkObj)
+            && watermarkObj is DateTimeOffset lastObservedUtc
+            && nowUtc < lastObservedUtc)
+        {
+            return false;
+        }
+
+        context.Items[_lastObservedUtcKey] = nowUtc;
+        principal = candidate;
+        remaining = currentRemaining;
+        clock = effectiveClock;
+        return true;
     }
 
     private static bool IsCaseList(HttpContext context)

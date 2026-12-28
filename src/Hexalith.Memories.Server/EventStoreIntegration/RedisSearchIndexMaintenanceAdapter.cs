@@ -70,6 +70,7 @@ internal sealed partial class RedisSearchIndexMaintenanceAdapter : ISearchIndexM
         TenantIdGuard.Validate(indexTenantId);
         ArgumentException.ThrowIfNullOrWhiteSpace(entry.AggregateId);
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceUri);
+        cancellationToken.ThrowIfCancellationRequested();
 
         IDatabase db = _redis.GetDatabase();
 
@@ -80,6 +81,7 @@ internal sealed partial class RedisSearchIndexMaintenanceAdapter : ISearchIndexM
         await _readinessVerifier
             .EnsureReadyAsync(db, indexTenantId, TenantIndexFamily.Syntactic, null, cancellationToken)
             .ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
 
         string hashKey = IndexSchemaDefinitions.BuildSyntacticKey(indexTenantId, entry.AggregateId);
         string now = DateTimeOffset.UtcNow.ToString("o");
@@ -129,6 +131,7 @@ internal sealed partial class RedisSearchIndexMaintenanceAdapter : ISearchIndexM
         ArgumentNullException.ThrowIfNull(entry);
         TenantIdGuard.Validate(indexTenantId);
         ArgumentException.ThrowIfNullOrWhiteSpace(entry.AggregateId);
+        cancellationToken.ThrowIfCancellationRequested();
 
         IDatabase db = _redis.GetDatabase();
         string hashKey = IndexSchemaDefinitions.BuildSyntacticKey(indexTenantId, entry.AggregateId);

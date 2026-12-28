@@ -85,24 +85,56 @@ internal static class CasesEndpoints
             CaseService caseService,
             CancellationToken cancellationToken) =>
         {
-            if (TrustedInternalAdmissionMiddleware.HasWorkloadAdmissionContext(httpContext)
-                && TrustedInternalAdmissionMiddleware.GetPrincipal(httpContext) is null)
+            bool isWorkloadRequest = TrustedInternalAdmissionMiddleware.HasWorkloadAdmissionContext(httpContext);
+            CancellationTokenSource? freshnessDeadline = null;
+            CancellationTokenSource? linkedCts = null;
+            CancellationToken listCancellationToken = cancellationToken;
+            if (isWorkloadRequest)
             {
-                return ErrorResults.TenantForbiddenResult();
+                if (!TrustedInternalAdmissionMiddleware.TryGetFreshPrincipal(httpContext, out _, out TimeSpan remaining, out TimeProvider? clock)
+                    || !AdmissionAuthorityFreshness.TryCreateDeadline(remaining, clock, out freshnessDeadline))
+                {
+                    return ErrorResults.TenantForbiddenResult();
+                }
+
+                linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, freshnessDeadline!.Token);
+                listCancellationToken = linkedCts.Token;
             }
 
             try
             {
-                TenantIdGuard.Validate(tenantId);
-            }
-            catch (ArgumentException)
-            {
-                return Results.BadRequest(new ErrorResponse("INVALID_TENANT_ID", "TenantId contains invalid characters.", "Only alphanumeric and hyphens allowed."));
-            }
+                try
+                {
+                    TenantIdGuard.Validate(tenantId);
+                }
+                catch (ArgumentException)
+                {
+                    return Results.BadRequest(new ErrorResponse("INVALID_TENANT_ID", "TenantId contains invalid characters.", "Only alphanumeric and hyphens allowed."));
+                }
 
-            int effectiveLimit = Math.Clamp(limit ?? 100, 1, 500);
-            List<Case> cases = await caseService.ListCasesAsync(tenantId, effectiveLimit, cancellationToken, exactName: name);
-            return Results.Ok(cases);
+                int effectiveLimit = Math.Clamp(limit ?? 100, 1, 500);
+                List<Case> cases;
+                try
+                {
+                    cases = await caseService.ListCasesAsync(tenantId, effectiveLimit, listCancellationToken, exactName: name);
+                }
+                catch (OperationCanceledException) when (isWorkloadRequest && !cancellationToken.IsCancellationRequested)
+                {
+                    return ErrorResults.TenantForbiddenResult();
+                }
+
+                if (isWorkloadRequest && TrustedInternalAdmissionMiddleware.GetPrincipal(httpContext) is null)
+                {
+                    return ErrorResults.TenantForbiddenResult();
+                }
+
+                return Results.Ok(cases);
+            }
+            finally
+            {
+                linkedCts?.Dispose();
+                freshnessDeadline?.Dispose();
+            }
         })
             .WithMetadata(TrustedInternalAdmissionMiddleware.CaseList)
             .RequireAuthorization(TrustedInternalAdmissionMiddleware.PolicyName);

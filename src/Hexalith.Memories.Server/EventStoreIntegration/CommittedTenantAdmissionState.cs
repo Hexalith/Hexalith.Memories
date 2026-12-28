@@ -19,6 +19,8 @@ using Hexalith.Memories.Server.Authentication.OperatorArtifact;
 /// <param name="ObservedAtUtc">The earliest UTC instant anchoring observation freshness (never later than read start).</param>
 /// <param name="LastCommittedChangeAtUtc">The latest committed EventStore event timestamp observed in the stream.</param>
 /// <param name="RevocationMaxAgeSeconds">The authoritative AD-5 revocation freshness bound in seconds (60).</param>
+/// <param name="ObservedTimestamp">Optional monotonic <see cref="TimeProvider.GetTimestamp"/> captured at read start.</param>
+/// <param name="ObservedMonotonicWindow">Optional monotonic budget from read start until <see cref="FreshUntilUtc"/> (tighter than 60s for pre-aged streams).</param>
 internal sealed record CommittedTenantAdmissionState(
     TenantStatus Status,
     IReadOnlyList<string> GrantedAppIds,
@@ -27,7 +29,9 @@ internal sealed record CommittedTenantAdmissionState(
     TenantProjectionPair? ProjectionPair = null,
     DateTimeOffset ObservedAtUtc = default,
     DateTimeOffset LastCommittedChangeAtUtc = default,
-    int RevocationMaxAgeSeconds = OperatorIdentityArtifact.RequiredRevocationMaxAgeSeconds)
+    int RevocationMaxAgeSeconds = OperatorIdentityArtifact.RequiredRevocationMaxAgeSeconds,
+    long? ObservedTimestamp = null,
+    TimeSpan? ObservedMonotonicWindow = null)
 {
     /// <summary>Gets the UTC instant at which this committed tenant observation expires under the 60-second bound.</summary>
     internal DateTimeOffset FreshUntilUtc

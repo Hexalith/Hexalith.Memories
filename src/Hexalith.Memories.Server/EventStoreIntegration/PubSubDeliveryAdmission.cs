@@ -44,6 +44,10 @@ internal sealed class PubSubDeliveryAdmission(
                 or OperatorArtifactDiagnosticCode.ArtifactExpired
                 or OperatorArtifactDiagnosticCode.ArtifactNotYetValid
                 or OperatorArtifactDiagnosticCode.InvalidRevocationBound
+                or OperatorArtifactDiagnosticCode.InvalidArtifact
+                or OperatorArtifactDiagnosticCode.ArtifactMalformed
+                or OperatorArtifactDiagnosticCode.UnsupportedSchemaVersion
+                or OperatorArtifactDiagnosticCode.MissingReviewRecord
                 ? new(null, true, "channel-proof-unavailable")
                 : new(null, false, "channel-route-denied");
         }
@@ -59,18 +63,25 @@ internal sealed class PubSubDeliveryAdmission(
             return new(null, false, "tenant-declaration-mismatch");
         }
 
-        TrustedInternalPrincipal? admitted;
-        try
-        {
-            using var routeDeadline = new CancellationTokenSource(remainingRouteWindow, clock!);
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, routeDeadline.Token);
-            admitted = await workloads.AuthorizeAsync(
-                channel.AuthenticatedPublisher, route.CandidateTenantId, delegatedSubject: null, provisioning: null,
-                linkedCts.Token, requiredArtifactRevision: route.ArtifactRevision).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        if (!AdmissionAuthorityFreshness.TryCreateDeadline(remainingRouteWindow, clock, out CancellationTokenSource? routeDeadline))
         {
             return new(null, true, "channel-proof-unavailable");
+        }
+
+        TrustedInternalPrincipal? admitted;
+        using (routeDeadline!)
+        using (var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, routeDeadline.Token))
+        {
+            try
+            {
+                admitted = await workloads.AuthorizeAsync(
+                    channel.AuthenticatedPublisher, route.CandidateTenantId, delegatedSubject: null, provisioning: null,
+                    linkedCts.Token, requiredArtifactRevision: route.ArtifactRevision).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return new(null, true, "channel-proof-unavailable");
+            }
         }
 
         if (admitted is null)
@@ -86,6 +97,10 @@ internal sealed class PubSubDeliveryAdmission(
             return new(null, true, "channel-proof-unavailable");
         }
 
-        return new(admitted.TenantId, false, null);
+        var freshness = new PubSubAdmissionFreshnessGuard(route, admitted, clock!, finalAdmittedUtc);
+        return new PubSubDeliveryAdmissionResult(admitted.TenantId, false, null)
+        {
+            Freshness = freshness,
+        };
     }
 }

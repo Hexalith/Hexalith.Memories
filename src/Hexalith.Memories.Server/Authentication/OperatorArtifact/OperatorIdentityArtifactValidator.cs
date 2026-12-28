@@ -57,17 +57,19 @@ public static class OperatorIdentityArtifactValidator
     public static OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> Validate(
         OperatorIdentityArtifact? artifact,
         DateTimeOffset nowUtc)
-        => ValidateCore(artifact, nowUtc, nowUtc, allowExpired: false, allowFuturePublished: false);
+        => ValidateCore(artifact, nowUtc, nowUtc, loadedTimestamp: null, allowExpired: false, allowFuturePublished: false);
 
     /// <summary>Parses raw serialized JSON and validates the artifact against <paramref name="nowUtc"/> while stamping <paramref name="loadedAtUtc"/> for freshness tracking.</summary>
     /// <param name="rawJson">The raw JSON payload read from the AD-15 secret store.</param>
     /// <param name="nowUtc">The current UTC timestamp at validation time.</param>
     /// <param name="loadedAtUtc">The UTC timestamp when the secret-store fetch started.</param>
+    /// <param name="loadedTimestamp">Optional monotonic <see cref="TimeProvider.GetTimestamp"/> captured when fetch started.</param>
     /// <returns>A fail-closed lookup result containing the compiled <see cref="ValidatedOperatorIdentityArtifact"/> on success.</returns>
     internal static OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> ParseAndValidate(
         string? rawJson,
         DateTimeOffset nowUtc,
-        DateTimeOffset loadedAtUtc)
+        DateTimeOffset loadedAtUtc,
+        long? loadedTimestamp = null)
     {
         if (!OperatorIdentityArtifactJson.TryDeserialize(
                 rawJson,
@@ -80,7 +82,7 @@ public static class OperatorIdentityArtifactValidator
                 message ?? "Operator identity artifact JSON failed strict deserialization.");
         }
 
-        return ValidateCore(parsed, nowUtc, loadedAtUtc, allowExpired: false, allowFuturePublished: false);
+        return ValidateCore(parsed, nowUtc, loadedAtUtc, loadedTimestamp, allowExpired: false, allowFuturePublished: false);
     }
 
     /// <summary>
@@ -94,12 +96,13 @@ public static class OperatorIdentityArtifactValidator
     internal static OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> ValidatePersistedPrevious(
         OperatorIdentityArtifact? artifact,
         DateTimeOffset nowUtc)
-        => ValidateCore(artifact, nowUtc, nowUtc, allowExpired: true, allowFuturePublished: true);
+        => ValidateCore(artifact, nowUtc, nowUtc, loadedTimestamp: null, allowExpired: true, allowFuturePublished: true);
 
     private static OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> ValidateCore(
         OperatorIdentityArtifact? artifact,
         DateTimeOffset nowUtc,
         DateTimeOffset loadedAtUtc,
+        long? loadedTimestamp,
         bool allowExpired,
         bool allowFuturePublished)
     {
@@ -258,7 +261,10 @@ public static class OperatorIdentityArtifactValidator
                     artifact.PublishedAtUtc,
                     artifact.ExpiresAtUtc,
                     artifact.RevocationMaxAgeSeconds,
-                    loadedAtUtc));
+                    loadedAtUtc)
+                {
+                    LoadedTimestamp = loadedTimestamp,
+                });
 
             workloadSnapshots.Add(
                 new OperatorWorkloadEntry(
@@ -340,7 +346,10 @@ public static class OperatorIdentityArtifactValidator
                     artifact.PublishedAtUtc,
                     artifact.ExpiresAtUtc,
                     artifact.RevocationMaxAgeSeconds,
-                    loadedAtUtc));
+                    loadedAtUtc)
+                {
+                    LoadedTimestamp = loadedTimestamp,
+                });
 
             humanSnapshots.Add(
                 new OperatorHumanPrincipalEntry(
@@ -388,7 +397,10 @@ public static class OperatorIdentityArtifactValidator
                     artifact.PublishedAtUtc,
                     artifact.ExpiresAtUtc,
                     artifact.RevocationMaxAgeSeconds,
-                    loadedAtUtc));
+                    loadedAtUtc)
+                {
+                    LoadedTimestamp = loadedTimestamp,
+                });
 
             routeSnapshots.Add(
                 new PubSubChannelRouteEntry(
@@ -419,7 +431,8 @@ public static class OperatorIdentityArtifactValidator
             loadedAtUtc,
             workloads.ToFrozenDictionary(StringComparer.Ordinal),
             humanOperators.ToFrozenDictionary(),
-            routes.ToFrozenDictionary());
+            routes.ToFrozenDictionary(),
+            loadedTimestamp);
 
         return OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact>.Success(validated);
     }

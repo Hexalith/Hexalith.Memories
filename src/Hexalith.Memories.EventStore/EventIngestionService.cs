@@ -111,146 +111,209 @@ internal sealed class EventIngestionService : IEventIngestionService
             return RefuseDelivery(EventIngestionOutcome.DeliveryDropped, "tenant-declaration-mismatch");
         }
 
-        TenantEventRouteResolution resolution;
-        try
+        IPubSubAdmissionFreshness? freshness = admission.Freshness;
+        IDisposable? freshnessLease = null;
+        CancellationToken dispatchToken = cancellationToken;
+        if (freshness is not null && !freshness.TryBeginDispatch(cancellationToken, out freshnessLease, out dispatchToken))
         {
-            resolution = await _router
-                .ResolveAsync(tenantId, envelope, cancellationToken)
-                .ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            EventStoreIntegrationLog.RouteResolutionFailed(_logger, envelope.Id, ex.GetType().Name);
-            EventIngestionProcessResult failed = new(
-                EventIngestionOutcome.ScheduleFailed,
-                EventIngestionResponse.Drop("routing-failed", ex.Message));
-            _telemetry.RecordIngestion(
-                tenantIdForTelemetry, caseIdForTelemetry, cloudEventId, aggregateTypeForTelemetry,
-                cloudEventTypeForTelemetry, failed.Outcome, ElapsedMs(startTicks));
-            return failed;
+            return RefuseDelivery(EventIngestionOutcome.AdmissionRetry, "channel-proof-unavailable");
         }
 
-        if (resolution.TenantId is not null)
+        using (freshnessLease)
         {
-            tenantIdForTelemetry = resolution.TenantId;
-        }
+            TenantEventRouteResolution resolution;
+            try
+            {
+                resolution = await _router
+                    .ResolveAsync(tenantId, envelope, dispatchToken)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && freshness is not null && !freshness.IsStillFresh())
+            {
+                return RefuseDelivery(EventIngestionOutcome.AdmissionRetry, "channel-proof-unavailable");
+            }
+            catch (Exception ex)
+            {
+                EventStoreIntegrationLog.RouteResolutionFailed(_logger, envelope.Id, ex.GetType().Name);
+                EventIngestionProcessResult failed = new(
+                    EventIngestionOutcome.ScheduleFailed,
+                    EventIngestionResponse.Drop("routing-failed", ex.Message));
+                _telemetry.RecordIngestion(
+                    tenantIdForTelemetry, caseIdForTelemetry, cloudEventId, aggregateTypeForTelemetry,
+                    cloudEventTypeForTelemetry, failed.Outcome, ElapsedMs(startTicks));
+                return failed;
+            }
 
-        EventIngestionProcessResult? drop = MapNonAcceptedResolution(resolution, envelope);
-        if (drop is not null)
-        {
-            _telemetry.RecordIngestion(
-                tenantIdForTelemetry, caseIdForTelemetry, cloudEventId, aggregateTypeForTelemetry,
-                cloudEventTypeForTelemetry, drop.Outcome, ElapsedMs(startTicks));
-            return drop;
-        }
+            if (freshness is not null && !freshness.IsStillFresh())
+            {
+                return RefuseDelivery(EventIngestionOutcome.AdmissionRetry, "channel-proof-unavailable");
+            }
 
-        TenantEventRoute route = resolution.Route!;
-        caseIdForTelemetry = route.CaseId;
-        aggregateTypeForTelemetry = route.AggregateType;
+            if (resolution.TenantId is not null)
+            {
+                tenantIdForTelemetry = resolution.TenantId;
+            }
 
-        void RecordRouted(EventIngestionOutcome outcome)
-        {
-            long durationMs = ElapsedMs(startTicks);
-            if (route.MatchedSourcePrefix is { } prefix)
+            EventIngestionProcessResult? drop = MapNonAcceptedResolution(resolution, envelope);
+            if (drop is not null)
             {
                 _telemetry.RecordIngestion(
                     tenantIdForTelemetry, caseIdForTelemetry, cloudEventId, aggregateTypeForTelemetry,
-                    cloudEventTypeForTelemetry, outcome, durationMs, prefix);
+                    cloudEventTypeForTelemetry, drop.Outcome, ElapsedMs(startTicks));
+                return drop;
             }
-            else
+
+            TenantEventRoute route = resolution.Route!;
+            caseIdForTelemetry = route.CaseId;
+            aggregateTypeForTelemetry = route.AggregateType;
+
+            void RecordRouted(EventIngestionOutcome outcome)
             {
-                _telemetry.RecordIngestion(
-                    tenantIdForTelemetry, caseIdForTelemetry, cloudEventId, aggregateTypeForTelemetry,
-                    cloudEventTypeForTelemetry, outcome, durationMs);
+                long durationMs = ElapsedMs(startTicks);
+                if (route.MatchedSourcePrefix is { } prefix)
+                {
+                    _telemetry.RecordIngestion(
+                        tenantIdForTelemetry, caseIdForTelemetry, cloudEventId, aggregateTypeForTelemetry,
+                        cloudEventTypeForTelemetry, outcome, durationMs, prefix);
+                }
+                else
+                {
+                    _telemetry.RecordIngestion(
+                        tenantIdForTelemetry, caseIdForTelemetry, cloudEventId, aggregateTypeForTelemetry,
+                        cloudEventTypeForTelemetry, outcome, durationMs);
+                }
             }
-        }
 
-        // Curated search-index maintenance events bypass the generic raw-event ingestion workflow AND the
-        // preflight dedup. Their CloudEvent id is a stable source identity (e.g. "tenant:{id}") that is
-        // re-published verbatim on every revision (a rename keeps the same id), so routing them through the
-        // cloudevent.id dedup would silently drop legitimate updates. They are upsert-by-(index, aggregate)
-        // snapshots, so applying them directly is naturally idempotent and needs no dedup reservation.
-        if (CuratedSearchIndexEventTypes.IsCuratedType(envelope.Type))
-        {
-            EventIngestionProcessResult curated = await ApplyCuratedSearchIndexEventAsync(envelope, route, cancellationToken)
-                .ConfigureAwait(false);
-            RecordRouted(curated.Outcome);
-            return curated;
-        }
-
-        IngestionInput input = CloudEventToIngestionInputMapper.Map(envelope, route);
-        string dedupKey = EventStoreDedupKey.Build(route.TenantId, route.CaseId, envelope.Id);
-
-        TenantEventRoutingOptions options = _options.CurrentValue;
-        bool reservationHeld = false;
-        if (options.PreflightDedupEnabled)
-        {
-            PreflightReservationResult reservation = await _dedupStore
-                .TryReserveAsync(dedupKey, options.PreflightDedupTtl, cancellationToken)
-                .ConfigureAwait(false);
-
-            switch (reservation)
+            // Curated search-index maintenance events bypass the generic raw-event ingestion workflow AND the
+            // preflight dedup. Their CloudEvent id is a stable source identity (e.g. "tenant:{id}") that is
+            // re-published verbatim on every revision (a rename keeps the same id), so routing them through the
+            // cloudevent.id dedup would silently drop legitimate updates. They are upsert-by-(index, aggregate)
+            // snapshots, so applying them directly is naturally idempotent and needs no dedup reservation.
+            if (CuratedSearchIndexEventTypes.IsCuratedType(envelope.Type))
             {
-                case PreflightReservationResult.Duplicate:
+                try
+                {
+                    EventIngestionProcessResult curated = await ApplyCuratedSearchIndexEventAsync(envelope, route, dispatchToken)
+                        .ConfigureAwait(false);
+                    RecordRouted(curated.Outcome);
+                    return curated;
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && freshness is not null && !freshness.IsStillFresh())
+                {
+                    return RefuseDelivery(EventIngestionOutcome.AdmissionRetry, "channel-proof-unavailable");
+                }
+            }
+
+            IngestionInput input = CloudEventToIngestionInputMapper.Map(envelope, route);
+            string dedupKey = EventStoreDedupKey.Build(route.TenantId, route.CaseId, envelope.Id);
+
+            TenantEventRoutingOptions options = _options.CurrentValue;
+            bool reservationHeld = false;
+            if (options.PreflightDedupEnabled)
+            {
+                PreflightReservationResult reservation;
+                try
+                {
+                    reservation = await _dedupStore
+                        .TryReserveAsync(dedupKey, options.PreflightDedupTtl, dispatchToken)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && freshness is not null && !freshness.IsStillFresh())
+                {
+                    return RefuseDelivery(EventIngestionOutcome.AdmissionRetry, "channel-proof-unavailable");
+                }
+
+                reservationHeld = reservation == PreflightReservationResult.Reserved;
+                if (freshness is not null && !freshness.IsStillFresh())
+                {
+                    if (reservationHeld)
+                    {
+                        try
+                        {
+                            await _dedupStore.ReleaseAsync(dedupKey, cancellationToken).ConfigureAwait(false);
+                        }
+                        catch (Exception releaseEx)
+                        {
+                            EventStoreIntegrationLog.PreflightReleaseFailed(_logger, envelope.Id, releaseEx.GetType().Name);
+                        }
+                    }
+
+                    return RefuseDelivery(EventIngestionOutcome.AdmissionRetry, "channel-proof-unavailable");
+                }
+
+                if (reservation == PreflightReservationResult.Duplicate)
+                {
                     EventIngestionProcessResult duplicate = new(
                         EventIngestionOutcome.Duplicate,
                         EventIngestionResponse.Duplicate());
                     RecordRouted(duplicate.Outcome);
                     return duplicate;
-                case PreflightReservationResult.Reserved:
-                    reservationHeld = true;
-                    break;
-                case PreflightReservationResult.FailOpen:
-                    reservationHeld = false;
-                    break;
-                default:
-                    reservationHeld = false;
-                    break;
+                }
             }
-        }
-
-        string instanceId = dedupKey;
-        try
-        {
-            string scheduled = await _scheduler
-                .ScheduleAsync(instanceId, input, cancellationToken)
-                .ConfigureAwait(false);
-
-            EventIngestionProcessResult accepted = new(
-                EventIngestionOutcome.Accepted,
-                EventIngestionResponse.Accepted(scheduled));
-            RecordRouted(accepted.Outcome);
-            return accepted;
-        }
-        catch (DuplicateWorkflowInstanceException)
-        {
-            EventIngestionProcessResult duplicate = new(
-                EventIngestionOutcome.Duplicate,
-                EventIngestionResponse.Duplicate());
-            RecordRouted(duplicate.Outcome);
-            return duplicate;
-        }
-        catch (Exception ex)
-        {
-            EventStoreIntegrationLog.WorkflowScheduleFailed(_logger, envelope.Id, ex.GetType().Name);
-
-            if (reservationHeld)
+            else if (freshness is not null && !freshness.IsStillFresh())
             {
-                try
-                {
-                    await _dedupStore.ReleaseAsync(dedupKey, cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception releaseEx)
-                {
-                    EventStoreIntegrationLog.PreflightReleaseFailed(_logger, envelope.Id, releaseEx.GetType().Name);
-                }
+                return RefuseDelivery(EventIngestionOutcome.AdmissionRetry, "channel-proof-unavailable");
             }
 
-            EventIngestionProcessResult failed = new(
-                EventIngestionOutcome.ScheduleFailed,
-                EventIngestionResponse.Drop("schedule-failed", ex.Message));
-            RecordRouted(failed.Outcome);
-            return failed;
+            string instanceId = dedupKey;
+            try
+            {
+                string scheduled = await _scheduler
+                    .ScheduleAsync(instanceId, input, dispatchToken)
+                    .ConfigureAwait(false);
+
+                EventIngestionProcessResult accepted = new(
+                    EventIngestionOutcome.Accepted,
+                    EventIngestionResponse.Accepted(scheduled));
+                RecordRouted(accepted.Outcome);
+                return accepted;
+            }
+            catch (DuplicateWorkflowInstanceException)
+            {
+                EventIngestionProcessResult duplicate = new(
+                    EventIngestionOutcome.Duplicate,
+                    EventIngestionResponse.Duplicate());
+                RecordRouted(duplicate.Outcome);
+                return duplicate;
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && freshness is not null && !freshness.IsStillFresh())
+            {
+                if (reservationHeld)
+                {
+                    try
+                    {
+                        await _dedupStore.ReleaseAsync(dedupKey, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception releaseEx)
+                    {
+                        EventStoreIntegrationLog.PreflightReleaseFailed(_logger, envelope.Id, releaseEx.GetType().Name);
+                    }
+                }
+
+                return RefuseDelivery(EventIngestionOutcome.AdmissionRetry, "channel-proof-unavailable");
+            }
+            catch (Exception ex)
+            {
+                EventStoreIntegrationLog.WorkflowScheduleFailed(_logger, envelope.Id, ex.GetType().Name);
+
+                if (reservationHeld)
+                {
+                    try
+                    {
+                        await _dedupStore.ReleaseAsync(dedupKey, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception releaseEx)
+                    {
+                        EventStoreIntegrationLog.PreflightReleaseFailed(_logger, envelope.Id, releaseEx.GetType().Name);
+                    }
+                }
+
+                EventIngestionProcessResult failed = new(
+                    EventIngestionOutcome.ScheduleFailed,
+                    EventIngestionResponse.Drop("schedule-failed", ex.Message));
+                RecordRouted(failed.Outcome);
+                return failed;
+            }
         }
     }
 

@@ -71,6 +71,11 @@ internal sealed partial class TrustedInternalAdmission(
             remainingArtifactWindow).ConfigureAwait(false);
         if (tenant is null)
         {
+            if (!AdmissionAuthorityFreshness.IsFresh(workload, clock, out _, out _))
+            {
+                LogFreshnessDenied("artifact-expired-during-read");
+            }
+
             return null;
         }
 
@@ -102,6 +107,9 @@ internal sealed partial class TrustedInternalAdmission(
             return null;
         }
 
+        TimeSpan? artifactMonotonicWindow = workload.LoadedTimestamp is not null
+            ? workload.FreshUntilUtc - workload.LoadedAtUtc
+            : null;
         if (provisioning is not null
             && provisioning.AppId == authenticatedAppId && provisioning.TenantId == tenantId
             && workload.AllowsLifecycleOperation(OperatorLifecycleOperation.TenantVerification)
@@ -115,7 +123,11 @@ internal sealed partial class TrustedInternalAdmission(
                 delegatedSubject,
                 effectiveFreshUntilUtc,
                 workload.LoadedAtUtc,
-                tenant.ObservedAtUtc);
+                tenant.ObservedAtUtc,
+                workload.LoadedTimestamp,
+                tenant.ObservedTimestamp,
+                artifactMonotonicWindow,
+                tenant.ObservedMonotonicWindow);
         }
 
         return tenant.Status == TenantStatus.Active && tenant.GrantedAppIds.Contains(authenticatedAppId, StringComparer.Ordinal)
@@ -125,7 +137,11 @@ internal sealed partial class TrustedInternalAdmission(
                 delegatedSubject,
                 effectiveFreshUntilUtc,
                 workload.LoadedAtUtc,
-                tenant.ObservedAtUtc)
+                tenant.ObservedAtUtc,
+                workload.LoadedTimestamp,
+                tenant.ObservedTimestamp,
+                artifactMonotonicWindow,
+                tenant.ObservedMonotonicWindow)
             : null;
     }
 

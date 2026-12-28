@@ -32,6 +32,9 @@ public sealed record HumanOperatorResolution(
     /// <summary>Gets the compiled ordinal workload index from the same authorized snapshot.</summary>
     internal IReadOnlyDictionary<string, WorkloadIdentityResolution>? WorkloadsByAppId { get; init; }
 
+    /// <summary>Gets the optional monotonic <see cref="TimeProvider.GetTimestamp"/> captured when the artifact load began.</summary>
+    internal long? LoadedTimestamp { get; init; }
+
     /// <summary>Gets the earliest UTC instant at which this resolution expires: <c>min(LoadedAtUtc + RevocationMaxAgeSeconds, ExpiresAtUtc)</c>.</summary>
     public DateTimeOffset FreshUntilUtc
     {

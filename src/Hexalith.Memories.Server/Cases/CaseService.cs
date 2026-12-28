@@ -307,6 +307,7 @@ internal sealed partial class CaseService
         CancellationToken cancellationToken = default,
         string? exactName = null)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         IDatabase db = _redis.GetDatabase();
         string prefix = $"{tenantId}:case:";
         List<Case> candidateCases = [];
@@ -314,6 +315,7 @@ internal sealed partial class CaseService
         IServer server = db.Multiplexer.GetServer(db.Multiplexer.GetEndPoints()[0]);
         foreach (RedisKey key in server.Keys(pattern: prefix + "*", pageSize: maxResults))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             string keyStr = key.ToString();
             // Case hashes have exactly one ID after the prefix. Nested keys include streams,
             // failure indexes, retry candidates and the retained deletion fence.
@@ -357,6 +359,7 @@ internal sealed partial class CaseService
         NFalkorDB.FalkorDB falkor = new(_falkorDb.GetDatabase());
         for (int i = 0; i < orderedCases.Count; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             Case parsed = orderedCases[i];
             orderedCases[i] = parsed with
             {

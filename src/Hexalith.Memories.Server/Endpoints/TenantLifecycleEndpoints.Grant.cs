@@ -39,11 +39,7 @@ internal static partial class TenantLifecycleEndpoints
             await lookup.AuthorizeHumanLifecycleOperationAsync(context.User, operation, cancellationToken);
         if (authority.Value is not { } principal)
         {
-            return authority.DiagnosticCode is OperatorArtifactDiagnosticCode.UnknownIdentity
-                or OperatorArtifactDiagnosticCode.UnauthenticatedPrincipal
-                or OperatorArtifactDiagnosticCode.TenantClaimForbiddenForOperator
-                or OperatorArtifactDiagnosticCode.LifecycleOperationNotAllowed
-                or OperatorArtifactDiagnosticCode.WildcardNotAllowed
+            return IsForbiddenOperatorDiagnostic(authority.DiagnosticCode)
                 ? GrantForbidden()
                 : GrantAuthorityExpired();
         }
@@ -161,8 +157,16 @@ internal static partial class TenantLifecycleEndpoints
                 return GrantUnconfirmed();
             }
 
-            HumanOperatorResolution? current = (await lookup.AuthorizeHumanLifecycleOperationAsync(context.User, operation, ct)).Value;
-            if (current is null || !IsOperatorResolutionStillFresh(current, clock, ref freshnessWatermark))
+            OperatorArtifactLookupResult<HumanOperatorResolution> currentAuthority =
+                await lookup.AuthorizeHumanLifecycleOperationAsync(context.User, operation, ct);
+            if (currentAuthority.Value is not { } current)
+            {
+                return IsForbiddenOperatorDiagnostic(currentAuthority.DiagnosticCode)
+                    ? GrantForbidden()
+                    : GrantAuthorityExpired();
+            }
+
+            if (!IsOperatorResolutionStillFresh(current, clock, ref freshnessWatermark))
             {
                 return GrantAuthorityExpired();
             }
@@ -207,6 +211,13 @@ internal static partial class TenantLifecycleEndpoints
             return GrantUnconfirmed();
         }
     }
+
+    private static bool IsForbiddenOperatorDiagnostic(OperatorArtifactDiagnosticCode diagnostic)
+        => diagnostic is OperatorArtifactDiagnosticCode.UnknownIdentity
+            or OperatorArtifactDiagnosticCode.UnauthenticatedPrincipal
+            or OperatorArtifactDiagnosticCode.TenantClaimForbiddenForOperator
+            or OperatorArtifactDiagnosticCode.LifecycleOperationNotAllowed
+            or OperatorArtifactDiagnosticCode.WildcardNotAllowed;
 
     private static IResult GrantAuthorityExpired()
         => ErrorResults.BackendUnavailableResult("Operator authority is unavailable.",
