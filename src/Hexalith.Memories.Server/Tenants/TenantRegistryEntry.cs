@@ -21,6 +21,10 @@ public sealed record TenantRegistryEntry(
     string? InitiatingPrincipal = null,
     long? OperatorArtifactRevision = null)
 {
+    /// <summary>Gets the original tenant and operator binding for deletion, independent of provisioning.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public TenantDeletionEvidence? DeletionEvidence { get; init; }
+
     /// <summary>Gets the original fingerprint of the initiating issuer and subject.</summary>
     public string? InitiatingIdentityFingerprint { get; init; }
 

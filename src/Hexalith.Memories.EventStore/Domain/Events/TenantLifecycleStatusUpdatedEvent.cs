@@ -13,6 +13,10 @@ public sealed record TenantLifecycleStatusUpdatedEvent(
     TenantStatus Status,
     DateTimeOffset UpdatedAt) : IMemoriesEventPayload
 {
+    /// <summary>Gets the original tenant and operator binding for deletion, independent of provisioning.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public TenantDeletionEvidence? DeletionEvidence { get; init; }
+
     /// <summary>Gets the new owner when a failed provisioning attempt is replaced.</summary>
     public string? NewProvisioningAttemptId { get; init; }
 

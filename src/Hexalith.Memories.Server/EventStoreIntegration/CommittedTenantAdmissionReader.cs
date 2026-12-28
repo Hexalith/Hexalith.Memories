@@ -248,6 +248,13 @@ internal sealed class CommittedTenantAdmissionReader(
             return false;
         }
 
+        if (change.DeletionEvidence is { } evidence
+            && (change.Status != TenantStatus.Deleting || !MemoriesTenantAggregate.IsDeletionEvidenceValid(state.TenantId, evidence)
+                || (state.DeletionEvidence is not null && evidence != state.DeletionEvidence)))
+        {
+            return false;
+        }
+
         if (state.ProvisioningAttemptId is null)
         {
             // Legacy registrations predate owner-bound transitions.

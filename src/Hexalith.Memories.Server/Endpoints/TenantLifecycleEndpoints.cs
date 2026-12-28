@@ -481,7 +481,13 @@ internal static partial class TenantLifecycleEndpoints
                 return Results.BadRequest(tenantValidationError);
             }
 
+            var authority = httpContext.Features.GetRequiredFeature<TenantLifecycleAuthority>();
             TenantRegistryEntry? tenantEntry = await registry.GetTenantEntryAsync(tenantId, CancellationToken.None);
+            if (!authority.IsFresh())
+            {
+                return ErrorResults.LifecycleAuthorityUnavailable();
+            }
+
             if (tenantEntry is null)
             {
                 scope.MarkTenantRejected("TENANT_NOT_FOUND");
@@ -489,6 +495,12 @@ internal static partial class TenantLifecycleEndpoints
                     "TENANT_NOT_FOUND",
                     $"Tenant '{tenantId}' not found.",
                     $"Use GET {MemoriesRoutes.Tenants} to list available tenants."));
+            }
+
+            if (!authority.CanClaim(tenantEntry))
+            {
+                scope.MarkTenantRejected("OPERATOR_FORBIDDEN");
+                return ErrorResults.LifecycleForbidden();
             }
 
             if (tenantEntry.Tenant.Status == TenantStatus.Provisioning)
@@ -506,6 +518,11 @@ internal static partial class TenantLifecycleEndpoints
                 try
                 {
                     WorkflowState? existingState = await workflowClient.GetWorkflowStateAsync(tenantEntry.WorkflowInstanceId);
+                    if (!authority.IsFresh())
+                    {
+                        return ErrorResults.LifecycleAuthorityUnavailable();
+                    }
+
                     if (existingState?.Exists == true && !existingState.IsWorkflowCompleted)
                     {
                         return Results.Accepted(
@@ -535,13 +552,19 @@ internal static partial class TenantLifecycleEndpoints
                     candidateInstanceId,
                     allowRetryFromDeleting: tenantEntry.Tenant.Status == TenantStatus.Deleting,
                     tenantEntry.WorkflowInstanceId,
-                    CancellationToken.None);
+                    CancellationToken.None,
+                    authority);
             }
             catch (Exception ex) when (ex is TenantProvisioningProjectionException or Dapr.DaprException
                 || IsDaprRpcStatus(ex, StatusCode.Unavailable))
             {
                 scope.MarkValidationError("DAPR_UNAVAILABLE");
                 return ErrorResults.DaprUnavailableResult();
+            }
+
+            if (!authority.IsFresh())
+            {
+                return ErrorResults.LifecycleAuthorityUnavailable();
             }
 
             if (deletionClaim is null)
@@ -551,6 +574,12 @@ internal static partial class TenantLifecycleEndpoints
                     "TENANT_NOT_FOUND",
                     $"Tenant '{tenantId}' not found.",
                     $"Use GET {MemoriesRoutes.Tenants} to list available tenants."));
+            }
+
+            if (!authority.CanClaim(deletionClaim))
+            {
+                scope.MarkTenantRejected("OPERATOR_FORBIDDEN");
+                return ErrorResults.LifecycleForbidden();
             }
 
             if (deletionClaim.Tenant.Status == TenantStatus.Provisioning)
@@ -583,7 +612,11 @@ internal static partial class TenantLifecycleEndpoints
             try
             {
                 await workflowClient.ScheduleNewWorkflowAsync(
-                    nameof(TenantDeletionWorkflow), instanceId, new TenantDeletionInput(tenantId));
+                    nameof(TenantDeletionWorkflow), instanceId, new TenantDeletionInput(tenantId)
+                    {
+                        InitiationEvidence = deletionClaim.DeletionEvidence,
+                        WorkflowInstanceId = instanceId,
+                    });
             }
             catch (Exception ex) when (ex is Dapr.DaprException || IsDaprRpcStatus(ex, StatusCode.Unavailable))
             {
@@ -619,7 +652,8 @@ internal static partial class TenantLifecycleEndpoints
                 scope.MarkUnhandledException(ex);
                 throw;
             }
-        });
+        }).WithName(TenantAuthorizationMiddleware.DeletionEndpointName)
+            .AddEndpointFilter(RequireOperator(OperatorLifecycleOperation.TenantDeletion));
 
         app.MapGet(MemoriesRoutes.TenantDeletionStatus, (
             IDaprWorkflowClient workflowClient,
@@ -637,6 +671,36 @@ internal static partial class TenantLifecycleEndpoints
 
         return app;
     }
+
+    /// <summary>Requires the exact tenant-free operator grant before route validation, registry access or probes.</summary>
+    internal static Func<EndpointFilterInvocationContext, EndpointFilterDelegate, ValueTask<object?>> RequireOperator(
+        OperatorLifecycleOperation operation)
+        => async (invocation, next) =>
+        {
+            HttpContext context = invocation.HttpContext;
+            var lookup = context.RequestServices.GetRequiredService<IOperatorIdentityArtifactLookup>();
+            var clock = context.RequestServices.GetRequiredService<TimeProvider>();
+            var authority = await lookup.AuthorizeHumanLifecycleOperationAsync(context.User, operation, context.RequestAborted);
+            if (authority.Value is not { } principal)
+            {
+                return IsForbiddenOperatorDiagnostic(authority.DiagnosticCode)
+                    ? ErrorResults.LifecycleForbidden()
+                    : ErrorResults.LifecycleAuthorityUnavailable();
+            }
+
+            if (!AdmissionAuthorityFreshness.IsFresh(principal, clock, out DateTimeOffset admittedUtc, out _))
+            {
+                return ErrorResults.LifecycleAuthorityUnavailable();
+            }
+
+            if (context.Request.RouteValues["tenantId"] is not string tenantId)
+            {
+                return ErrorResults.InvalidTenantIdResult();
+            }
+
+            context.Features.Set(new TenantLifecycleAuthority(tenantId, principal, clock, admittedUtc));
+            return await next(invocation);
+        };
 
     private static async Task<IResult> GetTenantWorkflowStatusAsync(
         IDaprWorkflowClient workflowClient,

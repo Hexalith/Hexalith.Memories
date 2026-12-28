@@ -26,6 +26,10 @@ public sealed record TenantProvisioningReceipt(
     DateTimeOffset RegisteredAt,
     bool AllowProvisioningRetry)
 {
+    /// <summary>Gets the original tenant and operator binding for deletion, independent of provisioning.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public TenantDeletionEvidence? DeletionEvidence { get; init; }
+
     /// <summary>Gets the exact initiating identity bound to the committed registration.</summary>
     public string? InitiatingIdentityFingerprint { get; init; }
 

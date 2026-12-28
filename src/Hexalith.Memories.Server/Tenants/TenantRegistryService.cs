@@ -16,6 +16,7 @@ using Hexalith.Memories.EventStore.Domain;
 using Hexalith.Memories.EventStore.Domain.Aggregates;
 using Hexalith.Memories.EventStore.Domain.Commands;
 using Hexalith.Memories.EventStore.Domain.Results;
+using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Server.Caching;
 using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Serialization;
@@ -268,6 +269,7 @@ public sealed partial class TenantRegistryService
 
                     command = command with
                     {
+                        DeletionEvidence = entry.DeletionEvidence,
                         ExpectedDeletionSourceStatus = status == TenantStatus.Deleting ? entry.Tenant.Status : TenantStatus.Deleting,
                         DeletionWorkflowInstanceId = workflowInstanceId,
                         ExpectedDeletionWorkflowInstanceId = deletionOwner,
@@ -390,7 +392,8 @@ public sealed partial class TenantRegistryService
         string workflowInstanceId,
         bool allowRetryFromDeleting,
         string? expectedWorkflowInstanceId,
-        CancellationToken ct)
+        CancellationToken ct,
+        TenantLifecycleAuthority? authority = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         ArgumentException.ThrowIfNullOrWhiteSpace(workflowInstanceId);
@@ -405,6 +408,12 @@ public sealed partial class TenantRegistryService
             {
                 LogTenantNotFound(_logger, tenantId);
                 return (null, null);
+            }
+
+            if (authority is null ? existing.DeletionEvidence is not null
+                : !authority.IsFresh() || authority.TenantId != tenantId || !authority.CanClaim(existing))
+            {
+                return (existing, null);
             }
 
             if (existing.Tenant.Status == TenantStatus.Provisioning)
@@ -426,7 +435,11 @@ public sealed partial class TenantRegistryService
 
             DateTimeOffset now = DateTimeOffset.UtcNow;
             string committedOwner = workflowInstanceId;
-            UpdateTenantLifecycleStatusCommand command = new(tenantId, TenantStatus.Deleting, now);
+            TenantDeletionEvidence? evidence = existing.DeletionEvidence ?? authority?.DeletionEvidence;
+            UpdateTenantLifecycleStatusCommand command = new(tenantId, TenantStatus.Deleting, now)
+            {
+                DeletionEvidence = evidence,
+            };
             if (existing.ProvisioningAttemptId is not null)
             {
                 command = command with
@@ -438,6 +451,10 @@ public sealed partial class TenantRegistryService
                 TenantProvisioningReceipt? receipt = await CommitBoundStatusAsync(
                     existing, command, workflowInstanceId, existing.AllowProvisioningRetry, ct).ConfigureAwait(false);
                 if (receipt?.DeletionWorkflowInstanceId is not { } actualOwner
+                    || (evidence is not null && (receipt.DeletionEvidence is not { } committed
+                        || !MemoriesTenantAggregate.IsDeletionEvidenceValid(tenantId, committed)
+                        || !MemoriesTenantAggregate.SameDeletionOperator(evidence, committed)
+                        || (existing.DeletionEvidence is not null && existing.DeletionEvidence != committed)))
                     || !IsDeletionWorkflowForTenant(tenantId, actualOwner)
                     || actualOwner == existing.DeletionWorkflowInstanceId)
                 {
@@ -447,6 +464,20 @@ public sealed partial class TenantRegistryService
                 }
 
                 committedOwner = actualOwner;
+                evidence = receipt.DeletionEvidence;
+            }
+            else if (existing.DeletionEvidence is null && evidence is not null)
+            {
+                // Older streams have no claim receipt. Reserve the operator with the row ETag
+                // before submitting a command so concurrent callers cannot bind different identities.
+                if (await _daprClient.TrySaveStateAsync(StoreName, stateKey,
+                    PersistenceModelMapper.ToStored(existing with { DeletionEvidence = evidence }), etag, cancellationToken: ct)
+                    .ConfigureAwait(false))
+                {
+                    // The next read obtains the reserved row and its new ETag.
+                }
+
+                continue;
             }
             else if (!legacyCommandAccepted)
             {
@@ -459,6 +490,7 @@ public sealed partial class TenantRegistryService
                 LastUpdated = now,
                 Tenant = existing.Tenant with { Status = TenantStatus.Deleting },
                 WorkflowInstanceId = committedOwner,
+                DeletionEvidence = evidence,
                 DeletionWorkflowInstanceId = existing.ProvisioningAttemptId is null
                     ? existing.DeletionWorkflowInstanceId
                     : committedOwner,
@@ -916,7 +948,8 @@ public sealed partial class TenantRegistryService
             && receipt.InitiatingIdentityFingerprint == identityFingerprint
             && receipt.AllowProvisioningRetry == allowProvisioningRetry.GetValueOrDefault();
 
-    private static bool IsDeletionWorkflowForTenant(string tenantId, string workflowInstanceId)
+    /// <summary>Checks the exact tenant segment and single attempt suffix.</summary>
+    internal static bool IsDeletionWorkflowForTenant(string tenantId, string workflowInstanceId)
     {
         string prefix = $"delete-{tenantId}-";
         return workflowInstanceId.StartsWith(prefix, StringComparison.Ordinal)

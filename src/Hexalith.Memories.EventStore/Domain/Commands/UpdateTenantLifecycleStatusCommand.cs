@@ -14,6 +14,10 @@ public sealed record UpdateTenantLifecycleStatusCommand(
     TenantStatus Status,
     DateTimeOffset UpdatedAt) : IMemoriesCommandContract, Hexalith.EventStore.Contracts.Commands.ICommandContract
 {
+    /// <summary>Gets the original tenant and operator binding for deletion, independent of provisioning.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public TenantDeletionEvidence? DeletionEvidence { get; init; }
+
     /// <summary>Gets the initiating operator principal for a provisioning transition.</summary>
     public string? InitiatingPrincipal { get; init; }
 

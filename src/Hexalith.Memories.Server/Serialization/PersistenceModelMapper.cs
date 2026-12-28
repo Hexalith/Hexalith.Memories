@@ -55,6 +55,7 @@ internal static class PersistenceModelMapper
         {
             ProvisioningAttemptId = value.ProvisioningAttemptId,
             InitiatingIdentityFingerprint = value.InitiatingIdentityFingerprint,
+            DeletionEvidence = value.DeletionEvidence,
             DeletionWorkflowInstanceId = value.DeletionWorkflowInstanceId,
             AllowProvisioningRetry = value.AllowProvisioningRetry,
             GrantAppIds = value.GrantAppIds,
@@ -70,6 +71,7 @@ internal static class PersistenceModelMapper
         {
             ProvisioningAttemptId = value.ProvisioningAttemptId,
             InitiatingIdentityFingerprint = value.InitiatingIdentityFingerprint,
+            DeletionEvidence = value.DeletionEvidence,
             DeletionWorkflowInstanceId = value.DeletionWorkflowInstanceId,
             AllowProvisioningRetry = value.AllowProvisioningRetry,
             GrantAppIds = value.GrantAppIds,

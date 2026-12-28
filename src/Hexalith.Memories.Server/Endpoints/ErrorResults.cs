@@ -61,6 +61,16 @@ internal static class ErrorResults
     public static IResult OperatorAuthorityUnavailableResult()
         => Results.Json(OperatorAuthorityUnavailable(), statusCode: StatusCodes.Status503ServiceUnavailable);
 
+    /// <summary>Refuses a lifecycle request without identifying a tenant or operator.</summary>
+    internal static IResult LifecycleForbidden()
+        => Results.Json(OperatorForbidden() with { Message = "The caller lacks authority for this lifecycle operation." },
+            statusCode: StatusCodes.Status403Forbidden);
+
+    /// <summary>Reports a lifecycle authority lookup or freshness failure.</summary>
+    internal static IResult LifecycleAuthorityUnavailable()
+        => Results.Json(OperatorAuthorityUnavailable() with { Message = "Operator authority is temporarily unavailable." },
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+
     /// <summary>Creates the common tenant-not-found envelope.</summary>
     /// <param name="tenantId">The tenant identifier.</param>
     /// <param name="suggestion">The recovery suggestion.</param>

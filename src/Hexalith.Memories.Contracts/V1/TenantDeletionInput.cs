@@ -17,4 +17,10 @@ public sealed record TenantDeletionInput
 
     /// <summary>Gets the tenant identifier.</summary>
     public string TenantId { get; init; }
+
+    /// <summary>Gets the original deletion authority. Historical payloads can lack this evidence.</summary>
+    public TenantDeletionEvidence? InitiationEvidence { get; init; }
+
+    /// <summary>Gets the committed workflow owner for this attempt.</summary>
+    public string? WorkflowInstanceId { get; init; }
 }

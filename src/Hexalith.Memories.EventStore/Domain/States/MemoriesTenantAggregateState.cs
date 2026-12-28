@@ -14,6 +14,10 @@ using Hexalith.Memories.EventStore.Domain.Events;
 /// <summary>Folded Memories tenant lifecycle aggregate state.</summary>
 public sealed class MemoriesTenantAggregateState
 {
+    /// <summary>Gets the original tenant and operator binding for deletion, independent of provisioning.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public TenantDeletionEvidence? DeletionEvidence { get; private set; }
+
     /// <summary>Gets consumed IDs, including decisions preceding the latest snapshot.</summary>
     public ImmutableHashSet<string> AmendmentIds { get; private set; } = ImmutableHashSet.Create<string>(StringComparer.Ordinal);
 
@@ -127,6 +131,7 @@ public sealed class MemoriesTenantAggregateState
             StatusBeforeDeletion = Status;
         }
 
+        DeletionEvidence ??= @event.DeletionEvidence;
         if (@event.NewDeletionWorkflowInstanceId is { } deletionWorkflowInstanceId)
         {
             PreviousDeletionWorkflowInstanceId = DeletionWorkflowInstanceId;

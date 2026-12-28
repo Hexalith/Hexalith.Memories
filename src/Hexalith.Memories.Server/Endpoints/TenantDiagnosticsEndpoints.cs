@@ -6,6 +6,8 @@
 namespace Hexalith.Memories.Server.Endpoints;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Server.Authentication;
+using Hexalith.Memories.Server.Authentication.OperatorArtifact;
 using Hexalith.Memories.Server.Handlers;
 using Hexalith.Memories.Server.Telemetry;
 using Hexalith.Memories.Server.Tenants;
@@ -23,12 +25,18 @@ internal static class TenantDiagnosticsEndpoints
         // Story 5.3: Tenant isolation verification
         app.MapPost(MemoriesRoutes.TenantVerify, async (
             TenantIsolationVerifier verifier,
-            string tenantId,
+            HttpContext context,
             CancellationToken cancellationToken) =>
         {
+            var authority = context.Features.GetRequiredFeature<TenantLifecycleAuthority>();
+            if (!authority.IsFresh())
+            {
+                return ErrorResults.LifecycleAuthorityUnavailable();
+            }
+
             try
             {
-                TenantIsolationVerificationResult result = await verifier.VerifyAsync(tenantId, cancellationToken);
+                TenantIsolationVerificationResult result = await verifier.VerifyAsync(authority.TenantId, cancellationToken);
                 return Results.Ok(result);
             }
             catch (Dapr.DaprException ex)
@@ -41,7 +49,9 @@ internal static class TenantDiagnosticsEndpoints
             {
                 return ErrorResults.BackendUnavailableResult($"Backend unavailable: {ex.Message}");
             }
-        }).AddEndpointFilter(TenantIdValidationEndpointFilter.For())
+        }).WithName(TenantAuthorizationMiddleware.VerificationEndpointName)
+            .AddEndpointFilter(TenantLifecycleEndpoints.RequireOperator(OperatorLifecycleOperation.TenantVerification))
+            .AddEndpointFilter(TenantIdValidationEndpointFilter.For())
             // Verification is diagnostic: non-active registered tenants still reach the verifier.
             .AddEndpointFilter(TenantStatusEndpointFilter.ExistsOnly());
 

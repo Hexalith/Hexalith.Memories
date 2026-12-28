@@ -121,6 +121,20 @@ public static class MemoriesTenantAggregate
             return MemoriesDomainResult.NoOp();
         }
 
+        if (command.Status == TenantStatus.Deleting)
+        {
+            if (command.DeletionEvidence is not { } evidence || !IsDeletionEvidenceValid(command.TenantId, evidence)
+                || (state.DeletionEvidence is { } original && !SameDeletionOperator(original, evidence))
+                || (state.DeletionEvidence is null && (state.DeletionWorkflowInstanceId is not null || state.Status == TenantStatus.Deleting)))
+            {
+                return MemoriesDomainResult.NoOp();
+            }
+        }
+        else if (command.DeletionEvidence is not null && command.DeletionEvidence != state.DeletionEvidence)
+        {
+            return MemoriesDomainResult.NoOp();
+        }
+
         if (state.ProvisioningAttemptId is null)
         {
             // Preserve legacy lifecycle updates for streams with historical registration evidence.
@@ -130,7 +144,7 @@ public static class MemoriesTenantAggregate
                 && command.Status != TenantStatus.Provisioning
                 && state.Status != TenantStatus.Provisioning
                 && state.Status != command.Status
-                ? ChangeStatus(command)
+                ? ChangeStatus(command with { DeletionEvidence = state.DeletionEvidence ?? command.DeletionEvidence })
                 : MemoriesDomainResult.NoOp();
         }
 
@@ -162,6 +176,18 @@ public static class MemoriesTenantAggregate
             : ChangeStatus(command, allowProvisioningRetry);
         return WithReceipt(result, state, state.ProvisioningAttemptId, command.Status, command.GrantAppIds, allowProvisioningRetry);
     }
+
+    /// <summary>Checks the shape and independent tenant binding of the deletion decision.</summary>
+    public static bool IsDeletionEvidenceValid(string tenantId, TenantDeletionEvidence evidence)
+        => evidence.BoundTenantId == tenantId
+            && IsIdentityFingerprint(evidence.IdentityFingerprint)
+            && HasProvisioningAuthority(evidence.InitiatingPrincipal, evidence.OperatorArtifactRevision, tenantId);
+
+    /// <summary>Matches the exact human identity across authorized artifact revisions.</summary>
+    public static bool SameDeletionOperator(TenantDeletionEvidence original, TenantDeletionEvidence candidate)
+        => original.BoundTenantId == candidate.BoundTenantId
+            && original.InitiatingPrincipal == candidate.InitiatingPrincipal
+            && original.IdentityFingerprint == candidate.IdentityFingerprint;
 
     /// <summary>Checks that the tenant is canonical for EventStore and has its own provisioning registry key.</summary>
     public static bool IsCanonicalProvisioningTenant(string? tenantId)
@@ -273,9 +299,11 @@ public static class MemoriesTenantAggregate
                 new TenantLifecycleStatusUpdatedEvent(command.TenantId, TenantStatus.Deleting, command.UpdatedAt)
                 {
                     NewDeletionWorkflowInstanceId = owner,
+                    DeletionEvidence = state.DeletionEvidence ?? command.DeletionEvidence,
                 },
             ]),
-            state, state.ProvisioningAttemptId!, TenantStatus.Deleting, command.GrantAppIds, deletionOwner: owner);
+            state, state.ProvisioningAttemptId!, TenantStatus.Deleting, command.GrantAppIds,
+            deletionOwner: owner, deletionEvidence: state.DeletionEvidence ?? command.DeletionEvidence);
     }
 
     private static MemoriesDomainResult ChangeStatus(UpdateTenantLifecycleStatusCommand command, bool? allowProvisioningRetry = null)
@@ -283,13 +311,14 @@ public static class MemoriesTenantAggregate
             new TenantLifecycleStatusUpdatedEvent(command.TenantId, command.Status, command.UpdatedAt)
             {
                 AllowProvisioningRetry = allowProvisioningRetry,
+                DeletionEvidence = command.Status == TenantStatus.Deleting ? command.DeletionEvidence : null,
             },
         ]);
 
     private static MemoriesDomainResult WithReceipt(
         MemoriesDomainResult result, MemoriesTenantAggregateState state, string attemptId,
         TenantStatus status, IReadOnlyList<string>? verifiedGrantAppIds,
-        bool? allowProvisioningRetry = null, string? deletionOwner = null)
+        bool? allowProvisioningRetry = null, string? deletionOwner = null, TenantDeletionEvidence? deletionEvidence = null)
         => result with
         {
             ProvisioningReceipt = new(state.TenantId, state.InitiatingPrincipal!, state.OperatorArtifactRevision!.Value,
@@ -298,6 +327,7 @@ public static class MemoriesTenantAggregate
             {
                 InitiatingIdentityFingerprint = state.InitiatingIdentityFingerprint,
                 DeletionWorkflowInstanceId = deletionOwner ?? state.DeletionWorkflowInstanceId,
+                DeletionEvidence = deletionEvidence ?? state.DeletionEvidence,
                 GrantAppIds = verifiedGrantAppIds,
             },
         };

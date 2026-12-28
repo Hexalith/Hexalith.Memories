@@ -265,6 +265,17 @@
       "axesUsed": {"member": "AxesUsed", "shape": "array<string>", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 13, "introducedIn": "1.0"},
       "evidencePacket": {"member": "EvidencePacket", "shape": "object:EvidencePacket", "nullable": true, "presence": "omitNull", "requiredOnRead": false, "order": 14, "introducedIn": "1.0"}
     },
+    "TenantDeletionEvidence": {
+      "boundTenantId": {"member": "BoundTenantId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.8"},
+      "initiatingPrincipal": {"member": "InitiatingPrincipal", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.8"},
+      "identityFingerprint": {"member": "IdentityFingerprint", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.8"},
+      "operatorArtifactRevision": {"member": "OperatorArtifactRevision", "shape": "number:int64", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 3, "introducedIn": "1.8"}
+    },
+    "TenantDeletionInput": {
+      "tenantId": {"member": "TenantId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.8"},
+      "initiationEvidence": {"member": "InitiationEvidence", "shape": "object:TenantDeletionEvidence", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.8"},
+      "workflowInstanceId": {"member": "WorkflowInstanceId", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.8"}
+    },
     "TenantGrantAmendmentInput": {
       "amendmentId": {"member": "AmendmentId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 0, "introducedIn": "1.6"},
       "expectedRevision": {"member": "ExpectedRevision", "shape": "number:int64", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 1, "introducedIn": "1.6"},

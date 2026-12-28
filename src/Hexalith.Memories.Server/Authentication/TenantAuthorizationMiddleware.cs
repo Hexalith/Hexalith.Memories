@@ -21,6 +21,12 @@ public sealed class TenantAuthorizationMiddleware(
     /// <summary>Names the PATCH endpoint that performs its own operator-only authorization.</summary>
     internal const string GrantAmendmentEndpointName = "MemoriesTenantGrantAmendment";
 
+    /// <summary>Names the operator-only tenant deletion route.</summary>
+    internal const string DeletionEndpointName = "MemoriesTenantDeletion";
+
+    /// <summary>Names the operator-only isolation verification route.</summary>
+    internal const string VerificationEndpointName = "MemoriesTenantVerification";
+
     /// <summary>Names the exact endpoint authorized to check tenant-free provisioning status.</summary>
     internal const string ProvisioningStatusEndpointName = "MemoriesTenantProvisionStatus";
 
@@ -35,9 +41,11 @@ public sealed class TenantAuthorizationMiddleware(
         string? tenantId = TrustedInternalAdmissionMiddleware.HasWorkloadAdmissionContext(context)
             ? context.Request.RouteValues["tenantId"] as string
             : GetTenantId(context);
+        string? endpoint = context.GetEndpoint()?.Metadata.GetMetadata<IEndpointNameMetadata>()?.EndpointName;
         if (!string.IsNullOrWhiteSpace(tenantId)
-            && !(HttpMethods.IsPatch(context.Request.Method)
-                && context.GetEndpoint()?.Metadata.GetMetadata<IEndpointNameMetadata>()?.EndpointName == GrantAmendmentEndpointName)
+            && !(HttpMethods.IsPatch(context.Request.Method) && endpoint == GrantAmendmentEndpointName)
+            && !(HttpMethods.IsDelete(context.Request.Method) && endpoint == DeletionEndpointName)
+            && !(HttpMethods.IsPost(context.Request.Method) && endpoint == VerificationEndpointName)
             && !IsTenantFreeProvisioningStatus(context, authenticationOptions.Value.TenantClaimName)
             && !TenantAuthorizationEndpointFilter.TryAuthorizeTenant(
                 context,

@@ -19,6 +19,10 @@ internal sealed record StoredTenantRegistryEntry(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? InitiatingPrincipal = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? OperatorArtifactRevision = null)
 {
+    /// <summary>Gets the original tenant and operator binding for deletion, independent of provisioning.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public TenantDeletionEvidence? DeletionEvidence { get; init; }
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ProvisioningAttemptId { get; init; }
 

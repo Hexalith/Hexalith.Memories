@@ -85,6 +85,43 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
         ActivitySource.AddActivityListener(_listener);
     }
 
+    /// <summary>Sets independent privileges for authenticated lifecycle callers.</summary>
+    internal static void ConfigureLifecycleOperators(DaprClient dapr)
+        => SetArtifactJson(dapr, OperatorIdentityArtifactJson.Serialize(CreateArtifact(DateTimeOffset.UtcNow,
+            [
+                new(ServerTestBearerToken.Issuer, "deleter", "system:deleter", true, [OperatorLifecycleOperation.TenantDeletion]),
+                new(ServerTestBearerToken.Issuer, "second", "system:second", true, [OperatorLifecycleOperation.TenantDeletion]),
+                new(ServerTestBearerToken.Issuer, "verifier", "system:verifier", true, [OperatorLifecycleOperation.TenantVerification]),
+            ])));
+
+    [Theory]
+    [InlineData(true, "deleter", true)]
+    [InlineData(false, "verifier", true)]
+    [InlineData(true, "tenant-user", true)]
+    [InlineData(false, "tenant-user", true)]
+    [InlineData(true, "verifier", false)]
+    [InlineData(false, "deleter", false)]
+    public async Task Lifecycle_RequiresExactOperatorPrivilegeBeforeDependencies(bool delete, string subject, bool tenantClaim)
+    {
+        ConfigureLifecycleOperators(_factory.DaprClient);
+        using WebApplicationFactory<Program> host = CreateHost();
+        using HttpClient client = CreateOperatorClient(host, subject, tenantClaim ? [TenantId] : []);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using HttpResponseMessage response = delete
+            ? await client.DeleteAsync($"/api/v1/tenants/{TenantId}", ct)
+            : await client.PostAsync($"/api/v1/tenants/{TenantId}/verify", null, ct);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        string body = await response.Content.ReadAsStringAsync(ct);
+        body.ShouldContain("OPERATOR_FORBIDDEN");
+        body.ShouldNotContain(TenantId);
+        body.ShouldNotContain(subject);
+        _workflowClient.ReceivedCalls().ShouldBeEmpty();
+        _commandStore.ReceivedCalls().ShouldBeEmpty();
+        _factory.DaprClient.ReceivedCalls().ShouldNotContain(call =>
+            call.GetMethodInfo().Name.StartsWith("GetState", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, true)]
