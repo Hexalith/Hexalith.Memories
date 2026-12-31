@@ -14,6 +14,9 @@ using System.Text.Json;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
 using Hexalith.Memories.Server.Infrastructure;
+using Hexalith.Memories.Server.Tenants;
+
+using Microsoft.Extensions.Logging.Abstractions;
 
 using NFalkorDB;
 
@@ -187,16 +190,7 @@ public sealed class TenantDeletionIntegrationTests
         await Should.ThrowAsync<RedisServerException>(async () => await redisDb.ExecuteAsync("FT.INFO", $"{tenantId}:memories:idx"));
         await Should.ThrowAsync<RedisServerException>(async () => await redisDb.ExecuteAsync("FT.INFO", $"{tenantId}:memories:vec"));
 
-        FalkorDB falkorDb = new(_fixture.FalkorDbConnection.GetDatabase());
-        try
-        {
-            ResultSet graphResult = await falkorDb.SelectGraph(tenantId).QueryAsync("MATCH (n) RETURN count(n) AS cnt");
-            ReadCount(graphResult).ShouldBe(0);
-        }
-        catch (RedisServerException)
-        {
-            // Graph finalization may remove the graph entirely depending on backend timing.
-        }
+        await AssertDeletedGraphStaysAbsentAsync(tenantId);
     }
 
     [Fact]
@@ -229,16 +223,21 @@ public sealed class TenantDeletionIntegrationTests
 
         await _fixture.WaitForTenantDeletedAsync(tenantId);
 
-        // Verify tenant is gone and graph has no data
-        try
-        {
-            ResultSet postDeleteResult = await falkorDb.SelectGraph(tenantId).QueryAsync("MATCH (n) RETURN count(n) AS cnt");
-            ReadCount(postDeleteResult).ShouldBe(0);
-        }
-        catch (RedisServerException)
-        {
-            // Graph may have been entirely deleted by the finalizer — this is expected
-        }
+        await AssertDeletedGraphStaysAbsentAsync(tenantId);
+    }
+
+    private async Task AssertDeletedGraphStaysAbsentAsync(string tenantId)
+    {
+        // A telemetry refresh can capture the tenant list before deletion and sample it afterward.
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        TenantMetricsService metrics = new(
+            _fixture.RedisConnection, _fixture.FalkorDbConnection, NullLogger<TenantMetricsService>.Instance);
+        (TenantIndexSizes sizes, TenantIndexStatus status) = await metrics.GetIndexSizesAsync(tenantId, ct);
+
+        RedisResult graphs = await _fixture.FalkorDbConnection.GetDatabase().ExecuteAsync("GRAPH.LIST").WaitAsync(ct);
+        ((RedisResult[])graphs!).Select(graph => graph.ToString()).ShouldNotContain(tenantId);
+        sizes.GraphNodeCount.ShouldBeNull();
+        status.Graph.ShouldBe(IndexHealth.Missing);
     }
 
     [Fact]

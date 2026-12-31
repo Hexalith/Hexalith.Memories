@@ -213,8 +213,9 @@ public sealed partial class TenantMetricsService
         try
         {
             NFalkorDB.FalkorDB falkor = new(_falkorDb.GetDatabase());
+            // A snapshot can outlive tenant deletion. GRAPH.QUERY would recreate the missing graph.
             NFalkorDB.ResultSet result = await falkor
-                .SelectGraph(tenantId).QueryAsync("MATCH (n) RETURN count(n)")
+                .SelectGraph(tenantId).ReadOnlyQueryAsync("MATCH (n) RETURN count(n)")
                 .ConfigureAwait(false);
 
             NFalkorDB.Record? firstRecord = result.FirstOrDefault();
@@ -231,6 +232,7 @@ public sealed partial class TenantMetricsService
             return (null, IndexHealth.Degraded);
         }
         catch (RedisServerException ex) when (
+            ex.Message.Contains("Invalid graph operation on empty key", StringComparison.OrdinalIgnoreCase) ||
             ex.Message.Contains("no such graph", StringComparison.OrdinalIgnoreCase) ||
             ex.Message.Contains("unknown graph", StringComparison.OrdinalIgnoreCase))
         {
