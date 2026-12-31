@@ -1,12 +1,10 @@
 ---
 title: "Expire cached admission authority within 60 seconds"
 ticket: 43
-status: built
+status: done
 interactive: true
 review: "high"
 baseline_revision: "308dc8ab0a88e68e186660bd35fc0051d97fab59"
-blocked_at: "2026-12-31"
-blocked_reason: "Local package validation passed on 2026-12-31. Recheck closure after green main CI on the revised source following failed run 52294574197."
 ---
 
 ## File Scope
@@ -63,9 +61,12 @@ Allowed files for this story:
 | 2026-12-27 | dev-story | Added shared fail-closed `AdmissionAuthorityFreshness` guard enforcing `revocationMaxAgeSeconds = 60`, non-default change times, and clock evidence; hardened `DaprOperatorIdentityArtifactReader`, `OperatorIdentityArtifactLookupService`, `CommittedTenantAdmissionReader`, `TrustedInternalAdmission`, `TrustedInternalAdmissionMiddleware`, `PubSubDeliveryAdmission`, and `TenantLifecycleEndpoints` (`POST /api/v1/tenants`, `GET .../provision-status/...`, `PATCH .../grant`); updated `docs/operations/route-surface.md`; added unit and hosted HTTP verification in `AdmissionAuthorityFreshnessTests` and `CommittedTenantAdmissionReaderTests`. | Release discovery (unit: `test methods`; explicit `Debug -> Release` comparability mapping verified live — `0` `#if` directives across all tracked test classes and identical Debug/Release counts): `AdmissionAuthorityFreshnessTests` `0 -> 9` (`+9`), `CommittedTenantAdmissionReaderTests` `6 -> 7` (`+1`), `TrustedInternalAdmissionTests` `5 -> 5` (`+0`), `PubSubDeliveryAdmissionTests` `2 -> 2` (`+0`), `OperatorIdentityArtifactLookupTests` `11 -> 11` (`+0`), `TenantProvisioningOperatorAuthorityTests` `23 -> 23` (`+0`), `TenantConfigurationActorTests` `41 -> 41` (`+0`), `TelemetryRetentionTests` `22 -> 22` (`+0`), `TenantAuthorizationEndpointFilterTests` `8 -> 8` (`+0`), `EventIngestionServiceTests` `26 -> 26` (`+0`); phase `+10` test methods, cumulative `+10` test methods, external `+0`. Executed focused `Hexalith.Memories.Server.Tests` Debug (`449/449` test cases) and Release (`230/230` test cases) classes. | `matched 19/19` against `308dc8ab0a88e68e186660bd35fc0051d97fab59` (`16` modified + `3` untracked, `0` exclusions) via `git diff --name-status --no-renames -z 308dc8ab0a88e68e186660bd35fc0051d97fab59 --` and `git ls-files --others --exclude-standard -z`. |
 | 2026-12-27 | code-review | Completed build-phase medium two-pass review (`f476ddd4-86cb-4355-9893-48411db8ad2c`) and patched all 3 confirmed findings (2 medium, 1 low): blocked expired-workload fallback to delegated bearer claims in policy/middleware/filter and rechecked freshness before `CasesEndpoints` handler execution; added monotonic timestamp and last-observed wall-clock tracking in `DaprOperatorIdentityArtifactReader`; removed structural-only fallback in `OperatorIdentityArtifactLookupService` when `_timeProvider` is null and passed `Clock` in `RetentionScenario`. Committed as `35f7ed6b`. | Release discovery (unit: `test methods`, exact `-list full -noLogo` per class): `AdmissionAuthorityFreshnessTests` `9 -> 12` (`+3`), `CommittedTenantAdmissionReaderTests` `7 -> 7` (`+0`), `TrustedInternalAdmissionTests` `5 -> 5` (`+0`), `PubSubDeliveryAdmissionTests` `2 -> 2` (`+0`), `OperatorIdentityArtifactLookupTests` `11 -> 11` (`+0`), `TenantProvisioningOperatorAuthorityTests` `23 -> 23` (`+0`), `TenantConfigurationActorTests` `41 -> 41` (`+0`), `TelemetryRetentionTests` `22 -> 22` (`+0`), `TenantAuthorizationEndpointFilterTests` `8 -> 8` (`+0`), `EventIngestionServiceTests` `26 -> 26` (`+0`); phase `+3` test methods, cumulative `+13` test methods, external `+0`. Executed Release test cases per assembly: `Hexalith.Memories.Server.Tests` `5,000/5,000`, `Hexalith.Memories.Contracts.Tests` `797/797`, `Hexalith.Memories.EventStore.Tests` `324/324`, `Hexalith.Memories.DomainService.Tests` `22/22` (`0` warnings, `0` errors). | `matched 23/23` against `308dc8ab0a88e68e186660bd35fc0051d97fab59` (`20` modified + `3` added in `35f7ed6b`, `0` exclusions) via `git diff --name-status --no-renames -z 308dc8ab0a88e68e186660bd35fc0051d97fab59 35f7ed6b --`. |
 | 2026-12-27 | code-review | Completed standalone `high`-depth `bmad-code-review` on `308dc8ab..35f7ed6b` across 10 parallel lenses + Bounded Gap Sweep; fixed all 24 confirmed in-scope findings (`F1`–`F20`, `F27`–`F30`), deferred 6 immutable/out-of-scope/pre-existing/plausible findings (`F21`–`F26`), and rejected 2 refuted candidates (`R27`–`R28`): serialized `TryGetUtcNow` inside `_cacheGate` (`F1`), added `TrustedInternalAuthorizationResultHandler` and removed dead policy fallback (`F2`), propagated internal monotonic timestamps and tight pre-aged/short-lived monotonic budgets end-to-end (`F3`, `F28`), carried `IPubSubAdmissionFreshness` through `EventIngestionService` dispatch with early-timer `RETRY` and curated-index/`Duplicate` expiry guards (`F4`, `F27`, `F29`), failed closed on `TimestampFrequency <= 0`, `CreateTimer` faults, near-`MaxValue` skew overflow, and lookup clock regression (`F6`–`F9`), added post-`ListCasesAsync` freshness recheck + deadline cancellation (`F10`), fixed post-workflow `PATCH /grant` revocation `403` and pub/sub `InvalidArtifact` `RETRY` (`F11`–`F12`), repaired/added behavior tests (`F13`–`F16`, `F30`), clarified `timeProvider` XML doc (`F20`), repaired Story Scope / Ledger / Epic AC records (`F5`, `F18`, `F19`), and executed full CI coverage gate + live Docker/Dapr 1.19.3 integration verification (`F17`). | Independent live Release discovery (`DiffEngine_Disabled=true dotnet exec tests/Hexalith.Memories.Server.Tests/bin/Release/net11.0/Hexalith.Memories.Server.Tests.dll -list full -noLogo -class <FullClass> \| rg -c '^    Test method:'`, unit: `test methods`; Debug == Release verified live on every class): `Hexalith.Memories.Server.Tests.Authentication.AdmissionAuthorityFreshnessTests` `12 -> 14` (`+2`), `Hexalith.Memories.Server.Tests.EventStoreIntegration.CommittedTenantAdmissionReaderTests` `7 -> 8` (`+1`), `Hexalith.Memories.Server.Tests.Authentication.TrustedInternalAdmissionTests` `5 -> 5` (`+0`), `Hexalith.Memories.Server.Tests.EventStoreIntegration.PubSubDeliveryAdmissionTests` `2 -> 2` (`+0`), `Hexalith.Memories.Server.Tests.Authentication.OperatorArtifact.OperatorIdentityArtifactLookupTests` `11 -> 11` (`+0`), `Hexalith.Memories.Server.Tests.Tenants.TenantProvisioningOperatorAuthorityTests` `23 -> 23` (`+0`), `Hexalith.Memories.Server.Tests.Actors.TenantConfigurationActorTests` `41 -> 41` (`+0`), `Hexalith.Memories.Server.Tests.Telemetry.Retention.TelemetryRetentionTests` `22 -> 22` (`+0`), `Hexalith.Memories.Server.Tests.Authentication.TenantAuthorizationEndpointFilterTests` `8 -> 8` (`+0`), `Hexalith.Memories.EventStore.Tests.EventIngestionServiceTests` `26 -> 26` (`+0`); phase `+3` test methods, cumulative `+16` test methods (`+14` `AdmissionAuthorityFreshnessTests`, `+2` `CommittedTenantAdmissionReaderTests`), external `+0`. Executed fresh via `bash ./tools/test.sh --filter "Category!=Integration" --configuration Release --no-build --coverage --results-directory TestResults/test-unit-contract && python3 tools/validate-coverage.py --results-directory TestResults/test-unit-contract --config tests/tooling/coverage_gate/line-coverage-gate.json` (unit: `test cases` per assembly): `Contracts.Tests` `797/797`, `Server.Tests` `5,003/5,003`, `DerivedStores.Tests` `24/24`, `AccessTelemetry.Tests` `267/267`, `Cli.Tests` `513/513`, `Mcp.Tests` `133/133`, `EventStore.Tests` `324/324`, `Web.Tests` `562/562`, `DomainService.Tests` `22/22` (union line coverage `46,168/54,711 = 84.39% >= 76.50%`); plus live Linux Docker/Dapr 1.19.3 `Hexalith.Memories.IntegrationTests.Tenants.TrustedInternalAdmissionIntegrationTests` `1/1` test case passed (`100.460s`). | `matched 38/38` against baseline `308dc8ab0a88e68e186660bd35fc0051d97fab59` (`34` tracked + `4` untracked, `0` renames, `0` exclusions) via `git diff --name-status --no-renames -z 308dc8ab0a88e68e186660bd35fc0051d97fab59 --` and `git ls-files --others --exclude-standard -z`. |
-| 2026-12-31 | Package validation | Restored the unconditional release declaration and enabled private packing only for the contracts project in candidate mode. | `built_packages` grew from 8 to 9 test methods (+1). All 9 passed, along with 13 release package tests and 2 published host tests. | 4 paths against `29f3715e` (two build files, one test file and this receipt). |
+| 2026-12-31 | dev-story | Package validation (`a021a298`). Restored the unconditional release declaration and enabled private packing only for the contracts project in candidate mode. | `built_packages` grew from 8 to 9 test methods (phase +1, cumulative +1, external +0). All 9 passed, along with 13 release package tests and 2 published host tests. [Commands and comparison](#final-acceptance-2026-12-31). | 4 story paths against `29f3715e` (two build files, one test file and this receipt). [C1](#final-acceptance-2026-12-31) matched 42/42 from `308dc8ab`. |
+| 2026-12-31 | code-review | Completed the incremental review of the packaging fix and checked all admission and isolation evidence on the integrated revision. Corrected the preceding phase label from “Package validation” and reconciled its scope. No product edits. | [C2 discovery and execution](#final-acceptance-2026-12-31) gave phase +0 in every class, cumulative +16 xUnit methods and +1 Python test. Story 34.48 added 5 external xUnit methods. | [C1](#final-acceptance-2026-12-31) matched 42/42 from `308dc8ab`, with 122 [owned exclusions](#file-list-exclusions). |
 
-2026-12-28. Story 34.43 remains `built` (review). The Product Owner resolved F21 and [recorded the failed package gate](#closure-check-2026-12-28) on the board. Only the ticket, this receipt and the deferred-work entry changed during this check.
+2026-12-28. Story 34.43 stayed `built` (review). The Product Owner resolved F21 and [recorded the failed package gate](#closure-check-2026-12-28) on the board. Only the ticket, this receipt and the deferred-work entry changed during this check.
+
+2026-12-31. Story 34.43 moved from `built` to `done` via `uv run _bmad/method/scripts/tickets.py --project-root . mark 34.43 done`. [Final acceptance](#final-acceptance-2026-12-31) verified both criteria and all closure checks on [green main CI](https://github.com/Hexalith/Hexalith.Memories/actions/runs/52965659608), clearing the package blocker.
 
 ## File List
 
@@ -114,10 +115,133 @@ Allowed files for this story:
 
 ### File List Exclusions
 
+<details>
+<summary>122 paths owned by other changes since the original baseline</summary>
+
 - `.github/hexalith-ci.json` — owner: Hexalith.CiCd; shared configuration delivered by 48332185 and ca80acd8 outside this story.
 - `.github/workflows/ci.yml` — owner: Hexalith.CiCd; shared CI workflow delivery outside this story.
 - `.github/workflows/release.yml` — owner: Hexalith.CiCd; shared release workflow delivery outside this story.
 - `references/Hexalith.Builds` — owner: Hexalith.CiCd; shared Builds pin delivered outside this story.
+- `.agents/skills/bmad-tea-automate/checklist.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-automate/red/atdd-checklist-template.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-automate/red/checklist.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-automate/red/steps-c/step-01-preflight-and-context.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-automate/red/steps-c/step-03-test-strategy.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-automate/red/steps-c/step-04-generate-tests.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-automate/red/steps-c/step-04a-subagent-api-failing.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-automate/red/steps-c/step-04b-subagent-e2e-failing.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-automate/red/steps-c/step-04c-aggregate.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-automate/red/steps-c/step-05-validate-and-complete.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-automate/red/steps-v/step-01-validate.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-automate/resources/run-and-heal.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-automate/steps-c/step-01-preflight-and-context.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-automate/steps-c/step-02-identify-targets.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-automate/steps-c/step-03-generate-tests.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-automate/steps-c/step-03a-subagent-api.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-automate/steps-c/step-03b-subagent-backend.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-automate/steps-c/step-03b-subagent-e2e.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-automate/steps-c/step-03b-subagent-mobile.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-automate/steps-c/step-03c-aggregate.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-framework/checklist.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-framework/ci/steps-c/step-01-preflight.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-framework/ci/steps-c/step-02-generate-pipeline.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-framework/ci/steps-c/step-03-configure-quality-gates.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-framework/resources/hooks/tea-enforce.cjs` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-framework/resources/setup-parallel.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-framework/steps-c/step-01-preflight.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-framework/steps-c/step-02-select-framework.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-framework/steps-c/step-03-scaffold-framework.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-framework/steps-c/step-04-docs-and-scripts.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-framework/steps-c/step-05-validate-and-summary.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-teach-me-testing/SKILL.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-teach-me-testing/data/curriculum.yaml` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-teach-me-testing/data/quiz-questions.yaml` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-teach-me-testing/data/session-content-map.yaml` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-teach-me-testing/data/tea-resources-index.yaml` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-teach-me-testing/instructions.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-teach-me-testing/resources/tea-completion-summary.example.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-teach-me-testing/steps-c/step-03-session-menu.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-teach-me-testing/steps-c/step-04-session-01.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-teach-me-testing/steps-c/step-04-session-06.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-teach-me-testing/steps-c/step-04-session-07.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-teach-me-testing/steps-c/step-05-completion.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-teach-me-testing/templates/completion-summary-template.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-test-design/checklist.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-test-design/steps-c/step-02-load-context.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-test-review/checklist.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-test-review/steps-c/criteria-registry.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-test-review/steps-c/step-01-load-context.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-test-review/steps-c/step-02-discover-tests.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-test-review/steps-c/step-03-quality-evaluation.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-test-review/steps-c/step-03a-subagent-determinism.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-test-review/steps-c/step-03c-subagent-maintainability.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-test-review/steps-c/step-03f-aggregate-scores.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea-test-review/workflow.yaml` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmad-tea/SKILL.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmod-tea/bmod.toml` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmod-tea/help/integrations.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmod-tea/knowledge/evidence-integrity.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmod-tea/knowledge/library-integration-mandate.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmod-tea/knowledge/maestro-flows.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmod-tea/knowledge/mobile-ci-device-lab.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmod-tea/knowledge/mobile-test-strategy.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmod-tea/knowledge/mobilewright-tests.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmod-tea/knowledge/overview.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmod-tea/knowledge/playwright-utils-java.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmod-tea/knowledge/playwright-utils-mandate.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmod-tea/knowledge/playwright-utils-python.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmod-tea/knowledge/tea-index.csv` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmod-tea/knowledge/test-healing-patterns.md` — owner: Memories maintainer; tooling sync in a021a298.
+- `.agents/skills/bmod-tea/roster.toml` — owner: Memories maintainer; tooling sync in a021a298.
+- `skills-lock.json` — owner: Memories maintainer; tooling sync in a021a298.
+- `_bmad-output/initiative-memories/tickets/epic-keep-tenant-memory-durable-and-isolated/tickets/story-require-operator-authority-for-tenant-deletion-and-verificat-result.md` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `docs/operations/tenant-onboarding-offboarding.md` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `src/Hexalith.Memories.Contracts/V1/MemoriesJsonContext.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `src/Hexalith.Memories.Contracts/V1/TenantDeletionEvidence.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `src/Hexalith.Memories.Contracts/V1/TenantDeletionInput.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `src/Hexalith.Memories.Contracts/V1/WireContractRegister.json` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `src/Hexalith.Memories.EventStore/Domain/Aggregates/MemoriesTenantAggregate.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `src/Hexalith.Memories.EventStore/Domain/Commands/UpdateTenantLifecycleStatusCommand.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `src/Hexalith.Memories.EventStore/Domain/Events/TenantLifecycleStatusUpdatedEvent.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `src/Hexalith.Memories.EventStore/Domain/Results/TenantProvisioningReceipt.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `src/Hexalith.Memories.EventStore/Domain/States/MemoriesTenantAggregateState.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `src/Hexalith.Memories.Server/Activities/Tenants/GetTenantRegistryActivity.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `src/Hexalith.Memories.Server/Authentication/TenantLifecycleAuthority.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `src/Hexalith.Memories.Server/Endpoints/ErrorResults.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `src/Hexalith.Memories.Server/Endpoints/TenantDiagnosticsEndpoints.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `src/Hexalith.Memories.Server/Serialization/PersistenceModelMapper.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `src/Hexalith.Memories.Server/Serialization/StoredTenantRegistryEntry.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `src/Hexalith.Memories.Server/Telemetry/EndpointTelemetryScope.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `src/Hexalith.Memories.Server/Tenants/TenantRegistryEntry.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `src/Hexalith.Memories.Server/Tenants/TenantRegistryService.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `src/Hexalith.Memories.Server/Workflows/TenantDeletionWorkflow.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `tests/Hexalith.Memories.Contracts.Tests/V1/TenantDeletionInputSerializationTests.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `tests/Hexalith.Memories.Contracts.Tests/V1/WireContractSnapshot.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `tests/Hexalith.Memories.EventStore.Tests/Domain/AggregateCommandHandlerTests.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `tests/Hexalith.Memories.EventStore.Tests/Domain/TenantGrantAmendmentTests.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireIngestionPipelineFixture.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `tests/Hexalith.Memories.IntegrationTests/Fixtures/AspireOperatorSecretsFixtureTests.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `tests/Hexalith.Memories.IntegrationTests/Tenants/TenantDeletionIntegrationTests.cs` — owner: Story 34.48 (Administrator); Story 34.48 and graph checks in f816920c.
+- `tests/Hexalith.Memories.Server.Tests/Activities/Tenants/GetTenantRegistryActivityTests.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `tests/Hexalith.Memories.Server.Tests/Authentication/ServerEndpointAuthorizationTests.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `tests/Hexalith.Memories.Server.Tests/Endpoints/TenantLifecycleEndpointTests.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `tests/Hexalith.Memories.Server.Tests/Telemetry/MutationAuditLogStreamTests.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `tests/Hexalith.Memories.Server.Tests/Tenants/TenantProvisioningOperatorAuthorityTests.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `tests/Hexalith.Memories.Server.Tests/Tenants/TenantRegistryServiceTests.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `tests/Hexalith.Memories.Server.Tests/Workflows/TenantDeletionWorkflowTests.cs` — owner: Story 34.48 (Administrator); Story 34.48 operator binding.
+- `references/Hexalith.AI.Tools` — owner: Memories maintainer; dependency sync in a021a298.
+- `references/Hexalith.CiCd` — owner: Memories maintainer; dependency sync in a021a298.
+- `references/Hexalith.Commons` — owner: Memories maintainer; dependency sync in a021a298.
+- `references/Hexalith.EventStore` — owner: Memories maintainer; dependency sync in a021a298.
+- `references/Hexalith.FrontComposer` — owner: Memories maintainer; dependency sync in a021a298.
+- `references/Hexalith.McpCli` — owner: Memories maintainer; dependency sync in a021a298.
+- `references/Hexalith.Platform` — owner: Memories maintainer; dependency sync in a021a298.
+- `references/Hexalith.PolymorphicSerializations` — owner: Memories maintainer; dependency sync in a021a298.
+- `references/Hexalith.Tenants` — owner: Memories maintainer; dependency sync in a021a298.
+- `src/Hexalith.Memories.Server/Hexalith.Memories.Server.csproj` — owner: Memories maintainer; SDK metadata in 29f3715e.
+- `src/Hexalith.Memories.Server/Tenants/TenantMetricsService.cs` — owner: Memories maintainer; graph cleanup in f816920c.
+
+</details>
 
 ## Dev Notes
 
@@ -139,14 +263,14 @@ This story delivers one independently demonstrable vertical slice: enforcing the
 
 ### Epic AC Verification
 
-Verified 2026-12-28 on `main` at `6f12ef7a2b14e8dff3d713fca58ce9f708e05f03`. F21 corrects the October source snapshot. Run from the repository root with `SPINE=_bmad-output/initiative-memories/architecture-memories-2026-09-09/architecture-memories-2026-09-09.md` and `S=src/Hexalith.Memories.Server`.
+Rechecked 2026-12-31 on `main` at `f816920c839893ced2eefa924e9ab67d160dd6f1`. F21 corrects the October source snapshot. Run from the repository root with `SPINE=_bmad-output/initiative-memories/architecture-memories-2026-09-09/architecture-memories-2026-09-09.md` and `S=src/Hexalith.Memories.Server`.
 
 | Epic claim | Class | Command / evidence | Observed | Verdict |
 | :--- | :--- | :--- | :--- | :--- |
 | "revocationMaxAgeSeconds = 60" | Location/design | `grep -n -o -F 'revocationMaxAgeSeconds = 60' "$SPINE"` and `rg -n 'const int Required' "$S/Authentication/OperatorArtifact/OperatorIdentityArtifact.cs" "$S/Authentication/AdmissionAuthorityFreshness.cs"` | AD-5 moved from line 119 to 147. The artifact fixes the value at 60 (line 39) and the freshness guard uses that constant (line 20). | `corrected` |
 | "long-running activities refresh authority or stop before it expires, and unavailable freshness proof fails closed" | Location/design | `grep -n -o -F 'long-running activities refresh authority or stop before it expires, and unavailable freshness proof fails closed' "$SPINE"` | AD-5 moved from line 119 to 147. This story checks call admission. Stories 34.46 and 34.47 own revalidation of durable work. | `corrected` |
 | "The tenant status-read cache TTL defaults to 10 seconds and is clamped to 1–60 seconds" | Source behavior/location | `sed -n '15p;37,38p' "$S/Tenants/TenantReadCacheOptions.cs"` | The default is 10 seconds (line 15) and the clamp is 1–60 (lines 37–38). This cache supplies status only. | `confirmed` |
-| "No grant or app-ID authority cache exists to bound yet" | Existence/absence | `rg -n -i 'grant' src --type cs \| wc -l`, `rg -n -i -e callerAppId -e caller-app-id -e x-dapr src --type cs`, `rg -n -e 'TryGetFreshCached' -e 'fetchStartedUtc' "$S/Authentication/OperatorArtifact/DaprOperatorIdentityArtifactReader.cs"` and `sed -n '77,114p' "$S/EventStoreIntegration/CommittedTenantAdmissionReader.cs"` | 489 grant-related lines and two caller matches (TrustedInternalTransport.cs:21 and TrustedInternalAdmissionFixture.cs:292). The Dapr reader caches the operator artifact from fetch start (117, 266, 378). Each grant check reads the committed EventStore stream and uses the earlier of observation and read start (77, 98–100). | `corrected` |
+| "No grant or app-ID authority cache exists to bound yet" | Existence/absence | `rg -n -i 'grant' src --type cs \| wc -l`, `rg -n -i -e callerAppId -e caller-app-id -e x-dapr src --type cs`, `rg -n -e 'TryGetFreshCached' -e 'fetchStartedUtc' "$S/Authentication/OperatorArtifact/DaprOperatorIdentityArtifactReader.cs"` and `sed -n '77,114p' "$S/EventStoreIntegration/CommittedTenantAdmissionReader.cs"` | 490 grant-related lines (489 before Story 34.48) and two caller matches (TrustedInternalTransport.cs:21 and TrustedInternalAdmissionFixture.cs:292). The Dapr reader caches the operator artifact from fetch start (117, 266, 378). Each grant check reads the committed EventStore stream and uses the earlier of observation and read start (77, 98–100). | `corrected` |
 | "no call is admitted under the superseded authority more than 60 seconds after that change, whether through a cached decision or an established session," | Behavior | `sed -n '87,463p' tests/Hexalith.Memories.Server.Tests/Authentication/AdmissionAuthorityFreshnessTests.cs` and the Release run in the result receipt | Reused sessions refused a removed allowlist entry 55 seconds after publication, removed operator authority after 56 seconds and a committed grant removal immediately. All three still refused at 61 seconds. | `confirmed` |
 | "admission fails closed with a sanitized diagnostic." | Behavior | `sed -n '1106,1585p' tests/Hexalith.Memories.Server.Tests/Authentication/AdmissionAuthorityFreshnessTests.cs` and the Release run in the result receipt | Source outages after expiry, unknown change times and missing clock evidence produced sanitized HTTP denials or pub/sub retry without restricted output. | `confirmed` |
 
@@ -232,9 +356,20 @@ Executed `high`-depth standalone code review (`mode: change`, `scale_tier: shard
 
 ## Local Review Readiness Audit
 
-### Package validation (2026-12-31)
+### Final acceptance (2026-12-31)
 
-The working tree based on `29f3715e0b50226860aee9042cc6d94f31338575` reproduced the duplicate declaration failure before the fix and passed [local package verification](#verification--ac-proof) afterward. Main CI on the corrected revision remains **NOT VERIFIED**. Keep the story in review until it passes and closure is rechecked.
+[Main CI run 52965659608](https://github.com/Hexalith/Hexalith.Memories/actions/runs/52965659608/job/163988992547) passed on `f816920c839893ced2eefa924e9ab67d160dd6f1`. The guard, Release build, tests, package validation, integration and both hooks passed. This supersedes the package hold below. The [CI artifact](https://github.com/Hexalith/Hexalith.Memories/actions/runs/52965659608/artifacts/18332738074) matched its manifests. All 7,678 unit and contract cases passed. Integration recorded 1,299 passes and four unrelated skips (EventStore resource startup and three load or latency cases). The trusted internal admission case passed. The nine coverage reports gave 46,322/54,870 lines (84.42% against 76.50%) after mapping the runner checkout path to the local repository.
+
+- **AC1 passed.** Reused sessions refused revoked grants immediately, allowlist removals after 55 seconds and withdrawn operator authority after 56 seconds from commit or publication. All remained denied at 61 seconds. The tests distinguish fetch start from later cache insertion.
+- **AC2 passed.** Missing change times, clock faults and unavailable sources without fresh proof returned sanitized denials or pub/sub retry. The [negative cases](#cross-tenant-negative-evidence) prevented fallback and foreign effects. The [runtime checks](#remediation-runtime-checklist) confirmed only held reservations were released. All 20 admission freshness cases passed in CI and locally.
+- **C1 passed.** `git diff --name-status --no-renames -z 308dc8ab0a88e68e186660bd35fc0051d97fab59 --` and `git ls-files --others --exclude-standard -z` returned 164 tracked paths and zero untracked. The rename-aware diff found no renames. The File List matched 42/42 in both directions after 122 owned exclusions. The 39 paths through `9e9d331e` include all five later shared with Story 34.48. The four packaging paths include this existing receipt, adding three distinct paths.
+- **C2 passed.** Repeated the [December 28 discovery and execution commands](#closure-check-2026-12-28) against Release assemblies stamped with the CI revision. In ledger order the method counts were 14, 8, 5, 2, 11, 28, 41, 22, 8 and 26. Story 34.43 added 14 freshness and two committed-reader methods. Only `TenantProvisioningOperatorAuthorityTests` changed externally (23 to 28, `git diff 9e9d331e af74487d -- tests/Hexalith.Memories.Server.Tests/Tenants/TenantProvisioningOperatorAuthorityTests.cs`). All 336 Server and 36 EventStore cases passed without skips.
+- **Package review passed.** Ran `python3 -B -m unittest discover -s tests/tooling/<suite> -p 'test_*.py'` under `run-with-temp`. For `built_packages` a disposable `git archive 29f3715e tests/tooling/built_packages tools src` reproduced the duplicate declaration error in eight tests. The corrected revision passed 9/9, plus `release_packages` 13/13 and `published_host_profile` 2/2. The contracts project has one unconditional false declaration. Only candidate mode enables it and the six other excluded projects remain non-packable. `run-with-temp python3 tools/validate-built-packages.py` validated ten packages and five container declarations.
+- **C3, C4 and C6 passed.** `uv run _bmad/method/scripts/tickets.py --project-root . find 34.43` resolved this single receipt to entry 43 with no separate leaf. The pre-transition check confirmed that `built` could advance to `done`. The ticket, epic and receipt history contain no review-state checkpoint tables. The epic trace has no missing context or coverage drift for R9. F21 remains resolved. F22–F26 stay open under their existing owners, including workflow and activity revalidation in Story 34.46. Acceptance covers new calls only.
+
+### Package validation (2026-12-31, before CI)
+
+The working tree based on `29f3715e0b50226860aee9042cc6d94f31338575` reproduced the duplicate declaration failure before the fix and passed [local package verification](#verification--ac-proof) afterward. At this point the story awaited main CI and a closure recheck. [Final acceptance](#final-acceptance-2026-12-31) records the outcome.
 
 ### Closure check (2026-12-28)
 
