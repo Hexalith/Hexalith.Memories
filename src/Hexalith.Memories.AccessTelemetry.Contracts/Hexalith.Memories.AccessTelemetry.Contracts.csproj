@@ -1,8 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <IsPackable Condition="'$(HexalithCandidatePackages)' != 'true'">false</IsPackable>
-    <IsPackable Condition="'$(HexalithCandidatePackages)' == 'true'">true</IsPackable>
+    <IsPackable>false</IsPackable>
   </PropertyGroup>
 
   <ItemGroup>

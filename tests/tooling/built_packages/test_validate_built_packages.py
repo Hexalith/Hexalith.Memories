@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -116,6 +118,28 @@ class BuiltPackagesContractTests(unittest.TestCase):
         images = validator.validate_container_inventory(REPO_ROOT, CANONICAL_CONTAINERS)
         self.assertEqual(10, len(packages))
         self.assertEqual(5, len(images))
+
+    def test_access_telemetry_contracts_is_packable_only_for_private_candidates(self) -> None:
+        name = "Hexalith.Memories.AccessTelemetry.Contracts"
+        contracts = f"src/{name}/{name}.csproj"
+        inventory = json.loads(CANONICAL_PACKAGES.read_text(encoding="utf-8"))
+        self.assertIn(contracts, inventory["nonPackableProjects"])
+
+        cases = [(contracts, flag, "false") for flag in (None, "false", "1")]
+        cases.append((contracts, "true", "true"))
+        cases.extend((path, "true", "false") for path in inventory["nonPackableProjects"] if path != contracts)
+        env = os.environ.copy()
+        env.pop("HexalithCandidatePackages", None)
+        for project, flag, expected in cases:
+            with self.subTest(project=project, candidate=flag):
+                command = [
+                    "dotnet", "msbuild", project, "-nologo", "-p:Configuration=Release",
+                    "-getProperty:IsPackable",
+                ]
+                if flag is not None:
+                    command.append(f"-p:HexalithCandidatePackages={flag}")
+                actual = subprocess.check_output(command, cwd=REPO_ROOT, env=env, text=True, timeout=30)
+                self.assertEqual(expected, actual.strip().lower())
 
     def test_synthetic_repo_enforces_unconditional_is_packable_and_complete_src_inventory(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
