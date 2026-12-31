@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.Activities.Tenants;
 using System.Diagnostics;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Infrastructure;
@@ -56,6 +57,7 @@ public sealed partial class VerifyTenantActivity : WorkflowActivity<TenantProvis
         string syntacticIndex = IndexSchemaDefinitions.GetSyntacticIndexName(input.TenantId);
         try
         {
+            ActivityAuthority.Checkpoint();
             RedisResult syntacticInfo = await db.ExecuteAsync("FT.INFO", syntacticIndex).ConfigureAwait(false);
             if (!IndexSchemaDefinitions.TryGetDocumentCount(syntacticInfo, out int syntacticDocumentCount))
             {
@@ -75,6 +77,7 @@ public sealed partial class VerifyTenantActivity : WorkflowActivity<TenantProvis
         string semanticIndex = IndexSchemaDefinitions.GetSemanticIndexName(input.TenantId);
         try
         {
+            ActivityAuthority.Checkpoint();
             RedisResult semanticInfo = await db.ExecuteAsync("FT.INFO", semanticIndex).ConfigureAwait(false);
             if (!IndexSchemaDefinitions.TryGetDocumentCount(semanticInfo, out int semanticDocumentCount))
             {
@@ -94,6 +97,7 @@ public sealed partial class VerifyTenantActivity : WorkflowActivity<TenantProvis
         try
         {
             NFalkorDB.FalkorDB falkor = new(_falkorDb.GetDatabase());
+            ActivityAuthority.Checkpoint();
             NFalkorDB.ResultSet result = await falkor.SelectGraph(input.TenantId).QueryAsync("MATCH (n) RETURN count(n)")
                 .ConfigureAwait(false);
 

@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Activities.Cases;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.EventStore;
 
@@ -20,7 +21,7 @@ internal sealed class DeleteCaseRouteMappingsActivity(
         ArgumentNullException.ThrowIfNull(input);
 
         _ = await mappingStore
-            .DeleteCaseMappingsAsync(input.TenantId, input.CaseId, CancellationToken.None)
+            .DeleteCaseMappingsAsync(input.TenantId, input.CaseId, ActivityAuthority.Token)
             .ConfigureAwait(false);
         cacheInvalidator.InvalidateCaseRoutes(input.TenantId, input.CaseId);
         return true;

@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Activities.Tenants;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Tenants;
@@ -34,7 +35,7 @@ public sealed class UpdateTenantStatusActivity : WorkflowActivity<TenantStatusUp
         await _registry.UpdateTenantStatusAsync(
                 input.TenantId,
                 input.Status,
-                CancellationToken.None,
+                ActivityAuthority.Token,
                 input.WorkflowInstanceId,
                 input.ActorId)
             .ConfigureAwait(false);

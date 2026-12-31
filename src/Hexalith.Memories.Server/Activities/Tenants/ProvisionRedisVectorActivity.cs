@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.Activities.Tenants;
 using System.Diagnostics;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Infrastructure;
@@ -54,6 +55,7 @@ public sealed partial class ProvisionRedisVectorActivity : WorkflowActivity<Tena
 
         try
         {
+            ActivityAuthority.Checkpoint();
             ft.Create(
                 indexName,
                 IndexSchemaDefinitions.CreateSemanticParams(input.TenantId),
@@ -75,6 +77,7 @@ public sealed partial class ProvisionRedisVectorActivity : WorkflowActivity<Tena
 
         try
         {
+            ActivityAuthority.Checkpoint();
             ft.Create(
                 nlIndexName,
                 IndexSchemaDefinitions.CreateNaturalLanguageSemanticParams(input.TenantId),
@@ -101,6 +104,7 @@ public sealed partial class ProvisionRedisVectorActivity : WorkflowActivity<Tena
 
     private static void EnsureSemanticSchemaMatches(IDatabase db, string indexName, string tenantId, int expectedDimensions)
     {
+        ActivityAuthority.Checkpoint();
         RedisResult info = db.Execute("FT.INFO", indexName);
         IReadOnlyList<string> problems = IndexSchemaDefinitions.DescribeVectorSchemaProblems(
             info,
@@ -117,6 +121,7 @@ public sealed partial class ProvisionRedisVectorActivity : WorkflowActivity<Tena
 
     private static void EnsureNaturalLanguageSemanticSchemaMatches(IDatabase db, string indexName, string tenantId, int expectedDimensions)
     {
+        ActivityAuthority.Checkpoint();
         RedisResult info = db.Execute("FT.INFO", indexName);
         IReadOnlyList<string> problems = IndexSchemaDefinitions.DescribeVectorSchemaProblems(
             info,
@@ -135,6 +140,7 @@ public sealed partial class ProvisionRedisVectorActivity : WorkflowActivity<Tena
     {
         try
         {
+            ActivityAuthority.Checkpoint();
             _ = db.Execute("FT.ALIASADD", aliasName, indexName);
         }
         catch (RedisServerException ex) when (ex.Message.Contains("alias already exists", StringComparison.OrdinalIgnoreCase)

@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Activities.Restore;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Server.Import;
 using Hexalith.Memories.Server.Admission;
@@ -40,8 +41,8 @@ internal sealed class RestoreReindexBatchActivity
             throw new ArgumentOutOfRangeException(nameof(input), "Restore re-index batch size must be between 1 and 100.");
         }
 
-        await _stagingStore.RenewAsync(input.StagingKey, CancellationToken.None).ConfigureAwait(false);
-        if (!await _stagingStore.OwnsRestoreLeaseAsync(input.StagingKey, CancellationToken.None).ConfigureAwait(false))
+        await _stagingStore.RenewAsync(input.StagingKey, ActivityAuthority.Token).ConfigureAwait(false);
+        if (!await _stagingStore.OwnsRestoreLeaseAsync(input.StagingKey, ActivityAuthority.Token).ConfigureAwait(false))
         {
             throw new ImportEnvelopeException(
                 "RESTORE_LEASE_LOST",
@@ -49,7 +50,7 @@ internal sealed class RestoreReindexBatchActivity
         }
 
         IReadOnlyList<string> ids = await _stagingStore
-            .ReadReindexIdsAsync(input.StagingKey, input.Offset, input.BatchSize, CancellationToken.None)
+            .ReadReindexIdsAsync(input.StagingKey, input.Offset, input.BatchSize, ActivityAuthority.Token)
             .ConfigureAwait(false);
         if (ids.Count != input.BatchSize)
         {
@@ -62,8 +63,9 @@ internal sealed class RestoreReindexBatchActivity
         {
             await using WorkAdmissionLease? lease = _admission is null
                 ? null
-                : await _admission.TryAcquireAsync(input.TenantId, WorkKind.Recovery, CancellationToken.None).ConfigureAwait(false)
+                : await _admission.TryAcquireAsync(input.TenantId, WorkKind.Recovery, ActivityAuthority.Token).ConfigureAwait(false)
                     ?? throw new WorkAdmissionRefusedException();
+            ActivityAuthority.Checkpoint();
             RestoreReindexResult result = await _reindexUnit
                 .ReindexOneAsync(new RestoreReindexInput(input.TenantId, memoryUnitId))
                 .ConfigureAwait(false);

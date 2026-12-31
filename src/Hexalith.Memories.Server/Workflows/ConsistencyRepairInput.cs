@@ -9,4 +9,8 @@ namespace Hexalith.Memories.Server.Workflows;
 /// <param name="TenantId">The tenant to repair.</param>
 /// <param name="BatchSize">Per-batch fan-out size (must be in [10, 5000]).</param>
 /// <param name="IncludeUnrepairable">When <c>true</c>, record entries even for Unrepairable discrepancies.</param>
-public sealed record ConsistencyRepairInput(string TenantId, int BatchSize = 500, bool IncludeUnrepairable = false);
+public sealed record ConsistencyRepairInput(string TenantId, int BatchSize = 500, bool IncludeUnrepairable = false)
+{
+    /// <summary>Gets the server-protected tenant and principal binding for this workflow instance.</summary>
+    public string? WorkflowAuthority { get; init; }
+}

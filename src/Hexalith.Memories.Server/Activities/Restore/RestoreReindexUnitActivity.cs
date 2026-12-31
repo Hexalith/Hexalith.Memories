@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.Activities.Restore;
 using System.Runtime.InteropServices;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Ingestion;
@@ -101,7 +102,7 @@ internal sealed class RestoreReindexUnitActivity : WorkflowActivity<RestoreReind
         string? cloudEventSubject = fields[5].HasValue ? fields[5].ToString() : null;
 
         TenantEmbeddingConfig config = await _tenantEmbeddingConfigProvider
-            .GetAsync(input.TenantId, CancellationToken.None)
+            .GetAsync(input.TenantId, ActivityAuthority.Token)
             .ConfigureAwait(false);
 
         // Story 26.2 review (P3): the target tenant's embedding config must match the export's attribution.
@@ -137,11 +138,11 @@ internal sealed class RestoreReindexUnitActivity : WorkflowActivity<RestoreReind
 
         // AC5: the tenant's semantic vector index must be provisioned (with matching dimensions) before writing.
         await _readinessVerifier
-            .EnsureReadyAsync(db, input.TenantId, TenantIndexFamily.Semantic, config.Dimensions, CancellationToken.None)
+            .EnsureReadyAsync(db, input.TenantId, TenantIndexFamily.Semantic, config.Dimensions, ActivityAuthority.Token)
             .ConfigureAwait(false);
 
         EmbeddingMigrationWriteAuthority migrationAuthority = await EmbeddingMigrationMarkerReader
-            .ReadWriteAuthorityAsync(db, input.TenantId, CancellationToken.None)
+            .ReadWriteAuthorityAsync(db, input.TenantId, ActivityAuthority.Token)
             .ConfigureAwait(false);
         EmbeddingMigrationMarkerReader.EnsureWriteMatchesMarker(
             migrationAuthority.Marker,
@@ -157,9 +158,9 @@ internal sealed class RestoreReindexUnitActivity : WorkflowActivity<RestoreReind
                 $"Re-indexing restored memory unit '{input.MemoryUnitId}' produced zero semantic chunks.");
         }
 
-        await _embeddingClient.PrimeApiKeyAsync(input.TenantId, config, CancellationToken.None).ConfigureAwait(false);
+        await _embeddingClient.PrimeApiKeyAsync(input.TenantId, config, ActivityAuthority.Token).ConfigureAwait(false);
         IReadOnlyList<float[]> vectors = await _embeddingClient
-            .GenerateBatchAsync(chunks.Select(static c => c.Text).ToArray(), input.TenantId, config, CancellationToken.None)
+            .GenerateBatchAsync(chunks.Select(static c => c.Text).ToArray(), input.TenantId, config, ActivityAuthority.Token)
             .ConfigureAwait(false);
         if (vectors.Count != chunks.Count)
         {
@@ -207,6 +208,7 @@ internal sealed class RestoreReindexUnitActivity : WorkflowActivity<RestoreReind
                 hashEntries.Add(new HashEntry("cloudeventSubject", cloudEventSubject));
             }
 
+            ActivityAuthority.Checkpoint();
             bool written = await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, chunkKey, [.. hashEntries], false,
                 migrationAuthority: migrationAuthority, family: Hexalith.Memories.EventStore.Keys.KeyFamily.RawVector).ConfigureAwait(false);
             if (!written)

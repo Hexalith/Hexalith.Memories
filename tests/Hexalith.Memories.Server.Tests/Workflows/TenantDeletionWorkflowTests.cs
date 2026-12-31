@@ -60,14 +60,15 @@ public class TenantDeletionWorkflowTests
     }
 
     [Theory]
-    [InlineData(null)]
-    [InlineData(TenantStatus.Active)]
-    [InlineData(TenantStatus.Failed)]
-    [InlineData(TenantStatus.Provisioning)]
-    public async Task DeletionWorkflow_MissingClaimStopsBeforeCleanup(TenantStatus? status)
+    [InlineData(null, TestTenantId)]
+    [InlineData(TenantStatus.Active, TestTenantId)]
+    [InlineData(TenantStatus.Failed, TestTenantId)]
+    [InlineData(TenantStatus.Provisioning, TestTenantId)]
+    [InlineData(TenantStatus.Deleting, "other-tenant")]
+    public async Task DeletionWorkflow_MissingClaimStopsBeforeCleanup(TenantStatus? status, string returnedTenantId)
     {
         WorkflowContext context = CreateContext();
-        TenantInfo? tenant = status is null ? null : new(TestTenantId, "Test", status.Value, DateTimeOffset.UtcNow);
+        TenantInfo? tenant = status is null ? null : new(returnedTenantId, "Test", status.Value, DateTimeOffset.UtcNow);
         context.CallActivityAsync<TenantInfo?>(
             nameof(GetTenantRegistryActivity), Arg.Any<TenantDeletionInput>(), Arg.Any<WorkflowTaskOptions>())
             .Returns(tenant);
@@ -279,17 +280,45 @@ public class TenantDeletionWorkflowTests
     [InlineData("tenant")]
     [InlineData("workflow")]
     [InlineData("principal")]
+    [InlineData("fingerprint")]
+    [InlineData("revision")]
+    [InlineData("blank-instance")]
+    [InlineData("prefix-collision")]
     public async Task DeletionWorkflow_InvalidBindingStopsBeforeActivities(string mismatch)
     {
         WorkflowContext context = CreateContext();
         TenantDeletionInput input = BoundInput();
-        input = mismatch switch
+        switch (mismatch)
         {
-            "missing" => new(TestTenantId),
-            "tenant" => input with { TenantId = "tenant-2" },
-            "workflow" => input with { WorkflowInstanceId = "delete-tenant-1-different" },
-            _ => input with { InitiationEvidence = input.InitiationEvidence! with { InitiatingPrincipal = "" } },
-        };
+            case "missing":
+                input = new(TestTenantId);
+                break;
+            case "tenant":
+                // Isolate BoundTenantId mismatch while keeping context.InstanceId valid for input.TenantId.
+                input = input with { InitiationEvidence = input.InitiationEvidence! with { BoundTenantId = "tenant-2" } };
+                break;
+            case "workflow":
+                input = input with { WorkflowInstanceId = "delete-tenant-1-different" };
+                break;
+            case "principal":
+                input = input with { InitiationEvidence = input.InitiationEvidence! with { InitiatingPrincipal = "" } };
+                break;
+            case "fingerprint":
+                input = input with { InitiationEvidence = input.InitiationEvidence! with { IdentityFingerprint = "not-hex" } };
+                break;
+            case "revision":
+                input = input with { InitiationEvidence = input.InitiationEvidence! with { OperatorArtifactRevision = 0 } };
+                break;
+            case "blank-instance":
+                context.InstanceId.Returns("");
+                input = input with { WorkflowInstanceId = "" };
+                break;
+            case "prefix-collision":
+                context.InstanceId.Returns("delete-tenant-1-extra-1");
+                input = input with { WorkflowInstanceId = "delete-tenant-1-extra-1" };
+                break;
+        }
+
         var result = await new TenantDeletionWorkflow().RunAsync(context, input);
         result.Status.ShouldBe(TenantStatus.Failed);
         context.ReceivedCalls().ShouldNotContain(call => call.GetMethodInfo().Name == "CallActivityAsync");

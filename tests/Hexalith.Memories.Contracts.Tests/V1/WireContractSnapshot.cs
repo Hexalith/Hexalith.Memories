@@ -646,7 +646,8 @@ internal sealed class WireContractSnapshot(JsonSerializerOptions options)
 
         if (type == typeof(string))
         {
-            return "wire probe";
+            // The same probe must be a valid tenant identifier in constructor-validated inputs.
+            return "wire-probe";
         }
 
         if (type == typeof(DateTimeOffset))

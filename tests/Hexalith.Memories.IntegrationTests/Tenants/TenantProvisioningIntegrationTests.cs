@@ -12,6 +12,7 @@ using System.Text.Json;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
+using Hexalith.Memories.Server.Authentication.Durable;
 using Hexalith.Memories.Server.Authentication.OperatorArtifact;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Serialization;
@@ -30,6 +31,15 @@ using StackExchange.Redis;
 [Trait("Category", "Integration")]
 public sealed class TenantProvisioningIntegrationTests(AspireIngestionPipelineFixture fixture)
 {
+    private TenantProvisioningWorkflowInput Bind(TenantProvisioningWorkflowInput input)
+    {
+        var evidence = input.InitiationEvidence.ShouldNotBeNull();
+        var binding = new WorkflowBinding(input.TenantId, evidence.InitiatingPrincipal,
+            Operator: evidence.Identity, Revision: evidence.OperatorArtifactRevision);
+        return input with { WorkflowAuthority = binding.Seal(fixture.WorkflowKeys,
+            nameof(TenantProvisioningWorkflow), input.WorkflowInstanceId.ShouldNotBeNull()) };
+    }
+
     [Fact]
     public async Task GrantAmendmentDispatch_VerifiesExactRetriesAndPreservesTheOtherTenant()
     {
@@ -52,7 +62,7 @@ public sealed class TenantProvisioningIntegrationTests(AspireIngestionPipelineFi
         };
         using HttpClient dapr = fixture.CreateDaprSidecarClient(fixture.DaprSidecarHttpEndpoint);
         using HttpResponseMessage start = await dapr.PostAsJsonAsync(
-            $"/v1.0/workflows/dapr/{nameof(TenantProvisioningWorkflow)}/start?instanceID={instanceId}", legacy, ct);
+            $"/v1.0/workflows/dapr/{nameof(TenantProvisioningWorkflow)}/start?instanceID={instanceId}", Bind(legacy), ct);
         start.StatusCode.ShouldBe(HttpStatusCode.Accepted, await start.Content.ReadAsStringAsync(ct));
         while ((await fixture.GetTenantRegistryEntryAsync(tenant, ct))?.Tenant.Status != TenantStatus.Active)
         {
@@ -253,10 +263,10 @@ public sealed class TenantProvisioningIntegrationTests(AspireIngestionPipelineFi
 
         using HttpClient dapr = fixture.CreateDaprSidecarClient(fixture.DaprSidecarHttpEndpoint);
         using HttpResponseMessage started = await dapr.PostAsJsonAsync(
-            $"/v1.0/workflows/dapr/{nameof(TenantProvisioningWorkflow)}/start?instanceID={instanceId}", input, ct);
+            $"/v1.0/workflows/dapr/{nameof(TenantProvisioningWorkflow)}/start?instanceID={instanceId}", Bind(input), ct);
         started.StatusCode.ShouldBe(HttpStatusCode.Accepted, await started.Content.ReadAsStringAsync(ct));
 
-        TenantProvisioningResult rejected;
+        TenantProvisioningResult? rejected = null;
         while (true)
         {
             using HttpResponseMessage response = await dapr.GetAsync($"/v1.0/workflows/dapr/{instanceId}", ct);
@@ -264,6 +274,12 @@ public sealed class TenantProvisioningIntegrationTests(AspireIngestionPipelineFi
             {
                 JsonElement state = await response.Content.ReadFromJsonAsync<JsonElement>(ct);
                 string runtimeStatus = state.GetProperty("runtimeStatus").GetString().ShouldNotBeNull();
+                if (runtimeStatus == "FAILED" && scenario is "wrong-revision" or "wrong-operator")
+                {
+                    state.ToString().ShouldContain("Workflow authority unavailable.");
+                    break;
+                }
+
                 runtimeStatus.ShouldNotBe("FAILED", state.ToString());
                 runtimeStatus.ShouldNotBe("TERMINATED", state.ToString());
                 if (runtimeStatus == "COMPLETED")
@@ -280,8 +296,15 @@ public sealed class TenantProvisioningIntegrationTests(AspireIngestionPipelineFi
             await Task.Delay(TimeSpan.FromMilliseconds(250), ct);
         }
 
-        rejected.Status.ShouldBe(TenantStatus.Failed);
-        rejected.ErrorCode.ShouldBe("OPERATOR_FORBIDDEN");
+        if (scenario is "wrong-revision" or "wrong-operator")
+        {
+            rejected.ShouldBeNull();
+        }
+        else
+        {
+            rejected.ShouldNotBeNull().Status.ShouldBe(TenantStatus.Failed);
+            rejected.ErrorCode.ShouldBe("OPERATOR_FORBIDDEN");
+        }
         (await fixture.GetTenantRegistryEntryAsync(tenantId, ct)).ShouldBeNull();
         await AssertIndexPresenceAsync(tenantId, expected: false, ct);
         (await fixture.FalkorDbConnection.GetDatabase().KeyExistsAsync(tenantId).WaitAsync(ct)).ShouldBeFalse();
@@ -302,7 +325,7 @@ public sealed class TenantProvisioningIntegrationTests(AspireIngestionPipelineFi
         const string principal = "system:integration-test-provisioning-operator";
         var evidence = new ProvisioningInitiationEvidence(principal, 1, OperatorLifecycleOperation.TenantProvisioning, tenantId)
         {
-            Identity = new("https://integration.test", "integration-test-provisioning-operator"),
+            Identity = new(AspireIngestionPipelineFixture.ServerDevIssuer, "integration-test-provisioning-operator"),
         };
         var input = new TenantProvisioningWorkflowInput(tenantId, "Reconciliation canary", 384, evidence)
         {
@@ -325,7 +348,7 @@ public sealed class TenantProvisioningIntegrationTests(AspireIngestionPipelineFi
         seeded.StatusCode.ShouldBe(HttpStatusCode.NoContent, await seeded.Content.ReadAsStringAsync(ct));
         string workflowUrl = $"/v1.0/workflows/dapr/{instanceId}";
         using HttpResponseMessage started = await dapr.PostAsJsonAsync(
-            $"/v1.0/workflows/dapr/{nameof(TenantProvisioningWorkflow)}/start?instanceID={instanceId}", input, ct);
+            $"/v1.0/workflows/dapr/{nameof(TenantProvisioningWorkflow)}/start?instanceID={instanceId}", Bind(input), ct);
         started.StatusCode.ShouldBe(HttpStatusCode.Accepted, await started.Content.ReadAsStringAsync(ct));
 
         string expectedMarker = $"AwaitingMutationReconciliation:Failed:1:{token}";

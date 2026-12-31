@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Activities.Cases;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Server.Graph;
 
@@ -26,6 +27,7 @@ internal sealed class ProjectCaseGraphActivity(
             input.Name,
             input.TenantId,
             input.CreatedAt);
+        ActivityAuthority.Checkpoint();
         await falkor.SelectGraph(input.TenantId).QueryAsync(query, parameters).ConfigureAwait(false);
         return true;
     }

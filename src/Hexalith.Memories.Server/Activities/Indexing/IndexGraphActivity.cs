@@ -5,6 +5,7 @@ using Hexalith.Memories.Server.Activities;
 using System.Text.Json;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Graph;
@@ -83,9 +84,10 @@ public sealed partial class IndexGraphActivity : WorkflowTraceLinkedActivity<Ind
                         .WaitAsync(GraphOperationTimeout)
                         .ConfigureAwait(false);
                 },
-                CancellationToken.None, projection: input).ConfigureAwait(false);
+                ActivityAuthority.Token, projection: input).ConfigureAwait(false);
             if (acknowledged is null || !acknowledged.Any())
             {
+                ActivityAuthority.Checkpoint();
                 var check = _graphQueryBuilder.BuildCheckSupersededProjection(input);
                 if (!(await falkor.SelectGraph(graphId).QueryAsync(check.Query, check.Parameters)
                     .WaitAsync(GraphOperationTimeout).ConfigureAwait(false)).Any())
@@ -142,7 +144,7 @@ public sealed partial class IndexGraphActivity : WorkflowTraceLinkedActivity<Ind
             edges.Add(_graphQueryBuilder.BuildMergeEdge(input.CorrelationId, input.MemoryUnitId, EdgeType.CorrelatedWith, EdgeTypeDefaults.CorrelatedWith, EdgeOrigin.Explicit));
         }
 
-        string? writeIdentity = await TenantIngestionOwnership.TryBeginOperationAsync(ownershipStore, input.TenantId, CancellationToken.None, input).ConfigureAwait(false);
+        string? writeIdentity = await TenantIngestionOwnership.TryBeginOperationAsync(ownershipStore, input.TenantId, ActivityAuthority.Token, input).ConfigureAwait(false);
         if (writeIdentity is null)
         {
             return new IndexResult("graph", input.MemoryUnitId, input.TenantId);
@@ -151,6 +153,7 @@ public sealed partial class IndexGraphActivity : WorkflowTraceLinkedActivity<Ind
         bool pending = false;
         async Task<NFalkorDB.ResultSet> ExecuteAsync((string Query, IDictionary<string, object> Parameters) command)
         {
+            ActivityAuthority.Checkpoint();
             pending = true;
             try
             {
@@ -179,7 +182,7 @@ public sealed partial class IndexGraphActivity : WorkflowTraceLinkedActivity<Ind
         {
             if (!pending)
             {
-                await TenantIngestionOwnership.CompleteOperationAsync(ownershipStore, input.TenantId, writeIdentity, CancellationToken.None).ConfigureAwait(false);
+                await TenantIngestionOwnership.CompleteOperationAsync(ownershipStore, input.TenantId, writeIdentity).ConfigureAwait(false);
             }
         }
 
@@ -276,7 +279,7 @@ public sealed partial class IndexGraphActivity : WorkflowTraceLinkedActivity<Ind
                 input.TenantId,
                 input.MemoryUnitId,
                 WorkflowPayloadKind.ExtractedText,
-                CancellationToken.None)
+                ActivityAuthority.Token)
             .ConfigureAwait(false);
         return System.Text.Encoding.UTF8.GetString(contentBytes);
     }

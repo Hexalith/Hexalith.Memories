@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Activities.Tenants;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Server.Tenants;
 
@@ -24,6 +25,6 @@ internal sealed class ReconcileTenantProvisioningMutationActivity(TenantRegistry
         }
 
         return registry.ReconcileProvisioningMutationAsync(
-            input.TenantId, context.InstanceId, input.InitiatingPrincipal, input.TerminalStatus, input.MutationToken, CancellationToken.None);
+            input.TenantId, context.InstanceId, input.InitiatingPrincipal, input.TerminalStatus, input.MutationToken, ActivityAuthority.Token);
     }
 }

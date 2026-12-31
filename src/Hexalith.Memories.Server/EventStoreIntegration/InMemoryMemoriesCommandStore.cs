@@ -23,6 +23,24 @@ internal sealed class InMemoryMemoriesCommandStore : IMemoriesCommandStore, IAcc
     private readonly ConcurrentDictionary<string, (string OperationId, string Payload)> _entries = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string TenantId, string UnitId), (string OperationId, string Payload, long Sequence, string ActorId)> _ingestions = new();
     private readonly Dictionary<string, MemoriesTenantAggregateState> _tenants = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTimeOffset> _statusChanges = new(StringComparer.Ordinal);
+
+    /// <summary>Reads committed lifecycle state under the same lock as the development command handler.
+    /// This read cannot grant workload membership.</summary>
+    internal CommittedTenantAdmissionState? ReadWorkflowTenant(string tenant)
+    {
+        TimeProvider clock = TimeProvider.System;
+        long timestamp = clock.GetTimestamp();
+        DateTimeOffset observed = clock.GetUtcNow();
+        lock (_tenants)
+        {
+            return _tenants.TryGetValue(tenant, out var state) && state.TenantId == tenant
+                && _statusChanges.TryGetValue(tenant, out var changed)
+                    ? new(state.Status, [], null, null, ObservedAtUtc: observed,
+                        LastCommittedChangeAtUtc: changed, ObservedTimestamp: timestamp)
+                    : null;
+        }
+    }
     private int _mutationCount;
 
     /// <summary>Gets the number of distinct authoritative mutations accepted by this store.</summary>
@@ -92,9 +110,11 @@ internal sealed class InMemoryMemoriesCommandStore : IMemoriesCommandStore, IAcc
                         state = new MemoriesTenantAggregateState();
                         state.Apply(registered);
                         _tenants.Add(tenantId, state);
+                        _statusChanges[tenantId] = registered.RegisteredAt;
                         break;
                     case TenantLifecycleStatusUpdatedEvent updated:
                         state!.Apply(updated);
+                        _statusChanges[tenantId] = updated.UpdatedAt;
                         break;
                 }
             }

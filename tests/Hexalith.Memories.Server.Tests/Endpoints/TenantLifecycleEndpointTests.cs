@@ -202,9 +202,24 @@ public sealed class TenantLifecycleEndpointTests : IDisposable
             new TenantInfo(TenantId, TenantId, TenantStatus.Active, DateTimeOffset.UtcNow),
             WorkflowInstanceId: null);
         string etag = "active";
+        int reservations = 0;
+        TenantDeletionEvidence? reservedEvidence = null;
         _factory.DaprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>(
                 StateStore, StateKey, cancellationToken: Arg.Any<CancellationToken>())
             .Returns(_ => ((StoredTenantRegistryEntry?)persisted, etag));
+        _factory.DaprClient.TrySaveStateAsync(
+                StateStore, StateKey, Arg.Any<StoredTenantRegistryEntry>(),
+                Arg.Any<string>(), Arg.Is<StateOptions>(o => o.Concurrency == ConcurrencyMode.FirstWrite),
+                cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                call.ArgAt<string>(3).ShouldBe(etag);
+                reservations++;
+                persisted = call.Arg<StoredTenantRegistryEntry>();
+                reservedEvidence = persisted.DeletionEvidence;
+                etag = "reserved";
+                return Task.FromResult(true);
+            });
         _factory.DaprClient.TrySaveStateAsync(
                 StateStore, StateKey, Arg.Any<StoredTenantRegistryEntry>(),
                 Arg.Any<string>(), cancellationToken: Arg.Any<CancellationToken>())
@@ -241,6 +256,9 @@ public sealed class TenantLifecycleEndpointTests : IDisposable
 
         await AssertErrorAsync(response, HttpStatusCode.ServiceUnavailable, "DAPR_UNAVAILABLE");
         attemptedInstanceId.ShouldNotBeNullOrWhiteSpace();
+        reservations.ShouldBe(1);
+        reservedEvidence.ShouldNotBeNull();
+        persisted.DeletionEvidence.ShouldBe(reservedEvidence);
         await _factory.DaprClient.Received(grpc ? 0 : 1).TrySaveStateAsync(
             StateStore, StateKey, Arg.Is<StoredTenantRegistryEntry>(entry => entry.Tenant.Status == TenantStatus.Active),
             "deleting", cancellationToken: Arg.Any<CancellationToken>());

@@ -19,7 +19,7 @@ public static partial class IngestionWorkflowDeterminismGuardTests
         string repoRoot = ResolveRepoRoot();
         (string RelativePath, int Line, string Method, string NameExpression)[] expected =
         [
-            ("src/Hexalith.Memories.Server/Activities/Cases/ScheduleAnnotationIngestionActivity.cs", 95, "direct", "nameof(IngestionWorkflow)"),
+            ("src/Hexalith.Memories.Server/Activities/Cases/ScheduleAnnotationIngestionActivity.cs", 98, "direct", "nameof(IngestionWorkflow)"),
             ("src/Hexalith.Memories.Server/Ingestion/DaprIngestionWorkflowScheduler.cs", 435, "direct", "nameof(IngestionWorkflow)"),
             ("src/Hexalith.Memories.Server/Workflows/AnnotationProjectionWorkflow.cs", 47, "child", "nameof(IngestionWorkflow)"),
         ];
@@ -137,14 +137,14 @@ public static partial class IngestionWorkflowDeterminismGuardTests
             "if (ingestionInput.WorkflowConfiguration is null)",
             "ingestionInput = workflowConfigurationCapture.Apply(ingestionInput);");
         AssertOrdered(annotationActivity,
-            "await inventory.AcknowledgeAnnotationScheduleAsync(input.AnnotationMemoryUnitId, ingestionInput, sourceReference, CancellationToken.None)",
+            "await inventory.AcknowledgeAnnotationScheduleAsync(input.AnnotationMemoryUnitId, ingestionInput, sourceReference, ActivityAuthority.Token)",
             "return input.AnnotationMemoryUnitId;",
-            "await inventory.AdmitAsync(input.AnnotationMemoryUnitId, ingestionInput, CancellationToken.None, ownershipGeneration: input.OwnershipGeneration)",
-            "ingestionInput = await IngestionPayloadClaimCheck .PrepareAsync(payloadStore, input.AnnotationMemoryUnitId, ingestionInput)",
-            "await inventory.SetSchedulingAsync(ingestionInput.TenantId, ingestionInput.SourceUri, input.AnnotationMemoryUnitId, \"Unscheduled\", CancellationToken.None)",
-            "await inventory.SetSchedulingAsync(ingestionInput.TenantId, ingestionInput.SourceUri, input.AnnotationMemoryUnitId, \"Scheduling\", CancellationToken.None)",
+            "await inventory.AdmitAsync(input.AnnotationMemoryUnitId, ingestionInput, ActivityAuthority.Token, ownershipGeneration: input.OwnershipGeneration)",
+            "ingestionInput = await IngestionPayloadClaimCheck .PrepareAsync(payloadStore, input.AnnotationMemoryUnitId, ingestionInput, ActivityAuthority.Token)",
+            "await inventory.SetSchedulingAsync(ingestionInput.TenantId, ingestionInput.SourceUri, input.AnnotationMemoryUnitId, \"Unscheduled\", ActivityAuthority.Token)",
+            "await inventory.SetSchedulingAsync(ingestionInput.TenantId, ingestionInput.SourceUri, input.AnnotationMemoryUnitId, \"Scheduling\", ActivityAuthority.Token)",
             "await workflowClient.ScheduleNewWorkflowAsync( nameof(IngestionWorkflow), instanceId: input.AnnotationMemoryUnitId, input: ingestionInput)",
-            "await inventory.AcknowledgeAnnotationScheduleAsync(input.AnnotationMemoryUnitId, ingestionInput, ingestionInput.PayloadReference, CancellationToken.None)");
+            "await inventory.AcknowledgeAnnotationScheduleAsync(input.AnnotationMemoryUnitId, ingestionInput, ingestionInput.PayloadReference, ActivityAuthority.Token)");
         AssertOrdered(sourceInventory,
             "internal Task AcknowledgeAnnotationScheduleAsync(",
             "if (current.AdmissionClosed)",
@@ -153,6 +153,8 @@ public static partial class IngestionWorkflowDeterminismGuardTests
             "item with { SchedulingState = \"Scheduled\" }");
 
         AssertContains(annotationWorkflow, "ContentBytes = Encoding.UTF8.GetBytes(input.Content),");
+        AssertContains(annotationActivity, "WorkflowAuthority = input.ChildAuthority,");
+        AssertContains(annotationWorkflow, "WorkflowAuthority = input.ChildAuthority,");
         AssertContains(annotationWorkflow, "WorkflowConfiguration = input.WorkflowConfiguration,");
         AssertOrdered(
             annotationWorkflow,

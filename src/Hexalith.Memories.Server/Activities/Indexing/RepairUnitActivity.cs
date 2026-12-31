@@ -9,6 +9,7 @@ using System.Diagnostics;
 using System.Net;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Consistency;
@@ -80,7 +81,7 @@ public sealed partial class RepairUnitActivity : WorkflowActivity<RepairUnitInpu
         TenantIdGuard.Validate(input.TenantId);
         string memoryUnitId = ConsistencyInspectionService.NormalizeMemoryUnitId(input.MemoryUnitId);
 
-        CancellationToken ct = CancellationToken.None;
+        CancellationToken ct = ActivityAuthority.Token;
 
         // Short-circuit: if the stale recommendation is already Unrepairable and the caller
         // opted out of attempting it, surface the flag directly without re-probing.
@@ -303,15 +304,19 @@ public sealed partial class RepairUnitActivity : WorkflowActivity<RepairUnitInpu
                 return PresenceMap(false, false, false);
 
             case ConsistencyRepairRecommendation.ReIndexSemantic:
+                ActivityAuthority.Checkpoint();
                 await _semanticIndexer.ReIndexFromSyntacticAsync(tenantId, memoryUnitId, ct).ConfigureAwait(false);
                 return PresenceMap(true, true, true);
 
             case ConsistencyRepairRecommendation.ReIndexGraph:
+                ActivityAuthority.Checkpoint();
                 await _graphNodeMerger.ReMergeFromSyntacticAsync(tenantId, memoryUnitId, ct).ConfigureAwait(false);
                 return PresenceMap(true, true, true);
 
             case ConsistencyRepairRecommendation.ReIndexSemanticAndGraph:
+                ActivityAuthority.Checkpoint();
                 await _semanticIndexer.ReIndexFromSyntacticAsync(tenantId, memoryUnitId, ct).ConfigureAwait(false);
+                ActivityAuthority.Checkpoint();
                 await _graphNodeMerger.ReMergeFromSyntacticAsync(tenantId, memoryUnitId, ct).ConfigureAwait(false);
                 return PresenceMap(true, true, true);
 
@@ -359,6 +364,7 @@ public sealed partial class RepairUnitActivity : WorkflowActivity<RepairUnitInpu
     {
         FalkorDB falkor = new(_falkorDb.GetDatabase());
         (string query, IDictionary<string, object> parameters) = _graphQueryBuilder.BuildDeleteMemoryUnitNode(memoryUnitId);
+        ActivityAuthority.Checkpoint();
         await falkor.SelectGraph(tenantId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout, ct).ConfigureAwait(false);
     }
 

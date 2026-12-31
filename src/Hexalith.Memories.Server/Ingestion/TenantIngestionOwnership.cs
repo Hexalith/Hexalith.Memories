@@ -59,6 +59,7 @@ internal static class TenantIngestionOwnership
 
             // Preserve callers that return a scoped refusal on tenant erasure. Issuance
             // examines producer evidence only for live tenants, before retaining any keys.
+            token.ThrowIfCancellationRequested();
             return await db.ScriptEvaluateAsync(precondition + "\n" + tenantFence + "\n" + ownershipCheck + "\n" + retain + "\n" + script,
                 scriptKeys, arguments).WaitAsync(token).ConfigureAwait(false);
         }
@@ -91,6 +92,7 @@ internal static class TenantIngestionOwnership
     internal static async Task<string?> TryBeginOperationAsync(IDatabase db, string tenant, CancellationToken token,
         Workflows.Contracts.IndexInput? projection)
     {
+        token.ThrowIfCancellationRequested();
         string writeId = Guid.NewGuid().ToString("N");
         RedisKey[] keys = [Operations(tenant)];
         if (projection is not null)
@@ -108,7 +110,7 @@ internal static class TenantIngestionOwnership
             end
             if redis.call('SCARD',KEYS[1])>=4096 then return redis.error_reply('tenant-ingestion-operation-capacity') end
             """;
-        RedisResult admission = await WriteAsync(db, tenant, "return redis.call('SADD',KEYS[1],ARGV[1])", keys, [writeId], token,
+        RedisResult admission = await WriteAsync(db, tenant, "return redis.call('SADD',KEYS[1],ARGV[1])", keys, [writeId], CancellationToken.None,
             ownedKeyCount: 1, ownershipCheck: verify).ConfigureAwait(false);
         if (admission is null) { throw new InvalidOperationException("graph-projection-write-refused"); }
         if ((long)admission == -2) { return null; }
@@ -117,8 +119,8 @@ internal static class TenantIngestionOwnership
     }
 
     /// <summary>Settles one acknowledged or definitively rejected write, including after deletion admission closes.</summary>
-    internal static Task<bool> CompleteOperationAsync(IDatabase db, string tenant, string writeId, CancellationToken token)
-        => db.SetRemoveAsync(Operations(tenant), writeId).WaitAsync(token);
+    internal static Task<bool> CompleteOperationAsync(IDatabase db, string tenant, string writeId, CancellationToken token = default)
+        => db.SetRemoveAsync(Operations(tenant), writeId).WaitAsync(TimeSpan.FromSeconds(10), token);
 
     /// <summary>Runs one graph command with durable authority and settles only a known outcome.</summary>
     /// <param name="db">The Redis database that persists write authority.</param>
@@ -136,17 +138,25 @@ internal static class TenantIngestionOwnership
         Workflows.Contracts.IndexInput? projection = null)
     {
         string writeId = await BeginOperationAsync(db, tenant, token, projection).ConfigureAwait(false);
-        try { await write().WaitAsync(token).ConfigureAwait(false); }
+        // Resolve an already-issued command even when admission closes. Only the exact
+        // bookkeeping record may be settled after cancellation. Unknown outcomes stay pending.
+        if (token.IsCancellationRequested)
+        {
+            await CompleteOperationAsync(db, tenant, writeId).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+        }
+
+        try { await write().WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false); }
         catch (RedisServerException error) when (IsDefiniteGraphRejection(error))
         {
-            await CompleteOperationAsync(db, tenant, writeId, token).ConfigureAwait(false);
+            await CompleteOperationAsync(db, tenant, writeId).ConfigureAwait(false);
             throw;
         }
         catch (RedisServerException error) when (restoreRelationship is not null && IsMandatoryRelationshipRollback(error, restoreRelationship))
         {
             try
             {
-                await CompleteOperationAsync(db, tenant, writeId, token).ConfigureAwait(false);
+                await CompleteOperationAsync(db, tenant, writeId).ConfigureAwait(false);
             }
             catch (Exception settlementError)
             {
@@ -157,7 +167,8 @@ internal static class TenantIngestionOwnership
             throw;
         }
 
-        await CompleteOperationAsync(db, tenant, writeId, token).ConfigureAwait(false);
+        await CompleteOperationAsync(db, tenant, writeId).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
     }
 
     /// <summary>Recognizes the server's explicit command ACL denial, which proves that command could not execute.</summary>
@@ -169,6 +180,7 @@ internal static class TenantIngestionOwnership
     internal static async Task PurgeAsync(IConnectionMultiplexer redis, string tenant, IWorkflowPayloadStore? payloads, CancellationToken token)
     {
         IDatabase db = redis.GetDatabase();
+        token.ThrowIfCancellationRequested();
         await db.StringSetAsync(Fence(tenant), "1").WaitAsync(token).ConfigureAwait(false);
         if (await db.SetLengthAsync(Operations(tenant)).WaitAsync(token).ConfigureAwait(false) != 0)
         { throw new InvalidOperationException("tenant-ingestion-write-completion-unresolved"); }
@@ -190,7 +202,9 @@ internal static class TenantIngestionOwnership
             token.ThrowIfCancellationRequested();
             await db.KeyDeleteAsync(batch.Select(key => (RedisKey)key.ToString()).ToArray()).WaitAsync(token).ConfigureAwait(false);
         }
+        token.ThrowIfCancellationRequested();
         await db.KeyDeleteAsync([FileCandidates(tenant), SourceFences(tenant)]).WaitAsync(token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
         await db.KeyDeleteAsync(Key(tenant)).WaitAsync(token).ConfigureAwait(false);
     }
 

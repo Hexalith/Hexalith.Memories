@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.Activities.Tenants;
 using System.Diagnostics;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Infrastructure;
@@ -50,13 +51,14 @@ public sealed partial class ProvisionRediSearchActivity : WorkflowActivity<Tenan
         IDatabase db = _redis.GetDatabase();
         if (await db.KeyExistsAsync(Hexalith.Memories.Server.Ingestion.TenantIngestionOwnership.Fence(input.TenantId)).ConfigureAwait(false))
         { throw new DefinitiveProvisioningFailureException("tenant-ingestion-erased"); }
-        await Hexalith.Memories.Server.NaturalLanguage.RetryWorkflowHistory.AttestFreshCoverageAsync(db, input.TenantId, CancellationToken.None).ConfigureAwait(false);
+        await Hexalith.Memories.Server.NaturalLanguage.RetryWorkflowHistory.AttestFreshCoverageAsync(db, input.TenantId, ActivityAuthority.Token).ConfigureAwait(false);
         var ft = db.FT();
 
         string indexName = IndexSchemaDefinitions.GetSyntacticIndexName(input.TenantId);
 
         try
         {
+            ActivityAuthority.Checkpoint();
             ft.Create(
                 indexName,
                 IndexSchemaDefinitions.CreateSyntacticParams(input.TenantId),
@@ -80,6 +82,7 @@ public sealed partial class ProvisionRediSearchActivity : WorkflowActivity<Tenan
 
     private static void EnsureSyntacticSchemaMatches(IDatabase db, string indexName, string tenantId)
     {
+        ActivityAuthority.Checkpoint();
         RedisResult info = db.Execute("FT.INFO", indexName);
         List<string> problems = [];
 

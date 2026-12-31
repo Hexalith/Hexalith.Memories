@@ -18,6 +18,7 @@ using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Actors;
 using Hexalith.Memories.Server.Admission;
 using Hexalith.Memories.Server.Authentication;
+using Hexalith.Memories.Server.Authentication.Durable;
 using Hexalith.Memories.Server.Cases;
 using Hexalith.Memories.Server.Consistency;
 using Hexalith.Memories.Server.EventStoreIntegration;
@@ -75,7 +76,7 @@ internal static class CasesEndpoints
 
             Case created = await caseService.CreateCaseAsync(validatedInput, cancellationToken);
             return Results.Created(MemoriesRoutes.CaseLocation(tenantId, created.Id), created);
-        });
+        }).AddEndpointFilter(WorkflowAuthorityCapture.RequireSubjectAsync);
 
         app.MapGet(MemoriesRoutes.Cases, async (
             string tenantId,
@@ -376,7 +377,7 @@ internal static class CasesEndpoints
                     new { newWorkflowInstanceId = attempt.WorkflowInstanceId, memoryUnitId }),
                 _ => throw new InvalidOperationException($"Unsupported re-ingestion outcome '{attempt.Outcome}'."),
             };
-        });
+        }).AddEndpointFilter(WorkflowAuthorityCapture.RequireSubjectAsync);
 
         // Story 6.3 FR12: bulk re-ingestion. Per-unit failures are isolated — one missing or conflicted unit
         // does not abort the batch. Body: { "all": true, "limit": 50 } OR { "memoryUnitIds": ["a","b"] }.
@@ -434,7 +435,7 @@ internal static class CasesEndpoints
                 cancellationToken);
 
             return Results.Ok(response);
-        });
+        }).AddEndpointFilter(WorkflowAuthorityCapture.RequireSubjectAsync);
 
         app.MapGet(MemoriesRoutes.CaseActivity, async (
             string tenantId,
@@ -544,7 +545,7 @@ internal static class CasesEndpoints
                 scope.MarkUnhandledException(ex);
                 throw;
             }
-        });
+        }).AddEndpointFilter(WorkflowAuthorityCapture.RequireSubjectAsync);
 
         app.MapDelete(MemoriesRoutes.Case, async (
             string tenantId,
@@ -621,7 +622,7 @@ internal static class CasesEndpoints
                 scope.MarkUnhandledException(ex);
                 throw;
             }
-        });
+        }).AddEndpointFilter(WorkflowAuthorityCapture.RequireSubjectAsync);
 
         app.MapPost(MemoriesRoutes.CaseMemoryUnitAnnotations, async (
             string tenantId,
@@ -715,7 +716,7 @@ internal static class CasesEndpoints
                 scope.MarkUnhandledException(ex);
                 throw;
             }
-        });
+        }).AddEndpointFilter(WorkflowAuthorityCapture.RequireSubjectAsync);
 
         app.MapGet(MemoriesRoutes.CaseMemoryUnitAnnotations, async (
             string tenantId,

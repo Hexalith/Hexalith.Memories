@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.Activities.Cases;
 using Hexalith.Memories.Server.Ingestion;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.EventStoreIntegration;
@@ -35,7 +36,7 @@ internal sealed class DeleteCaseProjectionActivity(
 
         await new DeleteMemoryUnitProjectionActivity(redis, falkorDb, graphQueryBuilder, inventory,
             payloadStore: payloadStore, workflowClient: workflowClient, retryOptions: retryOptions, revisionReader: revisionReader)
-            .DeleteUnitsAsync(db, falkor, input.TenantId, input.CaseId, input.MemoryUnitIds, caseDeletion: true, failureDigests: input.FailureDigests).ConfigureAwait(false);
+            .DeleteUnitsAsync(db, falkor, input.TenantId, input.CaseId, input.MemoryUnitIds, token: ActivityAuthority.Token, caseDeletion: true, failureDigests: input.FailureDigests).ConfigureAwait(false);
 
         // A newly authorized candidate outside this request must first be discovered
         // and erased with its own proof. Close admission before removing the graph.
@@ -50,16 +51,19 @@ internal sealed class DeleteCaseProjectionActivity(
                 SourceInventoryStore.RetryCandidates(input.TenantId, input.CaseId), TenantIngestionOwnership.FileCandidates(input.TenantId)],
             [TenantIngestionOwnership.FileCandidateLimit(input.CaseId),
                 TenantIngestionOwnership.Operations(input.TenantId), TenantIngestionOwnership.ProjectionPrefix(input.CaseId)],
-            precondition: close, ownedKeyCount: 1).ConfigureAwait(false) != 1)
+            token: ActivityAuthority.Token, precondition: close, ownedKeyCount: 1).ConfigureAwait(false) != 1)
         {
             throw new InvalidOperationException("failed-unit-case-index-changed-during-erasure");
         }
 
         (string caseDelQuery, IDictionary<string, object> caseDelParams) = graphQueryBuilder.BuildDeleteCaseNode(input.CaseId);
+        ActivityAuthority.Checkpoint();
         await falkor.SelectGraph(input.TenantId).QueryAsync(caseDelQuery, caseDelParams).ConfigureAwait(false);
         (string siblingQuery, IDictionary<string, object> siblingParameters) = graphQueryBuilder.BuildDeleteSiblingCaseProjections(input.CaseId);
+        ActivityAuthority.Checkpoint();
         await falkor.SelectGraph(input.TenantId).QueryAsync(siblingQuery, siblingParameters).ConfigureAwait(false);
         string caseKey = $"{input.TenantId}:case:{input.CaseId}";
+        ActivityAuthority.Checkpoint();
         await db.KeyDeleteAsync([caseKey + ":members", caseKey + ":activity", caseKey + ":activity:summary", caseKey]).ConfigureAwait(false);
         return true;
     }

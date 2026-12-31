@@ -11,6 +11,7 @@ using Grpc.Core;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Contracts.V1.DerivedStores;
+using Hexalith.Memories.Server.Authentication.Durable;
 using Hexalith.Memories.Server.DerivedStores;
 using Hexalith.Memories.Server.Tenants;
 
@@ -167,7 +168,7 @@ public static class DerivedStoreEndpoints
 
         app.MapPost(MemoriesRoutes.DerivedStoreCorrections, async (
             RedisDerivedStoreService store,
-            DaprWorkflowClient workflowClient,
+            IDaprWorkflowClient workflowClient,
             TenantStatusGuard tenantGuard,
             string tenantId,
             StartDerivedStoreCorrectionRequest request,
@@ -205,7 +206,7 @@ public static class DerivedStoreEndpoints
             {
                 return ToError(exception);
             }
-        });
+        }).AddEndpointFilter(WorkflowAuthorityCapture.RequireSubjectAsync);
 
         app.MapGet(MemoriesRoutes.DerivedStoreCorrection, async (
             RedisDerivedStoreService store,

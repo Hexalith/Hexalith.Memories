@@ -94,4 +94,7 @@ public sealed record IngestionInput : IWorkflowTraceContextCarrier
 
     /// <summary>Gets the scheduler-owned reservation fence for this execution. Absent for direct children and historical inputs.</summary>
     public string? AdmissionFence { get; init; }
+
+    /// <summary>Gets the server-protected tenant and principal binding for this workflow instance.</summary>
+    public string? WorkflowAuthority { get; init; }
 }

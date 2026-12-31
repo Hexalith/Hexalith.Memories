@@ -10,6 +10,7 @@ using Hexalith.Memories.Server.Activities;
 using System.Text;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Ingestion;
@@ -45,7 +46,7 @@ public sealed class ExtractContentActivity : WorkflowTraceLinkedActivity<Extract
         ArgumentException.ThrowIfNullOrWhiteSpace(input.TenantId);
 
         await using IAsyncDisposable lease = await _gate
-            .AcquireAsync(input.TenantId, CancellationToken.None)
+            .AcquireAsync(input.TenantId, ActivityAuthority.Token)
             .ConfigureAwait(false);
 
         ExtractionInput effectiveInput = input;
@@ -57,13 +58,13 @@ public sealed class ExtractContentActivity : WorkflowTraceLinkedActivity<Extract
                     input.TenantId,
                     input.PayloadReference.MemoryUnitId,
                     input.PayloadReference.ContentKind,
-                    CancellationToken.None)
+                    ActivityAuthority.Token)
                 .ConfigureAwait(false);
             effectiveInput = input with { ContentBytes = sourceBytes };
         }
 
         // Let exceptions propagate — DAPR Workflow retry policy handles retries.
-        ExtractionResult result = await _client.ExtractAsync(effectiveInput).ConfigureAwait(false);
+        ExtractionResult result = await _client.ExtractAsync(effectiveInput, ActivityAuthority.Token).ConfigureAwait(false);
         if (_payloadStore is null)
         {
             return result;
@@ -75,7 +76,7 @@ public sealed class ExtractContentActivity : WorkflowTraceLinkedActivity<Extract
                 string.IsNullOrWhiteSpace(input.MemoryUnitId) ? input.SourceUri : input.MemoryUnitId,
                 WorkflowPayloadKind.ExtractedText,
                 Encoding.UTF8.GetBytes(result.ExtractedContent),
-                cancellationToken: CancellationToken.None)
+                cancellationToken: ActivityAuthority.Token)
             .ConfigureAwait(false);
 
         return result with

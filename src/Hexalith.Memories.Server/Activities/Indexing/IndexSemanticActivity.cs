@@ -10,6 +10,7 @@ using Hexalith.Memories.Server.Activities;
 using System.Runtime.InteropServices;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore.Keys;
@@ -65,7 +66,7 @@ public sealed class IndexSemanticActivity : WorkflowTraceLinkedActivity<IndexInp
         // Migration marker safety is per-write and independent of index-readiness memoization (AC8): it must run on
         // every invocation before any hash write, never skipped by the readiness cache.
         EmbeddingMigrationWriteAuthority migrationAuthority = await EmbeddingMigrationMarkerReader
-            .ReadWriteAuthorityAsync(db, input.TenantId, CancellationToken.None)
+            .ReadWriteAuthorityAsync(db, input.TenantId, ActivityAuthority.Token)
             .ConfigureAwait(false);
         EmbeddingMigrationMarkerReader.EnsureWriteMatchesMarker(
             migrationAuthority.Marker,
@@ -81,7 +82,7 @@ public sealed class IndexSemanticActivity : WorkflowTraceLinkedActivity<IndexInp
         if (input.Revision is null or { IsInitialPair: true })
         {
             await _readinessVerifier
-                .EnsureReadyAsync(db, input.TenantId, TenantIndexFamily.Semantic, input.EmbeddingDimensions, CancellationToken.None)
+                .EnsureReadyAsync(db, input.TenantId, TenantIndexFamily.Semantic, input.EmbeddingDimensions, ActivityAuthority.Token)
                 .ConfigureAwait(false);
         }
 
@@ -103,11 +104,13 @@ public sealed class IndexSemanticActivity : WorkflowTraceLinkedActivity<IndexInp
 
         if (input.Revision is { } revision)
         {
+            ActivityAuthority.Checkpoint();
             await SourcePublicationVisibility.WriteRevisionAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId, revision,
                 KeyFamily.RawVector, [(hashKey, [.. hashEntries])], input.SourceInventoryTracked, input.SourceUri, migrationAuthority).ConfigureAwait(false);
         }
         else
         {
+            ActivityAuthority.Checkpoint();
             await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, hashKey, [.. hashEntries],
                 input.SourceInventoryTracked, input.CaseId, input.SourceUri, migrationAuthority: migrationAuthority, family: KeyFamily.RawVector).ConfigureAwait(false);
         }

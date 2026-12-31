@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Activities.Tenants;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Infrastructure;
@@ -41,6 +42,7 @@ public sealed partial class DeleteRedisVectorActivity : WorkflowActivity<TenantD
         try
         {
             // DD flag deletes associated vector hashes under the index prefix
+            ActivityAuthority.Checkpoint();
             await db.ExecuteAsync("FT.DROPINDEX", indexName, "DD").ConfigureAwait(false);
             LogIndexDropped(_logger, indexName, input.TenantId);
         }
@@ -55,6 +57,7 @@ public sealed partial class DeleteRedisVectorActivity : WorkflowActivity<TenantD
 
         try
         {
+            ActivityAuthority.Checkpoint();
             await db.ExecuteAsync("FT.DROPINDEX", nlIndexName, "DD").ConfigureAwait(false);
             LogIndexDropped(_logger, nlIndexName, input.TenantId);
         }
@@ -67,6 +70,7 @@ public sealed partial class DeleteRedisVectorActivity : WorkflowActivity<TenantD
         {
             try
             {
+                ActivityAuthority.Checkpoint();
                 await db.ExecuteAsync("FT.DROPINDEX", stagingIndexName, "DD").ConfigureAwait(false);
                 LogIndexDropped(_logger, stagingIndexName, input.TenantId);
             }
@@ -81,6 +85,7 @@ public sealed partial class DeleteRedisVectorActivity : WorkflowActivity<TenantD
 
     private static async Task<IReadOnlyList<string>> ListTenantStagingIndexesAsync(IDatabase db, string tenantId)
     {
+        ActivityAuthority.Checkpoint();
         RedisResult listResult = await db.ExecuteAsync("FT._LIST").ConfigureAwait(false);
         RedisResult[]? items;
         try

@@ -7,6 +7,7 @@ namespace Hexalith.Memories.Server.EventStoreIntegration;
 
 using Hexalith.Memories.EventStore;
 using Hexalith.Memories.Server.Authentication;
+using Hexalith.Memories.Server.Authentication.Durable;
 using Hexalith.Memories.Server.Authentication.OperatorArtifact;
 using Hexalith.Memories.ServiceDefaults.Security;
 
@@ -18,6 +19,14 @@ internal sealed class PubSubDeliveryAdmission(
     TrustedInternalAdmission workloads,
     TimeProvider? clock) : IPubSubDeliveryAdmission
 {
+    private static readonly object _publisher = new();
+
+    /// <summary>Returns the admitted publisher only while the original channel proof remains fresh.</summary>
+    internal static WorkflowBinding? GetWorkflowBinding(HttpContext context)
+        => context.Items.TryGetValue(_publisher, out object? current)
+            && current is (WorkflowBinding binding, PubSubAdmissionFreshnessGuard guard) && guard.IsStillFresh()
+                ? binding : null;
+
     /// <inheritdoc />
     public async Task<PubSubDeliveryAdmissionResult> AdmitAsync(string? declaredTenantId, CancellationToken cancellationToken)
     {
@@ -98,6 +107,7 @@ internal sealed class PubSubDeliveryAdmission(
         }
 
         var freshness = new PubSubAdmissionFreshnessGuard(route, admitted, clock!, finalAdmittedUtc);
+        context.Items[_publisher] = (new WorkflowBinding(admitted.TenantId, admitted.CanonicalPrincipal, channel.AuthenticatedPublisher), freshness);
         return new PubSubDeliveryAdmissionResult(admitted.TenantId, false, null)
         {
             Freshness = freshness,

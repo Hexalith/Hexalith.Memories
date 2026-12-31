@@ -10,4 +10,7 @@ internal sealed record CaseDeletionProjectionInput(string TenantId, string CaseI
 {
     /// <summary>Gets the accepted failure digests. Null preserves earlier workflow histories.</summary>
     public Dictionary<string, string>? FailureDigests { get; init; }
+
+    /// <summary>Gets the server-protected tenant and principal binding for this workflow instance.</summary>
+    public string? WorkflowAuthority { get; init; }
 }

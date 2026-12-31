@@ -18,6 +18,7 @@ using Dapr;
 using Dapr.Client;
 using Dapr.Common.Serialization;
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 using Dapr.Workflow.Abstractions;
 using Dapr.Workflow.Worker;
 
@@ -154,8 +155,74 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
         body.ShouldContain(caller ? "OPERATOR_FORBIDDEN" : "OPERATOR_AUTHORITY_UNAVAILABLE");
         body.ShouldNotContain(TenantId);
         body.ShouldNotContain(AuthorizedSubject);
+        if (delete)
+        {
+            AccessTelemetryEvent audit = _factory.AuditLogs.AccessTelemetryCaptures
+                .Select(capture => capture.AuditEvent).OfType<AccessTelemetryEvent>().ShouldHaveSingleItem();
+            audit.EventId.ShouldBe(7515);
+            audit.TenantId.ShouldBe(RejectedTenant);
+            audit.ErrorCode.ShouldBe(caller ? "OPERATOR_FORBIDDEN" : "OPERATOR_AUTHORITY_UNAVAILABLE");
+        }
+
+        _factory.RedisDatabase.ReceivedCalls().ShouldBeEmpty();
+        _factory.FalkorDbDatabase.ReceivedCalls().ShouldBeEmpty();
         _workflowClient.ReceivedCalls().ShouldBeEmpty();
         _commandStore.ReceivedCalls().ShouldBeEmpty();
+        _factory.DaprClient.ReceivedCalls().ShouldNotContain(call =>
+            call.GetMethodInfo().Name.StartsWith("GetState", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Delete_ExpiredAfterTenantTagSet_RevertsAuditTenantTagToRejected()
+    {
+        ConfigureLifecycleOperators(_factory.DaprClient);
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        _factory.DaprClient.GetStateAsync<StoredTenantRegistryEntry?>("statestore", $"tenant-registry-{TenantId}",
+            cancellationToken: Arg.Any<CancellationToken>()).Returns(
+                new StoredTenantRegistryEntry(new(TenantId, "Test", TenantStatus.Deleting, clock.GetUtcNow()), $"delete-{TenantId}-1")
+                {
+                    DeletionEvidence = DeletionEvidence(TenantId),
+                });
+        _workflowClient.GetWorkflowStateAsync($"delete-{TenantId}-1")
+            .Returns(_ =>
+            {
+                clock.Advance(TimeSpan.FromSeconds(60));
+                return Task.FromResult<WorkflowState>(null!);
+            });
+        using WebApplicationFactory<Program> host = CreateHost(services => services.AddSingleton<TimeProvider>(clock));
+        using HttpClient client = CreateOperatorClient(host, "deleter", []);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using HttpResponseMessage response = await client.DeleteAsync($"/api/v1/tenants/{TenantId}", ct);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        (await response.Content.ReadAsStringAsync(ct)).ShouldContain("OPERATOR_AUTHORITY_UNAVAILABLE");
+        AccessTelemetryEvent audit = _factory.AuditLogs.AccessTelemetryCaptures
+            .Select(capture => capture.AuditEvent).OfType<AccessTelemetryEvent>().ShouldHaveSingleItem();
+        audit.EventId.ShouldBe(7515);
+        audit.TenantId.ShouldBe(RejectedTenant);
+        audit.ErrorCode.ShouldBe("OPERATOR_AUTHORITY_UNAVAILABLE");
+    }
+
+    [Fact]
+    public async Task Verification_DeadlineRpcCancelled_ReturnsOperatorAuthorityUnavailable()
+    {
+        ConfigureLifecycleOperators(_factory.DaprClient);
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        _factory.DaprClient.GetStateAsync<StoredTenantRegistryEntry?>("statestore", $"tenant-registry-{TenantId}",
+            cancellationToken: Arg.Any<CancellationToken>()).Returns<StoredTenantRegistryEntry?>(_ =>
+            {
+                clock.Advance(TimeSpan.FromSeconds(60));
+                throw new DaprException("Canceled", new RpcException(new Status(StatusCode.Cancelled, "deadline")));
+            });
+        using WebApplicationFactory<Program> host = CreateHost(services => services.AddSingleton<TimeProvider>(clock));
+        using HttpClient client = CreateOperatorClient(host, "verifier", []);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using HttpResponseMessage response = await client.PostAsync($"/api/v1/tenants/{TenantId}/verify", null, ct);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        (await response.Content.ReadAsStringAsync(ct)).ShouldContain("OPERATOR_AUTHORITY_UNAVAILABLE");
+        _factory.RedisDatabase.ReceivedCalls().ShouldBeEmpty();
+        _factory.FalkorDbDatabase.ReceivedCalls().ShouldBeEmpty();
     }
 
     [Fact]
@@ -189,6 +256,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
     [InlineData("principal")]
     [InlineData("identity")]
     [InlineData("instance")]
+    [InlineData("bound-owner")]
     public async Task DeleteTenant_RejectsConflictingClaimBeforeWorkflowLookup(string scenario)
     {
         ConfigureLifecycleOperators(_factory.DaprClient);
@@ -196,6 +264,8 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
         string owner = scenario == "instance" ? "delete-victim-tenant-other-1" : $"delete-{TenantId}-1";
         StoredTenantRegistryEntry current = new(new(TenantId, "A tenant", TenantStatus.Deleting, DateTimeOffset.UtcNow), owner)
         {
+            ProvisioningAttemptId = scenario == "bound-owner" ? "provision-victim-tenant-1" : null,
+            DeletionWorkflowInstanceId = scenario == "bound-owner" ? $"delete-{TenantId}-other" : null,
             DeletionEvidence = scenario switch
             {
                 "missing" => null,
@@ -217,6 +287,11 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
         string body = await response.Content.ReadAsStringAsync(ct);
         body.ShouldContain("OPERATOR_FORBIDDEN");
         body.ShouldNotContain(TenantId);
+        AccessTelemetryEvent audit = _factory.AuditLogs.AccessTelemetryCaptures
+            .Select(capture => capture.AuditEvent).OfType<AccessTelemetryEvent>().ShouldHaveSingleItem();
+        audit.EventId.ShouldBe(7515);
+        audit.TenantId.ShouldBe(RejectedTenant);
+        audit.ErrorCode.ShouldBe("OPERATOR_FORBIDDEN");
         _workflowClient.ReceivedCalls().ShouldBeEmpty();
         _commandStore.ReceivedCalls().ShouldBeEmpty();
         _factory.DaprClient.ReceivedCalls().ShouldNotContain(call =>
@@ -916,15 +991,37 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
             };
         }
 
+        string etag = "tenant-etag-0";
+        int saveSequence = 0;
         _factory.DaprClient.GetStateAsync<StoredTenantRegistryEntry?>("statestore", stateKey, cancellationToken: CancellationToken.None)
             .Returns(_ => current);
         _factory.DaprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>("statestore", stateKey, cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => ((StoredTenantRegistryEntry?)current, "tenant-etag"));
-        _factory.DaprClient.TrySaveStateAsync("statestore", stateKey, Arg.Any<StoredTenantRegistryEntry>(), "tenant-etag",
+            .Returns(_ => ((StoredTenantRegistryEntry?)current, etag));
+        _factory.DaprClient.TrySaveStateAsync("statestore", stateKey, Arg.Any<StoredTenantRegistryEntry>(), Arg.Any<string>(),
+                Arg.Is<StateOptions>(o => o.Concurrency == ConcurrencyMode.FirstWrite),
                 cancellationToken: Arg.Any<CancellationToken>())
             .Returns(call =>
             {
+                if (call.ArgAt<string>(3) != etag)
+                {
+                    return false;
+                }
+
                 current = call.ArgAt<StoredTenantRegistryEntry>(2);
+                etag = $"tenant-etag-{++saveSequence}";
+                return true;
+            });
+        _factory.DaprClient.TrySaveStateAsync("statestore", stateKey, Arg.Any<StoredTenantRegistryEntry>(), Arg.Any<string>(),
+                cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                if (call.ArgAt<string>(3) != etag)
+                {
+                    return false;
+                }
+
+                current = call.ArgAt<StoredTenantRegistryEntry>(2);
+                etag = $"tenant-etag-{++saveSequence}";
                 return true;
             });
         string? failedSchedule = null;
@@ -982,8 +1079,17 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
         }, owner, ct);
         retainedClaim.ShouldNotBeNull().DeletionWorkflowInstanceId.ShouldBe(owner);
 
+        // Advance the operator artifact revision while keeping the same canonical principal and identity fingerprint.
+        SetArtifactJson(_factory.DaprClient, OperatorIdentityArtifactJson.Serialize(CreateArtifact(
+            DateTimeOffset.UtcNow,
+            [
+                new OperatorHumanPrincipalEntry(
+                    ServerTestBearerToken.Issuer, "deleter", "system:deleter", true,
+                    [OperatorLifecycleOperation.TenantDeletion]),
+            ]) with { Revision = ArtifactRevision + 1 }));
         using HttpResponseMessage retry = await client.DeleteAsync($"/api/v1/tenants/{TenantId}", ct);
         retry.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+        current.DeletionEvidence.ShouldBe(DeletionEvidence(TenantId));
         current.DeletionWorkflowInstanceId.ShouldNotBe(owner);
         retry.Headers.Location?.OriginalString.ShouldBe(
             MemoriesRoutes.TenantDeletionStatusLocation(TenantId, current.DeletionWorkflowInstanceId.ShouldNotBeNull()));
@@ -1378,7 +1484,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
 
         factory.TryCreateWorkflow(new TaskIdentifier(nameof(TenantProvisioningWorkflow)),
             services, out IWorkflow? workflow, out Exception? workflowError).ShouldBeTrue(workflowError?.ToString());
-        workflow.ShouldBeOfType<TenantProvisioningWorkflow>();
+        workflow.ShouldBeOfType<AuthorizedWorkflow<TenantProvisioningWorkflow>>().Implementation.ShouldBeOfType<TenantProvisioningWorkflow>();
 
         Type[] activities =
         [
@@ -1402,7 +1508,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
             factory.TryCreateActivity(new TaskIdentifier(expected.Name), services,
                 out IWorkflowActivity? activity, out Exception? error).ShouldBeTrue(error?.ToString());
             activity.ShouldNotBeNull();
-            activity.GetType().ShouldBe(expected);
+            activity.GetType().ShouldBe(typeof(AuthorizedActivity<>).MakeGenericType(expected));
         }
     }
 

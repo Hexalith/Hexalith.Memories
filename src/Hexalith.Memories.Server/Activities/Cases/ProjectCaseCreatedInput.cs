@@ -11,4 +11,8 @@ internal sealed record ProjectCaseCreatedInput(
     string CaseId,
     string Name,
     string? Description,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt)
+{
+    /// <summary>Gets the server-protected tenant and principal binding for this workflow instance.</summary>
+    public string? WorkflowAuthority { get; init; }
+}

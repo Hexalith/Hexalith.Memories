@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Activities.Cases;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Graph;
@@ -25,6 +26,7 @@ internal sealed class ProjectAnnotationGraphActivity(
         (string stubQuery, IDictionary<string, object> stubParams) = graphQueryBuilder.BuildMergeStubNode(
             input.AnnotationMemoryUnitId,
             DateTimeOffset.UtcNow, input.CaseId, annotation: true);
+        ActivityAuthority.Checkpoint();
         await falkor.SelectGraph(input.TenantId).QueryAsync(stubQuery, stubParams).ConfigureAwait(false);
 
         (string edgeQuery, IDictionary<string, object> edgeParams) = graphQueryBuilder.BuildMergeEdge(
@@ -33,6 +35,7 @@ internal sealed class ProjectAnnotationGraphActivity(
             EdgeType.Annotates,
             EdgeTypeDefaults.Annotates,
             EdgeOrigin.Explicit);
+        ActivityAuthority.Checkpoint();
         var edge = await falkor.SelectGraph(input.TenantId).QueryAsync(edgeQuery, edgeParams).ConfigureAwait(false);
         if (!GraphQueryBuilder.WasMergeApplied(edge))
         {

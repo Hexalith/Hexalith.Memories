@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Activities;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.EventStore;
 using Hexalith.Memories.Server.Ingestion;
@@ -62,7 +63,9 @@ public sealed class CheckIdempotencyActivity : WorkflowTraceLinkedActivity<Idemp
             {
                 if (input.RefreshExistingSource)
                 {
+                    ActivityAuthority.Checkpoint();
                     RedisValue current = await db.StringGetAsync(DedupKeyBuilder.BuildKey(input.TenantId, input.CaseId, input.SourceUri)).ConfigureAwait(false);
+                    ActivityAuthority.Checkpoint();
                     bool erased = await db.KeyExistsAsync(Hexalith.Memories.Server.Ingestion.SourcePublicationVisibility.Tombstone(
                         input.TenantId, tokenResult.ExistingMemoryUnitId!)).ConfigureAwait(false);
                     return tokenResult with { IsSuperseded = erased || current.ToString() != tokenResult.ExistingMemoryUnitId };
@@ -78,6 +81,7 @@ public sealed class CheckIdempotencyActivity : WorkflowTraceLinkedActivity<Idemp
 
     private static async Task<IdempotencyResult> CheckKeyAsync(IDatabase db, string dedupKey, IdempotencyInput input)
     {
+        ActivityAuthority.Checkpoint();
         RedisValue existing = await db.StringGetAsync(dedupKey).ConfigureAwait(false);
 
         if (PreflightDedupReservation.IsTransientReservation(existing.ToString()))
@@ -94,6 +98,7 @@ public sealed class CheckIdempotencyActivity : WorkflowTraceLinkedActivity<Idemp
                 if redis.call('GET',KEYS[1])~=ARGV[1] then return 0 end
                 return redis.call('EXISTS',KEYS[2],KEYS[3],KEYS[4])==0 and 1 or 0
                 """;
+            ActivityAuthority.Checkpoint();
             RedisResult live = await db.ScriptEvaluateAsync(check,
                 [dedupKey, TenantIngestionOwnership.Fence(input.TenantId), PersistFailedUnitActivity.BuildCaseFenceKey(input.TenantId, input.CaseId),
                     SourcePublicationVisibility.Tombstone(input.TenantId, existing.ToString())], [existing]).ConfigureAwait(false);

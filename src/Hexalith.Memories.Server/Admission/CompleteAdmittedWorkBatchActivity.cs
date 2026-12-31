@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Admission;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 /// <summary>Completes a bounded batch of owned workflow units in one actor exchange after observing their terminal results.</summary>
 internal sealed class CompleteAdmittedWorkBatchActivity(WorkAdmission admission)
@@ -30,6 +31,7 @@ internal sealed class CompleteAdmittedWorkBatchActivity(WorkAdmission admission)
         List<bool> results = new(input.Releases.Length);
         foreach (InteractiveWorkRelease[] chunk in input.Releases.Chunk(InteractiveWorkRelease.MaxBatchSize))
         {
+            ActivityAuthority.Checkpoint();
             results.AddRange(await owner.ReleaseDurableBatchAsync(chunk).ConfigureAwait(false));
         }
 

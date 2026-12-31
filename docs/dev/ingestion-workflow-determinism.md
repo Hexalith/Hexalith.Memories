@@ -52,6 +52,33 @@ is equal or earlier. Redelivery of an older execution leaves the latest
 failure and any restored claim intact. Unpatched histories omit these IDs.
 Two legacy deliveries retain their UTC tick ordering.
 
+## Tenant authority at dispatch
+
+The Server schedules through `IDaprWorkflowClient`. Its decorator binds the
+authenticated principal and tenant to one workflow name and instance ID. The
+binding identifies a workload grant by its app ID and tenant. An annotation
+start also carries a separate proof for the ingestion child ID. Orchestration
+copies that proof unchanged. Configuration, trace context and `IngestedBy`
+cannot establish authority.
+
+Register each implementation through `AuthorizedWorkflow<T>` or
+`AuthorizedActivity<T>` under its original Dapr name. The worker completes
+its bounded preflight before returning the orchestration task to Dapr's replay
+loop. It performs the same check on every turn, including the final one.
+Activity delivery resolves the running owner's durable input by runtime
+instance ID and checks the activity tenant before invoking the implementation.
+Keep all external reads outside the deterministic workflow implementation.
+
+Use the activity cancellation token for asynchronous work and
+`ActivityAuthority.Checkpoint()` before successive commands without cancellation
+support. Renewal starts halfway through the remaining budget. The worker reserves
+250 ms before expiry and rejects windows shorter than 500 ms. A failed or late
+renewal stops dispatch. A command already sent can still complete. Settle only
+the exact ownership record for a known outcome. Leave uncertain writes fenced.
+
+Drain histories without a binding before upgrading. See the
+[deployment prerequisites](../operations/deployment-configuration.md#durable-workflow-authority).
+
 ## Direct and child workflow entry points
 
 Every path that starts `IngestionWorkflow` has one of these obligations:

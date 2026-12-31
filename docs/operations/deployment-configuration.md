@@ -71,6 +71,34 @@ Both environments require non-empty `APP_API_TOKEN` and `DAPR_API_TOKEN` at star
 `Hexalith:Dapr:ApplicationTokenOverride`) only for local test hosts. Remove the setting from
 a deployed workload if startup reports it, including when its value is empty.
 
+### Durable workflow authority
+
+Before rolling out workflow workers, drain histories that predate captured
+authority. The Server refuses unsigned histories on their next turn. Configure
+the bound EventStore reader and the operator artifact for all workers. The local
+retry worker also requires authenticated Dapr enrollment and a grant for each
+tenant it serves.
+
+**Multi-replica and restart rollout is blocked in the read-only profile below.**
+All schedulers and workers need the same persistent ASP.NET Core Data Protection
+key ring and application discriminator. Set `DataProtection__SharedKeyRingPath`
+to a directory mounted read-only on each Server replica. With that setting,
+the Server uses the application name `Hexalith.Memories.Server` and disables
+automatic key generation. Provision a current key before starting workers.
+Use an encrypted volume with access restricted to the Server and the platform
+key custodian. Keep key material out of application settings and logs.
+With the path unset the host keeps its default Data Protection behavior.
+
+The ring also protects grant admission and inventory cursors. Changing the
+application discriminator invalidates existing proofs. Drain existing work
+before switching and restart inventory scans from the first page. Retain the
+issuing keys until every dependent history and child has finished, including
+redeliveries. Use the platform's approved key custody and rotation process.
+Verify a start on one replica, a delivery on another and a resume after restart
+before rollout.
+A missing key or changed discriminator denies the turn. Never reconstruct
+authority from workflow configuration or audit fields.
+
 ### Source inventory cursor key storage
 
 The Server's non-root container uses a read-only root filesystem and a writable `/tmp`. In this profile, ASP.NET Core Data Protection reports an in-memory key repository and no configured XML encryptor. The EventStore cursor codec can issue and read inventory continuations in the same Server process, and rejects continuations presented with a different tenant, source, or inventory version. The probe found no Data Protection key files in the home or temporary directory.

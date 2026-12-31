@@ -56,7 +56,8 @@ internal static class TenantDiagnosticsEndpoints
                     ? ErrorResults.LifecycleAuthorityUnavailable()
                     : Results.Ok(result);
             }
-            catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            catch (Exception ex) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested
+                && TenantLifecycleEndpoints.IsDaprReadCanceled(ex))
             {
                 return ErrorResults.LifecycleAuthorityUnavailable();
             }

@@ -10,6 +10,7 @@ using Hexalith.Memories.Server.Activities;
 using Dapr.Actors;
 using Dapr.Actors.Client;
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Actors;
@@ -115,7 +116,7 @@ public sealed class GenerateChunkEmbeddingsActivity : WorkflowTraceLinkedActivit
                     input.TenantId,
                     input.ContentReference.MemoryUnitId,
                     WorkflowPayloadKind.ExtractedText,
-                    CancellationToken.None)
+                    ActivityAuthority.Token)
                 .ConfigureAwait(false);
             contentText = System.Text.Encoding.UTF8.GetString(contentBytes);
             memoryUnitId = input.ContentReference.MemoryUnitId;
@@ -125,11 +126,11 @@ public sealed class GenerateChunkEmbeddingsActivity : WorkflowTraceLinkedActivit
         IReadOnlyList<ContentChunk> chunks = chunker.Split(contentText);
 
         TenantEmbeddingConfig config = await _tenantEmbeddingConfigProvider
-            .GetAsync(input.TenantId, CancellationToken.None)
+            .GetAsync(input.TenantId, ActivityAuthority.Token)
             .ConfigureAwait(false);
 
         EmbeddingMigrationMarker? marker = await EmbeddingMigrationMarkerReader
-            .ReadActiveMarkerAsync(_redis, input.TenantId, CancellationToken.None)
+            .ReadActiveMarkerAsync(_redis, input.TenantId, ActivityAuthority.Token)
             .ConfigureAwait(false);
         EmbeddingMigrationMarkerReader.EnsureWriteMatchesMarker(
             marker,
@@ -138,7 +139,7 @@ public sealed class GenerateChunkEmbeddingsActivity : WorkflowTraceLinkedActivit
             config.Dimensions);
 
         await _embeddingClient
-            .PrimeApiKeyAsync(input.TenantId, config, CancellationToken.None)
+            .PrimeApiKeyAsync(input.TenantId, config, ActivityAuthority.Token)
             .ConfigureAwait(false);
 
         IEmbeddingRateLimiterActor rateLimiter = _actorProxyFactory
@@ -153,6 +154,7 @@ public sealed class GenerateChunkEmbeddingsActivity : WorkflowTraceLinkedActivit
             for (int start = 0; start < chunks.Count; start += _options.MaxChunksPerBatch)
             {
                 ContentChunk[] batchChunks = [.. chunks.Skip(start).Take(_options.MaxChunksPerBatch)];
+                ActivityAuthority.Checkpoint();
                 bool allowed = await (_naturalLanguageOptions?.CurrentValue.RetryBackpressureEnabled == true
                     ? rateLimiter.TryConsumeLiveWithCeilingAsync(config.RateLimitPerMinute)
                     : rateLimiter.TryConsumeWithCeilingAsync(config.RateLimitPerMinute)).ConfigureAwait(false);
@@ -175,7 +177,7 @@ public sealed class GenerateChunkEmbeddingsActivity : WorkflowTraceLinkedActivit
 
                 providerCallInProgress = true;
                 IReadOnlyList<float[]> batchVectors = await _embeddingClient
-                    .GenerateBatchAsync(batchChunks.Select(static c => c.Text).ToArray(), input.TenantId, config, CancellationToken.None)
+                    .GenerateBatchAsync(batchChunks.Select(static c => c.Text).ToArray(), input.TenantId, config, ActivityAuthority.Token)
                     .ConfigureAwait(false);
                 providerCallInProgress = false;
 
@@ -217,7 +219,7 @@ public sealed class GenerateChunkEmbeddingsActivity : WorkflowTraceLinkedActivit
                             WorkflowPayloadKind.ChunkText,
                             System.Text.Encoding.UTF8.GetBytes(chunk.Text),
                             idSuffix: chunk.Sequence.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                            cancellationToken: CancellationToken.None)
+                            cancellationToken: ActivityAuthority.Token)
                         .ConfigureAwait(false);
                     byte[] vectorBytes = System.Runtime.InteropServices.MemoryMarshal.AsBytes(vectors[i].AsSpan()).ToArray();
                     vectorReference = await _payloadStore
@@ -227,7 +229,7 @@ public sealed class GenerateChunkEmbeddingsActivity : WorkflowTraceLinkedActivit
                             WorkflowPayloadKind.ChunkVector,
                             vectorBytes,
                             idSuffix: chunk.Sequence.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                            cancellationToken: CancellationToken.None)
+                            cancellationToken: ActivityAuthority.Token)
                         .ConfigureAwait(false);
                     chunkText = string.Empty;
                     vector = [];
@@ -269,12 +271,14 @@ public sealed class GenerateChunkEmbeddingsActivity : WorkflowTraceLinkedActivit
             if (ex.NotBeforeUtc is { } providerDeadline)
             {
                 RateLimitingLog.LogProviderRateLimitReceived(_logger, input.TenantId, EmbeddingRateLimitRetryAfter.NormalizeSeconds(ex.RetryAfterSeconds));
+                ActivityAuthority.Checkpoint();
                 DateTimeOffset effective = await rateLimiter.ReportProviderRateLimitedAsync(providerDeadline).ConfigureAwait(false);
                 throw new EmbeddingRateLimitException(input.TenantId, effective);
             }
 
             int retryAfter = EmbeddingRateLimitRetryAfter.NormalizeSeconds(ex.RetryAfterSeconds);
             RateLimitingLog.LogProviderRateLimitReceived(_logger, input.TenantId, retryAfter);
+            ActivityAuthority.Checkpoint();
             await rateLimiter.ReportRateLimitedAsync(retryAfter).ConfigureAwait(false);
             throw new EmbeddingRateLimitException(input.TenantId, retryAfter);
         }

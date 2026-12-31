@@ -9,6 +9,7 @@ using System.Diagnostics;
 using System.Reflection;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Telemetry;
@@ -28,6 +29,7 @@ public abstract class WorkflowTraceLinkedActivity<TInput, TOutput> : WorkflowAct
     {
         ArgumentNullException.ThrowIfNull(input);
 
+        await ActivityAuthority.RequireNestedAsync(GetType(), input).ConfigureAwait(false);
         using Activity? activity = StartLinkedActivity(input);
         try
         {

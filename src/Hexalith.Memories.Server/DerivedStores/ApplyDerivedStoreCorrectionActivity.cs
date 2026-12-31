@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.DerivedStores;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Contracts.V1.DerivedStores;
@@ -42,7 +43,7 @@ internal sealed class ApplyDerivedStoreCorrectionActivity(
                 artifact,
                 status,
                 cancellationToken),
-            CancellationToken.None);
+            ActivityAuthority.Token);
     }
 
     private async Task RegenerateAsync(
@@ -167,7 +168,7 @@ internal sealed class ApplyDerivedStoreCorrectionActivity(
     }
 
     private Task DeleteReferenceAsync(WorkflowPayloadReference? reference)
-        => reference is null ? Task.CompletedTask : payloadStore.DeleteAsync(reference, CancellationToken.None);
+        => reference is null ? Task.CompletedTask : payloadStore.DeleteAsync(reference, ActivityAuthority.Token);
 
     private static string ResolveModel(string provider)
     {

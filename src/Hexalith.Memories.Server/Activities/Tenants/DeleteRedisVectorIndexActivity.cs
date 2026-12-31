@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Activities.Tenants;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Infrastructure;
@@ -49,6 +50,7 @@ public sealed partial class DeleteRedisVectorIndexActivity : WorkflowActivity<Te
 
         try
         {
+            ActivityAuthority.Checkpoint();
             db.FT().DropIndex(indexName);
             LogIndexDropped(_logger, indexName, input.TenantId);
         }
@@ -64,6 +66,7 @@ public sealed partial class DeleteRedisVectorIndexActivity : WorkflowActivity<Te
 
         try
         {
+            ActivityAuthority.Checkpoint();
             db.FT().DropIndex(nlIndexName);
             LogIndexDropped(_logger, nlIndexName, input.TenantId);
         }

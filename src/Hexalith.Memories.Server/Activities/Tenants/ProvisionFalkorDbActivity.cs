@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.Activities.Tenants;
 using System.Diagnostics;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Tenants;
@@ -50,6 +51,7 @@ public sealed partial class ProvisionFalkorDbActivity : WorkflowActivity<TenantP
 
         // Check for existing data and initialize under one graph write lock.
         // Creating and deleting the marker persists a new graph while leaving it empty.
+        ActivityAuthority.Checkpoint();
         NFalkorDB.ResultSet result = await falkor.SelectGraph(graphId).QueryAsync("""
             OPTIONAL MATCH (existing)
             WITH existing LIMIT 1

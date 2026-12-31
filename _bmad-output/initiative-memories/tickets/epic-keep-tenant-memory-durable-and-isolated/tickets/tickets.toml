@@ -414,7 +414,7 @@ after = [41, 42, 43, 46, 9]
 hitl = false
 risk = "low"
 v6_key = "34-47-revalidate-tenant-authority-in-actors-timers-and-background-services"
-notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 34.47)", "Existing slice proof and strict gates are preserved in the description. Board position is not acceptance."]
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 34.47)", "Existing slice proof and strict gates are preserved in the description. Board position is not acceptance.", "34.46 rechecks workflow and activity deliveries only. For local workload starts use authenticated worker enrollment and TrustedInternalAdmission with fresh committed tenant membership. ActivityAuthority applies only within a worker delivery."]
 
 [[entry]]
 id = 49

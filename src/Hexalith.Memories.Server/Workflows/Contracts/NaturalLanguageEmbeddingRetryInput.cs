@@ -30,4 +30,7 @@ public sealed record NaturalLanguageEmbeddingRetryInput(
 {
     /// <summary>Gets the content-free digest binding a scheduled attempt to its exact persisted retry payload.</summary>
     public string? PayloadVersion { get; init; }
+
+    /// <summary>Gets the server-protected tenant and principal binding for this workflow instance.</summary>
+    public string? WorkflowAuthority { get; init; }
 }

@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Admission;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 /// <summary>Creates or advances a reference-only reservation for a durable workflow unit.</summary>
 internal sealed class StartAdmittedWorkActivity(WorkAdmission admission)
@@ -25,7 +26,7 @@ internal sealed class StartAdmittedWorkActivity(WorkAdmission admission)
                 throw new InvalidOperationException("work-admission-ownership-lost");
             }
 
-            return await admission.StartOwnedAsync(input.TenantId, input.WorkId, fence, CancellationToken.None).ConfigureAwait(false)
+            return await admission.StartOwnedAsync(input.TenantId, input.WorkId, fence, ActivityAuthority.Token).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("work-admission-ownership-lost");
         }
 
@@ -50,7 +51,7 @@ internal sealed class StartAdmittedWorkActivity(WorkAdmission admission)
             throw new InvalidOperationException("work-admission-ownership-lost");
         }
 
-        return await admission.StartOwnedAsync(input.TenantId, work, CancellationToken.None).ConfigureAwait(false)
+        return await admission.StartOwnedAsync(input.TenantId, work, ActivityAuthority.Token).ConfigureAwait(false)
             ?? throw new InvalidOperationException("work-admission-ownership-lost");
     }
 }

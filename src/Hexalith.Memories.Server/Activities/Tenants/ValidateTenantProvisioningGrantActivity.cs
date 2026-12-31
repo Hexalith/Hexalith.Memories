@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Activities.Tenants;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.EventStore.Domain;
 using Hexalith.Memories.Server.Authentication.OperatorArtifact;
@@ -28,7 +29,7 @@ internal sealed class ValidateTenantProvisioningGrantActivity(IOperatorIdentityA
         }
 
         OperatorArtifactLookupResult<ValidatedOperatorIdentityArtifact> result =
-            await reader.GetCurrentAsync(CancellationToken.None).ConfigureAwait(false);
+            await reader.GetCurrentAsync(ActivityAuthority.Token).ConfigureAwait(false);
         return result.Value is { } artifact && artifact.Revision == evidence.OperatorArtifactRevision
             && artifact.TryGetHumanOperator(evidence.Identity, out HumanOperatorResolution? resolution)
             && resolution is not null && resolution.CanonicalPrincipal == evidence.InitiatingPrincipal

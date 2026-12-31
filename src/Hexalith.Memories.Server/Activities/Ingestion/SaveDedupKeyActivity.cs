@@ -10,6 +10,7 @@ using Hexalith.Memories.EventStore;
 using Hexalith.Memories.Server.Ingestion;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using StackExchange.Redis;
 
@@ -70,6 +71,7 @@ public sealed class SaveDedupKeyActivity : WorkflowTraceLinkedActivity<DedupKeyI
         }
 
         foreach (string caseId in cases) { IngestionIdentityGuard.Handle(caseId); }
+        ActivityAuthority.Checkpoint();
         RedisResult result = await TenantIngestionOwnership.WriteAsync(_redis.GetDatabase(), tenant, SaveScript,
             [input.DedupKey, SourcePublicationVisibility.Tombstone(tenant, input.MemoryUnitId),
                 .. cases.Select(caseId => (RedisKey)PersistFailedUnitActivity.BuildCaseFenceKey(tenant, caseId))],

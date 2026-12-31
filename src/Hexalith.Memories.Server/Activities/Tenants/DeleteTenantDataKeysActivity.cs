@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Activities.Tenants;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore;
@@ -50,8 +51,7 @@ public sealed partial class DeleteTenantDataKeysActivity : WorkflowActivity<Tena
     /// <param name="redis">The Redis connection multiplexer.</param>
     /// <param name="aggregateCaseMappingStore">Dapr-state aggregate→case mapping store.</param>
     /// <param name="observedEventTypeStore">Dapr-state observed-event-type store.</param>
-    /// <param name="hostApplicationLifetime">Host lifetime used as the activity cancellation source
-    /// (<see cref="WorkflowActivityContext"/> does not surface a <see cref="CancellationToken"/>).</param>
+    /// <param name="hostApplicationLifetime">Host shutdown is linked with worker and authority cancellation.</param>
     /// <param name="logger">The logger instance.</param>
     /// <param name="payloadStore">The claim-check adapter used to reconcile retained producer payloads.</param>
     public DeleteTenantDataKeysActivity(
@@ -95,7 +95,8 @@ public sealed partial class DeleteTenantDataKeysActivity : WorkflowActivity<Tena
     {
         ArgumentNullException.ThrowIfNull(input);
         Indexing.TenantIdGuard.Validate(input.TenantId);
-        CancellationToken cancellationToken = _hostApplicationLifetime.ApplicationStopping;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(_hostApplicationLifetime.ApplicationStopping, ActivityAuthority.Token);
+        CancellationToken cancellationToken = linked.Token;
         await RetryWorkflowHistory.PurgeTenantAsync(_redis.GetDatabase(), _workflowClient, input.TenantId, _legacySchedulersDrained, cancellationToken).ConfigureAwait(false);
         await TenantIngestionOwnership.PurgeAsync(_redis, input.TenantId, _payloadStore, cancellationToken).ConfigureAwait(false);
         IDatabase db = _redis.GetDatabase();
@@ -140,12 +141,13 @@ public sealed partial class DeleteTenantDataKeysActivity : WorkflowActivity<Tena
         long deleted = 0;
         List<RedisKey> batch = new(1000);
 
-        await foreach (RedisKey key in server.KeysAsync(database: db.Database, pattern: pattern, pageSize: 1000).ConfigureAwait(false))
+        await foreach (RedisKey key in server.KeysAsync(database: db.Database, pattern: pattern, pageSize: 1000).WithCancellation(ActivityAuthority.Token).ConfigureAwait(false))
         {
             batch.Add(key);
 
             if (batch.Count >= 1000)
             {
+                ActivityAuthority.Checkpoint();
                 deleted += await db.KeyDeleteAsync([.. batch]).ConfigureAwait(false);
                 batch.Clear();
             }
@@ -153,6 +155,7 @@ public sealed partial class DeleteTenantDataKeysActivity : WorkflowActivity<Tena
 
         if (batch.Count > 0)
         {
+            ActivityAuthority.Checkpoint();
             deleted += await db.KeyDeleteAsync([.. batch]).ConfigureAwait(false);
         }
 

@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.DerivedStores;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Ingestion;
@@ -36,7 +37,7 @@ internal sealed class PromoteDerivedStoreSourceArtifactActivity(
                 input.TenantId,
                 input.SourceReference.MemoryUnitId,
                 expectedKind,
-                CancellationToken.None).ConfigureAwait(false);
+                ActivityAuthority.Token).ConfigureAwait(false);
         }
 
         await store.SaveSourceArtifactAsync(
@@ -57,7 +58,7 @@ internal sealed class PromoteDerivedStoreSourceArtifactActivity(
                 input.CorrelationId,
                 input.GenerationConfigurationJson,
                 input.CapturedAtUtc) { Revision = input.Revision },
-            CancellationToken.None).ConfigureAwait(false);
+            ActivityAuthority.Token).ConfigureAwait(false);
         return true;
     }
 }

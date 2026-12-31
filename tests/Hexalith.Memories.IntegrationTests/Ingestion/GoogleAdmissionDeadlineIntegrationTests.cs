@@ -53,7 +53,8 @@ public sealed class GoogleAdmissionDeadlineIntegrationTests
         await using AspireIngestionPipelineFixture fixture = new(
             EmbeddingProviderTestMode.GoogleHttpFake,
             new EmbeddingProviderSecret("google-embedding-api-key", "fixture-google-value"),
-            googleHttpEndpoint: google.BaseAddress);
+            googleHttpEndpoint: google.BaseAddress, trustedAdmission: true);
+        fixture.EnableNativeResume();
         await fixture.InitializeAsync();
 
         IngestionIntegrationTestDriver driver = new(fixture);

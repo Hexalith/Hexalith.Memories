@@ -20,6 +20,7 @@ using Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Actors;
 using Hexalith.Memories.Server.Admission;
 using Hexalith.Memories.Server.Authentication;
+using Hexalith.Memories.Server.Authentication.Durable;
 using Hexalith.Memories.Server.Cases;
 using Hexalith.Memories.Server.Consistency;
 using Hexalith.Memories.Server.EventStoreIntegration;
@@ -60,6 +61,7 @@ internal static class IngestionEndpoints
             app.MapPost(route, IngestFileAsync)
                 .WithMetadata(new RequestSizeLimitAttribute(2 * 1024 * 1024))
                 .AddEndpointFilter<TenantAuthorizationEndpointFilter>()
+                .AddEndpointFilter(WorkflowAuthorityCapture.RequireSubjectAsync)
                 .AddEndpointFilter<InboundRateLimitEndpointFilter>();
         }
 
@@ -292,6 +294,7 @@ internal static class IngestionEndpoints
         {
             app.MapPost(route, IngestUrlAsync)
                 .AddEndpointFilter<TenantAuthorizationEndpointFilter>()
+                .AddEndpointFilter(WorkflowAuthorityCapture.RequireSubjectAsync)
                 .AddEndpointFilter<InboundRateLimitEndpointFilter>();
         }
 
@@ -557,6 +560,7 @@ internal static class IngestionEndpoints
                 throw;
             }
         }).AddEndpointFilter<TenantAuthorizationEndpointFilter>()
+            .AddEndpointFilter(WorkflowAuthorityCapture.RequireSubjectAsync)
             .AddEndpointFilter<InboundRateLimitEndpointFilter>();
 
         app.MapGet(MemoriesRoutes.IngestBatchStatus, async (
@@ -852,6 +856,11 @@ internal static class IngestionEndpoints
 
     private static ErrorResponse? ValidateIngestionRequest(IngestionInput input)
     {
+        if (input.WorkflowAuthority is not null)
+        {
+            return ErrorResults.InvalidInput("Workflow authority is server-owned.", "Remove the workflowAuthority property.");
+        }
+
         if (input.AdmissionFence is not null)
         {
             return ErrorResults.InvalidInput("Work reservations are server-owned.", "Remove the admissionFence property.");

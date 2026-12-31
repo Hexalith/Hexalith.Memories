@@ -1,6 +1,7 @@
 namespace Hexalith.Memories.Server.Activities.Ingestion;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 using Hexalith.Memories.Server.Ingestion;
 
 /// <summary>Retains canonical producer output durably before acknowledging completion.</summary>
@@ -19,7 +20,7 @@ internal sealed class RecordSourceInventoryOutputActivity(SourceInventoryStore i
         // distinguish an ordinary duplicate from a retry writing its own unit.
         SourcePublicationOutcome outcome = input.Outcome ?? (input.RequirePublishedWinner
             || (input.Revision is null && input.WorkflowInstanceId != input.MemoryUnitId
-                && await inventory.IsOrdinaryDuplicateAsync(input, CancellationToken.None).ConfigureAwait(false))
+                && await inventory.IsOrdinaryDuplicateAsync(input, ActivityAuthority.Token).ConfigureAwait(false))
             ? SourcePublicationOutcome.Duplicate : SourcePublicationOutcome.Own);
         if (!Enum.IsDefined(outcome) || (input.RequirePublishedWinner && outcome != SourcePublicationOutcome.Duplicate)
             || (input.WinnerTokenKey is { } tokenKey && !tokenKey.StartsWith($"dedup:{input.TenantId}:{input.CaseId}:tok:", StringComparison.Ordinal)))
@@ -29,7 +30,7 @@ internal sealed class RecordSourceInventoryOutputActivity(SourceInventoryStore i
 
         bool published = outcome is SourcePublicationOutcome.Own or SourcePublicationOutcome.Duplicate;
         if (published && !await publication.CommitOrdinaryAsync(input.TenantId, input.CaseId, input.SourceUri, input.MemoryUnitId,
-            CancellationToken.None, input.Revision, outcome, input.WinnerTokenKey).ConfigureAwait(false))
+            ActivityAuthority.Token, input.Revision, outcome, input.WinnerTokenKey).ConfigureAwait(false))
         {
             // A historical compensated candidate can still reconcile a physical
             // deletion receipt. Pointer absence alone never proves compensation.
@@ -43,13 +44,13 @@ internal sealed class RecordSourceInventoryOutputActivity(SourceInventoryStore i
         }
 
         await inventory.CompleteAsync(input.TenantId, input.SourceUri, input.WorkflowInstanceId, input.CaseId, input.MemoryUnitId,
-            CancellationToken.None, outcome, input.Revision, input.WinnerTokenKey).ConfigureAwait(false);
+            ActivityAuthority.Token, outcome, input.Revision, input.WinnerTokenKey).ConfigureAwait(false);
         if (!published) { return false; }
         if (environment?.IsProduction() == false && configuration?.GetValue("Memories:Testing:EnableSourceInventoryQualification", false) == true
             && configuration.GetValue("Memories:Testing:UseFakeEmbedding", false))
         {
             int delay = Math.Clamp(configuration.GetValue("Memories:Testing:SourceInventoryOutputDelayMilliseconds", 0), 0, 5000);
-            if (delay > 0) { await Task.Delay(delay).ConfigureAwait(false); }
+            if (delay > 0) { await Task.Delay(delay, ActivityAuthority.Token).ConfigureAwait(false); }
         }
         return true;
     }

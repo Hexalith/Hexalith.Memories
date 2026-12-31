@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Activities;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.EventStore.Keys;
 using Hexalith.Memories.Server.Infrastructure;
@@ -48,6 +49,7 @@ public sealed class CleanupSyntacticActivity : WorkflowTraceLinkedActivity<Clean
             string keys = SourcePublicationVisibility.Keys(input.TenantId, input.CaseId, input.MemoryUnitId, revision);
             deleted = await RedisProjectionFence.CompensateAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId,
                 revision, KeyFamily.Syntactic, keys).ConfigureAwait(false);
+            ActivityAuthority.Checkpoint();
             deleted |= await RedisProjectionFence.CompensateAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId,
                 revision, KeyFamily.SourceArtifact, keys).ConfigureAwait(false);
         }

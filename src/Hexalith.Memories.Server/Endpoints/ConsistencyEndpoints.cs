@@ -16,6 +16,7 @@ using Dapr.Workflow;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Actors;
 using Hexalith.Memories.Server.Authentication;
+using Hexalith.Memories.Server.Authentication.Durable;
 using Hexalith.Memories.Server.Cases;
 using Hexalith.Memories.Server.Consistency;
 using Hexalith.Memories.Server.EventStoreIntegration;
@@ -100,7 +101,7 @@ internal static class ConsistencyEndpoints
             return Results.Accepted(
                 MemoriesRoutes.ConsistencyVerifyStatusLocation(tenantId, instanceId),
                 new { workflowInstanceId = instanceId });
-        });
+        }).AddEndpointFilter(WorkflowAuthorityCapture.RequireSubjectAsync);
 
         app.MapGet(MemoriesRoutes.ConsistencyVerifyStatus, async (
             IConsistencyWorkflowService workflowService,
@@ -226,7 +227,7 @@ internal static class ConsistencyEndpoints
             return Results.Accepted(
                 MemoriesRoutes.ConsistencyRepairStatusLocation(tenantId, instanceId),
                 new { workflowInstanceId = instanceId });
-        });
+        }).AddEndpointFilter(WorkflowAuthorityCapture.RequireSubjectAsync);
 
         app.MapGet(MemoriesRoutes.ConsistencyRepairStatus, async (
             IConsistencyWorkflowService workflowService,

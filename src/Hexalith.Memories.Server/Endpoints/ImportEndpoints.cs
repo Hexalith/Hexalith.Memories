@@ -13,6 +13,7 @@ using Grpc.Core;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Authentication;
+using Hexalith.Memories.Server.Authentication.Durable;
 using Hexalith.Memories.Server.Cases;
 using Hexalith.Memories.Server.Import;
 using Hexalith.Memories.Server.RateLimiting;
@@ -55,6 +56,7 @@ internal static class ImportEndpoints
             await HandleImportAsync(context, workflowClient, tenantGuard, stagingStore, targetGuard, tenantId, caseId: null, ExportScope.Tenant, context.RequestAborted))
             .WithMetadata(new RequestSizeLimitAttribute(MaxImportBodyBytes))
             .AddEndpointFilter<TenantAuthorizationEndpointFilter>()
+            .AddEndpointFilter(WorkflowAuthorityCapture.RequireSubjectAsync)
             .AddEndpointFilter<InboundRateLimitEndpointFilter>();
 
         app.MapPost(MemoriesRoutes.CaseImport, async (
@@ -68,6 +70,7 @@ internal static class ImportEndpoints
             await HandleImportAsync(context, workflowClient, tenantGuard, stagingStore, targetGuard, tenantId, caseId, ExportScope.Case, context.RequestAborted))
             .WithMetadata(new RequestSizeLimitAttribute(MaxImportBodyBytes))
             .AddEndpointFilter<TenantAuthorizationEndpointFilter>()
+            .AddEndpointFilter(WorkflowAuthorityCapture.RequireSubjectAsync)
             .AddEndpointFilter<InboundRateLimitEndpointFilter>();
 
         app.MapGet(MemoriesRoutes.RestoreStatus, async (

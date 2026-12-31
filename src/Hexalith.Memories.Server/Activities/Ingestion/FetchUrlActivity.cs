@@ -10,6 +10,7 @@ using Hexalith.Memories.Server.Activities;
 using System.Diagnostics;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Ingestion;
@@ -56,13 +57,13 @@ public sealed class FetchUrlActivity : WorkflowTraceLinkedActivity<FetchUrlInput
         IngestionEndpointLog.LogUrlFetchStarted(_logger, input.MemoryUnitId);
 
         await using IAsyncDisposable lease = await _gate
-            .AcquireAsync(input.TenantId, CancellationToken.None)
+            .AcquireAsync(input.TenantId, ActivityAuthority.Token)
             .ConfigureAwait(false);
 
         Stopwatch stopwatch = Stopwatch.StartNew();
         try
         {
-            UrlFetchResult result = await _fetcher.FetchAsync(uri, CancellationToken.None).ConfigureAwait(false);
+            UrlFetchResult result = await _fetcher.FetchAsync(uri, ActivityAuthority.Token).ConfigureAwait(false);
             stopwatch.Stop();
 
             IngestionEndpointLog.LogUrlFetchCompleted(
@@ -83,7 +84,7 @@ public sealed class FetchUrlActivity : WorkflowTraceLinkedActivity<FetchUrlInput
                     input.MemoryUnitId,
                     WorkflowPayloadKind.FetchedUrlBytes,
                     result.ContentBytes,
-                    cancellationToken: CancellationToken.None)
+                    cancellationToken: ActivityAuthority.Token)
                 .ConfigureAwait(false);
 
             return result with

@@ -31,6 +31,7 @@ using Hexalith.Memories.Server.Serialization;
 using Hexalith.Memories.Server.Tenants;
 using Hexalith.Memories.Telemetry;
 using Hexalith.Memories.TestHelpers.Process;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -125,6 +126,9 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
     private DaprTraceCapture? _daprTraceCapture;
     private IReadOnlyDictionary<string, string>? _daprTraceConfigs;
     private string? _tempDaprConfigPath;
+
+    /// <summary>Gets the fixture-only key ring for preparing historical workflow inputs.</summary>
+    internal IDataProtectionProvider WorkflowKeys { get; private set; } = null!;
     private int _topologyLogStartIndex;
     private TestLogProvider _logProvider = new(0);
     private const string DaprHttpListenMessage = @"HTTP server listening on TCP address: :(?<port>[0-9]+)";
@@ -2832,6 +2836,10 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
         IResource gateway = _builder.Resources.Single(resource => resource.Name == "eventstore");
         ConfigureGatewayTestAuthentication(gateway);
         IResource memories = _builder.Resources.Single(resource => resource.Name == "memories");
+        var ring = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(_tempDaprConfigPath)!, "workflow-keys"));
+        WorkflowKeys = DataProtectionProvider.Create(ring, options => options.SetApplicationName("Hexalith.Memories.Server"));
+        // Pre-provision one test key. The Server consumes the ring read-only.
+        _ = WorkflowKeys.CreateProtector("fixture-initialization").Protect("ready");
         string operatorSecretsPath = WriteOperatorSecretsComponent(
             Path.GetDirectoryName(_tempDaprConfigPath)!,
             _daprAppId,
@@ -2859,6 +2867,7 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
         memories.Annotations.Add(new EnvironmentCallbackAnnotation(context =>
         {
             // This topology owns a fresh Redis volume. Retain the same issuance evidence across worker restarts.
+            context.EnvironmentVariables["DataProtection__SharedKeyRingPath"] = ring.FullName;
             context.EnvironmentVariables["Ingestion__OwnershipGeneration"] = _ownershipGeneration;
             context.EnvironmentVariables["Ingestion__OwnershipWriterExclusionEvidenceId"] = _redisVolumeName;
             context.EnvironmentVariables["Ingestion__UrlFetcher__AllowPrivateHosts"] = _allowPrivateHosts ? "true" : "false";

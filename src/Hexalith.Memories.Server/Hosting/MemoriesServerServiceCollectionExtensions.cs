@@ -52,6 +52,7 @@ using Hexalith.Memories.ServiceDefaults;
 
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
@@ -82,7 +83,14 @@ internal static class MemoriesServerServiceCollectionExtensions
         builder.Services.AddSingleton<SourceInventoryStore>();
         builder.Services.AddSingleton<SourceInventoryFailureReconciler>();
         builder.Services.AddSingleton<RefreshPublicationStore>();
-        builder.Services.AddDataProtection();
+        IDataProtectionBuilder protection = builder.Services.AddDataProtection();
+        if (builder.Configuration["DataProtection:SharedKeyRingPath"] is { Length: > 0 } path)
+        {
+            // The platform owns key generation, custody and rotation. Workers only consume retained keys.
+            protection.SetApplicationName("Hexalith.Memories.Server")
+                .PersistKeysToFileSystem(new DirectoryInfo(path))
+                .DisableAutomaticKeyGeneration();
+        }
         builder.Services.AddEventStoreQueryCursorCodec("Hexalith.Memories.SourceInventory.v1");
         builder.AddAccessTelemetryLifecycle();
         builder.Services.AddExceptionHandler<MemoriesServerExceptionHandler>();
@@ -137,6 +145,12 @@ internal static class MemoriesServerServiceCollectionExtensions
         if (builder.Configuration.GetValue("Memories:Testing:UseInMemoryCommandStore", false))
         {
             builder.Services.AddSingleton<InMemoryMemoriesCommandStore>();
+            if (builder.Environment.IsDevelopment() && !builder.Configuration.GetValue<bool>("TrustedInternalAdmission:Enabled"))
+            {
+                // In the isolated development topology this store owns the actual lifecycle commits.
+                builder.Services.AddSingleton<Func<string, CommittedTenantAdmissionState?>>(sp =>
+                    sp.GetRequiredService<InMemoryMemoriesCommandStore>().ReadWorkflowTenant);
+            }
             builder.Services.AddSingleton<IMemoriesCommandStore>(static services => services.GetRequiredService<InMemoryMemoriesCommandStore>());
             builder.Services.AddSingleton<IAcceptedProjectionRevisionReader>(static services => services.GetRequiredService<InMemoryMemoriesCommandStore>());
         }

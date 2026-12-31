@@ -10,6 +10,7 @@ using Hexalith.Memories.Server.Activities;
 using System.Text;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Ingestion;
@@ -40,12 +41,13 @@ internal sealed class ScheduleAnnotationIngestionActivity(
             Metadata = input.Metadata.ToDictionary(kvp => kvp.Key, kvp => kvp.Value, StringComparer.Ordinal),
             CausationId = input.TargetMemoryUnitId,
             WorkflowConfiguration = input.WorkflowConfiguration,
+            WorkflowAuthority = input.ChildAuthority,
             TraceContext = input.TraceContext ?? workflowTraceContextCapture.Capture(),
         };
 
         if (inventory is not null)
         {
-            WorkflowState? existing = await workflowClient.GetWorkflowStateAsync(input.AnnotationMemoryUnitId, true, CancellationToken.None)
+            WorkflowState? existing = await workflowClient.GetWorkflowStateAsync(input.AnnotationMemoryUnitId, true, ActivityAuthority.Token)
                 .ConfigureAwait(false);
             if (existing?.Exists == true)
             {
@@ -55,7 +57,7 @@ internal sealed class ScheduleAnnotationIngestionActivity(
                     throw new InvalidOperationException("source-inventory-existing-workflow-identity");
                 }
 
-                await inventory.AcknowledgeAnnotationScheduleAsync(input.AnnotationMemoryUnitId, ingestionInput, sourceReference, CancellationToken.None)
+                await inventory.AcknowledgeAnnotationScheduleAsync(input.AnnotationMemoryUnitId, ingestionInput, sourceReference, ActivityAuthority.Token)
                     .ConfigureAwait(false);
                 return input.AnnotationMemoryUnitId;
             }
@@ -68,13 +70,13 @@ internal sealed class ScheduleAnnotationIngestionActivity(
 
         if (inventory is not null)
         {
-            await inventory.AdmitAsync(input.AnnotationMemoryUnitId, ingestionInput, CancellationToken.None, ownershipGeneration: input.OwnershipGeneration).ConfigureAwait(false);
+            await inventory.AdmitAsync(input.AnnotationMemoryUnitId, ingestionInput, ActivityAuthority.Token, ownershipGeneration: input.OwnershipGeneration).ConfigureAwait(false);
             ingestionInput = ingestionInput with { SourceInventoryTracked = true };
         }
         try
         {
             ingestionInput = await IngestionPayloadClaimCheck
-                .PrepareAsync(payloadStore, input.AnnotationMemoryUnitId, ingestionInput)
+                .PrepareAsync(payloadStore, input.AnnotationMemoryUnitId, ingestionInput, ActivityAuthority.Token)
                 .ConfigureAwait(false);
 
         }
@@ -83,15 +85,16 @@ internal sealed class ScheduleAnnotationIngestionActivity(
             if (inventory is not null)
             {
                 await inventory.SetSchedulingAsync(ingestionInput.TenantId, ingestionInput.SourceUri, input.AnnotationMemoryUnitId,
-                    "Unscheduled", CancellationToken.None).ConfigureAwait(false);
+                    "Unscheduled", ActivityAuthority.Token).ConfigureAwait(false);
             }
             throw;
         }
         if (inventory is not null)
         {
             await inventory.SetSchedulingAsync(ingestionInput.TenantId, ingestionInput.SourceUri, input.AnnotationMemoryUnitId,
-                "Scheduling", CancellationToken.None).ConfigureAwait(false);
+                "Scheduling", ActivityAuthority.Token).ConfigureAwait(false);
         }
+        ActivityAuthority.Checkpoint();
         string accepted = await workflowClient.ScheduleNewWorkflowAsync(
             nameof(IngestionWorkflow),
             instanceId: input.AnnotationMemoryUnitId,
@@ -103,7 +106,7 @@ internal sealed class ScheduleAnnotationIngestionActivity(
                 throw new InvalidOperationException("source-inventory-scheduler-identity-mismatch");
             }
 
-            await inventory.AcknowledgeAnnotationScheduleAsync(input.AnnotationMemoryUnitId, ingestionInput, ingestionInput.PayloadReference, CancellationToken.None)
+            await inventory.AcknowledgeAnnotationScheduleAsync(input.AnnotationMemoryUnitId, ingestionInput, ingestionInput.PayloadReference, ActivityAuthority.Token)
                 .ConfigureAwait(false);
         }
 

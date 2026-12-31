@@ -19,4 +19,8 @@ public sealed record RestoreWorkflowInput(
     string TenantId,
     string? CaseId,
     string StagingKey,
-    string RequestedBy);
+    string RequestedBy)
+{
+    /// <summary>Gets the server-protected tenant and principal binding for this workflow instance.</summary>
+    public string? WorkflowAuthority { get; init; }
+}

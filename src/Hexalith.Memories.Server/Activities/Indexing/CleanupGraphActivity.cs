@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Activities;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Server.Graph;
 
@@ -53,6 +54,7 @@ public sealed class CleanupGraphActivity : WorkflowTraceLinkedActivity<CleanupIn
                 revision)
             : _graphQueryBuilder.BuildDeleteMemoryUnitNode(input.MemoryUnitId);
 
+        ActivityAuthority.Checkpoint();
         await falkor.SelectGraph(input.TenantId).QueryAsync(query, parameters).WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
 
         _logger.LogWarning(

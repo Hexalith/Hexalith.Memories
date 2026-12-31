@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Activities.Tenants;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Server.Authentication.OperatorArtifact;
 using Hexalith.Memories.Server.Tenants;
@@ -24,7 +25,8 @@ internal sealed class AmendTenantGrantActivity(
     /// <inheritdoc/>
     public override async Task<TenantGrantOutcome> RunAsync(WorkflowActivityContext context, TenantGrantWorkflowInput input)
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ActivityAuthority.Token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(30));
         return input?.IsAdmitted(protection, context.InstanceId) == true
             && await input.IsAuthorizedAsync(reader, deadline.Token).ConfigureAwait(false)
             ? await registry.AmendGrantAsync(input, reader, deadline.Token).ConfigureAwait(false)

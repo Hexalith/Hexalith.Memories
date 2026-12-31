@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.Activities.Indexing;
 using System.Net;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Server.Graph;
 using Hexalith.Memories.Server.Infrastructure;
@@ -72,10 +73,7 @@ public sealed partial class EnumerateMemoryUnitIdsActivity
         TenantIdGuard.Validate(input.TenantId);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(input.MaxUnits);
 
-        // CancellationToken is not passed directly by DAPR to activities; the token is implicit
-        // in the workflow timeout. We still guard against cancellation from WaitAsync calls below
-        // so the three enumerations can short-circuit on FalkorDB / Redis failures.
-        CancellationToken ct = CancellationToken.None;
+        CancellationToken ct = ActivityAuthority.Token;
 
         HashSet<string> union = new(StringComparer.Ordinal);
 

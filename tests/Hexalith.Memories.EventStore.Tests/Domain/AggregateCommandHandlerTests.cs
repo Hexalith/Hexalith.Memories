@@ -466,6 +466,7 @@ public sealed class AggregateCommandHandlerTests
     [Fact]
     public void TenantLifecycleStatus_WhenStatusIsChanged_EmitsStatusEvent()
     {
+        TenantDeletionEvidence evidence = new("tenant-1", "system:deleter", new string('B', 64), 1);
         MemoriesTenantAggregateState state = new();
         state.Apply(new TenantRegisteredEvent("tenant-1", "Tenant 1", FixedNow));
         state.Apply(new TenantLifecycleStatusUpdatedEvent("tenant-1", TenantStatus.Active, FixedNow));
@@ -473,13 +474,72 @@ public sealed class AggregateCommandHandlerTests
         MemoriesDomainResult result = MemoriesTenantAggregate.Handle(
             new UpdateTenantLifecycleStatusCommand("tenant-1", TenantStatus.Deleting, FixedNow)
             {
-                DeletionEvidence = new("tenant-1", "system:deleter", new string('B', 64), 1),
+                DeletionEvidence = evidence,
             },
             state);
 
         TenantLifecycleStatusUpdatedEvent @event =
             result.Events.ShouldHaveSingleItem().ShouldBeOfType<TenantLifecycleStatusUpdatedEvent>();
         @event.Status.ShouldBe(TenantStatus.Deleting);
+        @event.DeletionEvidence.ShouldBe(evidence);
+
+        state.Apply(@event);
+        TenantDeletionEvidence laterRevision = evidence with { OperatorArtifactRevision = 2 };
+        MemoriesTenantAggregate.Handle(
+            new UpdateTenantLifecycleStatusCommand("tenant-1", TenantStatus.Failed, FixedNow)
+            {
+                DeletionEvidence = laterRevision,
+            },
+            state).IsNoOp.ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData("missing-evidence")]
+    [InlineData("invalid-evidence")]
+    [InlineData("pre-upgrade-deleting")]
+    [InlineData("pre-upgrade-workflow-id")]
+    [InlineData("different-operator")]
+    public void TenantLifecycleStatus_LegacyStream_RejectsUnauthorizedDeletion(string scenario)
+    {
+        TenantDeletionEvidence original = new("tenant-1", "system:deleter", new string('B', 64), 1);
+        MemoriesTenantAggregateState state = new();
+        state.Apply(new TenantRegisteredEvent("tenant-1", "Tenant 1", FixedNow));
+        state.Apply(new TenantLifecycleStatusUpdatedEvent("tenant-1", TenantStatus.Active, FixedNow));
+        TenantDeletionEvidence? candidate = original;
+        switch (scenario)
+        {
+            case "missing-evidence":
+                candidate = null;
+                break;
+            case "invalid-evidence":
+                candidate = original with { IdentityFingerprint = "short" };
+                break;
+            case "pre-upgrade-deleting":
+                state.Apply(new TenantLifecycleStatusUpdatedEvent("tenant-1", TenantStatus.Deleting, FixedNow));
+                break;
+            case "pre-upgrade-workflow-id":
+                state.Apply(new TenantLifecycleStatusUpdatedEvent("tenant-1", TenantStatus.Deleting, FixedNow)
+                {
+                    NewDeletionWorkflowInstanceId = "delete-tenant-1-legacy",
+                });
+                state.Apply(new TenantLifecycleStatusUpdatedEvent("tenant-1", TenantStatus.Failed, FixedNow));
+                break;
+            case "different-operator":
+                state.Apply(new TenantLifecycleStatusUpdatedEvent("tenant-1", TenantStatus.Deleting, FixedNow)
+                {
+                    DeletionEvidence = original,
+                });
+                state.Apply(new TenantLifecycleStatusUpdatedEvent("tenant-1", TenantStatus.Failed, FixedNow));
+                candidate = original with { InitiatingPrincipal = "system:other" };
+                break;
+        }
+
+        MemoriesTenantAggregate.Handle(
+            new UpdateTenantLifecycleStatusCommand("tenant-1", TenantStatus.Deleting, FixedNow)
+            {
+                DeletionEvidence = candidate,
+            },
+            state).IsNoOp.ShouldBeTrue();
     }
 
     [Fact]

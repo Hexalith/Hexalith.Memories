@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Activities.Tenants;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Server.Tenants;
 
@@ -25,7 +26,7 @@ public sealed class RemoveTenantRegistryActivity : WorkflowActivity<string, bool
     public override async Task<bool> RunAsync(WorkflowActivityContext context, string tenantId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
-        await _registry.RemoveTenantAsync(tenantId, CancellationToken.None).ConfigureAwait(false);
+        await _registry.RemoveTenantAsync(tenantId, ActivityAuthority.Token, (context as AuthorizedActivityContext)?.Deletion).ConfigureAwait(false);
         return true;
     }
 }

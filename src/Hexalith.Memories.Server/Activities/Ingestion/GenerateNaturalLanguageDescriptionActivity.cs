@@ -17,6 +17,7 @@ using Dapr;
 using Dapr.AI.Conversation;
 using Dapr.AI.Conversation.ConversationRoles;
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Google.Protobuf.WellKnownTypes;
 
@@ -114,7 +115,7 @@ public sealed class GenerateNaturalLanguageDescriptionActivity
                     input.TenantId,
                     input.RawPayloadReference.MemoryUnitId,
                     WorkflowPayloadKind.SourceBytes,
-                    CancellationToken.None)
+                    ActivityAuthority.Token)
                 .ConfigureAwait(false);
             rawJsonPayload = System.Text.Encoding.UTF8.GetString(rawBytes);
         }
@@ -129,7 +130,8 @@ public sealed class GenerateNaturalLanguageDescriptionActivity
         ConversationInput conversationInput = new(messages, ScrubPII: null);
         ConversationOptions conversationOptions = CreateConversationOptions(componentName);
 
-        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(options.LlmRequestTimeoutSeconds));
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ActivityAuthority.Token);
+        cts.CancelAfter(TimeSpan.FromSeconds(options.LlmRequestTimeoutSeconds));
 
         using Activity? activity = MemoriesActivitySource.Instance.StartActivity(
             MemoriesActivitySource.NaturalLanguageDescriptionGeneration,
@@ -147,7 +149,7 @@ public sealed class GenerateNaturalLanguageDescriptionActivity
                 .ConverseAsync([conversationInput], conversationOptions, cts.Token)
                 .ConfigureAwait(false);
         }
-        catch (OperationCanceledException ex) when (cts.Token.IsCancellationRequested)
+        catch (OperationCanceledException ex) when (cts.Token.IsCancellationRequested && !context.CancellationToken.IsCancellationRequested)
         {
             // Only our per-call timeout tripped. Host shutdown / workflow termination would cancel an
             // ambient token that is not `cts.Token`, and in that case we rethrow so the memory unit is

@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Admission;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 /// <summary>Creates or advances reference-only reservations for a bounded workflow batch in a single activity turn.</summary>
 internal sealed class StartAdmittedWorkBatchActivity(WorkAdmission admission)
@@ -29,7 +30,7 @@ internal sealed class StartAdmittedWorkBatchActivity(WorkAdmission admission)
 
         if (singleTenant)
         {
-            return await admission.StartWorkflowBatchAsync(tenantId, context.InstanceId, inputs, CancellationToken.None)
+            return await admission.StartWorkflowBatchAsync(tenantId, context.InstanceId, inputs, ActivityAuthority.Token)
                 .ConfigureAwait(false);
         }
 
@@ -50,7 +51,7 @@ internal sealed class StartAdmittedWorkBatchActivity(WorkAdmission admission)
                 throw new InvalidOperationException("work-admission-handoff-mismatch");
             }
 
-            results[i] = await admission.StartOwnedAsync(input.TenantId, work, CancellationToken.None).ConfigureAwait(false)
+            results[i] = await admission.StartOwnedAsync(input.TenantId, work, ActivityAuthority.Token).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("work-admission-ownership-lost");
         }
 

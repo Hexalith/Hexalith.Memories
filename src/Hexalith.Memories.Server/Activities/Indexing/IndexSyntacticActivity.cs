@@ -10,6 +10,7 @@ using Hexalith.Memories.Server.Activities;
 using System.Globalization;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.EventStore.Keys;
 using Hexalith.Memories.Server.Infrastructure;
@@ -60,7 +61,7 @@ public sealed class IndexSyntacticActivity : WorkflowTraceLinkedActivity<IndexIn
         if (input.Revision is null or { IsInitialPair: true })
         {
             await _readinessVerifier
-                .EnsureReadyAsync(db, input.TenantId, TenantIndexFamily.Syntactic, null, CancellationToken.None)
+                .EnsureReadyAsync(db, input.TenantId, TenantIndexFamily.Syntactic, null, ActivityAuthority.Token)
                 .ConfigureAwait(false);
         }
 
@@ -84,12 +85,14 @@ public sealed class IndexSyntacticActivity : WorkflowTraceLinkedActivity<IndexIn
 
         if (input.Revision is { } revision)
         {
+            ActivityAuthority.Checkpoint();
             await SourcePublicationVisibility.WriteRevisionAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId, revision,
                 KeyFamily.Syntactic, [(hashKey, [.. hashEntries])], input.SourceInventoryTracked, input.SourceUri,
                 activityAt: input.IngestedAt).ConfigureAwait(false);
         }
         else
         {
+            ActivityAuthority.Checkpoint();
             bool written = await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, hashKey, [.. hashEntries],
                 input.SourceInventoryTracked, input.CaseId, input.SourceUri, family: KeyFamily.Syntactic).ConfigureAwait(false);
             if (written)
@@ -143,7 +146,7 @@ public sealed class IndexSyntacticActivity : WorkflowTraceLinkedActivity<IndexIn
                 input.TenantId,
                 input.MemoryUnitId,
                 WorkflowPayloadKind.ExtractedText,
-                CancellationToken.None)
+                ActivityAuthority.Token)
             .ConfigureAwait(false);
         return System.Text.Encoding.UTF8.GetString(contentBytes);
     }

@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.Activities.Tenants;
 using Dapr.Workflow;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.EventStore.Domain.Aggregates;
 using Hexalith.Memories.Server.Tenants;
 
 /// <summary>DAPR Workflow activity that retrieves tenant info from the registry.</summary>
@@ -26,22 +27,28 @@ public sealed class GetTenantRegistryActivity : WorkflowActivity<TenantDeletionI
     public override async Task<TenantInfo?> RunAsync(WorkflowActivityContext context, TenantDeletionInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
-        if (input.InitiationEvidence is not { } evidence || evidence.BoundTenantId != input.TenantId
+        if (input.InitiationEvidence is not { } evidence
+            || !MemoriesTenantAggregate.IsDeletionEvidenceValid(input.TenantId, evidence)
             || input.WorkflowInstanceId != context.InstanceId || string.IsNullOrWhiteSpace(context.InstanceId)
             || !TenantRegistryService.IsDeletionWorkflowForTenant(input.TenantId, context.InstanceId))
         {
             throw new InvalidOperationException("Deletion authority mismatch.");
         }
 
+        // Return null for deterministic claim loss or mismatch so TenantDeletionWorkflow fails immediately
+        // without exhausting transient activity retries. RequireClaimAsync remains throwing for AuthorizedActivity.
         TenantRegistryEntry? entry = await _registry.GetTenantEntryForProvisioningAsync(
-            input.TenantId, CancellationToken.None).ConfigureAwait(false);
-        if (entry is null || entry.Tenant.Id != input.TenantId || entry.Tenant.Status != TenantStatus.Deleting
-            || entry.WorkflowInstanceId != context.InstanceId || entry.DeletionEvidence != evidence
-            || (entry.ProvisioningAttemptId is not null && entry.DeletionWorkflowInstanceId != context.InstanceId))
-        {
-            throw new InvalidOperationException("Deletion authority mismatch.");
-        }
+            input.TenantId, context.CancellationToken).ConfigureAwait(false);
+        return TenantRegistryService.MatchesDeletionClaim(entry, context.InstanceId, input)
+            ? entry!.Tenant
+            : null;
+    }
 
-        return entry.Tenant;
+    /// <summary>Requires the same deletion claim before every destructive activity.</summary>
+    internal static async Task<TenantInfo> RequireClaimAsync(
+        TenantRegistryService registry, string instanceId, TenantDeletionInput input, CancellationToken token)
+    {
+        TenantRegistryEntry? entry = await registry.GetTenantEntryForProvisioningAsync(input.TenantId, token).ConfigureAwait(false);
+        return TenantRegistryService.RequireDeletionClaim(entry, instanceId, input);
     }
 }

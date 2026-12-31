@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.Activities.Restore;
 using System.Text.Json;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Graph;
@@ -87,11 +88,11 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
         ArgumentNullException.ThrowIfNull(input);
 
         TenantEmbeddingConfig config = await _tenantEmbeddingConfigProvider
-            .GetAsync(input.TenantId, CancellationToken.None)
+            .GetAsync(input.TenantId, ActivityAuthority.Token)
             .ConfigureAwait(false);
 
         await using Stream? preflightStream = await _stagingStore
-            .OpenReadAsync(input.StagingKey, CancellationToken.None)
+            .OpenReadAsync(input.StagingKey, ActivityAuthority.Token)
             .ConfigureAwait(false);
         if (preflightStream is null)
         {
@@ -114,7 +115,7 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
                 return Task.CompletedTask;
             },
             edgeHandler: null,
-            CancellationToken.None).ConfigureAwait(false);
+            ActivityAuthority.Token).ConfigureAwait(false);
         ImportEnvelopeValidator.EnsureManifestTarget(scan.Manifest, input.TenantId, input.CaseId);
 
         IDatabase db = _redis.GetDatabase();
@@ -122,14 +123,14 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
         // AC5: preflight both required index families before the first data-plane write. Running semantic
         // readiness only after cases/hashes were written could leave a target partially restored.
         await _readinessVerifier
-            .EnsureReadyAsync(db, input.TenantId, TenantIndexFamily.Syntactic, null, CancellationToken.None)
+            .EnsureReadyAsync(db, input.TenantId, TenantIndexFamily.Syntactic, null, ActivityAuthority.Token)
             .ConfigureAwait(false);
         await _readinessVerifier
-            .EnsureReadyAsync(db, input.TenantId, TenantIndexFamily.Semantic, config.Dimensions, CancellationToken.None)
+            .EnsureReadyAsync(db, input.TenantId, TenantIndexFamily.Semantic, config.Dimensions, ActivityAuthority.Token)
             .ConfigureAwait(false);
 
         EmbeddingMigrationMarker? marker = await EmbeddingMigrationMarkerReader
-            .ReadActiveMarkerAsync(db, input.TenantId, CancellationToken.None)
+            .ReadActiveMarkerAsync(db, input.TenantId, ActivityAuthority.Token)
             .ConfigureAwait(false);
         EmbeddingMigrationMarkerReader.EnsureWriteMatchesMarker(
             marker,
@@ -137,29 +138,29 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
             config.Model,
             config.Dimensions);
 
-        await _stagingStore.RenewAsync(input.StagingKey, CancellationToken.None).ConfigureAwait(false);
-        if (!await _stagingStore.OwnsRestoreLeaseAsync(input.StagingKey, CancellationToken.None).ConfigureAwait(false))
+        await _stagingStore.RenewAsync(input.StagingKey, ActivityAuthority.Token).ConfigureAwait(false);
+        if (!await _stagingStore.OwnsRestoreLeaseAsync(input.StagingKey, ActivityAuthority.Token).ConfigureAwait(false))
         {
             throw new ImportEnvelopeException(
                 "RESTORE_LEASE_LOST",
                 "The restore operation no longer owns the target lease; resubmit after the active restore finishes.");
         }
 
-        if (!await _stagingStore.HasRestoreStartedAsync(input.StagingKey, CancellationToken.None).ConfigureAwait(false))
+        if (!await _stagingStore.HasRestoreStartedAsync(input.StagingKey, ActivityAuthority.Token).ConfigureAwait(false))
         {
-            await _targetGuard.EnsureCleanAsync(input.TenantId, input.CaseId, CancellationToken.None).ConfigureAwait(false);
-            await _stagingStore.MarkRestoreStartedAsync(input.StagingKey, CancellationToken.None).ConfigureAwait(false);
+            await _targetGuard.EnsureCleanAsync(input.TenantId, input.CaseId, ActivityAuthority.Token).ConfigureAwait(false);
+            await _stagingStore.MarkRestoreStartedAsync(input.StagingKey, ActivityAuthority.Token).ConfigureAwait(false);
         }
 
         NFalkorDB.FalkorDB falkor = new(_falkorDb.GetDatabase());
-        await _stagingStore.ResetReindexIdsAsync(input.StagingKey, CancellationToken.None).ConfigureAwait(false);
+        await _stagingStore.ResetReindexIdsAsync(input.StagingKey, ActivityAuthority.Token).ConfigureAwait(false);
         List<string> reindexPage = new(1000);
         int restoredMemoryUnits = 0;
         int skippedRecords = 0;
         int restoredEdges = 0;
 
         await using Stream? restoreStream = await _stagingStore
-            .OpenReadAsync(input.StagingKey, CancellationToken.None)
+            .OpenReadAsync(input.StagingKey, ActivityAuthority.Token)
             .ConfigureAwait(false);
         if (restoreStream is null)
         {
@@ -180,7 +181,7 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
                     if (reindexPage.Count == reindexPage.Capacity)
                     {
                         await _stagingStore
-                            .AppendReindexIdsAsync(input.StagingKey, reindexPage, CancellationToken.None)
+                            .AppendReindexIdsAsync(input.StagingKey, reindexPage, ActivityAuthority.Token)
                             .ConfigureAwait(false);
                         reindexPage.Clear();
                     }
@@ -204,16 +205,16 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
                         break;
                 }
             },
-            CancellationToken.None).ConfigureAwait(false);
+            ActivityAuthority.Token).ConfigureAwait(false);
 
         if (reindexPage.Count > 0)
         {
             await _stagingStore
-                .AppendReindexIdsAsync(input.StagingKey, reindexPage, CancellationToken.None)
+                .AppendReindexIdsAsync(input.StagingKey, reindexPage, ActivityAuthority.Token)
                 .ConfigureAwait(false);
         }
 
-        await _stagingStore.RenewAsync(input.StagingKey, CancellationToken.None).ConfigureAwait(false);
+        await _stagingStore.RenewAsync(input.StagingKey, ActivityAuthority.Token).ConfigureAwait(false);
 
         _logger.LogInformation(
             "Restore data plane requested by {RequestedBy} complete for tenant {TenantId}: {CaseCount} cases, {UnitCount} memory units, {EdgeCount} edges, {SkippedCount} records skipped (invalid).",
@@ -248,6 +249,7 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
             new HashEntry("createdAt", caseRecord.CreatedAt.ToString("o")),
             new HashEntry("lastUpdated", caseRecord.LastUpdated.ToString("o")),
         ];
+        ActivityAuthority.Checkpoint();
         await TenantIngestionOwnership.WriteAsync(db, tenantId, "return redis.call('HSET',KEYS[1],unpack(ARGV))",
             [(RedisKey)caseKey], caseEntries.SelectMany(entry => new RedisValue[] { entry.Name, entry.Value }).ToArray()).ConfigureAwait(false);
 
@@ -258,6 +260,7 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
             string memberJson = JsonSerializer.Serialize(
                 PersistenceModelMapper.ToStored(member),
                 MemoriesPersistenceJsonContext.Options);
+            ActivityAuthority.Checkpoint();
             await TenantIngestionOwnership.WriteAsync(db, tenantId, "return redis.call('HSET',KEYS[1],ARGV[1],ARGV[2])",
                 [(RedisKey)membersKey], [(RedisValue)member.MemberId, (RedisValue)memberJson]).ConfigureAwait(false);
         }
@@ -268,7 +271,7 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
             tenantId,
             caseRecord.CreatedAt);
         await TenantIngestionOwnership.GraphWriteAsync(_redis.GetDatabase(), tenantId,
-            () => falkor.SelectGraph(tenantId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout), CancellationToken.None).ConfigureAwait(false);
+            () => falkor.SelectGraph(tenantId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout), ActivityAuthority.Token).ConfigureAwait(false);
     }
 
     private async Task<bool> RestoreMemoryUnitAsync(
@@ -318,9 +321,10 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
 
         if (_sourceInventory is not null)
         {
-            await _sourceInventory.InvalidateForRestoreAsync(tenantId, unit.SourceUri, unit.CaseId, unit.Id, CancellationToken.None).ConfigureAwait(false);
+            await _sourceInventory.InvalidateForRestoreAsync(tenantId, unit.SourceUri, unit.CaseId, unit.Id, ActivityAuthority.Token).ConfigureAwait(false);
         }
 
+        ActivityAuthority.Checkpoint();
         if (!await SourcePublicationVisibility.WriteAsync(db, tenantId, unit.Id, hashKey, [.. hashEntries], false, unit.CaseId, unit.SourceUri,
             family: family).ConfigureAwait(false))
         {
@@ -347,7 +351,7 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
             unit.LastUpdated,
             metadataJson);
         await WriteRestoredGraphAsync(_redis.GetDatabase(), tenantId,
-            () => falkor.SelectGraph(tenantId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout), CancellationToken.None).ConfigureAwait(false);
+            () => falkor.SelectGraph(tenantId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout), ActivityAuthority.Token).ConfigureAwait(false);
 
         // CONTAINS edge case -> memory unit. Rebuilt from caseId (never present in the exported edges[]).
         (query, parameters) = _graphQueryBuilder.BuildMergeEdge(
@@ -357,7 +361,7 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
             EdgeTypeDefaults.Contains,
             EdgeOrigin.Explicit);
         await WriteRestoredGraphAsync(_redis.GetDatabase(), tenantId,
-            () => falkor.SelectGraph(tenantId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout), CancellationToken.None).ConfigureAwait(false);
+            () => falkor.SelectGraph(tenantId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout), ActivityAuthority.Token).ConfigureAwait(false);
         return true;
     }
 
@@ -430,7 +434,7 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
             _redis.GetDatabase(),
             tenantId,
             () => falkor.SelectGraph(tenantId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout),
-            CancellationToken.None,
+            ActivityAuthority.Token,
             restoreRelationship: GraphQueryBuilder.ToUpperSnakeCase(edgeType)).ConfigureAwait(false);
         return RestoreEdgeOutcome.Restored;
     }
@@ -483,6 +487,6 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
     {
         (string query, IDictionary<string, object> parameters) = _graphQueryBuilder.BuildMergeStubNode(nodeId, stubCreatedAt, null, annotation, peerId);
         await TenantIngestionOwnership.GraphWriteAsync(_redis.GetDatabase(), tenantId,
-            () => falkor.SelectGraph(tenantId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout), CancellationToken.None).ConfigureAwait(false);
+            () => falkor.SelectGraph(tenantId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout), ActivityAuthority.Token).ConfigureAwait(false);
     }
 }

@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Activities.Tenants;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Tenants;
@@ -25,22 +26,29 @@ internal static class ProvisioningActivityOwnership
     {
         ArgumentNullException.ThrowIfNull(input);
         string instanceId = RequireIdentity(context, input.TenantId);
-        string token = await registry.AcquireProvisioningMutationAsync(input.TenantId, instanceId, isCompensation, CancellationToken.None)
+        string token = await registry.AcquireProvisioningMutationAsync(input.TenantId, instanceId, isCompensation, ActivityAuthority.Token)
             .ConfigureAwait(false);
+        async Task ReleaseAsync()
+        {
+            using var settlement = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await registry.ReleaseProvisioningMutationAsync(input.TenantId, instanceId, token, settlement.Token)
+                .ConfigureAwait(false);
+        }
+
         try
         {
+            ActivityAuthority.Checkpoint();
             await mutate().ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is DefinitiveProvisioningFailureException or RedisServerException)
+        catch (Exception ex) when (ex is DefinitiveProvisioningFailureException or RedisServerException
+            || ActivityAuthority.IsCheckpointFailure(ex))
         {
-            // These outcomes have no outstanding backend operation, even if an earlier command succeeded.
-            await registry.ReleaseProvisioningMutationAsync(input.TenantId, instanceId, token, CancellationToken.None)
-                .ConfigureAwait(false);
+            // Release only between commands or on a definite backend response.
+            await ReleaseAsync().ConfigureAwait(false);
             throw;
         }
 
-        await registry.ReleaseProvisioningMutationAsync(input.TenantId, instanceId, token, CancellationToken.None)
-            .ConfigureAwait(false);
+        await ReleaseAsync().ConfigureAwait(false);
         return true;
     }
 
@@ -51,7 +59,7 @@ internal static class ProvisioningActivityOwnership
         string tenantId)
     {
         string instanceId = RequireIdentity(context, tenantId);
-        TenantRegistryEntry? entry = await registry.GetTenantEntryForProvisioningAsync(tenantId, CancellationToken.None)
+        TenantRegistryEntry? entry = await registry.GetTenantEntryForProvisioningAsync(tenantId, ActivityAuthority.Token)
             .ConfigureAwait(false);
         if (!TenantRegistryService.OwnsProvisioningAttempt(entry, tenantId, instanceId))
         {

@@ -213,7 +213,8 @@
       "refreshIdentityDigest": {"member": "RefreshIdentityDigest", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 19, "introducedIn": "1.7"},
       "expectedMemoryUnitId": {"member": "ExpectedMemoryUnitId", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 20, "introducedIn": "1.7"},
       "reopenSourceVersion": {"member": "ReopenSourceVersion", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 21, "introducedIn": "1.7"},
-      "admissionFence": {"member": "AdmissionFence", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 22, "introducedIn": "1.7"}
+      "admissionFence": {"member": "AdmissionFence", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 22, "introducedIn": "1.7"},
+      "workflowAuthority": {"member": "WorkflowAuthority", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 23, "introducedIn": "1.9"}
     },
     "IngestionWorkflowConfiguration": {
       "retry": {"member": "Retry", "shape": "object:IngestionActivityRetryConfiguration", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.7"},
@@ -274,7 +275,8 @@
     "TenantDeletionInput": {
       "tenantId": {"member": "TenantId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": false, "order": 0, "introducedIn": "1.8"},
       "initiationEvidence": {"member": "InitiationEvidence", "shape": "object:TenantDeletionEvidence", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 1, "introducedIn": "1.8"},
-      "workflowInstanceId": {"member": "WorkflowInstanceId", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.8"}
+      "workflowInstanceId": {"member": "WorkflowInstanceId", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 2, "introducedIn": "1.8"},
+      "workflowAuthority": {"member": "WorkflowAuthority", "shape": "string", "nullable": true, "presence": "always", "requiredOnRead": false, "order": 3, "introducedIn": "1.9"}
     },
     "TenantGrantAmendmentInput": {
       "amendmentId": {"member": "AmendmentId", "shape": "string", "nullable": false, "presence": "always", "requiredOnRead": true, "order": 0, "introducedIn": "1.6"},

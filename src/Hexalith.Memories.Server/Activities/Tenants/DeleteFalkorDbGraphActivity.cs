@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Activities.Tenants;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Tenants;
@@ -45,6 +46,7 @@ public sealed partial class DeleteFalkorDbGraphActivity : WorkflowActivity<Tenan
         try
         {
             NFalkorDB.FalkorDB falkor = new(_falkorDb.GetDatabase());
+            ActivityAuthority.Checkpoint();
             await falkor.SelectGraph(input.TenantId).QueryAsync("MATCH (n) DETACH DELETE n").ConfigureAwait(false);
             LogGraphDeleted(_logger, input.TenantId);
         }

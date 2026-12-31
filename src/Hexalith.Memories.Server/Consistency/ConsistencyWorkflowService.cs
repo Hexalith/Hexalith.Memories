@@ -15,10 +15,10 @@ using Hexalith.Memories.Server.Workflows;
 /// </summary>
 public sealed class ConsistencyWorkflowService : IConsistencyWorkflowService
 {
-    private readonly DaprWorkflowClient _workflowClient;
+    private readonly IDaprWorkflowClient _workflowClient;
 
     /// <summary>Initializes a new instance of the <see cref="ConsistencyWorkflowService"/> class.</summary>
-    public ConsistencyWorkflowService(DaprWorkflowClient workflowClient)
+    public ConsistencyWorkflowService(IDaprWorkflowClient workflowClient)
     {
         ArgumentNullException.ThrowIfNull(workflowClient);
         _workflowClient = workflowClient;

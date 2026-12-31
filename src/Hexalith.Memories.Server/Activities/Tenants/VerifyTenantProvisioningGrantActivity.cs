@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Activities.Tenants;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Server.Tenants;
@@ -31,7 +32,7 @@ internal sealed class VerifyTenantProvisioningGrantActivity(
 
         input.RequireWorkflowOwner(context);
         await registry.VerifyProvisioningGrantAsync(
-            input.TenantId, context.InstanceId, input.InitiatingPrincipal, CancellationToken.None).ConfigureAwait(false);
+            input.TenantId, context.InstanceId, input.InitiatingPrincipal, ActivityAuthority.Token).ConfigureAwait(false);
         return true;
     }
 }

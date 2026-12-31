@@ -388,6 +388,9 @@ public sealed partial class TenantRegistryService
 
         string stateKey = GetTenantStateKey(tenantId);
         bool legacyCommandAccepted = false;
+        bool legacyAcceptAttempted = false;
+        bool legacyReservedByThisCall = false;
+        bool legacyReservationAttempted = false;
         for (int attempt = 0; attempt < MaxDeletionStartRetries; attempt++)
         {
             (TenantRegistryEntry? existing, string etag) = await GetStoredEntryAndETagAsync(stateKey, ct).ConfigureAwait(false);
@@ -398,7 +401,24 @@ public sealed partial class TenantRegistryService
                 return (null, null);
             }
 
-            if (!authority.IsFresh() || !authority.CanClaim(existing))
+            if (!authority.IsFresh())
+            {
+                if (legacyReservedByThisCall
+                    && !legacyAcceptAttempted
+                    && existing.ProvisioningAttemptId is null
+                    && existing.Tenant.Status != TenantStatus.Deleting
+                    && existing.WorkflowInstanceId is null
+                    && existing.DeletionEvidence == authority.DeletionEvidence
+                    && !string.IsNullOrEmpty(etag))
+                {
+                    _ = await TryWriteProvisioningRowAsync(
+                        stateKey, existing with { DeletionEvidence = null }, etag, ct).ConfigureAwait(false);
+                }
+
+                return (existing, null);
+            }
+
+            if (!authority.CanClaim(existing))
             {
                 return (existing, null);
             }
@@ -457,16 +477,29 @@ public sealed partial class TenantRegistryService
             {
                 // Older streams have no claim receipt. Reserve the operator with the row ETag
                 // before submitting a command so concurrent callers cannot bind different identities.
-                _ = await _daprClient.TrySaveStateAsync(StoreName, stateKey,
-                    PersistenceModelMapper.ToStored(existing with { DeletionEvidence = evidence }), etag, cancellationToken: ct)
-                    .ConfigureAwait(false);
+                bool reserved = await TryWriteProvisioningRowAsync(
+                    stateKey, existing with { DeletionEvidence = evidence }, etag, ct).ConfigureAwait(false);
+                legacyReservedByThisCall = reserved;
+                if (!legacyReservationAttempted)
+                {
+                    // Do not consume a CAS retry slot on the initial reservation step.
+                    legacyReservationAttempted = true;
+                    attempt--;
+                }
+
                 // Re-read the winning reservation and its new ETag even if another caller won.
                 continue;
             }
             else if (!legacyCommandAccepted)
             {
+                legacyAcceptAttempted = true;
                 await _commandStore.AcceptAsync(tenantId, command, workflowInstanceId, ct).ConfigureAwait(false);
                 legacyCommandAccepted = true;
+            }
+
+            if (!authority.IsFresh())
+            {
+                return (existing, null);
             }
 
             TenantRegistryEntry updated = existing with
@@ -658,15 +691,37 @@ public sealed partial class TenantRegistryService
         return entry is not null;
     }
 
+    /// <summary>Returns whether a strongly read registry entry matches an exact deletion claim.</summary>
+    internal static bool MatchesDeletionClaim(TenantRegistryEntry? entry, string instanceId, TenantDeletionInput input)
+        => entry is not null && entry.Tenant.Id == input.TenantId && entry.Tenant.Status == TenantStatus.Deleting
+            && entry.WorkflowInstanceId == instanceId && entry.DeletionEvidence == input.InitiationEvidence
+            && (entry.ProvisioningAttemptId is null || entry.DeletionWorkflowInstanceId == instanceId);
+
+    /// <summary>Checks an exact deletion claim against a strongly read registry entry.</summary>
+    internal static TenantInfo RequireDeletionClaim(TenantRegistryEntry? entry, string instanceId, TenantDeletionInput input)
+        => MatchesDeletionClaim(entry, instanceId, input)
+            ? entry!.Tenant
+            : throw new InvalidOperationException("Deletion authority mismatch.");
+
     /// <summary>Removes a tenant from the registry and index.</summary>
     /// <param name="tenantId">The tenant identifier.</param>
     /// <param name="ct">Cancellation token.</param>
-    public async Task RemoveTenantAsync(string tenantId, CancellationToken ct)
+    public Task RemoveTenantAsync(string tenantId, CancellationToken ct)
+        => RemoveTenantAsync(tenantId, ct, null);
+
+    /// <summary>Rechecks the claim on each ETag retry. A completed removal can be acknowledged again.</summary>
+    internal async Task RemoveTenantAsync(string tenantId, CancellationToken ct, TenantDeletionInput? deletion)
     {
         string stateKey = GetTenantStateKey(tenantId);
         for (int attempt = 0; attempt < MaxTenantRegistrationRetries; attempt++)
         {
-            (TenantRegistryEntry? existing, string entryEtag) = await GetStoredEntryAndETagAsync(stateKey, ct).ConfigureAwait(false);
+            (TenantRegistryEntry? existing, string entryEtag) = await GetStoredEntryAndETagAsync(
+                stateKey, ct, deletion is null ? null : ConsistencyMode.Strong).ConfigureAwait(false);
+            if (deletion is not null && existing is not null)
+            {
+                RequireDeletionClaim(existing, deletion.WorkflowInstanceId!, deletion);
+            }
+
             if (existing is { Tenant.Status: TenantStatus.Provisioning, ProvisioningAttemptId: not null })
             {
                 throw new InvalidOperationException("PROVISIONING_IDENTITY_MISMATCH");

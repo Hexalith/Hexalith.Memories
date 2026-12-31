@@ -4,6 +4,7 @@ namespace Hexalith.Memories.Server.Hosting;
 using System.Security.Cryptography;
 using System.Text;
 
+using Hexalith.Memories.Server.Authentication.Durable;
 using Hexalith.Memories.Server.Cases;
 using Hexalith.Memories.Server.Tenants;
 
@@ -28,6 +29,8 @@ internal sealed class CandidateCaseFixture(IServiceScopeFactory scopes, IConfigu
             TenantStatusGuard guard = scope.ServiceProvider.GetRequiredService<TenantStatusGuard>();
             if (await guard.ValidateTenantActiveAsync(tenant, limit.Token).ConfigureAwait(false) is null)
             {
+                var capture = scope.ServiceProvider.GetRequiredService<WorkflowAuthorityCapture>();
+                await capture.RequireLocalWorkerAsync(tenant, limit.Token).ConfigureAwait(false);
                 CaseService cases = scope.ServiceProvider.GetRequiredService<CaseService>();
                 _ = await cases.CreateCaseAsync(new CreateCaseInput(tenant, name, null), limit.Token).ConfigureAwait(false);
                 return;

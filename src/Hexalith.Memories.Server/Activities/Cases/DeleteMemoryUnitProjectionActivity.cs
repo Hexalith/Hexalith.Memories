@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.Activities.Cases;
 using Hexalith.Memories.Server.NaturalLanguage;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Graph;
@@ -46,6 +47,7 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
             string keys = SourcePublicationVisibility.Keys(input.TenantId, input.CaseId, input.MemoryUnitId, revision);
             (string query, IDictionary<string, object> parameters) = graphQueryBuilder.BuildCompensateProjection(
                 input.TenantId, input.CaseId, input.MemoryUnitId, revision);
+            ActivityAuthority.Checkpoint();
             await Task.WhenAll(
                 RedisProjectionFence.CompensateAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId, revision, KeyFamily.Syntactic, keys),
                 RedisProjectionFence.CompensateAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId, revision, KeyFamily.RawVector, keys),
@@ -56,7 +58,7 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
         }
 
         await DeleteUnitsAsync(db, falkor, input.TenantId, input.CaseId, [.. input.AnnotationMemoryUnitIds, input.MemoryUnitId],
-            failureDigests: input.FailureDigests)
+            token: ActivityAuthority.Token, failureDigests: input.FailureDigests)
             .ConfigureAwait(false);
         return true;
     }
@@ -111,6 +113,7 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
         int batchSize = caseDeletion ? RedisProjectionFence.ErasureBatchSize : 1;
         foreach (var batch in units.Chunk(batchSize))
         {
+            ActivityAuthority.Checkpoint();
             var proofs = await Task.WhenAll(batch.Select(ObserveAsync)).ConfigureAwait(false);
             for (int i = 0; i < batch.Length; i++) { observations[batch[i]] = proofs[i]; }
         }
@@ -118,10 +121,12 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
         // Settle its exact stub proof first, before any regular unit is fenced.
         foreach (var (unit, proof) in observations.Where(entry => entry.Value.Reference))
         {
+            ActivityAuthority.Checkpoint();
             await DeleteOneAsync(db, falkor, tenantId, caseId, unit, proof, unscheduled, token, registry).ConfigureAwait(false);
         }
         foreach (var batch in observations.Where(entry => !entry.Value.Reference).Chunk(batchSize))
         {
+            ActivityAuthority.Checkpoint();
             await Task.WhenAll(batch.Select(entry => DeleteOneAsync(db, falkor, tenantId, caseId, entry.Key,
                 entry.Value, unscheduled, token, registry))).ConfigureAwait(false);
         }
@@ -130,6 +135,7 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
     private static async Task<bool> CheckGraphAsync(NFalkorDB.FalkorDB falkor, string tenant,
         (string Query, IDictionary<string, object> Parameters) command)
     {
+        ActivityAuthority.Checkpoint();
         var result = await falkor.SelectGraph(tenant).QueryAsync(command.Query, command.Parameters)
             .WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
         string? scope = result.Count == 1 ? result.Single().GetValue<string>("scope") : null;
@@ -146,6 +152,7 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
         ILookup<string, RedisValue>? registry)
     {
         // Fence both writers with fresh ownership checks before any destructive operation.
+        ActivityAuthority.Checkpoint();
         bool history = (long)await RedisProjectionFence.VerifyInventoryAsync(db, tenantId, caseId, memoryUnitId,
             installFence: true, retryProof: proof.Retries, unscheduled: unscheduled, producerProof: proof.Producer,
             requireStub: proof.Reference, failureProof: proof.Failure, registry: registry).WaitAsync(token).ConfigureAwait(false) != 0;
@@ -155,6 +162,7 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
         {
             // Opaque endpoint IDs can overlap compatibility chunk and workflow
             // addresses. Only the positively identified graph endpoint is erasable.
+            ActivityAuthority.Checkpoint();
             await CheckGraphAsync(falkor, tenantId, graphQueryBuilder.BuildEraseUnitProjections(caseId, memoryUnitId, requireStub: true))
                 .ConfigureAwait(false);
             return;
@@ -186,11 +194,12 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
             int delay = Math.Clamp(configuration.GetValue("Memories:Testing:SourceInventoryDeletionDelayMilliseconds", 0), 0, 5000);
             if (delay > 0)
             {
-                await Task.Delay(delay).ConfigureAwait(false);
+                await Task.Delay(delay, ActivityAuthority.Token).ConfigureAwait(false);
             }
         }
         // The atomic pair erasure needs all physical documents intact for its final
         // membership check. Only then remove any remaining compatibility addresses.
+        ActivityAuthority.Checkpoint();
         await CheckGraphAsync(falkor, tenantId, graphQueryBuilder.BuildEraseUnitProjections(caseId, memoryUnitId, unscheduled is not null)).ConfigureAwait(false);
         // An unscheduled producer has no Redis output. The reconciler settles its exact retained admission.
         if (unscheduled is not null)
@@ -200,6 +209,7 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
                 TenantIngestionOwnership.ProjectionPrefix(caseId) + memoryUnitId).WaitAsync(token).ConfigureAwait(false);
             return;
         }
+        ActivityAuthority.Checkpoint();
         await RedisProjectionFence.DeleteAllPairsAsync(db, tenantId, caseId, memoryUnitId, semanticKeys, proof.Failure, registry).ConfigureAwait(false);
         if (inventory is not null)
         {

@@ -1,6 +1,7 @@
 namespace Hexalith.Memories.Server.Activities.Ingestion;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 using Hexalith.Memories.Server.Ingestion;
 
 /// <summary>Acknowledges the retained refresh candidate only after its exact revision becomes visible.</summary>
@@ -11,8 +12,8 @@ internal sealed class PublishRefreshActivity(RefreshPublicationStore publication
     public override async Task<bool> RunAsync(WorkflowActivityContext context, RefreshPublicationInput input)
     {
         var producer = input.Input;
-        await inventory.EnsureRefreshCandidateAsync(producer, input.MemoryUnitId, CancellationToken.None).ConfigureAwait(false);
-        if (!await publication.PublishAsync(producer, input.MemoryUnitId, CancellationToken.None).ConfigureAwait(false))
+        await inventory.EnsureRefreshCandidateAsync(producer, input.MemoryUnitId, ActivityAuthority.Token).ConfigureAwait(false);
+        if (!await publication.PublishAsync(producer, input.MemoryUnitId, ActivityAuthority.Token).ConfigureAwait(false))
         {
             return false;
         }
@@ -22,7 +23,7 @@ internal sealed class PublishRefreshActivity(RefreshPublicationStore publication
         string tokenKey = DedupKeyBuilder.BuildTokenKey(producer.TenantId, producer.CaseId,
             IngestionAcceptanceIdentity.OperationIngestRefresh, producer.IdempotencyToken!);
         await inventory.CompleteAsync(producer.TenantId, producer.SourceUri, input.MemoryUnitId, producer.CaseId,
-            input.MemoryUnitId, CancellationToken.None, SourcePublicationOutcome.Own, producer.Revision, tokenKey).ConfigureAwait(false);
+            input.MemoryUnitId, ActivityAuthority.Token, SourcePublicationOutcome.Own, producer.Revision, tokenKey).ConfigureAwait(false);
         return true;
     }
 }

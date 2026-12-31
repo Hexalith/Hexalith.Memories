@@ -10,6 +10,7 @@ using Hexalith.Memories.Server.Activities;
 using System.Net;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.EventStore.Keys;
 using Hexalith.Memories.Server.Infrastructure;
@@ -55,6 +56,7 @@ public sealed class CleanupSemanticActivity : WorkflowTraceLinkedActivity<Cleanu
             string keys = SourcePublicationVisibility.Keys(input.TenantId, input.CaseId, input.MemoryUnitId, revision);
             bool raw = await RedisProjectionFence.CompensateAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId,
                 revision, KeyFamily.RawVector, keys).ConfigureAwait(false);
+            ActivityAuthority.Checkpoint();
             bool naturalLanguage = await RedisProjectionFence.CompensateAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId,
                 revision, KeyFamily.NaturalLanguageVector, keys).ConfigureAwait(false);
             _logger.LogWarning("Compensation for {MemoryUnitId} removed raw vector {Raw} and natural language vector {NaturalLanguage}",
@@ -71,6 +73,7 @@ public sealed class CleanupSemanticActivity : WorkflowTraceLinkedActivity<Cleanu
         // no-op on missing keys (the NL hash does not exist for SourceType != Event).
         string nlHashKey = IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(input.TenantId, input.MemoryUnitId);
 
+        ActivityAuthority.Checkpoint();
         long deleted = await RedisProjectionFence.DeleteCompatibilityHashesAsync(db, [hashKey, nlHashKey, .. chunkKeys]).ConfigureAwait(false);
 
         _logger.LogWarning(
@@ -90,7 +93,7 @@ public sealed class CleanupSemanticActivity : WorkflowTraceLinkedActivity<Cleanu
         }
 
         List<RedisKey> keys = [];
-        await foreach (RedisKey key in server.KeysAsync(pattern: IndexSchemaDefinitions.BuildSemanticChunkKeyPattern(tenantId, memoryUnitId)))
+        await foreach (RedisKey key in server.KeysAsync(pattern: IndexSchemaDefinitions.BuildSemanticChunkKeyPattern(tenantId, memoryUnitId)).WithCancellation(ActivityAuthority.Token))
         {
             if (IndexSchemaDefinitions.TryParseSemanticChunkKey(tenantId, key, out string parsedId, out _)
                 && string.Equals(parsedId, memoryUnitId, StringComparison.Ordinal))

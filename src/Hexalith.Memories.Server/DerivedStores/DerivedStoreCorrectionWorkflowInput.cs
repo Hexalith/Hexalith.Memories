@@ -6,4 +6,8 @@
 namespace Hexalith.Memories.Server.DerivedStores;
 
 /// <summary>Identifies one deterministic durable correction workflow.</summary>
-internal sealed record DerivedStoreCorrectionWorkflowInput(string TenantId, string OperationId);
+internal sealed record DerivedStoreCorrectionWorkflowInput(string TenantId, string OperationId)
+{
+    /// <summary>Gets the server-protected tenant and principal binding for this workflow instance.</summary>
+    public string? WorkflowAuthority { get; init; }
+}

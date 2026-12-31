@@ -12,6 +12,7 @@ using System.Collections.Concurrent;
 using Dapr.Actors;
 using Dapr.Actors.Client;
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Actors;
@@ -112,11 +113,11 @@ public sealed class GenerateEmbeddingActivity : WorkflowTraceLinkedActivity<Embe
         ArgumentException.ThrowIfNullOrWhiteSpace(input.ContentText);
 
         TenantEmbeddingConfig config = await _tenantEmbeddingConfigProvider
-            .GetAsync(input.TenantId, CancellationToken.None)
+            .GetAsync(input.TenantId, ActivityAuthority.Token)
             .ConfigureAwait(false);
 
         EmbeddingMigrationMarker? marker = await EmbeddingMigrationMarkerReader
-            .ReadActiveMarkerAsync(_redis, input.TenantId, CancellationToken.None)
+            .ReadActiveMarkerAsync(_redis, input.TenantId, ActivityAuthority.Token)
             .ConfigureAwait(false);
         EmbeddingMigrationMarkerReader.EnsureWriteMatchesMarker(
             marker,
@@ -125,7 +126,7 @@ public sealed class GenerateEmbeddingActivity : WorkflowTraceLinkedActivity<Embe
             config.Dimensions);
 
         await _embeddingClient
-            .PrimeApiKeyAsync(input.TenantId, config, CancellationToken.None)
+            .PrimeApiKeyAsync(input.TenantId, config, ActivityAuthority.Token)
             .ConfigureAwait(false);
 
         IEmbeddingRateLimiterActor rateLimiter = _actorProxyFactory
@@ -140,10 +141,11 @@ public sealed class GenerateEmbeddingActivity : WorkflowTraceLinkedActivity<Embe
             int jitterMs = _jitterSource.NextMilliseconds(JitterMaxExclusiveMilliseconds);
             if (jitterMs > 0)
             {
-                await Task.Delay(jitterMs, CancellationToken.None).ConfigureAwait(false);
+                await Task.Delay(jitterMs, ActivityAuthority.Token).ConfigureAwait(false);
             }
         }
 
+        ActivityAuthority.Checkpoint();
         bool allowed = await ConsumePermitAsync(rateLimiter, config.RateLimitPerMinute, isRetry).ConfigureAwait(false);
         if (!allowed)
         {
@@ -170,7 +172,7 @@ public sealed class GenerateEmbeddingActivity : WorkflowTraceLinkedActivity<Embe
         try
         {
             float[] vector = await _embeddingClient
-                .GenerateAsync(input.ContentText, input.TenantId, config, CancellationToken.None)
+                .GenerateAsync(input.ContentText, input.TenantId, config, ActivityAuthority.Token)
                 .ConfigureAwait(false);
 
             ClearRetryTracking(context);
@@ -195,12 +197,14 @@ public sealed class GenerateEmbeddingActivity : WorkflowTraceLinkedActivity<Embe
             if (ex.NotBeforeUtc is { } providerDeadline)
             {
                 RateLimitingLog.LogProviderRateLimitReceived(_logger, input.TenantId, EmbeddingRateLimitRetryAfter.NormalizeSeconds(ex.RetryAfterSeconds));
+                ActivityAuthority.Checkpoint();
                 DateTimeOffset effective = await rateLimiter.ReportProviderRateLimitedAsync(providerDeadline).ConfigureAwait(false);
                 throw new EmbeddingRateLimitException(input.TenantId, effective);
             }
 
             int retryAfter = EmbeddingRateLimitRetryAfter.NormalizeSeconds(ex.RetryAfterSeconds);
             RateLimitingLog.LogProviderRateLimitReceived(_logger, input.TenantId, retryAfter);
+            ActivityAuthority.Checkpoint();
             await rateLimiter.ReportRateLimitedAsync(retryAfter).ConfigureAwait(false);
             throw new EmbeddingRateLimitException(input.TenantId, retryAfter);
         }

@@ -140,6 +140,21 @@ The web server and proxies can apply their own size limits to the encoded URL be
   missing. A retained reservation then yields `503 INGESTION_HANDOFF_UNCONFIRMED`.
   It does not independently confirm EventStore acceptance.
 
+## Workflow start authorization
+
+Tenant-scoped HTTP requests that schedule ingestion, case projections,
+consistency checks, derived-store correction or import require a single
+authenticated subject across `sub` and `NameIdentifier`. Missing or conflicting
+subjects return `403 TENANT_FORBIDDEN` before the command handler. Callers
+must omit the server-owned `workflowAuthority` value on ingestion requests.
+
+The Server binds each start to its tenant, initiating principal and runtime
+instance. Every turn and activity rechecks the committed active tenant and,
+for workloads, the current app-ID grant and allowlist entry. Provisioning,
+deletion and grant amendments recheck the original operator for the exact
+operation and tenant. See [durable workflow authority](deployment-configuration.md#durable-workflow-authority)
+before changing replicas or upgrading existing histories.
+
 ## Tenant grant amendments
 
 Send JSON such as `{"amendmentId":"change-42","expectedRevision":0,"add":["worker-a"],"remove":[]}`.
@@ -175,11 +190,17 @@ Use an authenticated operator bearer without tenant claims. The current operator
 `TenantDeletion` for DELETE or `TenantVerification` for POST to the isolation verifier. Each grant
 covers only its named operation. The route selects one tenant. A matching tenant claim, an unknown
 operator or a missing grant returns `403 OPERATOR_FORBIDDEN` before tenant lookup. An unavailable
-authority source returns `503 OPERATOR_AUTHORITY_UNAVAILABLE`.
+authority source, a malformed or invalid operator artifact, or an expired authority window (60 seconds)
+returns `503 OPERATOR_AUTHORITY_UNAVAILABLE`.
 
 Retry a deletion with the original operator, issuer, subject and tenant. A replacement workflow
 retains that binding. Drain older deletion workflows before rollout. The new worker refuses a
-deletion without operator evidence. To read deletion status, use the matching tenant bearer while
+deletion without operator evidence. On deletion initiation, the EventStore gateway authenticates the
+server workload (`workflowInstanceId` on bound streams) while Server enforces the human operator
+authority and supplies `DeletionEvidence`; legacy streams have no gateway actor check on `Deleting`.
+If a legacy pre-command reservation expires before `AcceptAsync` is called, Server attempts a
+best-effort clear; after an ambiguous command error or process crash, retry with the same operator
+or repair the row manually. To read deletion status, use the matching tenant bearer while
 the tenant registry entry exists. The separate consistency verification routes still use tenant claims.
 
 ## Tenant provisioning authorization

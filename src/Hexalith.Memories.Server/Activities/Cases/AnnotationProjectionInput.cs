@@ -23,4 +23,11 @@ internal sealed record AnnotationProjectionInput(
     IngestionWorkflowConfiguration? WorkflowConfiguration = null,
     WorkflowTraceContext? TraceContext = null,
     bool TrackSourceInventory = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OwnershipGeneration = null) : IWorkflowTraceContextCarrier;
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OwnershipGeneration = null) : IWorkflowTraceContextCarrier
+{
+    /// <summary>Gets the server-protected tenant and principal binding for this workflow instance.</summary>
+    public string? WorkflowAuthority { get; init; }
+
+    /// <summary>Gets the separate authority bound to the deterministic ingestion child.</summary>
+    public string? ChildAuthority { get; init; }
+}

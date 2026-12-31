@@ -10,6 +10,7 @@ using Hexalith.Memories.Server.Activities;
 using System.Net;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Consistency;
@@ -61,17 +62,20 @@ public sealed class VerifyConsistencyActivity : WorkflowTraceLinkedActivity<Cons
 
         // Check semantic (Redis Vector hash key or one-or-more raw chunk keys)
         string semanticKey = IndexSchemaDefinitions.BuildSemanticKey(input.TenantId, input.MemoryUnitId);
+        ActivityAuthority.Checkpoint();
         bool semanticExists = await redisDb.KeyExistsAsync(semanticKey).ConfigureAwait(false)
             || await redisDb.KeyExistsAsync(IndexSchemaDefinitions.BuildSemanticChunkKey(input.TenantId, input.MemoryUnitId, 0)).ConfigureAwait(false)
             || await AnySemanticChunkExistsAsync(input.TenantId, input.MemoryUnitId).ConfigureAwait(false);
 
         // Check natural-language semantic sibling (Redis Vector hash key)
         string naturalLanguageSemanticKey = IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(input.TenantId, input.MemoryUnitId);
+        ActivityAuthority.Checkpoint();
         bool naturalLanguageSemanticExists = await redisDb.KeyExistsAsync(naturalLanguageSemanticKey).ConfigureAwait(false);
 
         NaturalLanguageEmbeddingStatus naturalLanguageEmbeddingStatus = NaturalLanguageEmbeddingStatus.NotApplicable;
         if (syntacticExists)
         {
+            ActivityAuthority.Checkpoint();
             RedisValue metadataJson = await redisDb.HashGetAsync(syntacticKey, "metadataJson").ConfigureAwait(false);
             naturalLanguageEmbeddingStatus = NaturalLanguageConsistencyState.ReadStatus(metadataJson.ToString());
         }
@@ -110,6 +114,7 @@ public sealed class VerifyConsistencyActivity : WorkflowTraceLinkedActivity<Cons
         FalkorDB falkor = new(_falkorDb.GetDatabase());
         (string query, IDictionary<string, object> parameters) = _graphQueryBuilder.BuildCheckMemoryUnitExists(memoryUnitId);
 
+        ActivityAuthority.Checkpoint();
         ResultSet result = await falkor
             .SelectGraph(tenantId).QueryAsync(query, parameters)
             .WaitAsync(GraphOperationTimeout)
@@ -126,7 +131,7 @@ public sealed class VerifyConsistencyActivity : WorkflowTraceLinkedActivity<Cons
             return false;
         }
 
-        await foreach (RedisKey key in server.KeysAsync(pattern: IndexSchemaDefinitions.BuildSemanticChunkKeyPattern(tenantId, memoryUnitId), pageSize: 1000))
+        await foreach (RedisKey key in server.KeysAsync(pattern: IndexSchemaDefinitions.BuildSemanticChunkKeyPattern(tenantId, memoryUnitId), pageSize: 1000).WithCancellation(ActivityAuthority.Token))
         {
             if (IndexSchemaDefinitions.TryParseSemanticChunkKey(tenantId, key, out string parsedId, out _)
                 && string.Equals(parsedId, memoryUnitId, StringComparison.Ordinal))

@@ -30,12 +30,12 @@ internal static class ProvisioningActivityTestSetup
         DaprClient daprClient = Substitute.For<DaprClient>();
         string stateKey = $"tenant-registry-{TenantId}";
         StoredTenantRegistryEntry stored = CreateEntry(InstanceId);
-        daprClient.GetStateAsync<StoredTenantRegistryEntry?>("statestore", stateKey, ConsistencyMode.Strong)
+        daprClient.GetStateAsync<StoredTenantRegistryEntry?>("statestore", stateKey, ConsistencyMode.Strong, cancellationToken: Arg.Any<CancellationToken>())
             .Returns(_ => stored);
-        daprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>("statestore", stateKey, ConsistencyMode.Strong)
+        daprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>("statestore", stateKey, ConsistencyMode.Strong, cancellationToken: Arg.Any<CancellationToken>())
             .Returns(_ => (stored, "etag"));
         daprClient.TrySaveStateAsync("statestore", stateKey, Arg.Any<StoredTenantRegistryEntry>(), "etag",
-            Arg.Is<StateOptions>(options => options.Concurrency == ConcurrencyMode.FirstWrite))
+            Arg.Is<StateOptions>(options => options.Concurrency == ConcurrencyMode.FirstWrite), cancellationToken: Arg.Any<CancellationToken>())
             .Returns(call =>
             {
                 stored = call.Arg<StoredTenantRegistryEntry>();

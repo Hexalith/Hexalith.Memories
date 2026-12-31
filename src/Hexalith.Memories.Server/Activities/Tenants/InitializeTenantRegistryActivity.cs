@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Activities.Tenants;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore.Domain.Aggregates;
@@ -54,7 +55,7 @@ public sealed partial class InitializeTenantRegistryActivity : WorkflowActivity<
                 input.InitiatingIdentityFingerprint!,
                 input.OperatorArtifactRevision!.Value,
                 input.ExpectedPreviousProvisioningAttemptId,
-                CancellationToken.None,
+                ActivityAuthority.Token,
                 input.GrantAppIds)
             .ConfigureAwait(false);
         LogTenantInitialized(_logger, input.TenantId);

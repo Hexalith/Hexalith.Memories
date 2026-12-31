@@ -9,6 +9,7 @@ using Hexalith.EventStore.Contracts.Results;
 using Hexalith.EventStore.Contracts.Replay;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore.Domain;
+using Hexalith.Memories.EventStore.Domain.Aggregates;
 using Hexalith.Memories.EventStore.Domain.Commands;
 using Hexalith.Memories.EventStore.Domain.Events;
 using Hexalith.Memories.EventStore.Domain.Results;
@@ -329,6 +330,69 @@ public sealed class MemoriesAggregateAdapterTests
         legacy.Apply(receipt);
         object folded = new DomainServiceCurrentState(JsonSerializer.SerializeToElement(legacy, Json), [], 3, 3);
         (await Process(adapter, envelope, folded)).ResultPayload.ShouldBe(committed.ResultPayload);
+    }
+
+    [Fact]
+    public async Task DeletionCommands_PinCurrentServerEnforcedGatewayBoundary()
+    {
+        var aggregate = new MemoriesTenantAggregateAdapter();
+        TenantDeletionEvidence evidence = new("tenant-a", "system:deleter", new string('B', 64), 7);
+
+        // Legacy Deleting commands do not verify a gateway actor and return no explicit refusal payload on no-op.
+        var legacyState = new MemoriesTenantAggregateState();
+        legacyState.Apply(new TenantRegisteredEvent("tenant-a", "Legacy", Now));
+        legacyState.Apply(new TenantLifecycleStatusUpdatedEvent("tenant-a", TenantStatus.Active, Now));
+        var legacyDelete = new UpdateTenantLifecycleStatusCommand("tenant-a", TenantStatus.Deleting, Now)
+        {
+            DeletionEvidence = evidence,
+        };
+        DomainResult legacyAccepted = await Process(
+            aggregate, Envelope(legacyDelete), JsonSerializer.SerializeToElement(legacyState, Json));
+        legacyAccepted.Events.ShouldHaveSingleItem().ShouldBeOfType<TenantLifecycleStatusUpdatedEvent>()
+            .DeletionEvidence.ShouldBe(evidence);
+        legacyState.Apply(legacyAccepted.Events[0].ShouldBeOfType<TenantLifecycleStatusUpdatedEvent>());
+        DomainResult legacyNoOp = await Process(
+            aggregate, Envelope(legacyDelete with { DeletionEvidence = evidence with { InitiatingPrincipal = "system:other" } }),
+            JsonSerializer.SerializeToElement(legacyState, Json));
+        legacyNoOp.Events.ShouldBeEmpty();
+        legacyNoOp.ResultPayload.ShouldBeNull();
+
+        // Bound Deleting commands verify the deletion workflow instance ID as gateway actor, not DeletionEvidence.InitiatingPrincipal.
+        var boundState = new MemoriesTenantAggregateState();
+        RegisterTenantCommand register = ProvisioningRegistration();
+        boundState.Apply(MemoriesTenantAggregate.Handle(register, null).Events.Single().ShouldBeOfType<TenantRegisteredEvent>());
+        boundState.Apply(MemoriesTenantAggregate.Handle(new UpdateTenantLifecycleStatusCommand("tenant-a", TenantStatus.Active, Now)
+        {
+            InitiatingPrincipal = "system:operator",
+            InitiatingIdentityFingerprint = register.InitiatingIdentityFingerprint,
+            OperatorArtifactRevision = register.OperatorArtifactRevision,
+            ProvisioningAttemptId = register.ProvisioningAttemptId,
+        }, boundState).Events.Single().ShouldBeOfType<TenantLifecycleStatusUpdatedEvent>());
+        var boundDelete = new UpdateTenantLifecycleStatusCommand("tenant-a", TenantStatus.Deleting, Now)
+        {
+            InitiatingIdentityFingerprint = register.InitiatingIdentityFingerprint,
+            OperatorArtifactRevision = register.OperatorArtifactRevision,
+            ProvisioningAttemptId = register.ProvisioningAttemptId,
+            ExpectedDeletionSourceStatus = TenantStatus.Active,
+            DeletionWorkflowInstanceId = "delete-tenant-a-1",
+            DeletionEvidence = evidence,
+        };
+        CommandEnvelope workflowEnvelope = Envelope(boundDelete) with
+        {
+            UserId = "delete-tenant-a-1",
+            Extensions = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [EventStoreGatewayVerifiedOrigin.ExtensionKey] = "memories",
+                [EventStoreGatewayVerifiedOrigin.ActorExtensionKey] = "delete-tenant-a-1",
+            },
+        };
+        DomainResult boundAccepted = await Process(
+            aggregate, workflowEnvelope, JsonSerializer.SerializeToElement(boundState, Json));
+        JsonSerializer.Deserialize<TenantProvisioningReceipt>(boundAccepted.ResultPayload!, Json)
+            .ShouldNotBeNull().DeletionEvidence.ShouldBe(evidence);
+        await AssertScopeRefusal(
+            () => Process(aggregate, OperatorEnvelope(boundDelete), JsonSerializer.SerializeToElement(boundState, Json)),
+            "The tenant command does not match the authenticated operator.");
     }
 
     private static async Task AssertScopeRefusal(Func<Task<DomainResult>> action, string reason = "The Memories command or replayed state does not match its authenticated aggregate scope.")

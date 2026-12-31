@@ -975,7 +975,7 @@ internal static partial class TenantLifecycleEndpoints
         => exception is RpcException rpc && rpc.StatusCode == statusCode
             || exception is Dapr.DaprException { InnerException: { } inner } && IsDaprRpcStatus(inner, statusCode);
 
-    private static bool IsDaprReadCanceled(Exception exception)
+    internal static bool IsDaprReadCanceled(Exception exception)
         => exception is OperationCanceledException || IsDaprRpcStatus(exception, StatusCode.Cancelled);
 
     private static bool IsDaprInboxMetadataVisibilityError(Exception exception)

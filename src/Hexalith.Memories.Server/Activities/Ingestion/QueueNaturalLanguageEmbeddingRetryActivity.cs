@@ -10,6 +10,7 @@ using Hexalith.Memories.Server.Activities;
 using System.Text;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Ingestion;
@@ -63,7 +64,7 @@ public sealed partial class QueueNaturalLanguageEmbeddingRetryActivity
                     input.TenantId,
                     input.RawPayloadReference.MemoryUnitId,
                     WorkflowPayloadKind.SourceBytes,
-                    CancellationToken.None)
+                    ActivityAuthority.Token)
                 .ConfigureAwait(false);
             rawJsonPayload = Encoding.UTF8.GetString(rawBytes);
         }
@@ -83,7 +84,7 @@ public sealed partial class QueueNaturalLanguageEmbeddingRetryActivity
             QueuedAtTicks: input.QueuedAtTicks == 0L ? DateTime.UtcNow.Ticks : input.QueuedAtTicks,
             Attempts: 0) { Revision = input.Revision };
 
-        await _registry.EnqueueAsync(record, CancellationToken.None).ConfigureAwait(false);
+        await _registry.EnqueueAsync(record, ActivityAuthority.Token).ConfigureAwait(false);
         NaturalLanguageIntegrationLog.NaturalLanguageEmbeddingQueuedForRetry(
             _logger,
             input.TenantId,

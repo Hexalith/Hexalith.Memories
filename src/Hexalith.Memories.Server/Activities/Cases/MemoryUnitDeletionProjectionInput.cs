@@ -22,4 +22,7 @@ internal sealed record MemoryUnitDeletionProjectionInput(
     /// <summary>Gets the exact revision to compensate for a superseded refresh candidate.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ProjectionRevision? Revision { get; init; }
+
+    /// <summary>Gets the server-protected tenant and principal binding for this workflow instance.</summary>
+    public string? WorkflowAuthority { get; init; }
 }

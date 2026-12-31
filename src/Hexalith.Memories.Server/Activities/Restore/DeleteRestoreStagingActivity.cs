@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.Server.Activities.Restore;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Server.Import;
 
@@ -36,7 +37,7 @@ internal sealed class DeleteRestoreStagingActivity : WorkflowActivity<string, bo
 
         try
         {
-            await _stagingStore.DeleteAsync(stagingKey, CancellationToken.None).ConfigureAwait(false);
+            await _stagingStore.DeleteAsync(stagingKey, ActivityAuthority.Token).ConfigureAwait(false);
             return true;
         }
         catch (Exception ex)

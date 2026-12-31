@@ -11,6 +11,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Activities.Ingestion;
@@ -71,7 +72,7 @@ public sealed class IndexSemanticChunksActivity : WorkflowTraceLinkedActivity<Se
 
         IDatabase db = _redis.GetDatabase();
         EmbeddingMigrationWriteAuthority migrationAuthority = await EmbeddingMigrationMarkerReader
-            .ReadWriteAuthorityAsync(db, input.TenantId, CancellationToken.None)
+            .ReadWriteAuthorityAsync(db, input.TenantId, ActivityAuthority.Token)
             .ConfigureAwait(false);
         EmbeddingMigrationMarkerReader.EnsureWriteMatchesMarker(
             migrationAuthority.Marker,
@@ -87,7 +88,7 @@ public sealed class IndexSemanticChunksActivity : WorkflowTraceLinkedActivity<Se
         if (input.Revision is null or { IsInitialPair: true })
         {
             await _readinessVerifier
-                .EnsureReadyAsync(db, input.TenantId, TenantIndexFamily.Semantic, input.EmbeddingDimensions, CancellationToken.None)
+                .EnsureReadyAsync(db, input.TenantId, TenantIndexFamily.Semantic, input.EmbeddingDimensions, ActivityAuthority.Token)
                 .ConfigureAwait(false);
         }
 
@@ -121,6 +122,7 @@ public sealed class IndexSemanticChunksActivity : WorkflowTraceLinkedActivity<Se
 
             if (input.Revision is null)
             {
+                ActivityAuthority.Checkpoint();
                 await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, hashKey, [.. hashEntries],
                     input.SourceInventoryTracked, migrationAuthority: migrationAuthority, family: KeyFamily.RawVector).ConfigureAwait(false);
             }
@@ -132,6 +134,7 @@ public sealed class IndexSemanticChunksActivity : WorkflowTraceLinkedActivity<Se
 
         if (input.Revision is { } revision)
         {
+            ActivityAuthority.Checkpoint();
             await SourcePublicationVisibility.WriteRevisionAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId, revision,
                 KeyFamily.RawVector, documents, input.SourceInventoryTracked, input.SourceUri, migrationAuthority: migrationAuthority).ConfigureAwait(false);
         }
@@ -156,7 +159,7 @@ public sealed class IndexSemanticChunksActivity : WorkflowTraceLinkedActivity<Se
                     input.TenantId,
                     input.MemoryUnitId,
                     WorkflowPayloadKind.ChunkText,
-                    CancellationToken.None)
+                    ActivityAuthority.Token)
                 .ConfigureAwait(false);
             text = Encoding.UTF8.GetString(textBytes);
         }
@@ -170,7 +173,7 @@ public sealed class IndexSemanticChunksActivity : WorkflowTraceLinkedActivity<Se
                     input.TenantId,
                     input.MemoryUnitId,
                     WorkflowPayloadKind.ChunkVector,
-                    CancellationToken.None)
+                    ActivityAuthority.Token)
                 .ConfigureAwait(false);
             if (vectorBytes.Length % sizeof(float) != 0)
             {

@@ -23,21 +23,24 @@ using StackExchange.Redis;
 /// <summary>Story 26.3 and DW-564 provider boundary tests for ingestion retries and hybrid search degradation.</summary>
 [Collection("OllamaAspireIngestionPipeline")]
 [Trait("Category", "Integration")]
-public sealed class EmbeddingProviderFailureIntegrationTests : IAsyncLifetime
+public sealed class EmbeddingProviderFailureIntegrationTests : IAsyncDisposable
 {
     private readonly string _clientSecret = $"example-{Guid.NewGuid():N}";
     private AspireIngestionPipelineFixture? _fixture;
     private OllamaOidcFakeServer? _fakeServer;
 
-    /// <inheritdoc/>
-    public async ValueTask InitializeAsync()
+    private async ValueTask InitializeAsync(bool durable = false)
     {
         _fakeServer = await OllamaOidcFakeServer.StartAsync(_clientSecret);
         try
         {
             _fixture = new AspireIngestionPipelineFixture(
                 EmbeddingProviderTestMode.OllamaOidcFake,
-                new EmbeddingProviderSecret(OllamaOidcFakeServer.SecretName, _clientSecret));
+                new EmbeddingProviderSecret(OllamaOidcFakeServer.SecretName, _clientSecret), trustedAdmission: durable);
+            if (durable)
+            {
+                _fixture.EnableNativeResume();
+            }
             await _fixture.InitializeAsync();
         }
         catch
@@ -72,6 +75,7 @@ public sealed class EmbeddingProviderFailureIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task TransientIngestionFailure_ShouldCompleteSuccessfullyAfterRetries()
     {
+        await InitializeAsync();
         AspireIngestionPipelineFixture fixture = _fixture!;
         OllamaOidcFakeServer fake = _fakeServer!;
         IngestionIntegrationTestDriver driver = new(fixture);
@@ -123,6 +127,7 @@ public sealed class EmbeddingProviderFailureIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task Provider500_ExhaustsRetriesAndPersistsFailedUnit()
     {
+        await InitializeAsync();
         AspireIngestionPipelineFixture fixture = _fixture!;
         OllamaOidcFakeServer fake = _fakeServer!;
         IngestionIntegrationTestDriver driver = new(fixture);
@@ -185,6 +190,7 @@ public sealed class EmbeddingProviderFailureIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task Provider429_ShouldReportToActorAndRetry()
     {
+        await InitializeAsync();
         AspireIngestionPipelineFixture fixture = _fixture!;
         OllamaOidcFakeServer fake = _fakeServer!;
         IngestionIntegrationTestDriver driver = new(fixture);
@@ -246,6 +252,8 @@ public sealed class EmbeddingProviderFailureIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task ProviderHttpDateSurvivesWorkerRestartWithoutAnEarlyProviderCall()
     {
+        // The worker must recover the committed tenant stream after losing its process state.
+        await InitializeAsync(durable: true);
         AspireIngestionPipelineFixture fixture = _fixture!;
         OllamaOidcFakeServer fake = _fakeServer!;
         IngestionIntegrationTestDriver driver = new(fixture);
@@ -311,6 +319,7 @@ public sealed class EmbeddingProviderFailureIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task HybridSearch_WhenQueryEmbeddingFails_DegradesOnlySemanticAndRecoversAsync()
     {
+        await InitializeAsync();
         AspireIngestionPipelineFixture fixture = _fixture!;
         OllamaOidcFakeServer fake = _fakeServer!;
         IngestionIntegrationTestDriver driver = new(fixture);

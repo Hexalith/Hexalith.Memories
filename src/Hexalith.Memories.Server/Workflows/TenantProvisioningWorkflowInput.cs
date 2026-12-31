@@ -32,4 +32,7 @@ public sealed record TenantProvisioningWorkflowInput(
 
     /// <summary>Gets the original registration evidence's artifact revision for a retry.</summary>
     public long? RegistrationArtifactRevision { get; init; }
+
+    /// <summary>Gets the server-protected tenant and principal binding for this workflow instance.</summary>
+    public string? WorkflowAuthority { get; init; }
 }

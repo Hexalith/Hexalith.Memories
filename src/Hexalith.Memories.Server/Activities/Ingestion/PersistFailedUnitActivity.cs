@@ -11,6 +11,7 @@ using System.Globalization;
 using System.Text.Json;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Ingestion;
@@ -156,6 +157,7 @@ internal sealed class PersistFailedUnitActivity : WorkflowTraceLinkedActivity<Fa
             input.MemoryUnitId,
         ];
 
+        ActivityAuthority.Checkpoint();
         RedisResult persisted = await TenantIngestionOwnership.WriteAsync(db, input.TenantId,
             PersistScript,
             [hashKey, zKey, BuildDeliveryKey(input.TenantId, input.MemoryUnitId),

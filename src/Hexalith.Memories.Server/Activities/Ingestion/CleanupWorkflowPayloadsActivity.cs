@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.Activities.Ingestion;
 using Hexalith.Memories.Server.Activities;
 
 using Dapr.Workflow;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Hexalith.Memories.Server.Ingestion;
 
@@ -30,7 +31,7 @@ public sealed class CleanupWorkflowPayloadsActivity(IWorkflowPayloadStore payloa
                 continue;
             }
 
-            await payloadStore.DeleteAsync(reference, CancellationToken.None).ConfigureAwait(false);
+            await payloadStore.DeleteAsync(reference, ActivityAuthority.Token).ConfigureAwait(false);
         }
 
         return true;
