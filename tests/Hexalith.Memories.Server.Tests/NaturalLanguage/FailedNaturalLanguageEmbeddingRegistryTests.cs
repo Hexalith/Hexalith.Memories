@@ -210,6 +210,23 @@ public class FailedNaturalLanguageEmbeddingRegistryTests
     }
 
     [Fact]
+    public async Task ExpiryDuringObservationPreventsRequeue()
+    {
+        using var expiry = new CancellationTokenSource();
+        IDatabase db = CreateDatabase();
+        var record = CreateRecord("mu-1", 10);
+        db.HashGetAsync(FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(record.TenantId), record.MemoryUnitId, Arg.Any<CommandFlags>())
+            .Returns(_ =>
+            {
+                expiry.Cancel();
+                return Task.FromResult(RedisValue.Null);
+            });
+
+        await Should.ThrowAsync<OperationCanceledException>(() => CreateRegistry(db).IncrementAttemptsAsync(record, 5, expiry.Token));
+        db.ReceivedCalls().ShouldNotContain(call => call.GetMethodInfo().Name == nameof(IDatabase.ScriptEvaluateAsync));
+    }
+
+    [Fact]
     public async Task IncrementAttemptsAsync_RemovesStableAndLegacyLiveMembers()
     {
         IDatabase db = CreateDatabase();
@@ -308,11 +325,14 @@ public class FailedNaturalLanguageEmbeddingRegistryTests
         redis.GetDatabase(Arg.Any<int>(), Arg.Any<object?>()).Returns(db);
         redis.GetEndPoints(Arg.Any<bool>()).Returns([endpoint]);
         redis.GetServer(endpoint, Arg.Any<object?>()).Returns(server);
+        bool granted = false;
         FailedNaturalLanguageEmbeddingRegistry registry = new(
             redis,
             Substitute.For<ILogger<FailedNaturalLanguageEmbeddingRegistry>>(),
-            Options.Create(new NaturalLanguageDescriptionOptions()), new GrantedWorker());
+            Options.Create(new NaturalLanguageDescriptionOptions()), new GrantedWorker(_ => granted));
 
+        (await ReadTenantsAsync()).ShouldBeEmpty();
+        granted = true;
         string[][] tenants = await Task.WhenAll(ReadTenantsAsync(), ReadTenantsAsync());
 
         tenants.ShouldAllBe(result => result.SequenceEqual(new[] { "tenant-legacy" }));
@@ -402,6 +422,21 @@ public class FailedNaturalLanguageEmbeddingRegistryTests
         await db.Received(1).ScriptEvaluateAsync(Arg.Is<string>(script => script.Contains("redis.call('HDEL',KEYS[2]", StringComparison.Ordinal)),
             Arg.Is<RedisKey[]>(keys => keys[0] == FailedNaturalLanguageEmbeddingRegistry.DeadKey("tenant-a") && keys[1] == FailedNaturalLanguageEmbeddingRegistry.DeadPayloadKey("tenant-a")),
             Arg.Is<RedisValue[]>(values => values[0] == "old-mu" && values[1] == "10"), Arg.Any<CommandFlags>());
+    }
+
+    [Fact]
+    public async Task ExpiryDuringSizeProbePreventsSecondRead()
+    {
+        using var expiry = new CancellationTokenSource();
+        var db = CreateDatabase();
+        db.ExecuteAsync("MEMORY", Arg.Any<object[]>()).Returns(_ =>
+        {
+            expiry.Cancel();
+            return Task.FromResult(RedisResult.Create(1L));
+        });
+
+        await Should.ThrowAsync<OperationCanceledException>(() => CreateRegistry(db).GetBacklogBytesAsync("tenant-a", expiry.Token));
+        await db.Received(1).ExecuteAsync("MEMORY", Arg.Any<object[]>());
     }
 
     [Fact]

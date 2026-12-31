@@ -43,6 +43,25 @@ public class TenantMetricsServiceTests
         yield return new object[] { false, false, false };
     }
 
+    [Fact]
+    public async Task ExpiryDuringFirstProbeStopsFurtherIndexAndGraphReads()
+    {
+        using var expiry = new CancellationTokenSource();
+        var db = Substitute.For<IDatabase>();
+        db.ExecuteAsync("FT.INFO", Arg.Any<object[]>()).Returns(_ =>
+        {
+            expiry.Cancel();
+            return Task.FromResult(RedisResult.Create(Array.Empty<RedisResult>()));
+        });
+        var graph = Substitute.For<IConnectionMultiplexer>();
+        var metrics = new TenantMetricsService(CreateRedis(db), graph, Substitute.For<ILogger<TenantMetricsService>>());
+
+        await Should.ThrowAsync<OperationCanceledException>(() => metrics.GetIndexSizesAsync(TenantId, expiry.Token));
+
+        await db.Received(1).ExecuteAsync("FT.INFO", Arg.Any<object[]>());
+        graph.ReceivedCalls().ShouldBeEmpty();
+    }
+
     [Theory]
     [MemberData(nameof(BackendAvailabilityCombinations))]
     public async Task GetIndexSizesAsync_CoversAllBackendAvailabilityCombinations(

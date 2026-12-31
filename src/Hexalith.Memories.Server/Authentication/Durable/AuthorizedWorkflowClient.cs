@@ -9,6 +9,8 @@ using Dapr.Workflow.Client;
 using Dapr.Workflow.Payloads;
 using Dapr.Workflow;
 
+using Hexalith.Memories.Server.Workflows.Contracts;
+
 /// <summary>Seals every Server schedule. The dependency injection container owns the underlying Dapr client.</summary>
 internal sealed class AuthorizedWorkflowClient(IDaprWorkflowClient inner, WorkflowAuthorityCapture capture) : IDaprWorkflowClient
 {
@@ -23,8 +25,22 @@ internal sealed class AuthorizedWorkflowClient(IDaprWorkflowClient inner, Workfl
 
     /// <inheritdoc/>
     public async Task<string> ScheduleNewWorkflowAsync(string name, string? instanceId, object? input, DateTimeOffset? startTime, CancellationToken cancellation = default)
-        => await inner.ScheduleNewWorkflowAsync(name, instanceId,
-            await capture.CaptureAsync(name, instanceId, input, cancellation).ConfigureAwait(false), startTime, cancellation).ConfigureAwait(false);
+    {
+        object authorized;
+        try
+        {
+            authorized = await capture.CaptureAsync(name, instanceId, input, cancellation).ConfigureAwait(false);
+            cancellation.ThrowIfCancellationRequested();
+        }
+        catch (Exception error) when (input is NaturalLanguageEmbeddingRetryInput && error is not OutOfMemoryException and not StackOverflowException)
+        {
+            // The retry scheduler can safely release its durable lease only before submission.
+            throw new RetryDispatchRefusedException();
+        }
+
+        Task<string> submitted = inner.ScheduleNewWorkflowAsync(name, instanceId, authorized, startTime, cancellation);
+        return await (input is NaturalLanguageEmbeddingRetryInput ? submitted.WaitAsync(cancellation) : submitted).ConfigureAwait(false);
+    }
 
     /// <inheritdoc/>
     public Task<WorkflowState> GetWorkflowStateAsync(string instanceId, bool getInputsAndOutputs = true, CancellationToken cancellation = default)

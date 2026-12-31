@@ -5,7 +5,9 @@
 
 namespace Hexalith.Memories.Server.Tests.Authentication;
 
+using Dapr.Actors;
 using Dapr.Actors.Client;
+using Dapr.Actors.Runtime;
 using Dapr.Client;
 using Dapr.Workflow;
 
@@ -13,6 +15,7 @@ using Hexalith.EventStore.Client.Streams;
 using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Streams;
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Server.Actors;
 using Hexalith.Memories.Server.Admission;
 using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Server.Authentication.Durable;
@@ -77,6 +80,64 @@ public sealed class BackgroundTenantAuthorityTests
         _transport = new(config, _dapr);
         _admission = new(_lookup, new(() => _reader, _clock), _clock);
         _authority = new(_transport, _admission, _clock, _keys, _log);
+    }
+
+    [Theory]
+    [InlineData("principal")]
+    [InlineData("grant")]
+    [InlineData("inactive")]
+    [InlineData("missing")]
+    [InlineData("foreign")]
+    [InlineData("stale")]
+    public async Task DeniedTickStopsTimerDespiteCachedStatistics(string reason)
+    {
+        var timers = Substitute.For<ActorTimerManager>();
+        var (actor, state, db) = Actors.CorpusStatisticsActorTests.CreateActorWithMockStateAndRedis(_authority, timers);
+        state.TryGetStateAsync<CorpusStatistics>(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(new ConditionalValue<CorpusStatistics>(true, new(100, 5242.88, _clock.GetUtcNow())));
+        db.ExecuteAsync("FT.INFO", Arg.Any<object[]>()).Returns(RedisResult.Create(Array.Empty<RedisResult>()));
+        var active = Stream(Registration([Worker]), Status(TenantStatus.Active));
+        AuthoritativeEventStream? denied = reason switch
+        {
+            "principal" => active,
+            "grant" => Stream(Registration([]), Status(TenantStatus.Active)),
+            "inactive" => Stream(Registration([])),
+            "foreign" => active with { Identity = new("tenant-b", active.Identity.Domain, "tenant-b") },
+            "stale" => StreamAt(_clock.GetUtcNow().AddMinutes(-2), Registration([Worker]), Status(TenantStatus.Active)),
+            _ => null,
+        };
+        _reader.ReadAsync(Arg.Any<AggregateIdentity>(), Arg.Any<CancellationToken>()).Returns(
+            new AuthoritativeStreamReadResult(active, null), new AuthoritativeStreamReadResult(denied, denied is null ? "missing" : null),
+            new AuthoritativeStreamReadResult(active, null));
+        await actor.RefreshStatsCallbackAsync([]);
+        await db.Received(1).ExecuteAsync("FT.INFO", IndexSchemaDefinitions.GetSyntacticIndexName(Tenant));
+        db.ClearReceivedCalls();
+        state.ClearReceivedCalls();
+        if (reason == "principal") SetPrincipal("system:changed");
+
+        await actor.RefreshStatsCallbackAsync([]);
+        await timers.Received(1).UnregisterTimerAsync(Arg.Any<ActorTimerToken>());
+        await actor.RefreshStatsCallbackAsync([]);
+        db.ReceivedCalls().ShouldBeEmpty();
+        state.ReceivedCalls().ShouldBeEmpty();
+        await _reader.Received(2).ReadAsync(Arg.Any<AggregateIdentity>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ExpiryDuringTimerReadCannotPersistStatistics()
+    {
+        var timers = Substitute.For<ActorTimerManager>();
+        var (actor, state, db) = Actors.CorpusStatisticsActorTests.CreateActorWithMockStateAndRedis(_authority, timers);
+        db.ExecuteAsync("FT.INFO", Arg.Any<object[]>()).Returns(_ =>
+        {
+            _clock.Advance(TimeSpan.FromMinutes(1));
+            return Task.FromResult(RedisResult.Create(Array.Empty<RedisResult>()));
+        });
+
+        await actor.RefreshStatsCallbackAsync([]);
+
+        await timers.Received(1).UnregisterTimerAsync(Arg.Any<ActorTimerToken>());
+        state.ReceivedCalls().ShouldBeEmpty();
     }
 
     [Theory]

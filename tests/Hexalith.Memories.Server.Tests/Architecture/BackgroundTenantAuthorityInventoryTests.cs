@@ -60,7 +60,7 @@ public sealed class BackgroundTenantAuthorityInventoryTests
             .Last().Identifier.ValueText.ShouldBe("RefreshStatsCallbackAsync");
 
         // Require awaited admission in each work method before its first tenant dependency.
-        Check("CorpusStatisticsActor", "RefreshStatsCallbackAsync", "ReadAsync", "GetDatabase");
+        Check("CorpusStatisticsActor", "RefreshStatsCallbackAsync", "AcquireAsync", "RefreshAsync");
         Check("IsStubBackfillMigrationHostedService", "ExecuteAsync", "AcquireAsync", "RunAsync");
         Check("OrphanSemanticIndexReconciler", "ReconcileAsync", "AcquireAsync", "ScriptEvaluateAsync");
         Check("NaturalLanguageEmbeddingRetryHostedService", "TickAsync", "AcquireAsync", "GetBacklogCountAsync");

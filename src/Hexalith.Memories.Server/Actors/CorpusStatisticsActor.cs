@@ -10,7 +10,7 @@ using System.Globalization;
 using Dapr.Actors.Runtime;
 
 using Hexalith.Memories.Server.Authentication;
-using Hexalith.Memories.Server.EventStoreIntegration;
+using Hexalith.Memories.Server.Authentication.Durable;
 using Hexalith.Memories.Server.Infrastructure;
 
 using Microsoft.Extensions.Logging;
@@ -24,7 +24,8 @@ using StackExchange.Redis;
 internal sealed partial class CorpusStatisticsActor : Actor, ICorpusStatisticsActor
 {
     private const string RefreshTimer = "RefreshCorpusStats";
-    private readonly CommittedTenantAdmissionReader _tenants;
+    private readonly IBackgroundTenantAuthority _authority;
+    private WorkflowBinding? _initiator;
     private readonly TimeProvider _clock;
     private bool _refreshStopped;
     private const string StateName = "corpusStats";
@@ -36,17 +37,17 @@ internal sealed partial class CorpusStatisticsActor : Actor, ICorpusStatisticsAc
     /// <param name="host">The actor host provided by the DAPR runtime.</param>
     /// <param name="redis">The Redis connection multiplexer (keyed "redis").</param>
     /// <param name="logger">The logger.</param>
-    /// <param name="tenants">Reads the committed lifecycle on every tick.</param>
+    /// <param name="authority">Checks the worker grant and committed lifecycle on every tick.</param>
     /// <param name="clock">Clock for the bounded observation.</param>
     public CorpusStatisticsActor(
         ActorHost host,
         [FromKeyedServices("redis")] IConnectionMultiplexer redis,
         ILogger<CorpusStatisticsActor> logger,
-        CommittedTenantAdmissionReader tenants,
+        IBackgroundTenantAuthority authority,
         TimeProvider clock)
         : base(host)
     {
-        _tenants = tenants;
+        _authority = authority;
         _clock = clock;
         _redis = redis;
         _logger = logger;
@@ -162,22 +163,33 @@ internal sealed partial class CorpusStatisticsActor : Actor, ICorpusStatisticsAc
             return;
         }
 
-        var tenant = await _tenants.ReadAsync(tenantId, CancellationToken.None).ConfigureAwait(false);
-        if (tenant?.Status != TenantStatus.Active
-            || !AdmissionAuthorityFreshness.IsFresh(tenant, _clock, out _, out var remaining)
-            || !AdmissionAuthorityFreshness.TryCreateDeadline(remaining, _clock, out var deadline))
+        using var lease = await _authority.AcquireAsync(tenantId, CancellationToken.None).ConfigureAwait(false);
+        if (lease is null || (_initiator is not null && _initiator != lease.Binding))
         {
             await StopRefreshAsync().ConfigureAwait(false);
             return;
         }
 
-        using var lifetime = deadline;
+        _initiator ??= lease.Binding;
+        try
+        {
+            await RefreshAsync(tenantId, lease).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            await StopRefreshAsync().ConfigureAwait(false);
+        }
+    }
+
+    private async Task RefreshAsync(string tenantId, BackgroundTenantLease lease)
+    {
+        CancellationToken token = lease.Token;
         string indexName = IndexSchemaDefinitions.GetSyntacticIndexName(tenantId);
         CorpusStatistics stats;
         try
         {
             IDatabase db = _redis.GetDatabase();
-            RedisResult raw = await db.ExecuteAsync("FT.INFO", indexName).WaitAsync(deadline.Token).ConfigureAwait(false);
+            RedisResult raw = await db.ExecuteAsync("FT.INFO", indexName).WaitAsync(token).ConfigureAwait(false);
             stats = ParseFtInfoResult(raw, _clock.GetUtcNow());
         }
         catch (RedisServerException ex) when (IsMissingIndexError(ex))
@@ -185,33 +197,15 @@ internal sealed partial class CorpusStatisticsActor : Actor, ICorpusStatisticsAc
             stats = new(0, 0.0, _clock.GetUtcNow());
             LogIndexNotFound(_logger, tenantId, indexName);
         }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
-        {
-            await StopRefreshAsync().ConfigureAwait(false);
-            return;
-        }
         catch (Exception ex) when (ex is RedisConnectionException or TimeoutException)
         {
             LogRedisRefreshFailure(_logger, ex.GetType().Name, tenantId, ex.Message);
             return;
         }
 
-        if (!AdmissionAuthorityFreshness.IsFresh(tenant, _clock, out _, out _))
+        if (await PersistStatsIfChangedAsync(stats, lease.Token).ConfigureAwait(false))
         {
-            await StopRefreshAsync().ConfigureAwait(false);
-            return;
-        }
-
-        try
-        {
-            if (await PersistStatsIfChangedAsync(stats, deadline.Token).ConfigureAwait(false))
-            {
-                LogStatsRefreshed(_logger, tenantId, stats.DocumentCount, stats.AverageDocumentLength);
-            }
-        }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
-        {
-            await StopRefreshAsync().ConfigureAwait(false);
+            LogStatsRefreshed(_logger, tenantId, stats.DocumentCount, stats.AverageDocumentLength);
         }
     }
 

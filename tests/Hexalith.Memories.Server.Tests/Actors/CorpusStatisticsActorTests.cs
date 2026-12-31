@@ -5,14 +5,8 @@ using System.Reflection;
 using Dapr.Actors;
 using Dapr.Actors.Runtime;
 
-using Hexalith.EventStore.Client.Streams;
-using Hexalith.EventStore.Contracts.Identity;
-using Hexalith.EventStore.Contracts.Streams;
-using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Actors;
-using Hexalith.Memories.Server.EventStoreIntegration;
-
-using static Hexalith.Memories.Server.Tests.EventStoreIntegration.CommittedTenantAdmissionReaderTests;
+using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Server.Infrastructure;
 
 using Microsoft.Extensions.Logging.Abstractions;
@@ -25,7 +19,7 @@ using StackExchange.Redis;
 
 public class CorpusStatisticsActorTests
 {
-    private const string TenantId = Tenant;
+    private const string TenantId = "tenant-a";
 
     [Fact]
     public async Task GetDocumentCountAsync_WithExistingState_ShouldReturnCachedValue()
@@ -246,44 +240,8 @@ public class CorpusStatisticsActorTests
         return (actor, stateManager);
     }
 
-    [Theory]
-    [InlineData("inactive")]
-    [InlineData("missing")]
-    [InlineData("foreign")]
-    [InlineData("stale")]
-    public async Task DeniedTickStopsTimerDespiteCachedStatistics(string reason)
-    {
-        var timers = Substitute.For<ActorTimerManager>();
-        var source = Substitute.For<IAuthoritativeEventStreamReader>();
-        var (actor, state, db) = CreateActorWithMockStateAndRedis(source, timers);
-        SetupExistingState(state, new(100, 5242.88, DateTimeOffset.UtcNow));
-        db.ExecuteAsync("FT.INFO", Arg.Any<object[]>()).Returns(CreateFtInfoRaw("100", "0.5"));
-        var active = StreamAt(DateTimeOffset.UtcNow, Registration([]), Status(TenantStatus.Active));
-        AuthoritativeEventStream? denied = reason switch
-        {
-            "inactive" => StreamAt(DateTimeOffset.UtcNow, Registration([])),
-            "foreign" => active with { Identity = new("tenant-b", active.Identity.Domain, "tenant-b") },
-            "stale" => StreamAt(DateTimeOffset.UtcNow.AddMinutes(-2), Registration([]), Status(TenantStatus.Active)),
-            _ => null,
-        };
-        source.ReadAsync(Arg.Any<AggregateIdentity>(), Arg.Any<CancellationToken>()).Returns(
-            new AuthoritativeStreamReadResult(active, null), new AuthoritativeStreamReadResult(denied, denied is null ? "missing" : null),
-            new AuthoritativeStreamReadResult(active, null));
-        await actor.RefreshStatsCallbackAsync([]);
-        await db.Received(1).ExecuteAsync("FT.INFO", IndexSchemaDefinitions.GetSyntacticIndexName(Tenant));
-        db.ClearReceivedCalls();
-        state.ClearReceivedCalls();
-
-        await actor.RefreshStatsCallbackAsync([]);
-        await timers.Received(1).UnregisterTimerAsync(Arg.Any<ActorTimerToken>());
-        await actor.RefreshStatsCallbackAsync([]);
-        db.ReceivedCalls().ShouldBeEmpty();
-        state.ReceivedCalls().ShouldBeEmpty();
-        await source.Received(2).ReadAsync(Arg.Any<AggregateIdentity>(), Arg.Any<CancellationToken>());
-    }
-
-    private static (CorpusStatisticsActor Actor, IActorStateManager StateManager, IDatabase Database) CreateActorWithMockStateAndRedis(
-        IAuthoritativeEventStreamReader? source = null, ActorTimerManager? timers = null)
+    internal static (CorpusStatisticsActor Actor, IActorStateManager StateManager, IDatabase Database) CreateActorWithMockStateAndRedis(
+        IBackgroundTenantAuthority? authority = null, ActorTimerManager? timers = null)
     {
         IActorStateManager stateManager = Substitute.For<IActorStateManager>();
         IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
@@ -293,15 +251,8 @@ public class CorpusStatisticsActorTests
         ActorHost host = ActorHost.CreateForTest<CorpusStatisticsActor>(
             new ActorTestOptions { ActorId = new ActorId(TenantId), TimerManager = timers ?? Substitute.For<ActorTimerManager>() });
 
-        if (source is null)
-        {
-            source = Substitute.For<IAuthoritativeEventStreamReader>();
-            source.ReadAsync(Arg.Any<AggregateIdentity>(), Arg.Any<CancellationToken>()).Returns(
-                new AuthoritativeStreamReadResult(StreamAt(DateTimeOffset.UtcNow, Registration([]), Status(TenantStatus.Active)), null));
-        }
-
         CorpusStatisticsActor actor = new(host, redis, NullLogger<CorpusStatisticsActor>.Instance,
-            new CommittedTenantAdmissionReader(() => source, TimeProvider.System), TimeProvider.System);
+            authority ?? new GrantedWorker(), TimeProvider.System);
 
         PropertyInfo? prop = typeof(Actor).GetProperty("StateManager", BindingFlags.Public | BindingFlags.Instance);
         prop?.SetValue(actor, stateManager);

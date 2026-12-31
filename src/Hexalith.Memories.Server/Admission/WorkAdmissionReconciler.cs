@@ -101,6 +101,7 @@ internal sealed partial class WorkAdmissionReconciler(
                 if (summary?.Exists == true && summary.RuntimeStatus is WorkflowRuntimeStatus.Completed or WorkflowRuntimeStatus.Failed
                     or WorkflowRuntimeStatus.Canceled or WorkflowRuntimeStatus.Terminated)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     WorkflowState? state = await workflows.GetWorkflowStateAsync(units.Key, true, cancellationToken).ConfigureAwait(false);
                     // The ID alone can be reused. Both reads must describe the same terminal execution.
                     if (state?.Exists != true || state.RuntimeStatus != summary.RuntimeStatus

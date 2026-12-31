@@ -13,6 +13,7 @@ using Dapr.Actors.Client;
 using Dapr.Workflow;
 
 using Hexalith.Memories.Server.Authentication;
+using Hexalith.Memories.Server.Authentication.Durable;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Actors;
@@ -247,6 +248,10 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
         {
             throw;
         }
+        catch (OperationCanceledException)
+        {
+            LogRefused(_logger);
+        }
         catch (Exception error)
         {
             LogAdmissionFailed(_logger, error, tenantId);
@@ -370,6 +375,7 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
                 }
             }
 
+            token.ThrowIfCancellationRequested();
             EmbeddingRetryPressure pressure = await limiter.GetRetryPressureAsync().WaitAsync(token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (!CanRunTick(opts) || pressure is not { IsAccountingComplete: true, ProviderCooldownActive: false, LivePermits: >= 0, CeilingPerMinute: > 0 }
@@ -413,14 +419,23 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
                 return true;
             }
 
+            token = unit.Token;
             unresolved = true;
             string scheduledId = await _workflowClient.ScheduleNewWorkflowAsync(
-                nameof(NaturalLanguageEmbeddingRetryWorkflow), instanceId, input, null, unit.Token).WaitAsync(token).ConfigureAwait(false);
+                nameof(NaturalLanguageEmbeddingRetryWorkflow), instanceId, input, null, token).ConfigureAwait(false);
             if (scheduledId != instanceId) throw new InvalidOperationException("nl-retry-workflow-address-mismatch");
             unresolved = false;
+            token.ThrowIfCancellationRequested();
             WorkflowState? state = await _workflowClient.WaitForWorkflowCompletionAsync(scheduledId, true, token).WaitAsync(token).ConfigureAwait(false);
             _ = await TryFinalizeRetryAsync(record, opts, state, token).ConfigureAwait(false);
             return true;
+        }
+        catch (RetryDispatchRefusedException)
+        {
+            unresolved = false;
+            LogRefused(_logger);
+            token.ThrowIfCancellationRequested();
+            return false;
         }
         finally
         {
@@ -451,11 +466,11 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
         StackExchange.Redis.IDatabase? history = _history;
         string? authority = history is null ? null : await RetryWorkflowHistory.BeginAsync(history, record.TenantId, record.MemoryUnitId, cancellationToken).ConfigureAwait(false);
         if (history is not null && authority is null) return;
+        bool unresolved = false;
         try
         {
-            if (history is not null && await FailedNaturalLanguageEmbeddingRegistry.ReadCurrentAsync(history, record.TenantId, record.MemoryUnitId).ConfigureAwait(false) != record)
+            if (history is not null && await FailedNaturalLanguageEmbeddingRegistry.ReadCurrentAsync(history, record.TenantId, record.MemoryUnitId, cancellationToken).ConfigureAwait(false) != record)
             {
-                await RetryWorkflowHistory.AcknowledgeAsync(history, record.TenantId, record.MemoryUnitId, authority!, cancellationToken).ConfigureAwait(false);
                 return;
             }
             WorkflowState? prior = await TryGetWorkflowStateAsync(instanceId, cancellationToken).ConfigureAwait(false);
@@ -468,42 +483,42 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
                 {
                     if (!IsTerminalStatus(prior.RuntimeStatus))
                     {
-                        if (history is not null) await RetryWorkflowHistory.AcknowledgeAsync(history, record.TenantId, record.MemoryUnitId, authority!, cancellationToken).ConfigureAwait(false);
                         return;
                     }
                     // Registered schedulers serialize this address with a non-expiring per-attempt lease.
                     if (history is null) return;
-                    if (await FailedNaturalLanguageEmbeddingRegistry.ReadCurrentAsync(history, record.TenantId, record.MemoryUnitId).ConfigureAwait(false) != record)
+                    if (await FailedNaturalLanguageEmbeddingRegistry.ReadCurrentAsync(history, record.TenantId, record.MemoryUnitId, cancellationToken).ConfigureAwait(false) != record)
                     {
-                        await RetryWorkflowHistory.AcknowledgeAsync(history, record.TenantId, record.MemoryUnitId, authority!, cancellationToken).ConfigureAwait(false);
                         return;
                     }
+                    cancellationToken.ThrowIfCancellationRequested();
+                    unresolved = true;
                     await RetryWorkflowErasure.PurgeScopedAsync(_workflowClient, record.TenantId, record.MemoryUnitId, prior, cancellationToken).ConfigureAwait(false);
+                    unresolved = false;
                 }
                 else
                 {
-                    if (history is not null) await RetryWorkflowHistory.AcknowledgeAsync(history, record.TenantId, record.MemoryUnitId, authority!, cancellationToken).ConfigureAwait(false);
+                    await SettleAsync().ConfigureAwait(false);
                     _ = await TryFinalizeRetryAsync(record, opts, prior, cancellationToken).ConfigureAwait(false);
                     return;
                 }
             }
             if (_options.CurrentValue.RetryBackpressureEnabled)
             {
-                if (history is not null)
-                {
-                    await RetryWorkflowHistory.AcknowledgeAsync(history, record.TenantId, record.MemoryUnitId, authority!, CancellationToken.None).ConfigureAwait(false);
-                }
-
                 return;
             }
 
+            cancellationToken = unit.Token;
+            unresolved = true;
             string scheduledId = await _workflowClient.ScheduleNewWorkflowAsync(
                 nameof(NaturalLanguageEmbeddingRetryWorkflow),
                 instanceId,
-                input, null, unit.Token).ConfigureAwait(false);
+                input, null, cancellationToken).ConfigureAwait(false);
             if (scheduledId != instanceId) throw new InvalidOperationException("nl-retry-workflow-address-mismatch");
-            if (history is not null) await RetryWorkflowHistory.AcknowledgeAsync(history, record.TenantId, record.MemoryUnitId, authority!, cancellationToken).ConfigureAwait(false);
 
+            unresolved = false;
+            await SettleAsync().ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
             WorkflowState? state;
             try
             {
@@ -520,6 +535,12 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
 
             _ = await TryFinalizeRetryAsync(record, opts, state, cancellationToken).ConfigureAwait(false);
         }
+        catch (RetryDispatchRefusedException)
+        {
+            unresolved = false;
+            LogRefused(_logger);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
         catch (InvalidOperationException)
         {
             WorkflowState? existingState = await TryGetWorkflowStateAsync(instanceId, cancellationToken).ConfigureAwait(false);
@@ -527,7 +548,8 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
             {
                 var scope = RetryWorkflowErasure.ReadScope(existingState);
                 if (scope.Tenant != record.TenantId || scope.Unit != record.MemoryUnitId) throw new InvalidOperationException("nl-retry-workflow-scope-mismatch");
-                if (history is not null) await RetryWorkflowHistory.AcknowledgeAsync(history, record.TenantId, record.MemoryUnitId, authority!, cancellationToken).ConfigureAwait(false);
+                unresolved = false;
+                await SettleAsync().ConfigureAwait(false);
             }
             _ = await TryFinalizeRetryAsync(record, opts, existingState, cancellationToken).ConfigureAwait(false);
         }
@@ -538,6 +560,19 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
         catch (Exception ex)
         {
             LogScheduleFailed(_logger, ex, record.TenantId, record.MemoryUnitId);
+        }
+        finally
+        {
+            if (!unresolved) await SettleAsync().ConfigureAwait(false);
+        }
+
+        async Task SettleAsync()
+        {
+            if (history is not null && authority is not null)
+            {
+                await RetryWorkflowHistory.AcknowledgeAsync(history, record.TenantId, record.MemoryUnitId, authority, CancellationToken.None).ConfigureAwait(false);
+                authority = null;
+            }
         }
     }
 
@@ -567,6 +602,7 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
     {
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             return await _workflowClient.GetWorkflowStateAsync(instanceId, true, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

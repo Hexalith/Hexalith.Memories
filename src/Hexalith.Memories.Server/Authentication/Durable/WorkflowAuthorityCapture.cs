@@ -84,19 +84,20 @@ internal sealed class WorkflowAuthorityCapture(
             };
         }
 
+        if (input is NaturalLanguageEmbeddingRetryInput retry)
+        {
+            if (http is not null) throw WorkflowBinding.Denied();
+            WorkflowBinding captured = WorkflowBinding.Open(protection, nameof(NaturalLanguageEmbeddingRetryWorkflow), instanceId, retry);
+            return await RequireLocalWorkerAsync(tenant, token).ConfigureAwait(false) == captured
+                ? captured : throw WorkflowBinding.Denied();
+        }
+
         if (http is null)
         {
             // The legacy annotation activity receives a child proof from its admitted parent.
             if (input is IngestionInput child && ActivityAuthority.IsExecuting)
             {
                 return WorkflowBinding.Open(protection, nameof(IngestionWorkflow), instanceId, child);
-            }
-
-            if (input is NaturalLanguageEmbeddingRetryInput retry)
-            {
-                WorkflowBinding captured = WorkflowBinding.Open(protection, nameof(NaturalLanguageEmbeddingRetryWorkflow), instanceId, retry);
-                return await RequireLocalWorkerAsync(tenant, token).ConfigureAwait(false) == captured
-                    ? captured : throw WorkflowBinding.Denied();
             }
 
 #if MEMORIES_CANDIDATE

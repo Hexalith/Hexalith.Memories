@@ -38,9 +38,11 @@ internal static class RetryWorkflowHistory
             if redis.call('HLEN',KEYS[4])>=65536 then return redis.error_reply('nl-retry-history-capacity') end
             redis.call('SET',KEYS[5],ARGV[2]); redis.call('SADD',KEYS[3],ARGV[1]); redis.call('HSET',KEYS[4],ARGV[2],ARGV[1]); return 1
             """;
+        // Observe the result of a submitted acquisition so cancellation cannot strand a non-expiring lease.
+        token.ThrowIfCancellationRequested();
         RedisResult result = await db.ScriptEvaluateAsync(begin,
             [(RedisKey)TenantIngestionOwnership.Fence(tenant), (RedisKey)SourcePublicationVisibility.Tombstone(tenant, unit),
-                (RedisKey)Units(tenant), (RedisKey)Scheduling(tenant), (RedisKey)Lease(tenant, unit)], [(RedisValue)unit, (RedisValue)authority]).WaitAsync(token).ConfigureAwait(false);
+                (RedisKey)Units(tenant), (RedisKey)Scheduling(tenant), (RedisKey)Lease(tenant, unit)], [(RedisValue)unit, (RedisValue)authority]).ConfigureAwait(false);
         return (long)result == 1 ? authority : null;
     }
 

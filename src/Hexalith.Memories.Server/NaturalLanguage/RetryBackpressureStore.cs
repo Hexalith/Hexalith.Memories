@@ -78,6 +78,7 @@ internal sealed class RetryBackpressureStore(IDatabase database)
             return override and 2 or 1
             """;
         bool liveBusy = IsLiveBusy(pressure);
+        token.ThrowIfCancellationRequested();
         var result = (long)await TenantIngestionOwnership.WriteAsync(database, tenant, decide, [(RedisKey)Key(tenant)],
             [pressure.ProviderCooldownActive ? "1" : "0", liveBusy ? "1" : "0", grantToken, (long)interval.TotalMilliseconds,
                 (long)grantLifetime.TotalMilliseconds, limit, MaximumSkips],
@@ -145,6 +146,7 @@ internal sealed class RetryBackpressureStore(IDatabase database)
             redis.call('HSET',KEYS[1],'approved',cjson.encode(approved))
             return 1
             """;
+        token.ThrowIfCancellationRequested();
         return (long)await database.ScriptEvaluateAsync(acknowledge, [.. keys], [.. args]).WaitAsync(token).ConfigureAwait(false) == 1;
     }
 
@@ -163,6 +165,7 @@ internal sealed class RetryBackpressureStore(IDatabase database)
                 and cjson.decode(approved)[ARGV[2]]==ARGV[3] then return 1 end
             return 0
             """;
+        token.ThrowIfCancellationRequested();
         return (long)await database.ScriptEvaluateAsync(inspect, [Key(grant.TenantId), TenantIngestionOwnership.Fence(grant.TenantId)],
             [grant.Token, record.MemoryUnitId, FailedNaturalLanguageEmbeddingRegistry.PayloadVersion(record)])
             .WaitAsync(token).ConfigureAwait(false) == 1;
@@ -199,6 +202,7 @@ internal sealed class RetryBackpressureStore(IDatabase database)
             return 1
             """;
         string unit = record.MemoryUnitId;
+        token.ThrowIfCancellationRequested();
         return (long)await database.ScriptEvaluateAsync(authorize,
             [Key(tenant), TenantIngestionOwnership.Fence(tenant), FailedNaturalLanguageEmbeddingRegistry.LiveKey(tenant),
                 FailedNaturalLanguageEmbeddingRegistry.LivePayloadKey(tenant), SourcePublicationVisibility.Tombstone(tenant, unit),
@@ -213,7 +217,7 @@ internal sealed class RetryBackpressureStore(IDatabase database)
         try
         {
             IngestionIdentityGuard.Handle(record.MemoryUnitId);
-            var current = await FailedNaturalLanguageEmbeddingRegistry.ReadCurrentPayloadAsync(database, tenant, record.MemoryUnitId)
+            var current = await FailedNaturalLanguageEmbeddingRegistry.ReadCurrentPayloadAsync(database, tenant, record.MemoryUnitId, token)
                 .WaitAsync(token).ConfigureAwait(false);
             return current.Record == record ? current.Payload : null;
         }

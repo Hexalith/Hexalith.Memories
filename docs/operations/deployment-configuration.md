@@ -75,9 +75,17 @@ a deployed workload if startup reports it, including when its value is empty.
 
 Before rolling out workflow workers, drain histories that predate captured
 authority. The Server refuses unsigned histories on their next turn. Configure
-the bound EventStore reader and the operator artifact for all workers. The local
-retry worker also requires authenticated Dapr enrollment and a grant for each
-tenant it serves.
+the bound EventStore reader and the operator artifact for all workers.
+
+Enroll the Server with authenticated Dapr and set `TrustedInternalAdmission__WorkerAppId`
+to its local app ID. Map that ID to a `system:*` principal in the operator
+artifact and grant it access to each tenant it serves. The corpus timer, graph
+backfill, embedding retries, orphan cleanup, migration monitor, quota reconciliation
+and metrics refresh check that the tenant is active and the worker is still
+authorized before starting work. A refusal leaves queues and indexes intact.
+The corpus timer stops for that actor activation. After restoring access, the
+next activation registers a new timer. Restart the Server to repeat the startup
+backfill for skipped tenants.
 
 **Multi-replica and restart rollout is blocked in the read-only profile below.**
 All schedulers and workers need the same persistent ASP.NET Core Data Protection

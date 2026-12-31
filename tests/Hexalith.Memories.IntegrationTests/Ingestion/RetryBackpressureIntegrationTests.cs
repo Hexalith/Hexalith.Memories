@@ -9,12 +9,16 @@ using System.Collections.Concurrent;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 
+using Dapr.Client;
 using Dapr.Actors;
 using Dapr.Actors.Client;
 using Dapr.Common.Serialization;
 using Dapr.Workflow;
 
 using Hexalith.Memories.Server.Authentication;
+using Hexalith.Memories.Server.Authentication.Durable;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
 using Hexalith.EventStore.Client.Queries;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
@@ -45,6 +49,65 @@ public sealed class RetryBackpressureIntegrationTests(RedisStackFixture redis)
     private static readonly TimeSpan Interval = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(1);
     private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LocalCaptureRefusalReleasesOnlyTheUnsubmittedAttempt(bool guarded)
+    {
+        string tenant = NewTenant();
+        var db = redis.Connection.GetDatabase();
+        var registry = CreateRegistry();
+        var record = await EnqueueAsync(registry, tenant, "unit");
+        var inner = Substitute.For<IDaprWorkflowClient>();
+        var grant = new GrantedWorker();
+        var dapr = Substitute.For<DaprClient>();
+        var transport = new TrustedInternalTransport(new ConfigurationBuilder().Build(), dapr);
+        var capture = new WorkflowAuthorityCapture(new HttpContextAccessor(), grant.Keys, transport,
+            new(Substitute.For<Hexalith.Memories.Server.Authentication.OperatorArtifact.IOperatorIdentityArtifactLookup>(),
+                new(() => throw new InvalidOperationException(), TimeProvider.System), TimeProvider.System));
+        var client = new AuthorizedWorkflowClient(inner, capture);
+        var options = new NaturalLanguageDescriptionOptions { RetryBackpressureEnabled = guarded };
+        var factory = Substitute.For<IActorProxyFactory>();
+        var limiter = BusyActor(Healthy);
+        factory.CreateActorProxy<IEmbeddingRateLimiterActor>(Arg.Any<ActorId>(), Arg.Any<string>()).Returns(limiter);
+        var monitor = Substitute.For<IOptionsMonitor<NaturalLanguageDescriptionOptions>>();
+        monitor.CurrentValue.Returns(options);
+        using var worker = new NaturalLanguageEmbeddingRetryHostedService(ScopedDiscovery(registry, tenant), client, monitor,
+            NullLogger<NaturalLanguageEmbeddingRetryHostedService>.Instance, grant, redis.Connection, factory);
+
+        await worker.TickAsync(options, Token);
+
+        inner.ReceivedCalls().ShouldNotContain(call => call.GetMethodInfo().Name == nameof(IDaprWorkflowClient.ScheduleNewWorkflowAsync));
+        (await db.SetContainsAsync(RetryWorkflowHistory.Units(tenant), "unit")).ShouldBeTrue();
+        (await db.KeyExistsAsync(RetryWorkflowHistory.Lease(tenant, "unit"))).ShouldBeFalse();
+        (await db.HashLengthAsync(RetryWorkflowHistory.Scheduling(tenant))).ShouldBe(0);
+        (await FailedNaturalLanguageEmbeddingRegistry.ReadCurrentAsync(db, tenant, "unit")).ShouldBe(record);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AmbiguousDispatchKeepsTheAttemptFenced(bool guarded)
+    {
+        string tenant = NewTenant();
+        var db = redis.Connection.GetDatabase();
+        var registry = CreateRegistry();
+        var record = await EnqueueAsync(registry, tenant, "unit");
+        var client = Substitute.For<IDaprWorkflowClient>();
+        client.ScheduleNewWorkflowAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NaturalLanguageEmbeddingRetryInput>(),
+                null, Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<string>(new TimeoutException()));
+        var options = new NaturalLanguageDescriptionOptions { RetryBackpressureEnabled = guarded };
+        using var worker = CreateWorker(registry, options, client, _ => BusyActor(Healthy), tenant);
+
+        await worker.TickAsync(options, Token);
+
+        client.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IDaprWorkflowClient.ScheduleNewWorkflowAsync)).ShouldBe(1);
+        (await db.KeyExistsAsync(RetryWorkflowHistory.Lease(tenant, "unit"))).ShouldBeTrue();
+        (await db.HashLengthAsync(RetryWorkflowHistory.Scheduling(tenant))).ShouldBe(1);
+        (await FailedNaturalLanguageEmbeddingRegistry.ReadCurrentAsync(db, tenant, "unit")).ShouldBe(record);
+    }
 
     [Fact]
     public async Task TwoWorkersShareTenSkipsAndOneOverrideWhileHealthyTenantSchedulesIndependently()

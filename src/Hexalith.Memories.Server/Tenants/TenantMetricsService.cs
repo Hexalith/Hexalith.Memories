@@ -171,6 +171,7 @@ public sealed partial class TenantMetricsService
         string tenantId,
         CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         try
         {
             IDatabase db = _redis.GetDatabase();
@@ -210,6 +211,7 @@ public sealed partial class TenantMetricsService
         string tenantId,
         CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         try
         {
             NFalkorDB.FalkorDB falkor = new(_falkorDb.GetDatabase());

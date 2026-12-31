@@ -139,6 +139,7 @@ public sealed class TelemetrySnapshotCache
                 }
 
                 (TenantIndexSizes sizes, TenantIndexStatus health) = await _metrics.GetIndexSizesAsync(tenant, lease.Token).ConfigureAwait(false);
+                _ = lease.Token;
                 int queueDepth = _gate.GetCurrentDepth(tenant);
                 long naturalLanguageQueueDepth = await _naturalLanguageEmbeddingRegistry
                     .GetBacklogCountAsync(tenant, lease.Token)
