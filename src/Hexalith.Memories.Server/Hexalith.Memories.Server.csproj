@@ -68,11 +68,16 @@
 
   <!-- Let the architecture test parse the same conditional branches as the Server compiler. -->
   <Target Name="CaptureServerCompilationSymbols" BeforeTargets="GetAssemblyAttributes" DependsOnTargets="AddImplicitDefineConstants">
+    <!-- Private builds generate these two SDK inputs under the attempt directory.
+         Keep all actual linked sources in the provider boundary check. -->
+    <PropertyGroup Condition="'$(HexalithCandidatePackages)' == 'true'">
+      <_CandidateSdkSources>$(GeneratedGlobalUsingsFile);$(TargetFrameworkMonikerAssemblyAttributesPath)</_CandidateSdkSources>
+    </PropertyGroup>
     <ItemGroup>
       <AssemblyMetadata Include="ServerDefineConstants" Value="$(DefineConstants)" />
       <!-- A linked Compile item can be outside the tree scanned by the architecture test.
            Record its physical path relative to Server, independent of its display Link. -->
-      <_ServerSource Include="@(Compile)">
+      <_ServerSource Include="@(Compile)" Exclude="$(_CandidateSdkSources)">
         <ServerPath>$([MSBuild]::MakeRelative('$(MSBuildProjectDirectory)', '%(Compile.FullPath)'))</ServerPath>
       </_ServerSource>
       <AssemblyMetadata Include="ServerLinkedSource" Value="%(_ServerSource.ServerPath)"
