@@ -7,6 +7,7 @@ namespace Hexalith.Memories.Server.Tests.Hosting;
 
 using System.Threading.Channels;
 
+using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Server.Hosting;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Migration;
@@ -22,6 +23,22 @@ using StackExchange.Redis;
 
 public class OrphanSemanticIndexReconcilerTests
 {
+    [Fact]
+    public async Task SweepWithoutAuthorityCannotSubmitADrop()
+    {
+        IDatabase db = Substitute.For<IDatabase>();
+        db.ExecuteAsync("FT._LIST").Returns(IndexList(IndexSchemaDefinitions.GetNaturalLanguageSemanticIndexName("tenant-a")));
+        db.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), CommandFlags.DemandMaster)
+            .Returns(RedisResult.Create((RedisValue)1));
+        IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
+        redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
+        using var worker = new OrphanSemanticIndexReconciler(redis, Substitute.For<ILogger<OrphanSemanticIndexReconciler>>(), new GrantedWorker(_ => false));
+
+        await worker.ReconcileAsync(TestContext.Current.CancellationToken);
+
+        await db.DidNotReceiveWithAnyArgs().ScriptEvaluateAsync((string)default!, default, default, default);
+    }
+
     [Fact]
     public async Task Sweep_OnlySubmitsCanonicalNamesForTenantBoundAtomicRechecks()
     {
@@ -156,7 +173,7 @@ public class OrphanSemanticIndexReconcilerTests
         IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
         redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
         return new OrphanSemanticIndexReconciler(redis, Substitute.For<ILogger<OrphanSemanticIndexReconciler>>(),
-            clock ?? TimeProvider.System);
+            new GrantedWorker(), clock ?? TimeProvider.System);
     }
 
     private static RedisResult IndexList(params string[] indexNames)

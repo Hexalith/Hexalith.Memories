@@ -13,6 +13,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
+using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Serialization;
 using Hexalith.Memories.Server.Ingestion;
@@ -31,6 +32,7 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
     internal const string DeadPayloadKeyPrefix = "nl-embedding-retry-dead-payload:";
     internal const string TenantBacklogKey = "nl-embedding-retry-tenants";
 
+    private readonly IBackgroundTenantAuthority? _authority;
     private readonly IConnectionMultiplexer _redis;
     // Rank is only a fairness hint for the singleton worker. Every selected row is
     // still independently qualified against its atomic payload and score snapshot.
@@ -47,8 +49,10 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
     public FailedNaturalLanguageEmbeddingRegistry(
         [FromKeyedServices("redis")] IConnectionMultiplexer redis,
         ILogger<FailedNaturalLanguageEmbeddingRegistry> logger,
-        IOptions<NaturalLanguageDescriptionOptions>? options = null)
+        IOptions<NaturalLanguageDescriptionOptions>? options = null,
+        IBackgroundTenantAuthority? authority = null)
     {
+        _authority = authority;
         ArgumentNullException.ThrowIfNull(redis);
         ArgumentNullException.ThrowIfNull(logger);
         _redis = redis;
@@ -454,6 +458,12 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
         cancellationToken.ThrowIfCancellationRequested();
 
         IDatabase db = _redis.GetDatabase();
+        if (_authority is null)
+        {
+            LogLegacyDiscoveryDeferred(_logger);
+            yield break;
+        }
+
         await ReconcileLegacyTenantBacklogAsync(db, cancellationToken).ConfigureAwait(false);
         RedisValue[] tenantIds = await db.SetMembersAsync(TenantBacklogKey).WaitAsync(cancellationToken).ConfigureAwait(false);
 
@@ -466,10 +476,20 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
             }
 
             string value = tenantId.ToString();
-            if (await db.SortedSetLengthAsync(LiveKey(value)).ConfigureAwait(false) <= 0)
+            using (var lease = await _authority.AcquireAsync(value, cancellationToken).ConfigureAwait(false))
             {
-                await RemoveTenantBacklogIfEmptyAsync(db, value).ConfigureAwait(false);
-                continue;
+                if (lease is null)
+                {
+                    continue;
+                }
+
+                CancellationToken token = lease.Token;
+                if (await db.SortedSetLengthAsync(LiveKey(value)).WaitAsync(token).ConfigureAwait(false) <= 0)
+                {
+                    token.ThrowIfCancellationRequested();
+                    await RemoveTenantBacklogIfEmptyAsync(db, value).ConfigureAwait(false);
+                    continue;
+                }
             }
 
             yield return value;
@@ -669,6 +689,7 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
                 return;
             }
 
+            bool deferred = false;
             // Check the queue, the purge fence and its index membership in one Redis operation.
             const string register = """
                 if redis.call('TYPE', KEYS[1]).ok == 'zset'
@@ -683,25 +704,33 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
                 .WithCancellation(cancellationToken).ConfigureAwait(false))
             {
                 string value = key.ToString();
-                if (value.Length <= LiveKeyPrefix.Length)
+                if (!value.StartsWith(LiveKeyPrefix, StringComparison.Ordinal) || value.Length <= LiveKeyPrefix.Length)
                 {
                     continue;
                 }
 
                 string tenantId = value[LiveKeyPrefix.Length..];
+                using var lease = await _authority!.AcquireAsync(tenantId, cancellationToken).ConfigureAwait(false);
+                if (lease is null)
+                {
+                    deferred = true;
+                    continue;
+                }
+
+                CancellationToken token = lease.Token;
                 _ = await db.ScriptEvaluateAsync(
                     register,
                     [key, (RedisKey)TenantBacklogKey, (RedisKey)TenantIngestionOwnership.Fence(tenantId)],
-                    [(RedisValue)tenantId]).WaitAsync(cancellationToken).ConfigureAwait(false);
+                    [(RedisValue)tenantId]).WaitAsync(token).ConfigureAwait(false);
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            _legacyDiscoveryComplete = true;
+            _legacyDiscoveryComplete = !deferred;
         }
-        catch (RedisException exception)
+        catch (RedisException)
         {
             // Continue polling already indexed queues and retry reconciliation on the next poll.
-            LogLegacyDiscoveryDeferred(_logger, exception);
+            LogLegacyDiscoveryDeferred(_logger);
         }
         finally
         {
@@ -1689,7 +1718,7 @@ public sealed partial class FailedNaturalLanguageEmbeddingRegistry : IFailedNatu
     private static partial void LogDeadLettered(ILogger logger, string tenantId, string memoryUnitId, int attempts);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "NL retry queue: legacy backlog discovery will retry. Indexed queues remain available.")]
-    private static partial void LogLegacyDiscoveryDeferred(ILogger logger, Exception exception);
+    private static partial void LogLegacyDiscoveryDeferred(ILogger logger);
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "NL retry queue: MEMORY USAGE unavailable for tenant {TenantId} — returning 0.")]
     private static partial void LogMemoryUsageUnavailable(ILogger logger, Exception exception, string tenantId);

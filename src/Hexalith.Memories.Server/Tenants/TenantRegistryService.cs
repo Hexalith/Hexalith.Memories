@@ -532,6 +532,10 @@ public sealed partial class TenantRegistryService
         return (current, null);
     }
 
+    /// <summary>Lists candidate IDs without reading any tenant row. The index grants no authority.</summary>
+    internal async Task<IReadOnlyList<string>> ListCandidateIdsAsync(CancellationToken ct)
+        => NormalizeIndex(await _daprClient.GetStateAsync<List<string>?>(StoreName, IndexKey, cancellationToken: ct).ConfigureAwait(false));
+
     /// <summary>Lists all registered tenants.</summary>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A list of all registered tenants.</returns>

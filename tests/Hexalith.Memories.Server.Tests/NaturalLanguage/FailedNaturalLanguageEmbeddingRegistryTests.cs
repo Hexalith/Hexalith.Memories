@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.Tests.NaturalLanguage;
 using System.Net;
 using System.Text.Json;
 
+using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.NaturalLanguage;
 
@@ -266,7 +267,7 @@ public class FailedNaturalLanguageEmbeddingRegistryTests
         FailedNaturalLanguageEmbeddingRegistry registry = new(
             redis,
             Substitute.For<ILogger<FailedNaturalLanguageEmbeddingRegistry>>(),
-            Options.Create(new NaturalLanguageDescriptionOptions()));
+            Options.Create(new NaturalLanguageDescriptionOptions()), new GrantedWorker());
 
         List<string> tenants = [];
         await foreach (string tenant in registry.ListTenantsWithBacklogAsync(CancellationToken.None))
@@ -310,7 +311,7 @@ public class FailedNaturalLanguageEmbeddingRegistryTests
         FailedNaturalLanguageEmbeddingRegistry registry = new(
             redis,
             Substitute.For<ILogger<FailedNaturalLanguageEmbeddingRegistry>>(),
-            Options.Create(new NaturalLanguageDescriptionOptions()));
+            Options.Create(new NaturalLanguageDescriptionOptions()), new GrantedWorker());
 
         string[][] tenants = await Task.WhenAll(ReadTenantsAsync(), ReadTenantsAsync());
 

@@ -5,7 +5,7 @@
 
 namespace Hexalith.Memories.Server.Telemetry;
 
-using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Server.Migration;
 using Hexalith.Memories.Server.Tenants;
 
@@ -20,12 +20,14 @@ using StackExchange.Redis;
 /// <param name="redis">The Memories Redis connection.</param>
 /// <param name="logger">The migration telemetry logger.</param>
 /// <param name="time">The clock used for scheduling, deadlines, and warning cooldowns.</param>
+/// <param name="authority">Resolves fresh worker authority for each marker probe.</param>
 internal sealed partial class EmbeddingMigrationMarkerMonitor(
     TenantRegistryService registry,
     IOptions<TenantReadCacheOptions> options,
     [FromKeyedServices("redis")] IConnectionMultiplexer redis,
     ILogger<EmbeddingMigrationMarkerMonitor> logger,
-    TimeProvider time) : BackgroundService
+    TimeProvider time,
+    IBackgroundTenantAuthority authority) : BackgroundService
 {
     private const int MaxTenantsPerPage = 16;
     private static readonly TimeSpan Interval = TimeSpan.FromSeconds(30);
@@ -62,10 +64,10 @@ internal sealed partial class EmbeddingMigrationMarkerMonitor(
         _offset = inspectedOffset <= int.MaxValue - limit ? inspectedOffset + limit : 0;
         using CancellationTokenSource deadline = new(InventoryDeadline, time);
         using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, stoppingToken);
-        TenantListPage page;
+        IReadOnlyList<string> candidates;
         try
         {
-            page = await registry.ListTenantsPageAsync(inspectedOffset, limit, linked.Token)
+            candidates = await registry.ListCandidateIdsAsync(linked.Token)
                 .WaitAsync(linked.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (!stoppingToken.IsCancellationRequested && ex is not OutOfMemoryException and not StackOverflowException)
@@ -75,16 +77,16 @@ internal sealed partial class EmbeddingMigrationMarkerMonitor(
             return;
         }
 
-        if (!page.HasMore)
+        if (_offset >= candidates.Count)
         {
             _offset = 0;
         }
 
-        await ObserveAsync(page.Tenants).ConfigureAwait(false);
+        await ObserveAsync(candidates.Skip(inspectedOffset).Take(limit).ToArray(), stoppingToken).ConfigureAwait(false);
     }
 
     /// <summary>Observes active tenants from one bounded registry page.</summary>
-    internal async Task ObserveAsync(IReadOnlyList<TenantInfo> tenants)
+    internal async Task ObserveAsync(IReadOnlyList<string> tenants, CancellationToken token = default)
     {
         long now = time.GetTimestamp();
         foreach (var warning in _warnings.Where(entry => time.GetElapsedTime(entry.Value, now) >= WarningCooldown).ToArray())
@@ -94,12 +96,9 @@ internal sealed partial class EmbeddingMigrationMarkerMonitor(
 
         // Start independent reads without a Redis key scan or a dependency on gauge work.
         var probes = new List<(string TenantId, Task<EmbeddingMigrationLeaseObservation> Result)>(tenants.Count);
-        foreach (TenantInfo tenant in tenants)
+        foreach (string tenant in tenants)
         {
-            if (tenant.Status == TenantStatus.Active && !string.IsNullOrWhiteSpace(tenant.Id))
-            {
-                probes.Add((tenant.Id, ObserveTenantAsync(tenant.Id)));
-            }
+            probes.Add((tenant, ObserveTenantAsync(tenant, token)));
         }
 
         foreach ((string tenantId, Task<EmbeddingMigrationLeaseObservation> result) in probes)
@@ -122,11 +121,19 @@ internal sealed partial class EmbeddingMigrationMarkerMonitor(
         }
     }
 
-    private async Task<EmbeddingMigrationLeaseObservation> ObserveTenantAsync(string tenantId)
+    private async Task<EmbeddingMigrationLeaseObservation> ObserveTenantAsync(string tenantId, CancellationToken token)
     {
+        using var lease = await authority.AcquireAsync(tenantId, token).ConfigureAwait(false);
+        if (lease is null)
+        {
+            return EmbeddingMigrationLeaseObservation.NotActive;
+        }
+
         try
         {
-            return await EmbeddingMigrationMarkerReader.ObserveLeaseAsync(redis, tenantId, ObservationTimeout).ConfigureAwait(false);
+            CancellationToken deadline = lease.Token;
+            return await EmbeddingMigrationMarkerReader.ObserveLeaseAsync(redis, tenantId, ObservationTimeout)
+                .WaitAsync(deadline).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
         {

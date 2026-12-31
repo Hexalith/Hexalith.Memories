@@ -10,6 +10,7 @@ using Dapr.Client;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
 using Hexalith.Memories.Server.Hosting;
+using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Server.Migration;
 using Hexalith.Memories.Server.Telemetry;
 using Hexalith.Memories.Server.Tenants;
@@ -56,13 +57,13 @@ public sealed class EmbeddingMigrationMarkerMonitorIntegrationTests(RedisStackFi
         {
             await db.HashSetAsync(markerKey, marker);
             await db.StringSetAsync(lockKey, MarkerOwner, LeaseTtl);
-            await monitor.ObserveAsync([tenant]);
+            await monitor.ObserveAsync([tenant.Id]);
             logger.Warnings.ShouldBeEmpty();
 
             await db.KeyExpireAsync(lockKey, TimeSpan.FromMilliseconds(20));
             await WaitUntilAsync(async () => !await db.KeyExistsAsync(lockKey));
-            await monitor.ObserveAsync([tenant]);
-            await monitor.ObserveAsync([tenant]);
+            await monitor.ObserveAsync([tenant.Id]);
+            await monitor.ObserveAsync([tenant.Id]);
             AssertWarnings(logger, (UnownedEvent, tenant.Id));
             (await db.KeyExistsAsync(lockKey)).ShouldBeFalse();
             await AssertMarkerUnchangedAsync(db, markerKey, marker);
@@ -76,13 +77,13 @@ public sealed class EmbeddingMigrationMarkerMonitorIntegrationTests(RedisStackFi
             await updateMarker;
             (await updateLease).ShouldBeTrue();
             time.Advance(TimeSpan.FromMinutes(5));
-            await monitor.ObserveAsync([tenant]);
+            await monitor.ObserveAsync([tenant.Id]);
             AssertWarnings(logger, (UnownedEvent, tenant.Id));
 
             await db.StringSetAsync(lockKey, MarkerOwner, LeaseTtl);
             DateTime? originalExpiry = await db.KeyExpireTimeAsync(lockKey);
             originalExpiry.ShouldNotBeNull();
-            await monitor.ObserveAsync([tenant]);
+            await monitor.ObserveAsync([tenant.Id]);
             AssertWarnings(logger, (UnownedEvent, tenant.Id), (UnownedEvent, tenant.Id));
             (await db.StringGetAsync(lockKey)).ToString().ShouldBe(MarkerOwner);
             (await db.KeyExpireTimeAsync(lockKey)).ShouldBe(originalExpiry);
@@ -119,7 +120,7 @@ public sealed class EmbeddingMigrationMarkerMonitorIntegrationTests(RedisStackFi
                 await db.HashSetAsync(markerKey, marker);
             }
 
-            await monitor.ObserveAsync([tenant]);
+            await monitor.ObserveAsync([tenant.Id]);
             if (warns)
             {
                 AssertWarnings(logger, (UnownedEvent, tenant.Id));
@@ -161,22 +162,14 @@ public sealed class EmbeddingMigrationMarkerMonitorIntegrationTests(RedisStackFi
         FakeTimeProvider time = new();
         DaprClient dapr = Substitute.For<DaprClient>();
         List<string> index = [stalled.Id, .. Enumerable.Range(0, 15).Select(_ => MakeTenant().Id), corrupt.Id, unowned.Id, inactive.Id];
-        dapr.GetStateAsync<List<string>?>("statestore", "tenant-registry-index", cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(index);
         TaskCompletionSource pageEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<StoredTenantRegistryEntry?> stuckEntry = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        dapr.GetStateAsync<StoredTenantRegistryEntry?>("statestore", $"tenant-registry-{stalled.Id}", cancellationToken: Arg.Any<CancellationToken>())
+        TaskCompletionSource<List<string>?> stuckEntry = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        dapr.GetStateAsync<List<string>?>("statestore", "tenant-registry-index", cancellationToken: Arg.Any<CancellationToken>())
             .Returns(_ =>
             {
                 pageEntered.TrySetResult();
                 return stuckEntry.Task;
-            });
-        foreach (TenantInfo tenant in new[] { corrupt, unowned, inactive })
-        {
-            StoredTenantRegistryEntry entry = new TenantRegistryEntry(tenant, null);
-            dapr.GetStateAsync<StoredTenantRegistryEntry?>("statestore", $"tenant-registry-{tenant.Id}", cancellationToken: Arg.Any<CancellationToken>())
-                .Returns(entry);
-        }
+            }, _ => Task.FromResult<List<string>?>(index));
 
         WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
         builder.Configuration["Memories:Testing:UseInMemoryCommandStore"] = "true";
@@ -189,6 +182,7 @@ public sealed class EmbeddingMigrationMarkerMonitorIntegrationTests(RedisStackFi
         ((IServiceCollection)collection).Add(registration);
         await using ServiceProvider services = collection
             .AddSingleton(new TenantRegistryService(dapr, NullLogger<TenantRegistryService>.Instance))
+            .AddSingleton<IBackgroundTenantAuthority>(new GrantedWorker(id => id == corrupt.Id || id == unowned.Id))
             .AddSingleton(Options.Create(new TenantReadCacheOptions()))
             .AddSingleton<ILogger<EmbeddingMigrationMarkerMonitor>>(logger)
             .AddKeyedSingleton("redis", redis.Connection)
@@ -291,13 +285,13 @@ public sealed class EmbeddingMigrationMarkerMonitorIntegrationTests(RedisStackFi
                 await db.StringSetAsync(lockKey, lease, LeaseTtl);
             }
             DateTime? expiry = await db.KeyExpireTimeAsync(lockKey);
-            await monitor.ObserveAsync([tenant]);
+            await monitor.ObserveAsync([tenant.Id]);
             AssertWarnings(logger, (eventId, tenant.Id));
             time.Advance(TimeSpan.FromMinutes(5) - TimeSpan.FromMilliseconds(1));
-            await monitor.ObserveAsync([tenant]);
+            await monitor.ObserveAsync([tenant.Id]);
             AssertWarnings(logger, (eventId, tenant.Id));
             time.Advance(TimeSpan.FromMilliseconds(1));
-            await monitor.ObserveAsync([tenant]);
+            await monitor.ObserveAsync([tenant.Id]);
             AssertWarnings(logger, (eventId, tenant.Id), (eventId, tenant.Id));
             (await db.StringGetAsync(lockKey)).ShouldBe(lease);
             (await db.KeyExpireTimeAsync(lockKey)).ShouldBe(expiry);
@@ -327,7 +321,7 @@ public sealed class EmbeddingMigrationMarkerMonitorIntegrationTests(RedisStackFi
         try
         {
             await db.HashSetAsync(markerKey, marker);
-            await monitor.ObserveAsync([tenant]);
+            await monitor.ObserveAsync([tenant.Id]);
             AssertWarnings(logger, (UnverifiedEvent, tenant.Id));
             await AssertMarkerUnchangedAsync(db, markerKey, marker);
         }
@@ -339,7 +333,7 @@ public sealed class EmbeddingMigrationMarkerMonitorIntegrationTests(RedisStackFi
 
     private EmbeddingMigrationMarkerMonitor CreateMonitor(EmbeddingMigrationWarningCapture logger, TimeProvider time)
         => new(new TenantRegistryService(Substitute.For<DaprClient>(), NullLogger<TenantRegistryService>.Instance),
-            Options.Create(new TenantReadCacheOptions()), redis.Connection, logger, time);
+            Options.Create(new TenantReadCacheOptions()), redis.Connection, logger, time, new GrantedWorker());
 
     private static TenantInfo MakeTenant()
         => new($"marker-monitor-{Guid.NewGuid():N}", "Marker Monitor", TenantStatus.Active, DateTimeOffset.UtcNow);

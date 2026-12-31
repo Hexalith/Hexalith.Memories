@@ -9,6 +9,7 @@ using System.Collections.Generic;
 using System.Diagnostics.Metrics;
 
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.NaturalLanguage;
 using Hexalith.Memories.Server.Tenants;
@@ -30,6 +31,7 @@ public sealed class TelemetrySnapshotCache
         new Dictionary<string, TenantSnapshot>(StringComparer.Ordinal));
     private static readonly TimeSpan SnapshotTtl = TimeSpan.FromSeconds(30);
 
+    private readonly IBackgroundTenantAuthority _authority;
     private readonly TenantRegistryService _registry;
     private readonly TenantMetricsService _metrics;
     private readonly PerTenantConcurrencyGate _gate;
@@ -45,8 +47,10 @@ public sealed class TelemetrySnapshotCache
         TenantMetricsService metrics,
         PerTenantConcurrencyGate gate,
         IFailedNaturalLanguageEmbeddingRegistry naturalLanguageEmbeddingRegistry,
-        ILogger<TelemetrySnapshotCache> logger)
+        ILogger<TelemetrySnapshotCache> logger,
+        IBackgroundTenantAuthority authority)
     {
+        _authority = authority;
         _registry = registry;
         _metrics = metrics;
         _gate = gate;
@@ -119,44 +123,45 @@ public sealed class TelemetrySnapshotCache
     {
         try
         {
-            IReadOnlyList<TenantInfo> tenants = await _registry.ListTenantsAsync(CancellationToken.None).ConfigureAwait(false);
+            IReadOnlyList<string> tenants = await _registry.ListCandidateIdsAsync(CancellationToken.None).ConfigureAwait(false);
             var indexSizeMeasurements = new List<Measurement<long>>(tenants.Count * 3);
             var queueDepthMeasurements = new List<Measurement<int>>(tenants.Count);
             var naturalLanguageQueueDepthMeasurements = new List<Measurement<long>>(tenants.Count);
             var naturalLanguageQueueBytesMeasurements = new List<Measurement<long>>(tenants.Count);
             Dictionary<string, TenantSnapshot> tenantSnapshots = new(StringComparer.Ordinal);
 
-            foreach (TenantInfo tenant in tenants)
+            foreach (string tenant in tenants)
             {
-                if (string.IsNullOrWhiteSpace(tenant.Id))
+                using var lease = await _authority.AcquireAsync(tenant, CancellationToken.None).ConfigureAwait(false);
+                if (lease is null)
                 {
                     continue;
                 }
 
-                (TenantIndexSizes sizes, TenantIndexStatus health) = await _metrics.GetIndexSizesAsync(tenant.Id, CancellationToken.None).ConfigureAwait(false);
-                int queueDepth = _gate.GetCurrentDepth(tenant.Id);
+                (TenantIndexSizes sizes, TenantIndexStatus health) = await _metrics.GetIndexSizesAsync(tenant, lease.Token).ConfigureAwait(false);
+                int queueDepth = _gate.GetCurrentDepth(tenant);
                 long naturalLanguageQueueDepth = await _naturalLanguageEmbeddingRegistry
-                    .GetBacklogCountAsync(tenant.Id, CancellationToken.None)
+                    .GetBacklogCountAsync(tenant, lease.Token)
                     .ConfigureAwait(false);
-                long naturalLanguageQueueBytes = await GetNaturalLanguageQueueBytesSafeAsync(tenant.Id).ConfigureAwait(false);
+                long naturalLanguageQueueBytes = await GetNaturalLanguageQueueBytesSafeAsync(tenant, lease.Token).ConfigureAwait(false);
 
-                AddIndexSizeMeasurement(indexSizeMeasurements, tenant.Id, "syntactic", sizes.SyntacticKeyCount);
-                AddIndexSizeMeasurement(indexSizeMeasurements, tenant.Id, "semantic", sizes.SemanticKeyCount);
-                AddIndexSizeMeasurement(indexSizeMeasurements, tenant.Id, "graph", sizes.GraphNodeCount);
+                AddIndexSizeMeasurement(indexSizeMeasurements, tenant, "syntactic", sizes.SyntacticKeyCount);
+                AddIndexSizeMeasurement(indexSizeMeasurements, tenant, "semantic", sizes.SemanticKeyCount);
+                AddIndexSizeMeasurement(indexSizeMeasurements, tenant, "graph", sizes.GraphNodeCount);
 
                 queueDepthMeasurements.Add(new Measurement<int>(
                     queueDepth,
-                    new KeyValuePair<string, object?>("tenant_id", tenant.Id)));
+                    new KeyValuePair<string, object?>("tenant_id", tenant)));
 
                 naturalLanguageQueueDepthMeasurements.Add(new Measurement<long>(
                     naturalLanguageQueueDepth,
-                    new KeyValuePair<string, object?>("tenant_id", tenant.Id)));
+                    new KeyValuePair<string, object?>("tenant_id", tenant)));
 
                 naturalLanguageQueueBytesMeasurements.Add(new Measurement<long>(
                     naturalLanguageQueueBytes,
-                    new KeyValuePair<string, object?>("tenant_id", tenant.Id)));
+                    new KeyValuePair<string, object?>("tenant_id", tenant)));
 
-                tenantSnapshots[tenant.Id] = new TenantSnapshot(sizes, health, queueDepth, naturalLanguageQueueDepth);
+                tenantSnapshots[tenant] = new TenantSnapshot(sizes, health, queueDepth, naturalLanguageQueueDepth);
             }
 
             await foreach (string tenantId in _naturalLanguageEmbeddingRegistry
@@ -168,10 +173,16 @@ public sealed class TelemetrySnapshotCache
                     continue;
                 }
 
+                using var lease = await _authority.AcquireAsync(tenantId, CancellationToken.None).ConfigureAwait(false);
+                if (lease is null)
+                {
+                    continue;
+                }
+
                 long naturalLanguageQueueDepth = await _naturalLanguageEmbeddingRegistry
-                    .GetBacklogCountAsync(tenantId, CancellationToken.None)
+                    .GetBacklogCountAsync(tenantId, lease.Token)
                     .ConfigureAwait(false);
-                long naturalLanguageQueueBytes = await GetNaturalLanguageQueueBytesSafeAsync(tenantId).ConfigureAwait(false);
+                long naturalLanguageQueueBytes = await GetNaturalLanguageQueueBytesSafeAsync(tenantId, lease.Token).ConfigureAwait(false);
 
                 naturalLanguageQueueDepthMeasurements.Add(new Measurement<long>(
                     naturalLanguageQueueDepth,
@@ -219,12 +230,12 @@ public sealed class TelemetrySnapshotCache
             new KeyValuePair<string, object?>("axis", axis)));
     }
 
-    private async Task<long> GetNaturalLanguageQueueBytesSafeAsync(string tenantId)
+    private async Task<long> GetNaturalLanguageQueueBytesSafeAsync(string tenantId, CancellationToken token)
     {
         try
         {
             return await _naturalLanguageEmbeddingRegistry
-                .GetBacklogBytesAsync(tenantId, CancellationToken.None)
+                .GetBacklogBytesAsync(tenantId, token)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException)

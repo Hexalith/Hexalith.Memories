@@ -9,6 +9,8 @@ using System.Globalization;
 
 using Dapr.Actors.Runtime;
 
+using Hexalith.Memories.Server.Authentication;
+using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Infrastructure;
 
 using Microsoft.Extensions.Logging;
@@ -21,6 +23,10 @@ using StackExchange.Redis;
 /// </summary>
 internal sealed partial class CorpusStatisticsActor : Actor, ICorpusStatisticsActor
 {
+    private const string RefreshTimer = "RefreshCorpusStats";
+    private readonly CommittedTenantAdmissionReader _tenants;
+    private readonly TimeProvider _clock;
+    private bool _refreshStopped;
     private const string StateName = "corpusStats";
 
     private readonly IConnectionMultiplexer _redis;
@@ -30,12 +36,18 @@ internal sealed partial class CorpusStatisticsActor : Actor, ICorpusStatisticsAc
     /// <param name="host">The actor host provided by the DAPR runtime.</param>
     /// <param name="redis">The Redis connection multiplexer (keyed "redis").</param>
     /// <param name="logger">The logger.</param>
+    /// <param name="tenants">Reads the committed lifecycle on every tick.</param>
+    /// <param name="clock">Clock for the bounded observation.</param>
     public CorpusStatisticsActor(
         ActorHost host,
         [FromKeyedServices("redis")] IConnectionMultiplexer redis,
-        ILogger<CorpusStatisticsActor> logger)
+        ILogger<CorpusStatisticsActor> logger,
+        CommittedTenantAdmissionReader tenants,
+        TimeProvider clock)
         : base(host)
     {
+        _tenants = tenants;
+        _clock = clock;
         _redis = redis;
         _logger = logger;
     }
@@ -131,7 +143,7 @@ internal sealed partial class CorpusStatisticsActor : Actor, ICorpusStatisticsAc
     protected override async Task OnActivateAsync()
     {
         await RegisterTimerAsync(
-            "RefreshCorpusStats",
+            RefreshTimer,
             nameof(RefreshStatsCallbackAsync),
             null,
             dueTime: TimeSpan.Zero,
@@ -144,38 +156,70 @@ internal sealed partial class CorpusStatisticsActor : Actor, ICorpusStatisticsAc
     internal async Task RefreshStatsCallbackAsync(byte[] state)
     {
         string tenantId = Id.GetId();
-        string indexName = IndexSchemaDefinitions.GetSyntacticIndexName(tenantId);
+        if (_refreshStopped)
+        {
+            await UnregisterTimerAsync(RefreshTimer).ConfigureAwait(false);
+            return;
+        }
 
+        var tenant = await _tenants.ReadAsync(tenantId, CancellationToken.None).ConfigureAwait(false);
+        if (tenant?.Status != TenantStatus.Active
+            || !AdmissionAuthorityFreshness.IsFresh(tenant, _clock, out _, out var remaining)
+            || !AdmissionAuthorityFreshness.TryCreateDeadline(remaining, _clock, out var deadline))
+        {
+            await StopRefreshAsync().ConfigureAwait(false);
+            return;
+        }
+
+        using var lifetime = deadline;
+        string indexName = IndexSchemaDefinitions.GetSyntacticIndexName(tenantId);
+        CorpusStatistics stats;
         try
         {
             IDatabase db = _redis.GetDatabase();
-            RedisResult raw = await db.ExecuteAsync("FT.INFO", indexName).ConfigureAwait(false);
+            RedisResult raw = await db.ExecuteAsync("FT.INFO", indexName).WaitAsync(deadline.Token).ConfigureAwait(false);
+            stats = ParseFtInfoResult(raw, _clock.GetUtcNow());
+        }
+        catch (RedisServerException ex) when (IsMissingIndexError(ex))
+        {
+            stats = new(0, 0.0, _clock.GetUtcNow());
+            LogIndexNotFound(_logger, tenantId, indexName);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            await StopRefreshAsync().ConfigureAwait(false);
+            return;
+        }
+        catch (Exception ex) when (ex is RedisConnectionException or TimeoutException)
+        {
+            LogRedisRefreshFailure(_logger, ex.GetType().Name, tenantId, ex.Message);
+            return;
+        }
 
-            CorpusStatistics stats = ParseFtInfoResult(raw, DateTimeOffset.UtcNow);
+        if (!AdmissionAuthorityFreshness.IsFresh(tenant, _clock, out _, out _))
+        {
+            await StopRefreshAsync().ConfigureAwait(false);
+            return;
+        }
 
-            bool persisted = await PersistStatsIfChangedAsync(stats).ConfigureAwait(false);
-            if (persisted)
+        try
+        {
+            if (await PersistStatsIfChangedAsync(stats, deadline.Token).ConfigureAwait(false))
             {
                 LogStatsRefreshed(_logger, tenantId, stats.DocumentCount, stats.AverageDocumentLength);
             }
         }
-        catch (RedisServerException ex) when (IsMissingIndexError(ex))
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
         {
-            // Index doesn't exist yet — set zero stats
-            CorpusStatistics emptyStats = new(0, 0.0, DateTimeOffset.UtcNow);
-            _ = await PersistStatsIfChangedAsync(emptyStats).ConfigureAwait(false);
-            LogIndexNotFound(_logger, tenantId, indexName);
+            await StopRefreshAsync().ConfigureAwait(false);
         }
-        catch (RedisConnectionException ex)
-        {
-            // Transient connection failure — retain previous cached state
-            LogRedisRefreshFailure(_logger, "connection failure", tenantId, ex.Message);
-        }
-        catch (TimeoutException ex)
-        {
-            // Transient timeout — retain previous cached state
-            LogRedisRefreshFailure(_logger, "timeout", tenantId, ex.Message);
-        }
+    }
+
+    private Task StopRefreshAsync()
+    {
+        // Even a queued tick or failed unregister must not resume work on this activation.
+        _refreshStopped = true;
+        return UnregisterTimerAsync(RefreshTimer);
     }
 
     private async Task<CorpusStatistics> GetCachedStatsAsync()
@@ -246,10 +290,10 @@ internal sealed partial class CorpusStatisticsActor : Actor, ICorpusStatisticsAc
         return false;
     }
 
-    private async Task<bool> PersistStatsIfChangedAsync(CorpusStatistics stats)
+    private async Task<bool> PersistStatsIfChangedAsync(CorpusStatistics stats, CancellationToken token)
     {
         ConditionalValue<CorpusStatistics> existing = await StateManager
-            .TryGetStateAsync<CorpusStatistics>(StateName)
+            .TryGetStateAsync<CorpusStatistics>(StateName, token)
             .ConfigureAwait(false);
 
         if (existing.HasValue && HasSameCorpusValues(existing.Value, stats))
@@ -257,7 +301,8 @@ internal sealed partial class CorpusStatisticsActor : Actor, ICorpusStatisticsAc
             return false;
         }
 
-        await StateManager.SetStateAsync(StateName, stats).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        await StateManager.SetStateAsync(StateName, stats, token).ConfigureAwait(false);
         return true;
     }
 

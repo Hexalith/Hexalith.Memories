@@ -6,6 +6,7 @@
 namespace Hexalith.Memories.IntegrationTests.Indexing;
 
 using Hexalith.Memories.IntegrationTests.Fixtures;
+using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Server.Hosting;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Migration;
@@ -24,6 +25,30 @@ using StackExchange.Redis;
 [Trait("Category", "Integration")]
 public sealed class OrphanSemanticIndexReconcilerIntegrationTests(RedisStackFixture fixture)
 {
+    [Fact]
+    public async Task DeniedOrphanRemainsWhileGrantedOrphanIsRemoved()
+    {
+        string granted = "allowed-" + Guid.NewGuid().ToString("N");
+        string denied = "denied-" + Guid.NewGuid().ToString("N");
+        IDatabase db = fixture.Connection.GetDatabase();
+        foreach (string id in new[] { granted, denied })
+        {
+            await CreateIndexAsync(db, IndexSchemaDefinitions.GetNaturalLanguageSemanticIndexName(id),
+                IndexSchemaDefinitions.GetNaturalLanguageSemanticKeyPrefix(id));
+        }
+
+        string key = IndexSchemaDefinitions.GetNaturalLanguageSemanticKeyPrefix(denied) + "original";
+        await db.HashSetAsync(key, "value", "unchanged");
+        using var worker = new OrphanSemanticIndexReconciler(fixture.Connection, NullLogger<OrphanSemanticIndexReconciler>.Instance,
+            new GrantedWorker(id => id == granted));
+        await worker.ReconcileAsync(TestContext.Current.CancellationToken);
+
+        var names = IndexNames(await db.ExecuteAsync("FT._LIST"));
+        names.ShouldContain(IndexSchemaDefinitions.GetNaturalLanguageSemanticIndexName(denied));
+        names.ShouldNotContain(IndexSchemaDefinitions.GetNaturalLanguageSemanticIndexName(granted));
+        (await db.HashGetAsync(key, "value")).ToString().ShouldBe("unchanged");
+    }
+
     [Fact]
     public async Task Sweep_RemovesOnlyTheOrphanIndexAndPreservesLiveAndForeignData()
     {
@@ -113,7 +138,7 @@ public sealed class OrphanSemanticIndexReconcilerIntegrationTests(RedisStackFixt
                 call.ArgAt<RedisValue[]>(2), call.ArgAt<CommandFlags>(3)));
         IConnectionMultiplexer connection = Substitute.For<IConnectionMultiplexer>();
         connection.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(staleDiscovery);
-        using OrphanSemanticIndexReconciler first = new(connection, NullLogger<OrphanSemanticIndexReconciler>.Instance);
+        using OrphanSemanticIndexReconciler first = new(connection, NullLogger<OrphanSemanticIndexReconciler>.Instance, new GrantedWorker());
         await first.ReconcileAsync(TestContext.Current.CancellationToken);
 
         string[] retained = IndexNames(await db.ExecuteAsync("FT._LIST"));
@@ -147,7 +172,7 @@ public sealed class OrphanSemanticIndexReconcilerIntegrationTests(RedisStackFixt
         (await db.HashGetAsync(raceMarker, "status")).ShouldBe((RedisValue)MigrationMarkerStatus.Started);
         (await db.StringGetAsync(raceLease)).ShouldBe((RedisValue)"late-owner");
 
-        using OrphanSemanticIndexReconciler second = new(fixture.Connection, NullLogger<OrphanSemanticIndexReconciler>.Instance);
+        using OrphanSemanticIndexReconciler second = new(fixture.Connection, NullLogger<OrphanSemanticIndexReconciler>.Instance, new GrantedWorker());
         await second.ReconcileAsync(TestContext.Current.CancellationToken);
         IndexNames(await db.ExecuteAsync("FT._LIST")).Order(StringComparer.Ordinal)
             .ShouldBe(retained.Order(StringComparer.Ordinal));
@@ -181,7 +206,7 @@ public sealed class OrphanSemanticIndexReconcilerIntegrationTests(RedisStackFixt
             await CreateIndexAsync(db, disposable, prefix + "disposable:");
             _ = await limitedDb.ExecuteAsync("FT.DROPINDEX", disposable);
 
-            using OrphanSemanticIndexReconciler reconciler = new(limited, NullLogger<OrphanSemanticIndexReconciler>.Instance);
+            using OrphanSemanticIndexReconciler reconciler = new(limited, NullLogger<OrphanSemanticIndexReconciler>.Instance, new GrantedWorker());
             await reconciler.ReconcileAsync(TestContext.Current.CancellationToken);
 
             IndexNames(await db.ExecuteAsync("FT._LIST")).ShouldContain(index);

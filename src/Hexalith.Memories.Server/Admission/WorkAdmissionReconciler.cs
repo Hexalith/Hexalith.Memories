@@ -9,7 +9,9 @@ using System.Collections.Concurrent;
 
 using Dapr.Workflow;
 
+using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Server.Consistency;
+using Hexalith.Memories.Server.Tenants;
 using Hexalith.Memories.Server.Workflows;
 
 /// <summary>Releases a fenced reservation after independently proving its workflow and tenant have terminated.</summary>
@@ -17,7 +19,9 @@ internal sealed partial class WorkAdmissionReconciler(
     WorkAdmission admission,
     IDaprWorkflowClient workflows,
     TimeProvider timeProvider,
-    ILogger<WorkAdmissionReconciler> logger) : BackgroundService
+    ILogger<WorkAdmissionReconciler> logger,
+    TenantRegistryService registry,
+    IBackgroundTenantAuthority authority) : BackgroundService
 {
     /// <inheritdoc/>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -28,8 +32,7 @@ internal sealed partial class WorkAdmissionReconciler(
             try
             {
                 string[] partitions = await admission.Deployment().GetReconcilablePartitionsAsync().WaitAsync(stoppingToken).ConfigureAwait(false);
-                await Parallel.ForEachAsync(partitions, new ParallelOptions { CancellationToken = stoppingToken, MaxDegreeOfParallelism = 8 },
-                    ReconcilePartitionAsync).ConfigureAwait(false);
+                await ReconcileAsync(partitions, stoppingToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
             {
@@ -39,15 +42,44 @@ internal sealed partial class WorkAdmissionReconciler(
         }
     }
 
-    /// <summary>Reconciles one partition's releasing and terminal workflow reservations.</summary>
-    internal async ValueTask ReconcilePartitionAsync(string partition, CancellationToken token)
+    /// <summary>Matches opaque partitions to registry candidates without opening a quota actor.</summary>
+    internal async Task ReconcileAsync(string[] partitions, CancellationToken token)
     {
+        if (partitions.Length == 0)
+        {
+            return;
+        }
+
+        var pending = partitions.ToHashSet(StringComparer.Ordinal);
+        var candidates = await registry.ListCandidateIdsAsync(token).ConfigureAwait(false);
+        var matching = candidates.Where(id => !string.IsNullOrWhiteSpace(id) && pending.Remove(WorkAdmission.Partition(id))).ToArray();
+        if (pending.Count != 0)
+        {
+            LogReconciliationUnavailable(logger);
+        }
+
+        await Parallel.ForEachAsync(matching, new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = 8 },
+            ReconcilePartitionAsync).ConfigureAwait(false);
+    }
+
+    /// <summary>Reconciles one tenant's releasing and terminal workflow reservations.</summary>
+    internal async ValueTask ReconcilePartitionAsync(string tenantId, CancellationToken stoppingToken)
+    {
+        using var lease = await authority.AcquireAsync(tenantId, stoppingToken).ConfigureAwait(false);
+        if (lease is null)
+        {
+            return;
+        }
+
+        string partition = WorkAdmission.Partition(tenantId);
+        CancellationToken token = lease.Token;
         ITenantWorkQuotaActor owner = admission.Tenant(partition);
         WorkReservation[] reservations = await owner.GetOutstandingAsync().WaitAsync(token).ConfigureAwait(false);
         ConcurrentBag<InteractiveWorkRelease> durableReleases = [];
 
         foreach (WorkReservation releasing in reservations.Where(static work => work.Releasing))
         {
+            token.ThrowIfCancellationRequested();
             if (releasing.Kind == WorkKind.Interactive)
             {
                 _ = await owner.ReleaseAsync(releasing.WorkId, releasing.Fence).WaitAsync(token).ConfigureAwait(false);
@@ -80,6 +112,7 @@ internal sealed partial class WorkAdmissionReconciler(
 
                     foreach (WorkReservation work in units)
                     {
+                        cancellationToken.ThrowIfCancellationRequested();
                         // A prior execution can outlive preflight expiry. Its identity does
                         // not prove anything about a new, never-issued deployment intent.
                         if (work.DeploymentPending)
@@ -96,6 +129,7 @@ internal sealed partial class WorkAdmissionReconciler(
                 {
                     foreach (WorkReservation work in units)
                     {
+                        cancellationToken.ThrowIfCancellationRequested();
                         if (work.DeploymentPending && await owner.ReleaseUnissuedAsync(work.WorkId, work.Fence)
                             .WaitAsync(cancellationToken).ConfigureAwait(false))
                         {
@@ -114,6 +148,7 @@ internal sealed partial class WorkAdmissionReconciler(
         {
             foreach (InteractiveWorkRelease[] chunk in durableReleases.Chunk(InteractiveWorkRelease.MaxBatchSize))
             {
+                token.ThrowIfCancellationRequested();
                 _ = await owner.ReleaseDurableBatchAsync(chunk).WaitAsync(token).ConfigureAwait(false);
             }
         }

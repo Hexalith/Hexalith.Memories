@@ -13,6 +13,7 @@ using Shouldly;
 using Dapr.AI.Conversation;
 using Dapr.Actors;
 using Dapr.Actors.Client;
+using Hexalith.Memories.Server.Authentication;
 using Hexalith.EventStore.Client.Queries;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Ingestion;
@@ -242,7 +243,7 @@ public sealed class MemoryErasureProcessWorker
                 var settings = new NaturalLanguageDescriptionOptions { RetryWorkerEnabled = true };
                 var monitor = Substitute.For<IOptionsMonitor<NaturalLanguageDescriptionOptions>>(); monitor.CurrentValue.Returns(settings);
                 await new NaturalLanguageEmbeddingRetryHostedService(owned, client, monitor,
-                    NullLogger<NaturalLanguageEmbeddingRetryHostedService>.Instance, redis).TickAsync(settings, token);
+                    NullLogger<NaturalLanguageEmbeddingRetryHostedService>.Instance, new GrantedWorker(), redis).TickAsync(settings, token);
             }
             else throw new InvalidOperationException("Unknown private worker operation.");
             return new { Completed = true };

@@ -14,6 +14,7 @@ using Dapr.Actors.Client;
 using Dapr.Common.Serialization;
 using Dapr.Workflow;
 
+using Hexalith.Memories.Server.Authentication;
 using Hexalith.EventStore.Client.Queries;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
@@ -71,8 +72,8 @@ public sealed class RetryBackpressureIntegrationTests(RedisStackFixture redis)
         factory.CreateActorProxy<IEmbeddingRateLimiterActor>(Arg.Is<ActorId>(id => id.GetId() == busy), Arg.Any<string>()).Returns(busyActor);
         factory.CreateActorProxy<IEmbeddingRateLimiterActor>(Arg.Is<ActorId>(id => id.GetId() == healthy), Arg.Any<string>()).Returns(healthyActor);
         var client = CreateRecordingClient(scheduled);
-        var first = new NaturalLanguageEmbeddingRetryHostedService(ScopedDiscovery(firstRegistry, busy, healthy), client, monitor, logs, redis.Connection, factory);
-        var second = new NaturalLanguageEmbeddingRetryHostedService(ScopedDiscovery(secondRegistry, busy, healthy), client, monitor, logs, redis.Connection, factory);
+        var first = new NaturalLanguageEmbeddingRetryHostedService(ScopedDiscovery(firstRegistry, busy, healthy), client, monitor, logs, new GrantedWorker(), redis.Connection, factory);
+        var second = new NaturalLanguageEmbeddingRetryHostedService(ScopedDiscovery(secondRegistry, busy, healthy), client, monitor, logs, new GrantedWorker(), redis.Connection, factory);
 
         for (int i = 1; i <= 10; i++)
         {
@@ -190,12 +191,12 @@ public sealed class RetryBackpressureIntegrationTests(RedisStackFixture redis)
             return TerminalPrior(instanceId, entry);
         });
         var worker = new NaturalLanguageEmbeddingRetryHostedService(ScopedDiscovery(registry, tenant), client, monitor,
-            NullLogger<NaturalLanguageEmbeddingRetryHostedService>.Instance, redis.Connection, factory);
+            NullLogger<NaturalLanguageEmbeddingRetryHostedService>.Instance, new GrantedWorker(), redis.Connection, factory);
 
         await worker.TickAsync(options, Token);
 
         replacement.ShouldNotBeNull();
-        _ = client.DidNotReceive().ScheduleNewWorkflowAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NaturalLanguageEmbeddingRetryInput>());
+        _ = client.DidNotReceive().ScheduleNewWorkflowAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NaturalLanguageEmbeddingRetryInput>(), null, Arg.Any<CancellationToken>());
         _ = client.DidNotReceive().PurgeInstanceAsync(instanceId, Arg.Any<CancellationToken>());
         _ = client.Received(1).GetWorkflowStateAsync(instanceId, true, Arg.Any<CancellationToken>());
         (await db.HashGetAsync(RetryBackpressureStore.Key(tenant), "grant")).ToString().ShouldBe(replacement.Token);
@@ -262,7 +263,7 @@ public sealed class RetryBackpressureIntegrationTests(RedisStackFixture redis)
         });
         var options = new NaturalLanguageDescriptionOptions { RetryBackpressureEnabled = true };
         var client = Substitute.For<IDaprWorkflowClient>();
-        client.ScheduleNewWorkflowAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NaturalLanguageEmbeddingRetryInput>()).Returns(async call =>
+        client.ScheduleNewWorkflowAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NaturalLanguageEmbeddingRetryInput>(), null, Arg.Any<CancellationToken>()).Returns(async call =>
         {
             call.Arg<NaturalLanguageEmbeddingRetryInput>().TenantId.ShouldBe(healthy);
             await checking.Task.WaitAsync(Token);
@@ -283,7 +284,7 @@ public sealed class RetryBackpressureIntegrationTests(RedisStackFixture redis)
             await tick;
         }
 
-        _ = client.Received(1).ScheduleNewWorkflowAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NaturalLanguageEmbeddingRetryInput>());
+        _ = client.Received(1).ScheduleNewWorkflowAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NaturalLanguageEmbeddingRetryInput>(), null, Arg.Any<CancellationToken>());
         (await db.HashGetAsync(RetryBackpressureStore.Key(blocked), "skips")).ToString().ShouldBe(debt.ToString(System.Globalization.CultureInfo.InvariantCulture));
         (await db.HashLengthAsync(RetryWorkflowHistory.Scheduling(blocked))).ShouldBe(0);
     }
@@ -306,7 +307,7 @@ public sealed class RetryBackpressureIntegrationTests(RedisStackFixture redis)
             waiting.TrySetResult();
             return finish.Task;
         });
-        client.ScheduleNewWorkflowAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NaturalLanguageEmbeddingRetryInput>()).Returns(async call =>
+        client.ScheduleNewWorkflowAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NaturalLanguageEmbeddingRetryInput>(), null, Arg.Any<CancellationToken>()).Returns(async call =>
         {
             if (call.Arg<NaturalLanguageEmbeddingRetryInput>().TenantId == healthy)
             {
@@ -420,7 +421,7 @@ public sealed class RetryBackpressureIntegrationTests(RedisStackFixture redis)
         monitor.CurrentValue.Returns(active);
         var scheduled = new ConcurrentQueue<NaturalLanguageEmbeddingRetryInput>();
         var worker = new NaturalLanguageEmbeddingRetryHostedService(ScopedDiscovery(registry, unavailable, corrupt, healthy), CreateRecordingClient(scheduled), monitor,
-            NullLogger<NaturalLanguageEmbeddingRetryHostedService>.Instance, redis.Connection, factory);
+            NullLogger<NaturalLanguageEmbeddingRetryHostedService>.Instance, new GrantedWorker(), redis.Connection, factory);
         await worker.TickAsync(active, Token);
         scheduled.ShouldHaveSingleItem().TenantId.ShouldBe(healthy);
         (await db.KeyExistsAsync(RetryBackpressureStore.Key(unavailable))).ShouldBeFalse();
@@ -604,7 +605,7 @@ public sealed class RetryBackpressureIntegrationTests(RedisStackFixture redis)
             .Returns(call => actors(call.Arg<ActorId>().GetId()));
         var monitor = Substitute.For<IOptionsMonitor<NaturalLanguageDescriptionOptions>>();
         monitor.CurrentValue.Returns(options);
-        return new(ScopedDiscovery(registry, tenants), client, monitor, NullLogger<NaturalLanguageEmbeddingRetryHostedService>.Instance,
+        return new(ScopedDiscovery(registry, tenants), client, monitor, NullLogger<NaturalLanguageEmbeddingRetryHostedService>.Instance, new GrantedWorker(),
             redis.Connection, factory);
     }
 
@@ -616,7 +617,7 @@ public sealed class RetryBackpressureIntegrationTests(RedisStackFixture redis)
     private static IDaprWorkflowClient CreateRecordingClient(ConcurrentQueue<NaturalLanguageEmbeddingRetryInput> scheduled)
     {
         var client = Substitute.For<IDaprWorkflowClient>();
-        client.ScheduleNewWorkflowAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NaturalLanguageEmbeddingRetryInput>()).Returns(call =>
+        client.ScheduleNewWorkflowAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NaturalLanguageEmbeddingRetryInput>(), null, Arg.Any<CancellationToken>()).Returns(call =>
         {
             scheduled.Enqueue(call.Arg<NaturalLanguageEmbeddingRetryInput>());
             return call.ArgAt<string>(1);
@@ -625,7 +626,7 @@ public sealed class RetryBackpressureIntegrationTests(RedisStackFixture redis)
     }
 
     private FailedNaturalLanguageEmbeddingRegistry CreateRegistry()
-        => new(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance);
+        => new(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance, authority: new GrantedWorker());
 
     private async Task<FailedNaturalLanguageEmbeddingRecord> EnqueueAsync(
         FailedNaturalLanguageEmbeddingRegistry registry, string tenant, string unit, long timestamp = 1)

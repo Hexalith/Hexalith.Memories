@@ -5,6 +5,7 @@
 
 namespace Hexalith.Memories.IntegrationTests.Ingestion;
 
+using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.IntegrationTests.Fixtures;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.NaturalLanguage;
@@ -20,6 +21,29 @@ using StackExchange.Redis;
 [Trait("Category", "Integration")]
 public sealed class RetryBacklogDiscoveryIntegrationTests(RedisStackFixture redis)
 {
+    [Fact]
+    public async Task DeniedPrefixesCannotRepairOrRemoveMembershipUntilGranted()
+    {
+        string legacy = "legacy-" + Guid.NewGuid().ToString("N");
+        string empty = "empty-" + Guid.NewGuid().ToString("N");
+        IDatabase db = redis.Connection.GetDatabase();
+        RedisKey index = FailedNaturalLanguageEmbeddingRegistry.TenantBacklogKey;
+        _ = await db.SortedSetAddAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(legacy), "pending", 1);
+        _ = await db.SetAddAsync(index, empty);
+        bool granted = false;
+        var registry = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            authority: new GrantedWorker(id => granted && (id == legacy || id == empty)));
+
+        (await registry.ListTenantsWithBacklogAsync(TestContext.Current.CancellationToken).ToListAsync(TestContext.Current.CancellationToken)).ShouldBeEmpty();
+        (await db.SetContainsAsync(index, legacy)).ShouldBeFalse();
+        (await db.SetContainsAsync(index, empty)).ShouldBeTrue();
+        granted = true;
+        (await registry.ListTenantsWithBacklogAsync(TestContext.Current.CancellationToken).ToListAsync(TestContext.Current.CancellationToken))
+            .ShouldBe([legacy]);
+        (await db.SetContainsAsync(index, legacy)).ShouldBeTrue();
+        (await db.SetContainsAsync(index, empty)).ShouldBeFalse();
+    }
+
     [Fact]
     public async Task FirstPollRepairsLegacyMembershipAlongsideAnIndexedTenant()
     {
@@ -39,7 +63,7 @@ public sealed class RetryBacklogDiscoveryIntegrationTests(RedisStackFixture redi
         _ = await db.StringSetAsync(TenantIngestionOwnership.Fence(fenced), "1");
         _ = await db.StringSetAsync(FailedNaturalLanguageEmbeddingRegistry.LiveKey(wrongType), "other-data");
 
-        var registry = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance);
+        var registry = new FailedNaturalLanguageEmbeddingRegistry(redis.Connection, NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance, authority: new GrantedWorker());
         List<string> listed = [];
         await foreach (string tenant in registry.ListTenantsWithBacklogAsync(TestContext.Current.CancellationToken))
         {

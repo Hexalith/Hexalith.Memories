@@ -10,11 +10,14 @@ using System.Reflection;
 using Dapr.Actors;
 using Dapr.Actors.Client;
 using Dapr.Actors.Runtime;
+using Dapr.Client;
 using Dapr.Common.Serialization;
 using Dapr.Workflow;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Admission;
+using Hexalith.Memories.Server.Authentication;
+using Hexalith.Memories.Server.Tenants;
 using Hexalith.Memories.Server.Workflows;
 
 using Microsoft.Extensions.Logging.Abstractions;
@@ -318,8 +321,10 @@ public sealed class WorkAdmissionQuotaTests
         workflows.GetWorkflowStateAsync("idle", true, Arg.Any<CancellationToken>())
             .Returns(CreateIngestionWorkflowState("idle", "first", WorkflowRuntimeStatus.Completed, true));
         clock.Advance(TimeSpan.FromMinutes(1));
-        using var reconciler = new WorkAdmissionReconciler(new WorkAdmission(proxies, clock), workflows, clock, NullLogger<WorkAdmissionReconciler>.Instance);
-        await reconciler.ReconcilePartitionAsync((await deployment.GetReconcilablePartitionsAsync()).Single(), TestContext.Current.CancellationToken);
+        using var reconciler = new WorkAdmissionReconciler(new WorkAdmission(proxies, clock), workflows, clock, NullLogger<WorkAdmissionReconciler>.Instance,
+            new TenantRegistryService(Substitute.For<DaprClient>(), NullLogger<TenantRegistryService>.Instance), new GrantedWorker());
+        (await deployment.GetReconcilablePartitionsAsync()).Single().ShouldBe("first");
+        await reconciler.ReconcilePartitionAsync("first", TestContext.Current.CancellationToken);
         var healthy = await second.ReserveAsync("healthy", WorkKind.Ingestion, "healthy");
         if (grantDuringInspection)
         {
@@ -1118,8 +1123,9 @@ public sealed class WorkAdmissionQuotaTests
         });
 
         clock.Advance(TimeSpan.FromMinutes(1));
-        using var reconciler = new WorkAdmissionReconciler(new WorkAdmission(proxies, clock), workflows, clock, NullLogger<WorkAdmissionReconciler>.Instance);
-        await reconciler.ReconcilePartitionAsync(WorkAdmission.Partition("first"), TestContext.Current.CancellationToken);
+        using var reconciler = new WorkAdmissionReconciler(new WorkAdmission(proxies, clock), workflows, clock, NullLogger<WorkAdmissionReconciler>.Instance,
+            new TenantRegistryService(Substitute.For<DaprClient>(), NullLogger<TenantRegistryService>.Instance), new GrantedWorker());
+        await reconciler.ReconcilePartitionAsync("first", TestContext.Current.CancellationToken);
         (await first.GetOutstandingAsync()).Length.ShouldBe((child ? 2 : 0) + (released ? 0 : 1));
         ((await second.ReserveAsync("next", WorkKind.Ingestion, "next")) is not null).ShouldBe(released);
     }
@@ -1157,9 +1163,10 @@ public sealed class WorkAdmissionQuotaTests
         workflows.GetWorkflowStateAsync("wf-foreign", true, Arg.Any<CancellationToken>())
             .Returns(CreateIngestionWorkflowState("wf-foreign", "tenant-b", WorkflowRuntimeStatus.Completed, includePayload: true));
 
-        using WorkAdmissionReconciler reconciler = new(new WorkAdmission(proxies, clock), workflows, clock, NullLogger<WorkAdmissionReconciler>.Instance);
+        using WorkAdmissionReconciler reconciler = new(new WorkAdmission(proxies, clock), workflows, clock, NullLogger<WorkAdmissionReconciler>.Instance,
+            new TenantRegistryService(Substitute.For<DaprClient>(), NullLogger<TenantRegistryService>.Instance), new GrantedWorker());
         CancellationToken token = TestContext.Current.CancellationToken;
-        await reconciler.ReconcilePartitionAsync(partition, token);
+        await reconciler.ReconcilePartitionAsync("tenant-a", token);
 
         await workflows.DidNotReceive().GetWorkflowStateAsync("wf-running", true, Arg.Any<CancellationToken>());
         await owner.Received(1).ReleaseDurableBatchAsync(

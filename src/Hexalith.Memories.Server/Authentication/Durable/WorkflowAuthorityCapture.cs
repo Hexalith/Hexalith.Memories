@@ -92,14 +92,19 @@ internal sealed class WorkflowAuthorityCapture(
                 return WorkflowBinding.Open(protection, nameof(IngestionWorkflow), instanceId, child);
             }
 
-            bool localWorker = input is NaturalLanguageEmbeddingRetryInput;
+            if (input is NaturalLanguageEmbeddingRetryInput retry)
+            {
+                WorkflowBinding captured = WorkflowBinding.Open(protection, nameof(NaturalLanguageEmbeddingRetryWorkflow), instanceId, retry);
+                return await RequireLocalWorkerAsync(tenant, token).ConfigureAwait(false) == captured
+                    ? captured : throw WorkflowBinding.Denied();
+            }
+
 #if MEMORIES_CANDIDATE
-            localWorker |= input is ProjectCaseCreatedInput;
-#endif
-            if (localWorker)
+            if (input is ProjectCaseCreatedInput)
             {
                 return await RequireLocalWorkerAsync(tenant, token).ConfigureAwait(false);
             }
+#endif
 
             throw WorkflowBinding.Denied();
         }

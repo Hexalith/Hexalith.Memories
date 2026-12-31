@@ -132,6 +132,7 @@ internal static class MemoriesServerServiceCollectionExtensions
             services.GetRequiredService<IAuthoritativeEventStreamReader>,
             services.GetRequiredService<TimeProvider>()));
         builder.Services.AddTransient<TrustedInternalAdmission>();
+        builder.Services.AddSingleton<IBackgroundTenantAuthority, BackgroundTenantAuthority>();
         builder.Services.AddSingleton<TrustedInternalTransport>();
         builder.Services.AddEventStoreReadModelStore();
         builder.Services.AddScoped<TelemetryRetention>();

@@ -5,7 +5,7 @@
 
 namespace Hexalith.Memories.Server.Hosting;
 
-using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Server.Migrations;
 using Hexalith.Memories.Server.Tenants;
 
@@ -47,17 +47,24 @@ public sealed partial class IsStubBackfillMigrationHostedService : BackgroundSer
                 TenantRegistryService registry = scope.ServiceProvider.GetRequiredService<TenantRegistryService>();
                 IsStubBackfillMigration migration = scope.ServiceProvider.GetRequiredService<IsStubBackfillMigration>();
 
-                IReadOnlyList<TenantInfo> tenants = await registry.ListTenantsAsync(stoppingToken).ConfigureAwait(false);
+                var authority = scope.ServiceProvider.GetRequiredService<IBackgroundTenantAuthority>();
+                IReadOnlyList<string> tenants = await registry.ListCandidateIdsAsync(stoppingToken).ConfigureAwait(false);
                 LogStarting(_logger, tenants.Count);
 
                 long total = 0;
                 int successTenants = 0;
-                foreach (TenantInfo tenant in tenants)
+                foreach (string tenant in tenants)
                 {
                     stoppingToken.ThrowIfCancellationRequested();
                     try
                     {
-                        long backfilled = await migration.RunAsync(tenant.Id, stoppingToken).ConfigureAwait(false);
+                        using var lease = await authority.AcquireAsync(tenant, stoppingToken).ConfigureAwait(false);
+                        if (lease is null)
+                        {
+                            continue;
+                        }
+
+                        long backfilled = await migration.RunAsync(tenant, lease.Token).ConfigureAwait(false);
                         total += backfilled;
                         successTenants++;
                     }
@@ -67,7 +74,7 @@ public sealed partial class IsStubBackfillMigrationHostedService : BackgroundSer
                     }
                     catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
                     {
-                        LogTenantFailed(_logger, tenant.Id, ex);
+                        LogTenantFailed(_logger);
                     }
                 }
 
@@ -96,8 +103,8 @@ public sealed partial class IsStubBackfillMigrationHostedService : BackgroundSer
     [LoggerMessage(Level = LogLevel.Information, Message = "IsStubBackfillMigration completed — {SuccessCount}/{TenantCount} tenants processed, {TotalBackfilled} nodes backfilled.")]
     private static partial void LogCompleted(ILogger logger, int successCount, int tenantCount, long totalBackfilled);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "IsStubBackfillMigration failed for tenant {TenantId} — fallback gap-marker detection remains active for this graph.")]
-    private static partial void LogTenantFailed(ILogger logger, string tenantId, Exception exception);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "IsStubBackfillMigration failed — fallback gap-marker detection remains active for this graph.")]
+    private static partial void LogTenantFailed(ILogger logger);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "IsStubBackfillMigration startup enumeration failed — retrying in {RetryDelaySeconds}s.")]
     private static partial void LogStartupFailed(ILogger logger, Exception exception, int retryDelaySeconds);

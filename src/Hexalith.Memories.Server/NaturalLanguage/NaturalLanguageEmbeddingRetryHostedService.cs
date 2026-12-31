@@ -12,6 +12,7 @@ using Dapr.Actors;
 using Dapr.Actors.Client;
 using Dapr.Workflow;
 
+using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Actors;
@@ -37,49 +38,29 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
     private readonly IOptionsMonitor<NaturalLanguageDescriptionOptions> _options;
     private readonly ILogger<NaturalLanguageEmbeddingRetryHostedService> _logger;
 
-    public NaturalLanguageEmbeddingRetryHostedService(
-        IFailedNaturalLanguageEmbeddingRegistry registry,
-        IDaprWorkflowClient workflowClient,
-        IOptionsMonitor<NaturalLanguageDescriptionOptions> options,
-        ILogger<NaturalLanguageEmbeddingRetryHostedService> logger)
-        : this(registry, workflowClient, options, logger, null)
-    {
-    }
-
-    /// <summary>Initializes a worker using the registered durable retry store.</summary>
-    /// <param name="registry">The retry registry.</param>
-    /// <param name="workflowClient">The Dapr workflow client.</param>
-    /// <param name="options">The retry configuration.</param>
-    /// <param name="logger">The worker logger.</param>
-    /// <param name="redis">The registered retry store.</param>
-    public NaturalLanguageEmbeddingRetryHostedService(
-        IFailedNaturalLanguageEmbeddingRegistry registry,
-        IDaprWorkflowClient workflowClient,
-        IOptionsMonitor<NaturalLanguageDescriptionOptions> options,
-        ILogger<NaturalLanguageEmbeddingRetryHostedService> logger,
-        [FromKeyedServices("redis")] StackExchange.Redis.IConnectionMultiplexer? redis)
-        : this(registry, workflowClient, options, logger, redis, null)
-    {
-    }
+    private readonly IBackgroundTenantAuthority _authority;
 
     /// <summary>Initializes the worker with durable discovery for registered adapters.</summary>
     /// <param name="registry">The retry registry.</param>
     /// <param name="workflowClient">The Dapr workflow client.</param>
     /// <param name="options">The retry configuration.</param>
     /// <param name="logger">The worker logger.</param>
+    /// <param name="authority">Admits each tenant and retry record.</param>
     /// <param name="redis">The registered retry store.</param>
     /// <param name="actorProxyFactory">The factory for tenant embedding rate-limiter proxies.</param>
     [ActivatorUtilitiesConstructor]
     public NaturalLanguageEmbeddingRetryHostedService(IFailedNaturalLanguageEmbeddingRegistry registry,
         IDaprWorkflowClient workflowClient, IOptionsMonitor<NaturalLanguageDescriptionOptions> options,
         ILogger<NaturalLanguageEmbeddingRetryHostedService> logger,
-        [FromKeyedServices("redis")] StackExchange.Redis.IConnectionMultiplexer? redis,
+        IBackgroundTenantAuthority authority,
+        [FromKeyedServices("redis")] StackExchange.Redis.IConnectionMultiplexer? redis = null,
         IActorProxyFactory? actorProxyFactory = null)
     {
         ArgumentNullException.ThrowIfNull(registry);
         ArgumentNullException.ThrowIfNull(workflowClient);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(logger);
+        _authority = authority;
         _registry = registry;
         _history = redis?.GetDatabase() ?? (registry as FailedNaturalLanguageEmbeddingRegistry)?.Database;
         _backpressure = _history is null ? null : new(_history);
@@ -155,7 +136,13 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
                     return;
                 }
 
-                long backlog = await _registry.GetBacklogCountAsync(tenantId, cancellationToken).ConfigureAwait(false);
+                using var lease = await _authority.AcquireAsync(tenantId, cancellationToken).ConfigureAwait(false);
+                if (lease is null)
+                {
+                    continue;
+                }
+
+                long backlog = await _registry.GetBacklogCountAsync(tenantId, lease.Token).WaitAsync(lease.Token).ConfigureAwait(false);
                 if (!CanRunTick(opts))
                 {
                     return;
@@ -167,7 +154,7 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
 
                 LogBacklog(tenantId, backlog);
 
-                IReadOnlyList<FailedNaturalLanguageEmbeddingRecord> batch = await SelectBatchAsync(tenantId, opts.BatchSize, false, cancellationToken)
+                IReadOnlyList<FailedNaturalLanguageEmbeddingRecord> batch = await SelectBatchAsync(tenantId, opts.BatchSize, false, lease.Token)
                     .ConfigureAwait(false);
 
                 foreach (FailedNaturalLanguageEmbeddingRecord record in batch)
@@ -177,16 +164,33 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
                         return;
                     }
 
-                    await ScheduleRetryAsync(record, opts, cancellationToken).ConfigureAwait(false);
+                    if (record.TenantId != tenantId)
+                    {
+                        LogRefused(_logger);
+                        continue;
+                    }
+
+                    using var unit = await _authority.AcquireAsync(tenantId, cancellationToken).ConfigureAwait(false);
+                    if (unit is null || unit.Binding != lease.Binding)
+                    {
+                        break;
+                    }
+
+                    await ScheduleRetryAsync(record, opts, unit).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (OperationCanceledException) { LogRefused(_logger); }
             catch (Exception error) when (error is InvalidOperationException or StackExchange.Redis.RedisServerException
                 && error.Message.Contains("nl-retry-", StringComparison.Ordinal))
             {
                 // The queue/lease remains intact; retain a content-free reconciliation obligation for this tenant.
-                if (_history is not null)
-                    await _history.StringSetAsync(RetryWorkflowHistory.Unresolved(tenantId), "1").WaitAsync(cancellationToken).ConfigureAwait(false);
+                using var lease = await _authority.AcquireAsync(tenantId, cancellationToken).ConfigureAwait(false);
+                if (_history is not null && lease is not null)
+                {
+                    CancellationToken token = lease.Token;
+                    await _history.StringSetAsync(RetryWorkflowHistory.Unresolved(tenantId), "1").WaitAsync(token).ConfigureAwait(false);
+                }
                 LogTenantReconciliationFailed(_logger, error, tenantId);
             }
 
@@ -225,12 +229,18 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
                 return;
             }
 
-            long backlog = await _registry.GetBacklogCountAsync(tenantId, tenantBudget.Token)
-                .WaitAsync(tenantBudget.Token).ConfigureAwait(false);
+            using var lease = await _authority.AcquireAsync(tenantId, tenantBudget.Token).ConfigureAwait(false);
+            if (lease is null)
+            {
+                return;
+            }
+
+            long backlog = await _registry.GetBacklogCountAsync(tenantId, lease.Token)
+                .WaitAsync(lease.Token).ConfigureAwait(false);
             if (backlog > 0 && CanRunTick(opts))
             {
                 LogBacklog(tenantId, backlog);
-                await ProcessGuardedBatchAsync(tenantId, opts, tenantBudget.Token).ConfigureAwait(false);
+                await ProcessGuardedBatchAsync(tenantId, opts, lease).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -243,8 +253,9 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
         }
     }
 
-    private async Task ProcessGuardedBatchAsync(string tenantId, NaturalLanguageDescriptionOptions opts, CancellationToken token)
+    private async Task ProcessGuardedBatchAsync(string tenantId, NaturalLanguageDescriptionOptions opts, BackgroundTenantLease lease)
     {
+        CancellationToken token = lease.Token;
         if (_backpressure is null || _actorProxyFactory is null || _history is null)
         {
             throw new InvalidOperationException("The enabled retry policy requires the tenant retry store and rate-limiter actor.");
@@ -288,8 +299,19 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
                     return;
                 }
 
-                if (record.TenantId == tenantId
-                    && await TryCommitRetryAsync(record, opts, grant, limiter, _history, _backpressure, token).ConfigureAwait(false)
+                if (record.TenantId != tenantId)
+                {
+                    LogRefused(_logger);
+                    continue;
+                }
+
+                using var unit = await _authority.AcquireAsync(tenantId, token).ConfigureAwait(false);
+                if (unit is null || unit.Binding != lease.Binding)
+                {
+                    return;
+                }
+
+                if (await TryCommitRetryAsync(record, opts, grant, limiter, _history, _backpressure, unit).ConfigureAwait(false)
                     && grant.IsOverride)
                 {
                     return;
@@ -305,8 +327,9 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
     private async Task<bool> TryCommitRetryAsync(
         FailedNaturalLanguageEmbeddingRecord record, NaturalLanguageDescriptionOptions opts, RetryBackpressureGrant grant,
         IEmbeddingRateLimiterActor limiter, StackExchange.Redis.IDatabase history, RetryBackpressureStore backpressure,
-        CancellationToken token)
+        BackgroundTenantLease unit)
     {
+        CancellationToken token = unit.Token;
         // Do not touch history for a record rejected by the selection, including a foreign or malformed head.
         if (!await backpressure.IsApprovedAsync(grant, record, token).ConfigureAwait(false))
         {
@@ -324,7 +347,7 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
         try
         {
             string instanceId = GetRetryWorkflowInstanceId(record.TenantId, record.MemoryUnitId);
-            NaturalLanguageEmbeddingRetryInput input = CreateRetryInput(record);
+            NaturalLanguageEmbeddingRetryInput input = CreateRetryInput(record, unit, instanceId);
             WorkflowState? prior = await _workflowClient.GetWorkflowStateAsync(instanceId, true, token).WaitAsync(token).ConfigureAwait(false);
             bool samePayload = false;
             if (prior is { Exists: true })
@@ -392,7 +415,7 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
 
             unresolved = true;
             string scheduledId = await _workflowClient.ScheduleNewWorkflowAsync(
-                nameof(NaturalLanguageEmbeddingRetryWorkflow), instanceId, input).WaitAsync(token).ConfigureAwait(false);
+                nameof(NaturalLanguageEmbeddingRetryWorkflow), instanceId, input, null, unit.Token).WaitAsync(token).ConfigureAwait(false);
             if (scheduledId != instanceId) throw new InvalidOperationException("nl-retry-workflow-address-mismatch");
             unresolved = false;
             WorkflowState? state = await _workflowClient.WaitForWorkflowCompletionAsync(scheduledId, true, token).WaitAsync(token).ConfigureAwait(false);
@@ -408,20 +431,22 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
         }
     }
 
-    private static NaturalLanguageEmbeddingRetryInput CreateRetryInput(FailedNaturalLanguageEmbeddingRecord record)
+    private static NaturalLanguageEmbeddingRetryInput CreateRetryInput(FailedNaturalLanguageEmbeddingRecord record, BackgroundTenantLease unit, string instanceId)
         => new(record.TenantId, record.MemoryUnitId, string.Empty, record.EventType, record.AggregateType, record.CaseId,
             record.EmbeddingProvider, record.EmbeddingModel, record.EmbeddingDimensions)
         {
+            WorkflowAuthority = unit.SealRetry(instanceId),
             PayloadVersion = FailedNaturalLanguageEmbeddingRegistry.PayloadVersion(record),
         };
 
     private async Task ScheduleRetryAsync(
         FailedNaturalLanguageEmbeddingRecord record,
         NaturalLanguageDescriptionOptions opts,
-        CancellationToken cancellationToken)
+        BackgroundTenantLease unit)
     {
-        NaturalLanguageEmbeddingRetryInput input = CreateRetryInput(record);
+        CancellationToken cancellationToken = unit.Token;
         string instanceId = GetRetryWorkflowInstanceId(record.TenantId, record.MemoryUnitId);
+        NaturalLanguageEmbeddingRetryInput input = CreateRetryInput(record, unit, instanceId);
 
         StackExchange.Redis.IDatabase? history = _history;
         string? authority = history is null ? null : await RetryWorkflowHistory.BeginAsync(history, record.TenantId, record.MemoryUnitId, cancellationToken).ConfigureAwait(false);
@@ -475,7 +500,7 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
             string scheduledId = await _workflowClient.ScheduleNewWorkflowAsync(
                 nameof(NaturalLanguageEmbeddingRetryWorkflow),
                 instanceId,
-                input).ConfigureAwait(false);
+                input, null, unit.Token).ConfigureAwait(false);
             if (scheduledId != instanceId) throw new InvalidOperationException("nl-retry-workflow-address-mismatch");
             if (history is not null) await RetryWorkflowHistory.AcknowledgeAsync(history, record.TenantId, record.MemoryUnitId, authority!, cancellationToken).ConfigureAwait(false);
 
@@ -566,6 +591,7 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
             return false;
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         var scope = RetryWorkflowErasure.ReadScope(state);
         if (scope.Tenant != record.TenantId || scope.Unit != record.MemoryUnitId)
             throw new InvalidOperationException("nl-retry-workflow-scope-mismatch");
@@ -617,6 +643,9 @@ public sealed partial class NaturalLanguageEmbeddingRetryHostedService : Backgro
             return null;
         }
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "NL retry refused because the tenant scope or authority could not be verified.")]
+    private static partial void LogRefused(ILogger logger);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "NL retry tenant {TenantId} requires reconciliation; other tenants remain eligible.")]
     private static partial void LogTenantReconciliationFailed(ILogger logger, Exception exception, string tenantId);

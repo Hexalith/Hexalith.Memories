@@ -7,6 +7,7 @@ namespace Hexalith.Memories.Server.Tests.NaturalLanguage;
 
 using Dapr.Workflow;
 
+using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Server.NaturalLanguage;
 using Hexalith.Memories.Server.Workflows.Contracts;
 
@@ -36,7 +37,7 @@ public class NaturalLanguageEmbeddingRetryHostedServiceTests
 
         var scheduled = new List<(string Tenant, string Unit)>();
         var client = Substitute.For<IDaprWorkflowClient>();
-        client.ScheduleNewWorkflowAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NaturalLanguageEmbeddingRetryInput>())
+        client.ScheduleNewWorkflowAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NaturalLanguageEmbeddingRetryInput>(), null, Arg.Any<CancellationToken>())
             .Returns(call =>
             {
                 NaturalLanguageEmbeddingRetryInput input = call.Arg<NaturalLanguageEmbeddingRetryInput>();
@@ -51,7 +52,7 @@ public class NaturalLanguageEmbeddingRetryHostedServiceTests
         var monitor = Substitute.For<IOptionsMonitor<NaturalLanguageDescriptionOptions>>();
         monitor.CurrentValue.Returns(options);
         var worker = new NaturalLanguageEmbeddingRetryHostedService(
-            registry, client, monitor, NullLogger<NaturalLanguageEmbeddingRetryHostedService>.Instance);
+            registry, client, monitor, NullLogger<NaturalLanguageEmbeddingRetryHostedService>.Instance, new GrantedWorker());
 
         await worker.TickAsync(options, TestContext.Current.CancellationToken);
         scheduled.GroupBy(item => item.Tenant).ToDictionary(group => group.Key, group => group.Count())
@@ -82,7 +83,7 @@ public class NaturalLanguageEmbeddingRetryHostedServiceTests
             registry,
             Substitute.For<IDaprWorkflowClient>(),
             options,
-            NullLogger<NaturalLanguageEmbeddingRetryHostedService>.Instance);
+            NullLogger<NaturalLanguageEmbeddingRetryHostedService>.Instance, new GrantedWorker());
 
         await worker.TickAsync(new NaturalLanguageDescriptionOptions(), TestContext.Current.CancellationToken);
 
@@ -110,7 +111,7 @@ public class NaturalLanguageEmbeddingRetryHostedServiceTests
             registry,
             workflowClient,
             options,
-            NullLogger<NaturalLanguageEmbeddingRetryHostedService>.Instance);
+            NullLogger<NaturalLanguageEmbeddingRetryHostedService>.Instance, new GrantedWorker());
 
         registry.ClearReceivedCalls();
         workflowClient.ClearReceivedCalls();
@@ -141,7 +142,7 @@ public class NaturalLanguageEmbeddingRetryHostedServiceTests
         workflowClient.ScheduleNewWorkflowAsync(
                 Arg.Any<string>(),
                 NaturalLanguageEmbeddingRetryHostedService.GetRetryWorkflowInstanceId("tenant-a", "first"),
-                Arg.Any<NaturalLanguageEmbeddingRetryInput>())
+                Arg.Any<NaturalLanguageEmbeddingRetryInput>(), null, Arg.Any<CancellationToken>())
             .Returns(_ =>
             {
                 enabled = false;
@@ -152,7 +153,7 @@ public class NaturalLanguageEmbeddingRetryHostedServiceTests
             registry,
             workflowClient,
             options,
-            NullLogger<NaturalLanguageEmbeddingRetryHostedService>.Instance);
+            NullLogger<NaturalLanguageEmbeddingRetryHostedService>.Instance, new GrantedWorker());
 
         Task tick = worker.TickAsync(new NaturalLanguageDescriptionOptions(), TestContext.Current.CancellationToken);
         await firstScheduleStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
@@ -163,11 +164,11 @@ public class NaturalLanguageEmbeddingRetryHostedServiceTests
         _ = await workflowClient.Received(1).ScheduleNewWorkflowAsync(
             Arg.Any<string>(),
             NaturalLanguageEmbeddingRetryHostedService.GetRetryWorkflowInstanceId("tenant-a", "first"),
-            Arg.Any<NaturalLanguageEmbeddingRetryInput>());
+            Arg.Any<NaturalLanguageEmbeddingRetryInput>(), null, Arg.Any<CancellationToken>());
         _ = await workflowClient.DidNotReceive().ScheduleNewWorkflowAsync(
             Arg.Any<string>(),
             NaturalLanguageEmbeddingRetryHostedService.GetRetryWorkflowInstanceId("tenant-a", "second"),
-            Arg.Any<NaturalLanguageEmbeddingRetryInput>());
+            Arg.Any<NaturalLanguageEmbeddingRetryInput>(), null, Arg.Any<CancellationToken>());
         await registry.DidNotReceive().CompleteAsync(records[1], Arg.Any<CancellationToken>());
         _ = await registry.DidNotReceive().IncrementAttemptsAsync(
             records[1], Arg.Any<int>(), Arg.Any<CancellationToken>());
@@ -191,7 +192,7 @@ public class NaturalLanguageEmbeddingRetryHostedServiceTests
         var options = new NaturalLanguageDescriptionOptions { RetryWorkerEnabled = true };
         var monitor = Substitute.For<IOptionsMonitor<NaturalLanguageDescriptionOptions>>(); monitor.CurrentValue.Returns(options);
         var worker = new NaturalLanguageEmbeddingRetryHostedService(registry, Substitute.For<IDaprWorkflowClient>(), monitor,
-            NullLogger<NaturalLanguageEmbeddingRetryHostedService>.Instance);
+            NullLogger<NaturalLanguageEmbeddingRetryHostedService>.Instance, new GrantedWorker());
         await Should.ThrowAsync<OperationCanceledException>(() => worker.TickAsync(options, cancelled.Token));
     }
 
