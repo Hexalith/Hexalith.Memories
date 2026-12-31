@@ -113,7 +113,7 @@ after = [1, 7]
 hitl = false
 risk = "high"
 v6_key = "34-3-fence-projection-writes-by-revision-tuple"
-notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 34.3)", "Existing slice proof and strict gates are preserved in the description. Board position is not acceptance."]
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 34.3)", "Existing slice proof and strict gates are preserved in the description. Board position is not acceptance.", "2026-12-31 REPLAN. Keep 34.3 in-progress as parent acceptance. Follow the six assignments in Epic 34 Notes, Story 34.3 execution order. All 33 checkpoints remain blocked. No iteration 19 or automatic review."]
 
 [[entry]]
 id = 62
@@ -427,7 +427,7 @@ after = [7]
 hitl = false
 risk = "low"
 v6_key = "34-49-compose-existing-redis-key-and-state-families-through-the-registry"
-notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 34.49)", "Existing slice proof and strict gates are preserved in the description. Board position is not acceptance."]
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 34.49)", "Existing slice proof and strict gates are preserved in the description. Board position is not acceptance.", "2026-12-31 REPLAN. Pending owner response under Epic 34 Notes, Story 34.3 assignment 6. All Redis and Dapr builders including digest producer scope, raw and companion forms, canonical collision reservations, rendered limits and ACL coverage. No transfer or start."]
 
 [[entry]]
 id = 51
@@ -518,7 +518,7 @@ after = [14]
 hitl = false
 risk = "low"
 v6_key = "34-16-purge-tenant-redis-projections-and-caches"
-notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 34.16)", "Existing slice proof and strict gates are preserved in the description. Board position is not acceptance."]
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 34.16)", "Existing slice proof and strict gates are preserved in the description. Board position is not acceptance.", "2026-12-31 REPLAN. Pending owner response under Epic 34 Notes, Story 34.3 assignment 6. All declared epochs and Redis projection companions, publication and membership sets, including retained suffixes. No transfer or start."]
 
 [[entry]]
 id = 17
@@ -570,7 +570,7 @@ after = [14]
 hitl = false
 risk = "low"
 v6_key = "34-20-purge-tenant-duplicate-admission-records"
-notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 34.20)", "Existing slice proof and strict gates are preserved in the description. Board position is not acceptance."]
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 34.20)", "Existing slice proof and strict gates are preserved in the description. Board position is not acceptance.", "2026-12-31 REPLAN. Pending owner response under Epic 34 Notes, Story 34.3 assignment 6. Permanent dedup, REST and CloudEvent preflight, ingest-reserve and tenant collision reservations including non-prefixed keys. No transfer or start."]
 
 [[entry]]
 id = 21
@@ -661,7 +661,7 @@ after = []
 hitl = false
 risk = "low"
 v6_key = "34-56-purge-lifecycle-coordination-records"
-notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 34.56)", "Existing slice proof and strict gates are preserved in the description. Board position is not acceptance."]
+notes = ["v6 planning source: _bmad-output/initiative-memories/archive-v6/epics.md (Story 34.56)", "Existing slice proof and strict gates are preserved in the description. Board position is not acceptance.", "2026-12-31 REPLAN. Pending owner response under Epic 34 Notes, Story 34.3 assignment 6. Gate, permits and tenant and derived-store write fences only after 34.13 closure and 34.14 drain evidence. Document sequence guards remain distinct. No transfer or start."]
 
 [[entry]]
 id = 23
