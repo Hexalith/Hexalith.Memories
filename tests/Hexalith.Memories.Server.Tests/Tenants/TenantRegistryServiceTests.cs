@@ -695,6 +695,8 @@ public class TenantRegistryServiceTests
                 DeletionWorkflowInstanceId = "delete-tenant-1-new",
                 DeletionEvidence = authority.DeletionEvidence with { InitiatingPrincipal = "system:other" },
             });
+        daprClient.GetStateAsync<StoredTenantRegistryEntry?>("statestore", "tenant-registry-tenant-1", cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(existing);
         daprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>("statestore", "tenant-registry-tenant-1", cancellationToken: Arg.Any<CancellationToken>())
             .Returns((existing, "etag-1"));
 
