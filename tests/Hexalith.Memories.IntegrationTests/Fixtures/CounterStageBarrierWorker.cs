@@ -20,15 +20,23 @@ using Grpc.Net.ClientFactory;
 using Hexalith.Memories.AppHost;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Activities.Ingestion;
+using Hexalith.Memories.EventStore.Domain.Commands;
+using Hexalith.Memories.Server.Authentication;
+using Hexalith.Memories.Server.Authentication.Durable;
+using Hexalith.Memories.Server.EventStoreIntegration;
 using Hexalith.Memories.Server.Hosting;
 using Hexalith.Memories.Server.Ingestion;
 
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+
+using Shouldly;
 
 /// <summary>Runs production ingestion on an isolated Dapr worker while using the Aspire case actor and its projections.</summary>
 internal sealed class CounterStageBarrierWorker : IAsyncDisposable
@@ -57,8 +65,26 @@ internal sealed class CounterStageBarrierWorker : IAsyncDisposable
         _embeddingIds = new HashSet<string>(embeddingIds, StringComparer.Ordinal);
     }
 
-    /// <summary>Gets the scheduler with production admission and ownership checks.</summary>
-    internal IIngestionWorkflowScheduler Scheduler => Services.GetRequiredService<IIngestionWorkflowScheduler>();
+    /// <summary>Authenticates a fixture bearer for each independent scheduling request.</summary>
+    internal async Task<string> ScheduleAsync(string id, IngestionInput input, CancellationToken token)
+    {
+        await using AsyncServiceScope scope = Services.CreateAsyncScope();
+        var accessor = Services.GetRequiredService<IHttpContextAccessor>();
+        var context = new DefaultHttpContext { RequestServices = scope.ServiceProvider, RequestAborted = token };
+        context.Request.Headers.Authorization = "Bearer " + AspireIngestionPipelineFixture.MintServerBearer(input.TenantId);
+        accessor.HttpContext = context;
+        try
+        {
+            context.User = (await context.AuthenticateAsync()).Principal.ShouldNotBeNull();
+            context.User.HasClaim(ServerTenantClaimsTransformation.TenantClaimType, input.TenantId).ShouldBeTrue();
+            context.Items[AuthorizedTenantAccessor.HttpContextItemKey] = input.TenantId;
+            return await scope.ServiceProvider.GetRequiredService<IIngestionWorkflowScheduler>().ScheduleAsync(id, input, token);
+        }
+        finally
+        {
+            accessor.HttpContext = null;
+        }
+    }
 
     /// <summary>Gets the client connected to this worker's isolated Dapr application.</summary>
     internal DaprWorkflowClient Workflows => Services.GetRequiredService<DaprWorkflowClient>();
@@ -78,6 +104,7 @@ internal sealed class CounterStageBarrierWorker : IAsyncDisposable
     /// <summary>Starts a worker with fixture-only activity barriers and the production registration set.</summary>
     internal static async Task<CounterStageBarrierWorker> StartAsync(
         AspireIngestionPipelineFixture fixture,
+        string tenant,
         string queuedId,
         IReadOnlyCollection<string> embeddingIds,
         CancellationToken cancellationToken)
@@ -97,6 +124,7 @@ internal sealed class CounterStageBarrierWorker : IAsyncDisposable
         {
             await worker._sidecar.InitializeAsync();
             await worker.StartHostAsync(fixture, cancellationToken);
+            await worker.MirrorActiveTenantAsync(fixture, tenant, cancellationToken);
             return worker;
         }
         catch
@@ -188,6 +216,34 @@ internal sealed class CounterStageBarrierWorker : IAsyncDisposable
         }
     }
 
+    // The isolated worker has its own in-memory command store. Replay only this test's
+    // completed provisioning attempt so production replay and activity checks see it.
+    private async Task MirrorActiveTenantAsync(AspireIngestionPipelineFixture fixture, string tenant, CancellationToken token)
+    {
+        var entry = (await fixture.GetTenantRegistryEntryAsync(tenant, token)).ShouldNotBeNull();
+        (entry.Tenant.Id, entry.Tenant.Status).ShouldBe((tenant, TenantStatus.Active));
+        string principal = entry.InitiatingPrincipal.ShouldNotBeNull();
+        var store = Services.GetRequiredService<InMemoryMemoriesCommandStore>();
+        var registration = new RegisterTenantCommand(tenant, entry.Tenant.DisplayName, entry.Tenant.CreatedAt)
+        {
+            InitiatingPrincipal = principal,
+            InitiatingIdentityFingerprint = entry.InitiatingIdentityFingerprint,
+            OperatorArtifactRevision = entry.OperatorArtifactRevision,
+            ProvisioningAttemptId = entry.ProvisioningAttemptId,
+            GrantAppIds = entry.GrantAppIds,
+        };
+        var activation = new UpdateTenantLifecycleStatusCommand(tenant, TenantStatus.Active, entry.LastUpdated)
+        {
+            InitiatingPrincipal = principal,
+            InitiatingIdentityFingerprint = entry.InitiatingIdentityFingerprint,
+            OperatorArtifactRevision = entry.OperatorArtifactRevision,
+            ProvisioningAttemptId = entry.ProvisioningAttemptId,
+            GrantAppIds = entry.GrantAppIds,
+        };
+        (await store.CommitTenantLifecycleAsync(tenant, registration, principal, token)).ShouldNotBeNull();
+        (await store.CommitTenantLifecycleAsync(tenant, activation, principal, token)).ShouldNotBeNull();
+    }
+
     private async Task StartHostAsync(AspireIngestionPipelineFixture fixture, CancellationToken token)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
@@ -235,7 +291,9 @@ internal sealed class CounterStageBarrierWorker : IAsyncDisposable
                     await _released.Task.WaitAsync(context.CancellationToken);
                 }
 
-                return true;
+                await using AsyncServiceScope scope = Services.CreateAsyncScope();
+                var activity = new AuthorizedActivity<PauseSourceInventoryProducerActivity>(scope.ServiceProvider);
+                return (bool)(await activity.RunAsync(context, id))!;
             });
             options.RegisterActivity<EmbeddingInput, ChunkEmbeddingBatchResult>(nameof(GenerateChunkEmbeddingsActivity), async (context, input) =>
             {
@@ -250,8 +308,8 @@ internal sealed class CounterStageBarrierWorker : IAsyncDisposable
                 }
 
                 await using AsyncServiceScope scope = Services.CreateAsyncScope();
-                var activity = ActivatorUtilities.CreateInstance<GenerateChunkEmbeddingsActivity>(scope.ServiceProvider);
-                return await activity.RunAsync(context, input);
+                var activity = new AuthorizedActivity<GenerateChunkEmbeddingsActivity>(scope.ServiceProvider);
+                return (ChunkEmbeddingBatchResult)(await activity.RunAsync(context, input))!;
             });
             serverOptions.ApplyRegistrations(new CounterStageWorkflowRegistrations(options));
         });

@@ -213,7 +213,7 @@ public sealed class RetryFailureIntegrationTests
         string queued = $"queued-{Guid.NewGuid():N}";
         string[] embeddings = [$"embed-{Guid.NewGuid():N}", $"embed-{Guid.NewGuid():N}", $"embed-{Guid.NewGuid():N}"];
         string[] extractions = [$"extract-{Guid.NewGuid():N}", $"extract-{Guid.NewGuid():N}"];
-        var worker = await CounterStageBarrierWorker.StartAsync(fixture, queued, embeddings, token);
+        var worker = await CounterStageBarrierWorker.StartAsync(fixture, tenant, queued, embeddings, token);
         TaskCompletionSource releaseExtraction = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource<CancellationToken> firstExtraction = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource<CancellationToken> secondExtraction = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -358,7 +358,7 @@ public sealed class RetryFailureIntegrationTests
         Task<string> ScheduleAsync(string id, string path)
         {
             submitted.TryAdd(id, 0);
-            return worker.Scheduler.ScheduleAsync(id, new IngestionInput
+            return worker.ScheduleAsync(id, new IngestionInput
             {
                 TenantId = tenant,
                 CaseId = caseId,

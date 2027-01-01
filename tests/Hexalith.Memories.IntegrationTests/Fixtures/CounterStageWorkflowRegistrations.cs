@@ -10,6 +10,7 @@ using Dapr.Workflow.Abstractions;
 using Dapr.Workflow.Worker;
 
 using Hexalith.Memories.Server.Activities.Ingestion;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 /// <summary>Copies the production workflow registrations apart from the two fixed test barriers.</summary>
 internal sealed class CounterStageWorkflowRegistrations(WorkflowRuntimeOptions options) : IWorkflowsFactory
@@ -18,8 +19,8 @@ internal sealed class CounterStageWorkflowRegistrations(WorkflowRuntimeOptions o
     public void RegisterActivity<TActivity>(string? name = null)
         where TActivity : class, IWorkflowActivity
     {
-        if (typeof(TActivity) != typeof(PauseSourceInventoryProducerActivity)
-            && typeof(TActivity) != typeof(GenerateChunkEmbeddingsActivity))
+        if (typeof(TActivity) != typeof(AuthorizedActivity<PauseSourceInventoryProducerActivity>)
+            && typeof(TActivity) != typeof(AuthorizedActivity<GenerateChunkEmbeddingsActivity>))
         {
             options.RegisterActivity<TActivity>(name);
         }
