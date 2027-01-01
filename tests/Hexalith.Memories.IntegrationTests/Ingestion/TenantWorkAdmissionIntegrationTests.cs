@@ -20,15 +20,17 @@ using Hexalith.Memories.Server.Admission;
 using Shouldly;
 
 /// <summary>Runs admission through the real Server, Dapr actors, workflow runtime and projected stores.</summary>
-[Collection("AspireIngestionPipeline")]
+[Collection(nameof(GrantedWorkerCollection))]
 [Trait("Category", "Integration")]
-public sealed class TenantWorkAdmissionIntegrationTests(AspireIngestionPipelineFixture fixture)
+public sealed class TenantWorkAdmissionIntegrationTests(GrantedWorkerFixture worker)
 {
+    private readonly AspireIngestionPipelineFixture _fixture = worker.Pipeline;
+
     [Fact]
     public async Task SingleIngestConvergesAndReleasesItsReservation()
     {
         CancellationToken token = TestContext.Current.CancellationToken;
-        IngestionIntegrationTestDriver driver = new(fixture);
+        IngestionIntegrationTestDriver driver = new(_fixture);
         string suffix = Guid.NewGuid().ToString("N")[..10];
         string tenant = AspireIngestionPipelineFixture.NewTenantId();
         string source = $"file:///admission-{suffix}.txt";
@@ -40,7 +42,7 @@ public sealed class TenantWorkAdmissionIntegrationTests(AspireIngestionPipelineF
             cancellationToken: token);
         indexed.SourceUri.ShouldBe(source);
 
-        ITenantWorkQuotaActor owner = fixture.CreateWorkQuotaActorProxy(tenant);
+        ITenantWorkQuotaActor owner = _fixture.CreateWorkQuotaActorProxy(tenant);
         using var reconciliation = CancellationTokenSource.CreateLinkedTokenSource(token);
         reconciliation.CancelAfter(TimeSpan.FromSeconds(15));
         while ((await owner.GetOutstandingAsync().WaitAsync(reconciliation.Token)).Any(work => work.WorkId == workflowId))
@@ -54,8 +56,8 @@ public sealed class TenantWorkAdmissionIntegrationTests(AspireIngestionPipelineF
     {
         CancellationToken token = TestContext.Current.CancellationToken;
         string suffix = Guid.NewGuid().ToString("N");
-        ITenantWorkQuotaActor owner = fixture.CreateWorkQuotaActorProxy($"exchange-{suffix}");
-        ITenantWorkQuotaActor control = fixture.CreateWorkQuotaActorProxy($"control-{suffix}");
+        ITenantWorkQuotaActor owner = _fixture.CreateWorkQuotaActorProxy($"exchange-{suffix}");
+        ITenantWorkQuotaActor control = _fixture.CreateWorkQuotaActorProxy($"control-{suffix}");
         DateTimeOffset deadline = DateTimeOffset.UtcNow.AddMinutes(1);
         InteractiveWorkReserve original = new("original", Guid.NewGuid().ToString("N"), deadline);
         InteractiveWorkReserve next = new("next", Guid.NewGuid().ToString("N"), deadline);
@@ -89,7 +91,7 @@ public sealed class TenantWorkAdmissionIntegrationTests(AspireIngestionPipelineF
     {
         CancellationToken token = TestContext.Current.CancellationToken;
         string tenant = $"tenant-admission-queue-{Guid.NewGuid():N}";
-        ITenantWorkQuotaActor owner = fixture.CreateWorkQuotaActorProxy(tenant);
+        ITenantWorkQuotaActor owner = _fixture.CreateWorkQuotaActorProxy(tenant);
         List<WorkReservation> occupancy = [];
         try
         {
@@ -130,7 +132,7 @@ public sealed class TenantWorkAdmissionIntegrationTests(AspireIngestionPipelineF
     public async Task OpeningDeploymentCapacityStartsBothEligibleTenantWorkflowsWithinFiveSeconds()
     {
         CancellationToken token = TestContext.Current.CancellationToken;
-        IngestionIntegrationTestDriver driver = new(fixture);
+        IngestionIntegrationTestDriver driver = new(_fixture);
         string suffix = Guid.NewGuid().ToString("N")[..10];
         string[] tenants = [$"tenant-opening-a-{suffix}", $"tenant-opening-b-{suffix}"];
         string directory = Path.Combine(RepositoryRootLocator.Resolve(), "test-data", $"admission-opening-{suffix}");
@@ -143,7 +145,7 @@ public sealed class TenantWorkAdmissionIntegrationTests(AspireIngestionPipelineF
             int deploymentBackground = limits.DeploymentRunning - limits.DeploymentInteractiveHeadroom - limits.DeploymentIngestionHeadroom;
             int tenantBackground = limits.TenantRunning - limits.TenantInteractiveHeadroom - limits.TenantIngestionHeadroom;
             ITenantWorkQuotaActor[] pressureOwners = [.. Enumerable.Range(0, (deploymentBackground + tenantBackground - 1) / tenantBackground)
-                .Select(i => fixture.CreateWorkQuotaActorProxy($"tenant-opening-pressure-{suffix}-{i}"))];
+                .Select(i => _fixture.CreateWorkQuotaActorProxy($"tenant-opening-pressure-{suffix}-{i}"))];
 
             // Use exact fenced reservations to hold deployment capacity. Neither test tenant
             // owns those reservations, so both keep tenant-level background capacity free.
@@ -165,7 +167,7 @@ public sealed class TenantWorkAdmissionIntegrationTests(AspireIngestionPipelineF
             }
 
             var waiting = await Task.WhenAll(tenants.Select(QueueOneAsync));
-            using HttpClient dapr = fixture.CreateDaprSidecarClient(fixture.DaprSidecarHttpEndpoint);
+            using HttpClient dapr = _fixture.CreateDaprSidecarClient(_fixture.DaprSidecarHttpEndpoint);
             foreach (var queue in waiting)
             {
                 (await HasWorkflowStartedAsync(dapr, queue.CounterStateRoute, queue.Instance, token)).ShouldBeFalse();
@@ -176,7 +178,7 @@ public sealed class TenantWorkAdmissionIntegrationTests(AspireIngestionPipelineF
 
             // Higher-priority work still gets an independent running slot when the deployment's
             // background budget is full. The batch work must remain eligible after this search.
-            using HttpResponseMessage query = await fixture.MemoriesClient.GetAsync(
+            using HttpResponseMessage query = await _fixture.MemoriesClient.GetAsync(
                 $"/api/v1/search?tenantId={tenants[0]}&query=admission", token);
             query.StatusCode.ShouldBe(HttpStatusCode.OK);
 
@@ -220,7 +222,7 @@ public sealed class TenantWorkAdmissionIntegrationTests(AspireIngestionPipelineF
             string inputDirectory = Path.Combine(directory, caseId);
             Directory.CreateDirectory(inputDirectory);
             await File.WriteAllTextAsync(Path.Combine(inputDirectory, "admission.txt"), "Deployment capacity opening canary.", token);
-            using HttpResponseMessage response = await fixture.MemoriesClient.PostAsJsonAsync("/api/v1/ingest/directory",
+            using HttpResponseMessage response = await _fixture.MemoriesClient.PostAsJsonAsync("/api/v1/ingest/directory",
                 new DirectoryIngestionRequest { TenantId = tenant, CaseId = caseId, DirectoryPath = inputDirectory, IngestedBy = "admission-fixture" },
                 MemoriesJsonContext.Options, token);
             response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
@@ -229,7 +231,7 @@ public sealed class TenantWorkAdmissionIntegrationTests(AspireIngestionPipelineF
             _ = await driver.WaitForWorkflowRuntimeStatusAsync(tenant, instance, "Running", cancellationToken: token);
             string actorId = Uri.EscapeDataString($"{tenant}:{caseId}");
             string counterState = $"/v1.0/actors/{nameof(CaseIngestionCounterActor)}/{actorId}/state/counterState";
-            return (tenant, caseId, instance, fixture.CreateWorkQuotaActorProxy(tenant), counterState);
+            return (tenant, caseId, instance, _fixture.CreateWorkQuotaActorProxy(tenant), counterState);
         }
     }
 
@@ -237,14 +239,14 @@ public sealed class TenantWorkAdmissionIntegrationTests(AspireIngestionPipelineF
     public async Task SaturatedTenantRefusesSearchWhileAuthorizedControlTenantContinues()
     {
         CancellationToken token = TestContext.Current.CancellationToken;
-        IngestionIntegrationTestDriver driver = new(fixture);
+        IngestionIntegrationTestDriver driver = new(_fixture);
         string suffix = Guid.NewGuid().ToString("N")[..10];
         string tenant = $"tenant-admission-busy-{suffix}";
         string controlTenant = $"tenant-admission-control-{suffix}";
         _ = await driver.CreateTenantAndCaseAsync(tenant);
         _ = await driver.CreateTenantAndCaseAsync(controlTenant);
-        ITenantWorkQuotaActor owner = fixture.CreateWorkQuotaActorProxy(tenant);
-        ITenantWorkQuotaActor control = fixture.CreateWorkQuotaActorProxy(controlTenant);
+        ITenantWorkQuotaActor owner = _fixture.CreateWorkQuotaActorProxy(tenant);
+        ITenantWorkQuotaActor control = _fixture.CreateWorkQuotaActorProxy(controlTenant);
         List<WorkReservation> occupancy = [];
         try
         {
@@ -256,7 +258,7 @@ public sealed class TenantWorkAdmissionIntegrationTests(AspireIngestionPipelineF
             }
 
             var timer = Stopwatch.StartNew();
-            using HttpResponseMessage refused = await fixture.MemoriesClient.GetAsync($"/api/v1/search?tenantId={tenant}&query=canary", token);
+            using HttpResponseMessage refused = await _fixture.MemoriesClient.GetAsync($"/api/v1/search?tenantId={tenant}&query=canary", token);
             refused.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
             refused.Headers.RetryAfter.ShouldNotBeNull();
             timer.Elapsed.ShouldBeLessThan(TimeSpan.FromSeconds(1));
@@ -267,9 +269,9 @@ public sealed class TenantWorkAdmissionIntegrationTests(AspireIngestionPipelineF
             duplicate.Running.ShouldBeTrue();
             using HttpRequestMessage foreign = new(HttpMethod.Get, $"/api/v1/search?tenantId={tenant}&query=canary");
             foreign.Headers.Authorization = new AuthenticationHeaderValue("Bearer", AspireIngestionPipelineFixture.MintDevBearer(controlTenant));
-            using HttpResponseMessage denied = await fixture.MemoriesClient.SendAsync(foreign, token);
+            using HttpResponseMessage denied = await _fixture.MemoriesClient.SendAsync(foreign, token);
             denied.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
-            using HttpResponseMessage progress = await fixture.MemoriesClient.GetAsync($"/api/v1/search?tenantId={controlTenant}&query=canary", token);
+            using HttpResponseMessage progress = await _fixture.MemoriesClient.GetAsync($"/api/v1/search?tenantId={controlTenant}&query=canary", token);
             progress.StatusCode.ShouldBe(HttpStatusCode.OK);
         }
         finally

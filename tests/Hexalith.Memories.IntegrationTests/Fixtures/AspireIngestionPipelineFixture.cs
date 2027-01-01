@@ -51,6 +51,12 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
 
     /// <summary>The allowlisted workload used to verify persisted provisioning grants.</summary>
     internal const string ProvisioningGrantAppId = "integration-grant-workload";
+
+    /// <summary>Gets the allowlisted principal for the fixture's own Dapr app.</summary>
+    internal const string WorkerPrincipal = "system:fixture-tenant-worker";
+
+    /// <summary>Gets whether this topology provisions its tenants with the local worker grant.</summary>
+    internal bool GrantLocalWorker { get; init; }
     private const string OperatorSecretStoreType = "secretstores.local.file";
     internal const string OpenBaoRecoveryTenantId = "tenant-openbao-recovery";
     internal const string OpenBaoRuntimeCanarySecretName = "story29-runtime-canary";
@@ -2051,6 +2057,10 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
         {
             payload = payload with { GrantAppIds = [TrustedCallerAppId] };
         }
+        else if (GrantLocalWorker)
+        {
+            payload = payload with { GrantAppIds = [_daprAppId] };
+        }
         if (vectorDimensions is { } dimensions)
         {
             payload = payload with { VectorDimensions = dimensions };
@@ -2847,7 +2857,7 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
             _enableTrustedAdmission
                 ? [
                     new OperatorWorkloadEntry(TrustedCallerAppId, "system:fixture-case-reader", false, []),
-                    new OperatorWorkloadEntry(_daprAppId, "system:fixture-tenant-worker", true,
+                    new OperatorWorkloadEntry(_daprAppId, WorkerPrincipal, true,
                         [OperatorLifecycleOperation.TenantVerification]),
                 ]
                 : null,

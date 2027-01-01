@@ -480,6 +480,44 @@ public sealed class WorkflowAuthorityTests
         await _source.Received(2).ReadAsync(Arg.Any<AggregateIdentity>(), Arg.Any<CancellationToken>());
     }
 
+    [Theory]
+    [InlineData(60000)]
+    [InlineData(499)]
+    [InlineData(0)]
+    public async Task ShortCachedAuthorityRequiresFreshProofBeforeDispatch(int renewedMilliseconds)
+    {
+        var lease = new ActivityAuthority(_clock);
+        int refreshes = 0;
+        bool dispatched = false;
+        Task<object?> result = lease.ExecuteAsync(
+            _ => Task.FromResult(TimeSpan.FromMilliseconds(250)),
+            _ =>
+            {
+                refreshes.ShouldBe(1);
+                dispatched = true;
+                return Task.FromResult<object?>(true);
+            }, default,
+            renew: _ =>
+            {
+                refreshes++;
+                return renewedMilliseconds == 0
+                    ? throw WorkflowBinding.Denied()
+                    : Task.FromResult(TimeSpan.FromMilliseconds(renewedMilliseconds));
+            });
+
+        if (renewedMilliseconds == 60000)
+        {
+            (await result).ShouldBe(true);
+        }
+        else
+        {
+            await Should.ThrowAsync<UnauthorizedAccessException>(() => result);
+        }
+
+        refreshes.ShouldBe(1);
+        dispatched.ShouldBe(renewedMilliseconds == 60000);
+    }
+
     [Fact]
     public async Task UnprovableRemainingTimeRefusesWorkBeforeDispatch()
     {

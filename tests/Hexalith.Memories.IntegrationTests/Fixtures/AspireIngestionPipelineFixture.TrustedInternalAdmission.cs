@@ -534,8 +534,10 @@ public sealed partial class AspireIngestionPipelineFixture
             $"--trust-anchors-file={Path.Combine(credentials, "ca.crt")}", "--listen-address=127.0.0.1",
             "--healthz-listen-address=127.0.0.1", "--enable-metrics=false",
         ];
+        // Placement also binds a Raft peer listener. Its default port 8201 is shared across test processes.
         Process placement = StartTrustedProcess(Path.Combine(root, "placement"),
-            [.. tls, $"--port={Port(placementPort)}", $"--healthz-port={Port(placementHealth)}"]);
+            [.. tls, $"--port={Port(placementPort)}", $"--healthz-port={Port(placementHealth)}",
+                $"--initial-cluster=dapr-placement-0=127.0.0.1:{Port(FreePort())}"]);
         Process scheduler = StartTrustedProcess(Path.Combine(root, "scheduler"),
             [.. tls, $"--port={Port(schedulerPort)}", $"--healthz-port={Port(schedulerHealth)}",
                 $"--etcd-data-dir={Path.Combine(root, "scheduler-data")}",

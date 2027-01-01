@@ -281,10 +281,41 @@ public sealed class TenantIngestionLifecycleIntegrationTests(RedisStackFixture r
         await dispatched.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
         RedisValue ownedOperation = (await db.SetMembersAsync(TenantIngestionOwnership.Operations(tenant))).ShouldHaveSingleItem();
         caller.Cancel();
-        await Should.ThrowAsync<OperationCanceledException>(() => write);
+        OperationCanceledException canceled = await Should.ThrowAsync<OperationCanceledException>(
+            () => write.WaitAsync(TimeSpan.FromSeconds(5), token));
+        canceled.CancellationToken.ShouldBe(caller.Token);
+        (await db.SetMembersAsync(TenantIngestionOwnership.Operations(tenant))).ShouldBe([ownedOperation]);
         reply.SetResult();
         await reply.Task;
         await AssertUnresolvedWriteBlocksErasureAsync(db, tenant, ownedOperation, token);
+    }
+
+    [Fact]
+    public async Task CancellationWithAnAcknowledgedGraphWriteSettlesOnlyThatOperation()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        string tenant = $"tenant-ack-{Guid.NewGuid():N}";
+        string peer = tenant + "-peer";
+        IDatabase db = redis.Connection.GetDatabase();
+        string pending = await TenantIngestionOwnership.BeginOperationAsync(db, tenant, token);
+        string other = await TenantIngestionOwnership.BeginOperationAsync(db, peer, token);
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var dispatched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task write = TenantIngestionOwnership.GraphWriteAsync(db, tenant, () =>
+        {
+            dispatched.SetResult();
+            return reply.Task;
+        }, caller.Token);
+
+        await dispatched.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        (await db.SetLengthAsync(TenantIngestionOwnership.Operations(tenant))).ShouldBe(2);
+        caller.Cancel();
+        reply.SetResult();
+        await Should.ThrowAsync<OperationCanceledException>(() => write);
+        await AssertUnresolvedWriteBlocksErasureAsync(db, tenant, pending, token);
+        (await db.SetMembersAsync(TenantIngestionOwnership.Operations(peer))).ShouldBe([(RedisValue)other]);
+        (await db.KeyExistsAsync(TenantIngestionOwnership.Fence(peer))).ShouldBeFalse();
     }
 
     [Fact]

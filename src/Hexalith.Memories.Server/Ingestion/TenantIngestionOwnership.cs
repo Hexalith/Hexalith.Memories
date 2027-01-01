@@ -146,7 +146,21 @@ internal static class TenantIngestionOwnership
             token.ThrowIfCancellationRequested();
         }
 
-        try { await write().WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false); }
+        try
+        {
+            Task command = write();
+            // Cancellation stops dispatch, but a reply already in flight can still prove the
+            // outcome. Bound that drain to the activity's 250 ms safety margin. Once the wait
+            // ends, no late continuation may release the tenant's erasure fence.
+            using var drain = new CancellationTokenSource();
+            using CancellationTokenRegistration registration = token.Register(
+                () => drain.CancelAfter(TimeSpan.FromMilliseconds(250)));
+            await command.WaitAsync(TimeSpan.FromSeconds(30), drain.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(token);
+        }
         catch (RedisServerException error) when (IsDefiniteGraphRejection(error))
         {
             await CompleteOperationAsync(db, tenant, writeId).ConfigureAwait(false);

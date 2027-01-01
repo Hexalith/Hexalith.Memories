@@ -10,6 +10,7 @@ namespace Hexalith.Memories.Server.Authentication.Durable;
 /// <summary>Propagates the worker deadline through nested activity calls and non-Dapr helpers.</summary>
 internal sealed class ActivityAuthority(TimeProvider clock)
 {
+    private static readonly TimeSpan _minimumWindow = TimeSpan.FromMilliseconds(500);
     private static readonly AsyncLocal<ActivityAuthority?> _current = new();
     private readonly Lock _sync = new();
     private Func<Type, object, Task>? _nested;
@@ -83,6 +84,14 @@ internal sealed class ActivityAuthority(TimeProvider clock)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         TimeSpan remaining = await validate(lifetime.Token).ConfigureAwait(false);
+        // A valid cached proof may be too close to expiry to start work. Request one
+        // fresh decision before dispatch, subject to the same minimum window.
+        if (remaining > TimeSpan.Zero && remaining < _minimumWindow && renew is not null)
+        {
+            lifetime.Token.ThrowIfCancellationRequested();
+            remaining = await renew(lifetime.Token).ConfigureAwait(false);
+        }
+
         SetWindow(remaining);
         using var deadline = new CancellationTokenSource(_budget, clock);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, deadline.Token);
@@ -105,7 +114,7 @@ internal sealed class ActivityAuthority(TimeProvider clock)
     }
 
     private static TimeSpan Budget(TimeSpan remaining)
-        => remaining >= TimeSpan.FromMilliseconds(500) && remaining <= AdmissionAuthorityFreshness.RequiredMaxAge
+        => remaining >= _minimumWindow && remaining <= AdmissionAuthorityFreshness.RequiredMaxAge
             ? remaining - TimeSpan.FromMilliseconds(250) : throw WorkflowBinding.Denied();
 
     private async Task RenewAsync(Func<CancellationToken, Task<TimeSpan>> validate, CancellationTokenSource deadline,

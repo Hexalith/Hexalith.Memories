@@ -16,6 +16,7 @@ using Hexalith.Memories.Contracts.V1.Identifiers;
 using Hexalith.Memories.EventStore;
 using Hexalith.Memories.IntegrationTests.Fixtures;
 using Hexalith.Memories.Server.Activities.Ingestion;
+using Hexalith.Memories.Server.Authentication.Durable;
 using Hexalith.Memories.Server.Ingestion;
 
 using Microsoft.AspNetCore.DataProtection;
@@ -25,10 +26,10 @@ using Shouldly;
 using StackExchange.Redis;
 
 /// <summary>Exercises standalone CloudEvent scheduling and durable ID issuance against the live workflow runtime.</summary>
-/// <param name="fixture">The owned test topology with Dapr and the Memories Server.</param>
-[Collection("AspireIngestionPipeline")]
+/// <param name="worker">The enrolled worker and its tenant grants.</param>
+[Collection(nameof(GrantedWorkerCollection))]
 [Trait("Category", "Integration")]
-public sealed class CloudEventWorkflowReplayIntegrationTests(AspireIngestionPipelineFixture fixture)
+public sealed class CloudEventWorkflowReplayIntegrationTests(GrantedWorkerFixture worker)
 {
     private static readonly TimeSpan WorkflowTimeout = TimeSpan.FromMinutes(3);
 
@@ -40,6 +41,7 @@ public sealed class CloudEventWorkflowReplayIntegrationTests(AspireIngestionPipe
         deadline.CancelAfter(WorkflowTimeout);
         CancellationToken token = deadline.Token;
         string tenant = $"tenant-replay-{Guid.NewGuid():N}";
+        AspireIngestionPipelineFixture fixture = worker.Pipeline;
         var driver = new IngestionIntegrationTestDriver(fixture);
         string caseId = await driver.CreateTenantAndCaseAsync(tenant, cancellationToken: token);
         await driver.WaitForCaseProjectionAsync(tenant, caseId, token);
@@ -49,6 +51,12 @@ public sealed class CloudEventWorkflowReplayIntegrationTests(AspireIngestionPipe
         CloudEventEnvelope envelope = CloudEventEnvelopeParser.Parse(json.RootElement);
         IngestionInput input = CloudEventToIngestionInputMapper.Map(envelope, new(tenant, caseId, "Claims")) with { SourceInventoryTracked = true };
         string instanceId = EventStoreDedupKey.Build(tenant, caseId, eventId);
+        // The standalone scheduler calls Dapr directly, outside the Server's HTTP capture decorator.
+        var binding = new WorkflowBinding(tenant, AspireIngestionPipelineFixture.WorkerPrincipal, fixture.TrustedReceiverAppId);
+        input = input with
+        {
+            WorkflowAuthority = binding.Seal(fixture.WorkflowKeys, DaprEventIngestionWorkflowScheduler.DefaultWorkflowName, instanceId),
+        };
         var inventory = new SourceInventoryStore(fixture.RedisConnection,
             new QueryCursorCodec(new EphemeralDataProtectionProvider(), "canonical-replay"));
         await inventory.AdmitAsync(instanceId, input, token);
