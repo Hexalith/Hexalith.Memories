@@ -88,13 +88,13 @@ public sealed class IndexSyntacticActivity : WorkflowTraceLinkedActivity<IndexIn
             ActivityAuthority.Checkpoint();
             await SourcePublicationVisibility.WriteRevisionAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId, revision,
                 KeyFamily.Syntactic, [(hashKey, [.. hashEntries])], input.SourceInventoryTracked, input.SourceUri,
-                activityAt: input.IngestedAt).ConfigureAwait(false);
+                activityAt: input.IngestedAt, token: ActivityAuthority.Token).ConfigureAwait(false);
         }
         else
         {
             ActivityAuthority.Checkpoint();
             bool written = await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, hashKey, [.. hashEntries],
-                input.SourceInventoryTracked, input.CaseId, input.SourceUri, family: KeyFamily.Syntactic).ConfigureAwait(false);
+                input.SourceInventoryTracked, input.CaseId, input.SourceUri, family: KeyFamily.Syntactic, token: ActivityAuthority.Token).ConfigureAwait(false);
             if (written)
             {
                 StampCompatibilityActivity(db, input);
@@ -118,6 +118,7 @@ public sealed class IndexSyntacticActivity : WorkflowTraceLinkedActivity<IndexIn
         // so it is not silently lost under memory pressure (Amendment T).
         try
         {
+            ActivityAuthority.Checkpoint();
             _ = db.HashSetAsync(
                 $"{input.TenantId}:metadata",
                 "lastActivityAt",

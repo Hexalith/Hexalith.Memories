@@ -64,6 +64,8 @@ internal static class PersistenceModelMapper
             ProvisioningMutationToken = value.ProvisioningMutationToken,
             ProvisioningCompensationStarted = value.ProvisioningCompensationStarted,
             ProvisioningTerminalSeal = value.ProvisioningTerminalSeal,
+            LegacyDeletionReservationOwner = value.LegacyDeletionReservationOwner,
+            LegacyDeletionSubmissionOwner = value.LegacyDeletionSubmissionOwner,
         };
 
     public static TenantRegistryEntry ToContract(StoredTenantRegistryEntry value)
@@ -80,6 +82,8 @@ internal static class PersistenceModelMapper
             ProvisioningMutationToken = value.ProvisioningMutationToken,
             ProvisioningCompensationStarted = value.ProvisioningCompensationStarted,
             ProvisioningTerminalSeal = value.ProvisioningTerminalSeal,
+            LegacyDeletionReservationOwner = value.LegacyDeletionReservationOwner,
+            LegacyDeletionSubmissionOwner = value.LegacyDeletionSubmissionOwner,
         };
 
     public static StoredTenantInfo ToStored(TenantInfo value)

@@ -225,7 +225,7 @@ public sealed partial class RepairUnitActivity : WorkflowActivity<RepairUnitInpu
                 BeforeState: beforeState,
                 AfterState: afterState);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             stopwatch.Stop();
             IReadOnlyDictionary<string, string> afterState = await CaptureAfterFailureStateAsync(
@@ -262,7 +262,7 @@ public sealed partial class RepairUnitActivity : WorkflowActivity<RepairUnitInpu
         {
             return await InspectPresenceAsync(tenantId, memoryUnitId, ct).ConfigureAwait(false);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             LogRepairFailureStateProbeFailed(_logger, tenantId, memoryUnitId, ex.Message);
             return fallback;
@@ -343,7 +343,7 @@ public sealed partial class RepairUnitActivity : WorkflowActivity<RepairUnitInpu
             }
         }
 
-        await Hexalith.Memories.Server.Ingestion.RedisProjectionFence.DeleteCompatibilityHashesAsync(db, [.. keys]).WaitAsync(ct).ConfigureAwait(false);
+        await Hexalith.Memories.Server.Ingestion.RedisProjectionFence.DeleteCompatibilityHashesAsync(db, [.. keys], ct).ConfigureAwait(false);
     }
 
     private static IServer? GetAnyServer(IConnectionMultiplexer redis)
@@ -364,8 +364,11 @@ public sealed partial class RepairUnitActivity : WorkflowActivity<RepairUnitInpu
     {
         FalkorDB falkor = new(_falkorDb.GetDatabase());
         (string query, IDictionary<string, object> parameters) = _graphQueryBuilder.BuildDeleteMemoryUnitNode(memoryUnitId);
-        ActivityAuthority.Checkpoint();
-        await falkor.SelectGraph(tenantId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout, ct).ConfigureAwait(false);
+        await Hexalith.Memories.Server.Ingestion.TenantIngestionOwnership.GraphWriteAsync(
+            _redis.GetDatabase(),
+            tenantId,
+            () => falkor.SelectGraph(tenantId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout),
+            ct).ConfigureAwait(false);
     }
 
     private static IReadOnlyDictionary<string, string> PresenceMap(bool syntactic, bool semantic, bool graph)

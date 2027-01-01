@@ -10,6 +10,7 @@ using System.Text.RegularExpressions;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore.Keys;
 using Hexalith.Memories.Server.Activities.Ingestion;
+using Hexalith.Memories.Server.Authentication.Durable;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.NaturalLanguage;
 using StackExchange.Redis;
@@ -245,15 +246,15 @@ internal static class RedisProjectionFence
 
     /// <summary>Deletes the complete, case-verified pair inventory and any remaining compatibility addresses.</summary>
     internal static Task<RedisResult> DeleteAllPairsAsync(IDatabase db, string tenant, string caseId, string unit, RedisKey[] semanticKeys, string? failureProof = null,
-        ILookup<string, RedisValue>? registry = null)
-        => VerifyInventoryAsync(db, tenant, caseId, unit, eraseKeys: semanticKeys, failureProof: failureProof, registry: registry);
+        ILookup<string, RedisValue>? registry = null, CancellationToken token = default)
+        => VerifyInventoryAsync(db, tenant, caseId, unit, eraseKeys: semanticKeys, failureProof: failureProof, registry: registry, token: token);
 
     /// <summary>Checks ownership at preflight, atomic fence installation and final atomic erasure.</summary>
     internal static async Task<RedisResult> VerifyInventoryAsync(IDatabase db, string tenant, string caseId, string unit,
         bool installFence = false, RedisKey[]? eraseKeys = null, RedisValue[]? retryProof = null,
         (RedisKey Inventory, RedisValue Snapshot, RedisValue Authority)? unscheduled = null, RedisValue[]? producerProof = null,
         bool requireStub = false, string? failureProof = null, bool observeFailure = false,
-        ILookup<string, RedisValue>? registry = null)
+        ILookup<string, RedisValue>? registry = null, CancellationToken token = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(caseId);
         const string script = ValidateDocument + "\n" + FailedUnitsRegistry.CombineClaims + "\n" + FailedNaturalLanguageEmbeddingRegistry.RetryErasureProof + "\n" + """
@@ -510,10 +511,20 @@ internal static class RedisProjectionFence
             args.Add(GuardKey(tenant, string.Empty, unit, null, family));
         }
 
+        CancellationToken effectiveToken = token.CanBeCanceled ? token : ActivityAuthority.Token;
         args.Add(eraseKeys is not null ? "erase" : installFence ? "fence" : observeFailure ? "observe" : "inspect");
         args.Add(caseId);
-        args.AddRange(producerProof ?? await UnitOwnershipAuthority.ObserveErasureAsync(db, tenant, caseId, unit, unscheduled?.Authority ?? default)
-            .ConfigureAwait(false));
+        if (producerProof is not null)
+        {
+            args.AddRange(producerProof);
+        }
+        else
+        {
+            ActivityAuthority.Checkpoint();
+            effectiveToken.ThrowIfCancellationRequested();
+            args.AddRange(await UnitOwnershipAuthority.ObserveErasureAsync(db, tenant, caseId, unit, unscheduled?.Authority ?? default)
+                .WaitAsync(effectiveToken).ConfigureAwait(false));
+        }
         List<RedisKey> extra = [];
         if (unscheduled is { } source)
         {
@@ -558,22 +569,27 @@ internal static class RedisProjectionFence
             args.AddRange([SourceInventoryStore.RetryCandidates(tenant, caseId),
                 TenantIngestionOwnership.Operations(tenant), TenantIngestionOwnership.ProjectionPrefix(caseId, unit)]);
         }
+        ActivityAuthority.Checkpoint();
+        effectiveToken.ThrowIfCancellationRequested();
         return await db.ScriptEvaluateAsync(installFence ? verifyWriters + "\n" + script : script,
             [SourcePublicationVisibility.Tombstone(tenant, unit), UnitInventory(tenant, unit), TenantIngestionOwnership.Key(tenant),
                 GuardKey(tenant, string.Empty, unit, null, KeyFamily.RawVector) + ":documents",
                 SourcePublicationVisibility.KeyProvenance(tenant, unit), UnitOwnershipAuthority.Key(tenant, unit),
                 IndexSchemaDefinitions.BuildLegacyNaturalLanguageSemanticKey(tenant, unit), UnitOwnershipAuthority.ProducerScopeKey(tenant, unit),
-                .. extra, .. eraseKeys ?? []], [.. args]).ConfigureAwait(false);
+                .. extra, .. eraseKeys ?? []], [.. args]).WaitAsync(effectiveToken).ConfigureAwait(false);
     }
 
     /// <summary>Removes legacy hashes only while their projection remains unversioned.</summary>
-    internal static async Task<long> DeleteCompatibilityHashesAsync(IDatabase db, RedisKey[] keys)
+    internal static async Task<long> DeleteCompatibilityHashesAsync(IDatabase db, RedisKey[] keys, CancellationToken token = default)
     {
         if (keys.Length == 0)
         {
             return 0;
         }
 
+        CancellationToken effectiveToken = token.CanBeCanceled ? token : ActivityAuthority.Token;
+        ActivityAuthority.Checkpoint();
+        effectiveToken.ThrowIfCancellationRequested();
         const string script = """
             local count=0
             for _,key in ipairs(KEYS) do
@@ -583,6 +599,6 @@ internal static class RedisProjectionFence
             end
             return count
             """;
-        return (long)await db.ScriptEvaluateAsync(script, keys, []).ConfigureAwait(false);
+        return (long)await db.ScriptEvaluateAsync(script, keys, []).WaitAsync(effectiveToken).ConfigureAwait(false);
     }
 }

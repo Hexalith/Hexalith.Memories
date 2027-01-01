@@ -326,7 +326,7 @@ internal sealed class RestoreDataPlaneActivity : WorkflowActivity<RestoreDataPla
 
         ActivityAuthority.Checkpoint();
         if (!await SourcePublicationVisibility.WriteAsync(db, tenantId, unit.Id, hashKey, [.. hashEntries], false, unit.CaseId, unit.SourceUri,
-            family: family).ConfigureAwait(false))
+            family: family, token: ActivityAuthority.Token).ConfigureAwait(false))
         {
             throw new InvalidOperationException("restore-syntactic-projection-revision-fenced");
         }

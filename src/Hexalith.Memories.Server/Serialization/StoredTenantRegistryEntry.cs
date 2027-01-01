@@ -54,6 +54,14 @@ internal sealed record StoredTenantRegistryEntry(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public TenantStatus? ProvisioningTerminalSeal { get; init; }
 
+    /// <summary>Gets the caller token that created an unsubmitted legacy deletion reservation; cleared once any submitter takes over.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LegacyDeletionReservationOwner { get; init; }
+
+    /// <summary>Gets the caller token holding exclusive submission ownership for a legacy deletion reservation.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LegacyDeletionSubmissionOwner { get; init; }
+
     public static implicit operator StoredTenantRegistryEntry(TenantRegistryEntry value)
         => PersistenceModelMapper.ToStored(value);
 

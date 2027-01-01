@@ -10,8 +10,9 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 
 /// <summary>Fluent configuration surface for host-specific EventStore integration overrides.
-/// The package registers sane defaults for the workflow scheduler, telemetry, Redis-backed preflight dedup,
-/// and Redis-backed aggregate-to-case mapping. Hosts may replace any adapter that needs local knowledge
+/// The package registers defaults for telemetry, Redis-backed preflight dedup,
+/// and Dapr-backed aggregate-to-case mapping. Hosts must supply an authenticated workflow scheduler
+/// via <see cref="AddWorkflowScheduler{TImplementation}"/> and may replace any adapter that needs local knowledge
 /// (for example tenant-status or case-creation accessors) while still composing everything through a single
 /// <see cref="EventStoreIntegrationServiceCollectionExtensions.AddMemoriesEventStoreIntegration(IServiceCollection, Microsoft.Extensions.Configuration.IConfiguration, Action{EventStoreIntegrationBuilder}?)"/> call.</summary>
 public sealed class EventStoreIntegrationBuilder

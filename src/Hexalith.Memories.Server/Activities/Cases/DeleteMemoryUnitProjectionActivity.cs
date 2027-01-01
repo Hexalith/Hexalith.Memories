@@ -85,7 +85,7 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
             RedisValue[] retries = await FailedNaturalLanguageEmbeddingRegistry.ObserveErasureAsync(db, tenantId, caseId, unit, token)
                 .ConfigureAwait(false);
             var failure = await RedisProjectionFence.VerifyInventoryAsync(db, tenantId, caseId, unit, unscheduled: unscheduled,
-                producerProof: producer, requireStub: reference, observeFailure: true, registry: registry).WaitAsync(token).ConfigureAwait(false);
+                producerProof: producer, requireStub: reference, observeFailure: true, registry: registry, token: token).WaitAsync(token).ConfigureAwait(false);
             string snapshot = failure.ToString();
             if (FailedUnitsRegistry.RetainedSources(snapshot, tenantId, caseId, unit).Count != 0 && payloadStore is null)
             {
@@ -103,7 +103,7 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
                     throw new InvalidOperationException("failed-unit-changed-during-erasure");
                 }
             }
-            await CheckGraphAsync(falkor, tenantId, graphQueryBuilder.BuildCheckUnitErasure(caseId, unit, false, unscheduled is not null, reference))
+            await CheckGraphAsync(falkor, tenantId, graphQueryBuilder.BuildCheckUnitErasure(caseId, unit, false, unscheduled is not null, reference), token)
                 .ConfigureAwait(false);
             return (retries, producer, snapshot, reference);
         }
@@ -133,12 +133,34 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
     }
 
     private static async Task<bool> CheckGraphAsync(NFalkorDB.FalkorDB falkor, string tenant,
-        (string Query, IDictionary<string, object> Parameters) command)
+        (string Query, IDictionary<string, object> Parameters) command, CancellationToken token)
     {
         ActivityAuthority.Checkpoint();
+        token.ThrowIfCancellationRequested();
         var result = await falkor.SelectGraph(tenant).QueryAsync(command.Query, command.Parameters)
-            .WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-        string? scope = result.Count == 1 ? result.Single().GetValue<string>("scope") : null;
+            .WaitAsync(TimeSpan.FromSeconds(10), token).ConfigureAwait(false);
+        return ReadErasureScope(result);
+    }
+
+    private static async Task<bool> WriteGraphTombstoneAsync(IDatabase db, NFalkorDB.FalkorDB falkor, string tenant,
+        (string Query, IDictionary<string, object> Parameters) command, CancellationToken token)
+    {
+        NFalkorDB.ResultSet? result = null;
+        await TenantIngestionOwnership.GraphWriteAsync(
+            db,
+            tenant,
+            async () =>
+            {
+                result = await falkor.SelectGraph(tenant).QueryAsync(command.Query, command.Parameters)
+                    .WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+            },
+            token).ConfigureAwait(false);
+        return ReadErasureScope(result);
+    }
+
+    private static bool ReadErasureScope(NFalkorDB.ResultSet? result)
+    {
+        string? scope = result is { Count: 1 } ? result.Single().GetValue<string>("scope") : null;
         return scope switch
         {
             "stub" => true,
@@ -155,15 +177,15 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
         ActivityAuthority.Checkpoint();
         bool history = (long)await RedisProjectionFence.VerifyInventoryAsync(db, tenantId, caseId, memoryUnitId,
             installFence: true, retryProof: proof.Retries, unscheduled: unscheduled, producerProof: proof.Producer,
-            requireStub: proof.Reference, failureProof: proof.Failure, registry: registry).WaitAsync(token).ConfigureAwait(false) != 0;
-        bool stub = await CheckGraphAsync(falkor, tenantId, graphQueryBuilder.BuildCheckUnitErasure(caseId, memoryUnitId, true,
-            unscheduled is not null, proof.Reference)).ConfigureAwait(false);
+            requireStub: proof.Reference, failureProof: proof.Failure, registry: registry, token: token).WaitAsync(token).ConfigureAwait(false) != 0;
+        bool stub = await WriteGraphTombstoneAsync(db, falkor, tenantId, graphQueryBuilder.BuildCheckUnitErasure(caseId, memoryUnitId, true,
+            unscheduled is not null, proof.Reference), token).ConfigureAwait(false);
         if (proof.Reference)
         {
             // Opaque endpoint IDs can overlap compatibility chunk and workflow
             // addresses. Only the positively identified graph endpoint is erasable.
             ActivityAuthority.Checkpoint();
-            await CheckGraphAsync(falkor, tenantId, graphQueryBuilder.BuildEraseUnitProjections(caseId, memoryUnitId, requireStub: true))
+            await CheckGraphAsync(falkor, tenantId, graphQueryBuilder.BuildEraseUnitProjections(caseId, memoryUnitId, requireStub: true), token)
                 .ConfigureAwait(false);
             return;
         }
@@ -200,7 +222,7 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
         // The atomic pair erasure needs all physical documents intact for its final
         // membership check. Only then remove any remaining compatibility addresses.
         ActivityAuthority.Checkpoint();
-        await CheckGraphAsync(falkor, tenantId, graphQueryBuilder.BuildEraseUnitProjections(caseId, memoryUnitId, unscheduled is not null)).ConfigureAwait(false);
+        await CheckGraphAsync(falkor, tenantId, graphQueryBuilder.BuildEraseUnitProjections(caseId, memoryUnitId, unscheduled is not null), token).ConfigureAwait(false);
         // An unscheduled producer has no Redis output. The reconciler settles its exact retained admission.
         if (unscheduled is not null)
         {
@@ -210,7 +232,7 @@ internal sealed class DeleteMemoryUnitProjectionActivity(
             return;
         }
         ActivityAuthority.Checkpoint();
-        await RedisProjectionFence.DeleteAllPairsAsync(db, tenantId, caseId, memoryUnitId, semanticKeys, proof.Failure, registry).ConfigureAwait(false);
+        await RedisProjectionFence.DeleteAllPairsAsync(db, tenantId, caseId, memoryUnitId, semanticKeys, proof.Failure, registry, token).ConfigureAwait(false);
         if (inventory is not null)
         {
             await inventory.MarkDeletedAsync(tenantId, memoryUnitId, token).ConfigureAwait(false);

@@ -387,10 +387,12 @@ public sealed partial class TenantRegistryService
         }
 
         string stateKey = GetTenantStateKey(tenantId);
+        string legacyCallerToken = Guid.NewGuid().ToString("N");
         bool legacyCommandAccepted = false;
         bool legacyAcceptAttempted = false;
         bool legacyReservedByThisCall = false;
         bool legacyReservationAttempted = false;
+        bool legacyOwnershipAttempted = false;
         for (int attempt = 0; attempt < MaxDeletionStartRetries; attempt++)
         {
             (TenantRegistryEntry? existing, string etag) = await GetStoredEntryAndETagAsync(stateKey, ct).ConfigureAwait(false);
@@ -409,10 +411,20 @@ public sealed partial class TenantRegistryService
                     && existing.Tenant.Status != TenantStatus.Deleting
                     && existing.WorkflowInstanceId is null
                     && existing.DeletionEvidence == authority.DeletionEvidence
+                    && string.Equals(existing.LegacyDeletionReservationOwner, legacyCallerToken, StringComparison.Ordinal)
+                    && string.Equals(existing.LegacyDeletionSubmissionOwner, legacyCallerToken, StringComparison.Ordinal)
                     && !string.IsNullOrEmpty(etag))
                 {
                     _ = await TryWriteProvisioningRowAsync(
-                        stateKey, existing with { DeletionEvidence = null }, etag, ct).ConfigureAwait(false);
+                        stateKey,
+                        existing with
+                        {
+                            DeletionEvidence = null,
+                            LegacyDeletionReservationOwner = null,
+                            LegacyDeletionSubmissionOwner = null,
+                        },
+                        etag,
+                        ct).ConfigureAwait(false);
                 }
 
                 return (existing, null);
@@ -475,10 +487,19 @@ public sealed partial class TenantRegistryService
             }
             else if (existing.DeletionEvidence is null)
             {
-                // Older streams have no claim receipt. Reserve the operator with the row ETag
-                // before submitting a command so concurrent callers cannot bind different identities.
+                // Older streams have no claim receipt. Reserve the operator and exclusive submission
+                // ownership with the row ETag before submitting a command so concurrent callers cannot
+                // bind different identities or clear a reservation taken by another submitter.
                 bool reserved = await TryWriteProvisioningRowAsync(
-                    stateKey, existing with { DeletionEvidence = evidence }, etag, ct).ConfigureAwait(false);
+                    stateKey,
+                    existing with
+                    {
+                        DeletionEvidence = evidence,
+                        LegacyDeletionReservationOwner = legacyCallerToken,
+                        LegacyDeletionSubmissionOwner = legacyCallerToken,
+                    },
+                    etag,
+                    ct).ConfigureAwait(false);
                 legacyReservedByThisCall = reserved;
                 if (!legacyReservationAttempted)
                 {
@@ -488,6 +509,30 @@ public sealed partial class TenantRegistryService
                 }
 
                 // Re-read the winning reservation and its new ETag even if another caller won.
+                continue;
+            }
+            else if (!legacyCommandAccepted
+                && existing.Tenant.Status != TenantStatus.Deleting
+                && !string.Equals(existing.LegacyDeletionSubmissionOwner, legacyCallerToken, StringComparison.Ordinal))
+            {
+                // Another caller created or previously claimed this reservation. Persist exclusive
+                // submission ownership and revoke the creator's cleanup proof before submitting.
+                legacyReservedByThisCall = false;
+                _ = await TryWriteProvisioningRowAsync(
+                    stateKey,
+                    existing with
+                    {
+                        LegacyDeletionReservationOwner = null,
+                        LegacyDeletionSubmissionOwner = legacyCallerToken,
+                    },
+                    etag,
+                    ct).ConfigureAwait(false);
+                if (!legacyOwnershipAttempted)
+                {
+                    legacyOwnershipAttempted = true;
+                    attempt--;
+                }
+
                 continue;
             }
             else if (!legacyCommandAccepted)
@@ -511,6 +556,8 @@ public sealed partial class TenantRegistryService
                 DeletionWorkflowInstanceId = existing.ProvisioningAttemptId is null
                     ? existing.DeletionWorkflowInstanceId
                     : committedOwner,
+                LegacyDeletionReservationOwner = null,
+                LegacyDeletionSubmissionOwner = null,
             };
 
             bool saved = await _daprClient

@@ -86,7 +86,8 @@ internal sealed class RestoreReindexUnitActivity : WorkflowActivity<RestoreReind
 
         RedisValue[] fields = await db.HashGetAsync(
             syntacticKey,
-            ["content", "caseId", "embeddingProvider", "embeddingModel", "embeddingDimensions", "cloudeventSubject"]).ConfigureAwait(false);
+            ["content", "caseId", "embeddingProvider", "embeddingModel", "embeddingDimensions", "cloudeventSubject"])
+            .WaitAsync(ActivityAuthority.Token).ConfigureAwait(false);
 
         string? content = fields[0];
         if (string.IsNullOrWhiteSpace(content))
@@ -210,7 +211,7 @@ internal sealed class RestoreReindexUnitActivity : WorkflowActivity<RestoreReind
 
             ActivityAuthority.Checkpoint();
             bool written = await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, chunkKey, [.. hashEntries], false,
-                migrationAuthority: migrationAuthority, family: Hexalith.Memories.EventStore.Keys.KeyFamily.RawVector).ConfigureAwait(false);
+                migrationAuthority: migrationAuthority, family: Hexalith.Memories.EventStore.Keys.KeyFamily.RawVector, token: ActivityAuthority.Token).ConfigureAwait(false);
             if (!written)
             {
                 throw new InvalidOperationException("restore-vector-projection-revision-fenced");

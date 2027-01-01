@@ -8,6 +8,7 @@ namespace Hexalith.Memories.Server.Ingestion;
 using System.Globalization;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore.Keys;
+using Hexalith.Memories.Server.Authentication.Durable;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Migration;
 using StackExchange.Redis;
@@ -115,8 +116,9 @@ internal static partial class SourcePublicationVisibility
         IDatabase db, string tenant, string caseId, string unit, ProjectionRevision revision, KeyFamily family,
         IReadOnlyList<(string Key, HashEntry[] Entries)> documents, bool tracked, string? sourceUri = null,
         EmbeddingMigrationWriteAuthority? migrationAuthority = null, string? expectedRetryPayload = null,
-        DateTimeOffset? activityAt = null)
+        DateTimeOffset? activityAt = null, CancellationToken token = default)
     {
+        CancellationToken effectiveToken = token.CanBeCanceled ? token : ActivityAuthority.Token;
         string version = RedisProjectionFence.Version(revision);
         string projectionKey = ProjectionDocumentKey.Build(family.Tag, tenant, caseId, unit, revision.SchemaGeneration, revision.EmbeddingConfigurationEpoch)
             ?? throw new ArgumentException("projection-document-identity-invalid", nameof(revision));
@@ -128,7 +130,10 @@ internal static partial class SourcePublicationVisibility
         string syntacticKey = IndexSchemaDefinitions.BuildSyntacticKey(tenant, caseId, unit, revision);
         if (revision.IsInitialPair && string.IsNullOrWhiteSpace(sourceUri))
         {
-            RedisValue[] scope = await db.HashGetAsync(syntacticKey, ["caseId", "sourceUri"]).ConfigureAwait(false);
+            ActivityAuthority.Checkpoint();
+            effectiveToken.ThrowIfCancellationRequested();
+            RedisValue[] scope = await db.HashGetAsync(syntacticKey, ["caseId", "sourceUri"])
+                .WaitAsync(effectiveToken).ConfigureAwait(false);
             if (scope is { Length: 2 } && scope[0] == caseId)
             {
                 sourceUri = scope[1];
@@ -190,7 +195,10 @@ internal static partial class SourcePublicationVisibility
         const string tombstoneCheck = "if redis.call('EXISTS',KEYS[3])==1 then return 0 end";
         try
         {
+            ActivityAuthority.Checkpoint();
+            effectiveToken.ThrowIfCancellationRequested();
             result = await TenantIngestionOwnership.WriteAsync(db, tenant, ReplaceRevision, keys, [.. args],
+                token: effectiveToken,
                 precondition: (migrationAuthority is null ? string.Empty : RecoveryGuard + "\n")
                     + tombstoneCheck + "\nlocal guard=KEYS[1]\n" + RedisProjectionFence.ValidateDocument + "\n" + RedisProjectionFence.Guard + "\n" + CheckRevisionWrite,
                 projectionCase: caseId,

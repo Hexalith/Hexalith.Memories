@@ -564,7 +564,169 @@ public class TenantRegistryServiceTests
         projected.ShouldBeNull();
         entry.ShouldNotBeNull().Tenant.Status.ShouldBe(TenantStatus.Active);
         stored.DeletionEvidence.ShouldBeNull();
+        stored.LegacyDeletionReservationOwner.ShouldBeNull();
+        stored.LegacyDeletionSubmissionOwner.ShouldBeNull();
         commandStore.AcceptedCommands.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ClaimTenantDeletionAsync_LegacySharedReservation_ExpiredCreatorCannotClearActiveSubmitterAndForeignOperatorCannotTakeOver(
+        bool creatorAlreadyReadBeforeTakeover)
+    {
+        var clockA = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var clockB = new FakeTimeProvider(clockA.GetUtcNow());
+        var clockC = new FakeTimeProvider(clockA.GetUtcNow());
+        DateTimeOffset now = clockA.GetUtcNow();
+        TenantLifecycleAuthority authorityA = new("tenant-1", new HumanOperatorResolution(
+            new("issuer", "operator"), OperatorPrincipal, true,
+            new HashSet<OperatorLifecycleOperation> { OperatorLifecycleOperation.TenantDeletion },
+            OperatorArtifactRevision, now, now.AddMinutes(5), 60, now), clockA, now);
+        TenantLifecycleAuthority authorityB = new("tenant-1", new HumanOperatorResolution(
+            new("issuer", "operator"), OperatorPrincipal, true,
+            new HashSet<OperatorLifecycleOperation> { OperatorLifecycleOperation.TenantDeletion },
+            OperatorArtifactRevision, now, now.AddMinutes(5), 60, now), clockB, now);
+        TenantLifecycleAuthority authorityC = new("tenant-1", new HumanOperatorResolution(
+            new("issuer", "other-operator"), "system:other-operator", true,
+            new HashSet<OperatorLifecycleOperation> { OperatorLifecycleOperation.TenantDeletion },
+            OperatorArtifactRevision, now, now.AddMinutes(5), 60, now), clockC, now);
+
+        object gate = new();
+        StoredTenantRegistryEntry stored = CreateEntry("tenant-1", "Test", TenantStatus.Active);
+        string etag = "etag-1";
+        int sequence = 1;
+        var aPaused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resumeA = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bInAccept = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseB = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int readCount = 0;
+
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        daprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>(
+                "statestore", "tenant-registry-tenant-1", cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(async _ =>
+            {
+                int currentRead = Interlocked.Increment(ref readCount);
+                if (currentRead == 2)
+                {
+                    if (creatorAlreadyReadBeforeTakeover)
+                    {
+                        (StoredTenantRegistryEntry?, string) snapshot;
+                        lock (gate)
+                        {
+                            snapshot = (stored, etag);
+                        }
+
+                        aPaused.TrySetResult();
+                        await resumeA.Task.ConfigureAwait(false);
+                        return snapshot;
+                    }
+
+                    aPaused.TrySetResult();
+                    await resumeA.Task.ConfigureAwait(false);
+                }
+
+                lock (gate)
+                {
+                    return ((StoredTenantRegistryEntry?)stored, etag);
+                }
+            });
+        daprClient.TrySaveStateAsync(
+                "statestore", "tenant-registry-tenant-1", Arg.Any<StoredTenantRegistryEntry>(), Arg.Any<string>(),
+                Arg.Is<StateOptions>(o => o.Concurrency == ConcurrencyMode.FirstWrite),
+                cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                lock (gate)
+                {
+                    if (call.ArgAt<string>(3) != etag)
+                    {
+                        return false;
+                    }
+
+                    stored = call.ArgAt<StoredTenantRegistryEntry>(2);
+                    etag = $"etag-{++sequence}";
+                    return true;
+                }
+            });
+        daprClient.TrySaveStateAsync(
+                "statestore", "tenant-registry-tenant-1", Arg.Any<StoredTenantRegistryEntry>(), Arg.Any<string>(),
+                cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                lock (gate)
+                {
+                    if (call.ArgAt<string>(3) != etag)
+                    {
+                        return false;
+                    }
+
+                    stored = call.ArgAt<StoredTenantRegistryEntry>(2);
+                    etag = $"etag-{++sequence}";
+                    return true;
+                }
+            });
+
+        List<(string Actor, UpdateTenantLifecycleStatusCommand Command)> accepted = [];
+        IMemoriesCommandStore commandStore = Substitute.For<IMemoriesCommandStore>();
+        commandStore.AcceptAsync(
+                "tenant-1", Arg.Any<UpdateTenantLifecycleStatusCommand>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                string actor = call.ArgAt<string>(2);
+                accepted.Add((actor, call.ArgAt<UpdateTenantLifecycleStatusCommand>(1)));
+                if (actor == "delete-tenant-1-b")
+                {
+                    bInAccept.TrySetResult();
+                    return await releaseB.Task.ConfigureAwait(false);
+                }
+
+                return "corr-unexpected";
+            });
+
+        TenantRegistryService service = CreateService(daprClient, commandStore);
+
+        // A reserves the legacy Active row and pauses before its next freshness check.
+        Task<(TenantRegistryEntry? Entry, TenantStatus? ProjectedFromStatus)> claimA =
+            service.ClaimTenantDeletionAsync(authorityA, "delete-tenant-1-a", false, null, CancellationToken.None);
+        await aPaused.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        stored.DeletionEvidence.ShouldBe(authorityA.DeletionEvidence);
+        stored.LegacyDeletionReservationOwner.ShouldNotBeNullOrWhiteSpace();
+        stored.LegacyDeletionSubmissionOwner.ShouldBe(stored.LegacyDeletionReservationOwner);
+
+        // B (same operator) persists exclusive submission ownership and pauses inside AcceptAsync.
+        Task<(TenantRegistryEntry? Entry, TenantStatus? ProjectedFromStatus)> claimB =
+            service.ClaimTenantDeletionAsync(authorityB, "delete-tenant-1-b", false, null, CancellationToken.None);
+        await bInAccept.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        stored.LegacyDeletionReservationOwner.ShouldBeNull();
+        stored.LegacyDeletionSubmissionOwner.ShouldNotBeNullOrWhiteSpace();
+
+        // A expires before submitting and resumes: it must NOT clear B's active reservation.
+        clockA.Advance(TimeSpan.FromSeconds(60));
+        resumeA.SetResult();
+        (TenantRegistryEntry? entryA, TenantStatus? projectedA) = await claimA.WaitAsync(TimeSpan.FromSeconds(3));
+        projectedA.ShouldBeNull();
+        entryA.ShouldNotBeNull();
+        stored.DeletionEvidence.ShouldBe(authorityA.DeletionEvidence);
+
+        // C (different operator) tries to claim while B is still paused inside acceptance and is refused.
+        (TenantRegistryEntry? entryC, TenantStatus? projectedC) =
+            await service.ClaimTenantDeletionAsync(authorityC, "delete-tenant-1-c", false, null, CancellationToken.None);
+        projectedC.ShouldBeNull();
+        entryC.ShouldNotBeNull().DeletionEvidence.ShouldBe(authorityA.DeletionEvidence);
+        stored.DeletionEvidence.ShouldBe(authorityA.DeletionEvidence);
+        accepted.ShouldHaveSingleItem().Actor.ShouldBe("delete-tenant-1-b");
+
+        // B completes acceptance and projects Deleting under the original operator.
+        releaseB.SetResult("corr-b");
+        (TenantRegistryEntry? entryB, TenantStatus? projectedB) = await claimB.WaitAsync(TimeSpan.FromSeconds(3));
+        projectedB.ShouldBe(TenantStatus.Active);
+        entryB.ShouldNotBeNull().Tenant.Status.ShouldBe(TenantStatus.Deleting);
+        entryB.WorkflowInstanceId.ShouldBe("delete-tenant-1-b");
+        entryB.DeletionEvidence.ShouldBe(authorityA.DeletionEvidence);
+        stored.LegacyDeletionReservationOwner.ShouldBeNull();
+        stored.LegacyDeletionSubmissionOwner.ShouldBeNull();
     }
 
     [Fact]
@@ -620,8 +782,19 @@ public class TenantRegistryServiceTests
         {
             DeletionEvidence = authority.DeletionEvidence,
         };
+        string etag = "etag-1";
         daprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>("statestore", "tenant-registry-tenant-1", cancellationToken: Arg.Any<CancellationToken>())
-            .Returns((existing, "etag-1"));
+            .Returns(_ => ((StoredTenantRegistryEntry?)existing, etag));
+        daprClient.TrySaveStateAsync(
+                "statestore", "tenant-registry-tenant-1", Arg.Any<StoredTenantRegistryEntry>(), Arg.Any<string>(),
+                Arg.Is<StateOptions>(o => o.Concurrency == ConcurrencyMode.FirstWrite),
+                cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                existing = call.ArgAt<StoredTenantRegistryEntry>(2);
+                etag = "etag-2";
+                return true;
+            });
 
         TenantRegistryService service = CreateService(daprClient, commandStore);
         (TenantRegistryEntry? entry, TenantStatus? projected) =
@@ -629,6 +802,8 @@ public class TenantRegistryServiceTests
 
         projected.ShouldBeNull();
         entry.ShouldNotBeNull().Tenant.Status.ShouldBe(TenantStatus.Active);
+        existing.LegacyDeletionSubmissionOwner.ShouldNotBeNullOrWhiteSpace();
+        existing.LegacyDeletionReservationOwner.ShouldBeNull();
         await daprClient.DidNotReceive().TrySaveStateAsync(
             "statestore", "tenant-registry-tenant-1", Arg.Any<StoredTenantRegistryEntry>(), Arg.Any<string>(),
             cancellationToken: Arg.Any<CancellationToken>());

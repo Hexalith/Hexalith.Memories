@@ -9,8 +9,10 @@ using System.Globalization;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Activities.Indexing;
+using Hexalith.Memories.Server.Authentication.Durable;
 using Hexalith.Memories.Server.Consistency;
 using Hexalith.Memories.Server.Graph;
+using Hexalith.Memories.Server.Ingestion;
 
 using Microsoft.Extensions.DependencyInjection;
 
@@ -21,7 +23,8 @@ using StackExchange.Redis;
 /// <summary>FalkorDB-backed implementation of <see cref="IConsistencyGraphStoreAdapter"/>.</summary>
 internal sealed class FalkorDbConsistencyGraphStoreAdapter(
     [FromKeyedServices("falkordb")] IConnectionMultiplexer falkorDb,
-    IGraphQueryBuilder graphQueryBuilder) : IConsistencyGraphStoreAdapter
+    IGraphQueryBuilder graphQueryBuilder,
+    [FromKeyedServices("redis")] IConnectionMultiplexer redis) : IConsistencyGraphStoreAdapter
 {
     private static readonly TimeSpan GraphOperationTimeout = TimeSpan.FromSeconds(10);
 
@@ -78,9 +81,12 @@ internal sealed class FalkorDbConsistencyGraphStoreAdapter(
     {
         TenantIdGuard.Validate(tenantId);
         ArgumentNullException.ThrowIfNull(request);
-        cancellationToken.ThrowIfCancellationRequested();
+        CancellationToken effectiveToken = cancellationToken.CanBeCanceled ? cancellationToken : ActivityAuthority.Token;
+        ActivityAuthority.Checkpoint();
+        effectiveToken.ThrowIfCancellationRequested();
 
         FalkorDB falkor = new(falkorDb.GetDatabase());
+        IDatabase ownershipStore = redis.GetDatabase();
 
         (string query, IDictionary<string, object> parameters) = graphQueryBuilder.BuildMergeMemoryUnitNode(
             request.MemoryUnitId,
@@ -95,16 +101,31 @@ internal sealed class FalkorDbConsistencyGraphStoreAdapter(
             request.IngestedBy,
             request.IngestedAt,
             request.MetadataJson);
-        ResultSet merged = await falkor.SelectGraph(tenantId).QueryAsync(query, parameters)
-            .WaitAsync(GraphOperationTimeout, cancellationToken).ConfigureAwait(false);
-        if (!GraphQueryBuilder.WasMergeApplied(merged))
+        ResultSet? merged = null;
+        await TenantIngestionOwnership.GraphWriteAsync(
+            ownershipStore,
+            tenantId,
+            async () =>
+            {
+                merged = await falkor.SelectGraph(tenantId).QueryAsync(query, parameters)
+                    .WaitAsync(GraphOperationTimeout).ConfigureAwait(false);
+            },
+            effectiveToken,
+            projectionCase: request.CaseId,
+            projectionUnit: request.MemoryUnitId).ConfigureAwait(false);
+        if (merged is null || !GraphQueryBuilder.WasMergeApplied(merged))
         {
             return false;
         }
 
         (query, parameters) = graphQueryBuilder.BuildMergeCaseNode(request.CaseId);
-        await falkor.SelectGraph(tenantId).QueryAsync(query, parameters)
-            .WaitAsync(GraphOperationTimeout, cancellationToken).ConfigureAwait(false);
+        await TenantIngestionOwnership.GraphWriteAsync(
+            ownershipStore,
+            tenantId,
+            () => falkor.SelectGraph(tenantId).QueryAsync(query, parameters).WaitAsync(GraphOperationTimeout),
+            effectiveToken,
+            projectionCase: request.CaseId,
+            projectionUnit: request.MemoryUnitId).ConfigureAwait(false);
 
         (query, parameters) = graphQueryBuilder.BuildMergeEdge(
             request.CaseId,
@@ -112,9 +133,19 @@ internal sealed class FalkorDbConsistencyGraphStoreAdapter(
             EdgeType.Contains,
             EdgeTypeDefaults.Contains,
             EdgeOrigin.Explicit);
-        ResultSet edge = await falkor.SelectGraph(tenantId).QueryAsync(query, parameters)
-            .WaitAsync(GraphOperationTimeout, cancellationToken).ConfigureAwait(false);
-        return GraphQueryBuilder.WasMergeApplied(edge);
+        ResultSet? edge = null;
+        await TenantIngestionOwnership.GraphWriteAsync(
+            ownershipStore,
+            tenantId,
+            async () =>
+            {
+                edge = await falkor.SelectGraph(tenantId).QueryAsync(query, parameters)
+                    .WaitAsync(GraphOperationTimeout).ConfigureAwait(false);
+            },
+            effectiveToken,
+            projectionCase: request.CaseId,
+            projectionUnit: request.MemoryUnitId).ConfigureAwait(false);
+        return edge is not null && GraphQueryBuilder.WasMergeApplied(edge);
     }
 
     private static int ParseEdgeCount(object? value)

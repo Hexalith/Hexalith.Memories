@@ -7,6 +7,7 @@ namespace Hexalith.Memories.Server.Authentication;
 
 using System.Diagnostics.CodeAnalysis;
 
+using Hexalith.Memories.Server.Authentication.Durable;
 using Hexalith.Memories.Server.Authentication.OperatorArtifact;
 using Hexalith.Memories.Server.EventStoreIntegration;
 
@@ -424,6 +425,150 @@ internal static class AdmissionAuthorityFreshness
             return false;
         }
 
+        return true;
+    }
+
+    /// <summary>Checks structural and clock-bounded freshness of a validated operator artifact snapshot and returns its anchored window.</summary>
+    /// <param name="artifact">The validated operator artifact.</param>
+    /// <param name="clock">The clock proving current UTC time.</param>
+    /// <param name="window">The observation-anchored validity window when fresh.</param>
+    /// <returns><see langword="true"/> when the artifact is provably fresh; otherwise <see langword="false"/>.</returns>
+    internal static bool TryGetWindow(
+        ValidatedOperatorIdentityArtifact? artifact,
+        TimeProvider? clock,
+        out AuthorityWindow window)
+    {
+        window = default;
+        if (artifact is null
+            || !TryGetUtcNow(clock, out DateTimeOffset nowUtc)
+            || !TryValidateArtifactWindow(
+                artifact.PublishedAtUtc,
+                artifact.LoadedAtUtc,
+                artifact.ExpiresAtUtc,
+                artifact.RevocationMaxAgeSeconds,
+                artifact.LoadedTimestamp,
+                clock,
+                nowUtc,
+                out TimeSpan remaining,
+                out DateTimeOffset freshUntilUtc))
+        {
+            return false;
+        }
+
+        if (artifact.LoadedTimestamp is { } loadedTimestamp)
+        {
+            window = new AuthorityWindow(nowUtc, freshUntilUtc, loadedTimestamp, freshUntilUtc - artifact.LoadedAtUtc);
+            return true;
+        }
+
+        if (!TryGetMonotonicTimestamp(clock, out long nowTimestamp))
+        {
+            return false;
+        }
+
+        window = new AuthorityWindow(nowUtc, freshUntilUtc, nowTimestamp, remaining);
+        return true;
+    }
+
+    /// <summary>Checks freshness and change-time proof of committed tenant admission state and returns its anchored window.</summary>
+    /// <param name="tenant">The folded committed tenant admission state.</param>
+    /// <param name="clock">The clock proving current UTC time.</param>
+    /// <param name="window">The observation-anchored validity window when fresh.</param>
+    /// <returns><see langword="true"/> when the committed tenant state is provably fresh; otherwise <see langword="false"/>.</returns>
+    internal static bool TryGetWindow(
+        CommittedTenantAdmissionState? tenant,
+        TimeProvider? clock,
+        out AuthorityWindow window)
+    {
+        window = default;
+        if (tenant is null || !IsFresh(tenant, clock, out DateTimeOffset nowUtc, out TimeSpan remaining))
+        {
+            return false;
+        }
+
+        if (tenant.ObservedTimestamp is { } observedTimestamp)
+        {
+            TimeSpan monotonicBudget = tenant.ObservedMonotonicWindow ?? RequiredMaxAge;
+            window = new AuthorityWindow(nowUtc, tenant.FreshUntilUtc, observedTimestamp, monotonicBudget);
+            return true;
+        }
+
+        if (!TryGetMonotonicTimestamp(clock, out long nowTimestamp))
+        {
+            return false;
+        }
+
+        window = new AuthorityWindow(nowUtc, tenant.FreshUntilUtc, nowTimestamp, remaining);
+        return true;
+    }
+
+    /// <summary>Checks whether an admitted workload principal remains fresh and returns its anchored validity window.</summary>
+    /// <param name="principal">The admitted workload principal.</param>
+    /// <param name="clock">The clock proving current UTC time.</param>
+    /// <param name="window">The observation-anchored validity window when fresh.</param>
+    /// <returns><see langword="true"/> when the principal is provably fresh; otherwise <see langword="false"/>.</returns>
+    internal static bool TryGetWindow(
+        TrustedInternalPrincipal? principal,
+        TimeProvider? clock,
+        out AuthorityWindow window)
+    {
+        window = default;
+        if (principal is null
+            || !TryGetUtcNow(clock, out DateTimeOffset nowUtc)
+            || !IsValidTimestamp(principal.ArtifactLoadedAtUtc)
+            || !IsValidTimestamp(principal.TenantObservedAtUtc)
+            || !IsValidTimestamp(principal.FreshUntilUtc)
+            || nowUtc < principal.ArtifactLoadedAtUtc
+            || nowUtc < principal.TenantObservedAtUtc
+            || !TryComputeFreshUntil(principal.ArtifactLoadedAtUtc, DateTimeOffset.MaxValue, RequiredMaxAgeSeconds, out DateTimeOffset artifactLimit)
+            || !TryComputeFreshUntil(principal.TenantObservedAtUtc, DateTimeOffset.MaxValue, RequiredMaxAgeSeconds, out DateTimeOffset tenantLimit))
+        {
+            return false;
+        }
+
+        DateTimeOffset hardCeiling = artifactLimit < tenantLimit ? artifactLimit : tenantLimit;
+        if (principal.FreshUntilUtc > hardCeiling || nowUtc >= principal.FreshUntilUtc)
+        {
+            return false;
+        }
+
+        TimeSpan artifactMonotonicBudget = principal.ArtifactMonotonicWindow ?? (principal.FreshUntilUtc - principal.ArtifactLoadedAtUtc);
+        TimeSpan tenantMonotonicBudget = principal.TenantMonotonicWindow ?? (principal.FreshUntilUtc - principal.TenantObservedAtUtc);
+        if (artifactMonotonicBudget <= TimeSpan.Zero
+            || artifactMonotonicBudget > RequiredMaxAge
+            || tenantMonotonicBudget <= TimeSpan.Zero
+            || tenantMonotonicBudget > RequiredMaxAge
+            || !TryValidateMonotonicRemaining(clock, principal.ArtifactLoadedTimestamp, artifactMonotonicBudget, out TimeSpan artifactMonotonicRemaining)
+            || !TryValidateMonotonicRemaining(clock, principal.TenantObservedTimestamp, tenantMonotonicBudget, out TimeSpan tenantMonotonicRemaining))
+        {
+            return false;
+        }
+
+        TimeSpan wallRemaining = principal.FreshUntilUtc - nowUtc;
+        TimeSpan monotonicMin = artifactMonotonicRemaining < tenantMonotonicRemaining
+            ? artifactMonotonicRemaining
+            : tenantMonotonicRemaining;
+        TimeSpan remaining = wallRemaining < monotonicMin ? wallRemaining : monotonicMin;
+        if (remaining <= TimeSpan.Zero || remaining > RequiredMaxAge)
+        {
+            return false;
+        }
+
+        bool artifactTighter = artifactMonotonicRemaining <= tenantMonotonicRemaining;
+        long? tighterTimestamp = artifactTighter ? principal.ArtifactLoadedTimestamp : principal.TenantObservedTimestamp;
+        TimeSpan tighterBudget = artifactTighter ? artifactMonotonicBudget : tenantMonotonicBudget;
+        if (tighterTimestamp is { } startTimestamp)
+        {
+            window = new AuthorityWindow(nowUtc, principal.FreshUntilUtc, startTimestamp, tighterBudget);
+            return true;
+        }
+
+        if (!TryGetMonotonicTimestamp(clock, out long nowTimestamp))
+        {
+            return false;
+        }
+
+        window = new AuthorityWindow(nowUtc, principal.FreshUntilUtc, nowTimestamp, remaining);
         return true;
     }
 

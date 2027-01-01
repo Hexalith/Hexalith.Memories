@@ -18,7 +18,7 @@ using Hexalith.Memories.Server.Workflows;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Options;
 
-/// <summary>Checks live authority outside the deterministic orchestrator and returns only its remaining lifetime.</summary>
+/// <summary>Checks live authority outside the deterministic orchestrator and returns its observation-anchored validity window.</summary>
 internal sealed class WorkflowAuthority(
     IDataProtectionProvider protection, CommittedTenantAdmissionReader tenants, TrustedInternalAdmission workloads,
     IOperatorIdentityArtifactReader artifacts, TimeProvider clock,
@@ -26,7 +26,7 @@ internal sealed class WorkflowAuthority(
     IOptions<RouteCatalogHostOptions>? catalog = null)
 {
     /// <summary>Validates an exact workflow execution before replay or activity dispatch.</summary>
-    internal async Task<TimeSpan> RequireAsync(string name, string instanceId, object? owner, CancellationToken token, bool renew = false)
+    internal async Task<AuthorityWindow> RequireAsync(string name, string instanceId, object? owner, CancellationToken token, bool renew = false)
     {
         WorkflowBinding binding = WorkflowBinding.Open(protection, name, instanceId, owner);
         string tenant = binding.TenantId;
@@ -66,8 +66,7 @@ internal sealed class WorkflowAuthority(
             }
         }
 
-        DateTimeOffset now;
-        TimeSpan remaining;
+        AuthorityWindow window;
         if (binding.Operator is { } identity)
         {
             OperatorLifecycleOperation operation = owner switch
@@ -91,7 +90,7 @@ internal sealed class WorkflowAuthority(
                 || !artifact.TryGetHumanOperator(identity, out var current) || current is null
                 || current.Identity != identity || current.CanonicalPrincipal != binding.Principal
                 || !current.AllowsLifecycleOperation(operation)
-                || !AdmissionAuthorityFreshness.IsFresh(artifact, clock, out now, out remaining))
+                || !AdmissionAuthorityFreshness.TryGetWindow(artifact, clock, out window))
             {
                 throw WorkflowBinding.Denied();
             }
@@ -104,7 +103,7 @@ internal sealed class WorkflowAuthority(
         {
             TrustedInternalPrincipal? admitted = await workloads.AuthorizeAsync(worker, tenant, null, null, token).ConfigureAwait(false);
             if (admitted?.CanonicalPrincipal != binding.Principal
-                || !AdmissionAuthorityFreshness.IsFresh(admitted, clock, out now, out remaining))
+                || !AdmissionAuthorityFreshness.TryGetWindow(admitted, clock, out window))
             {
                 throw WorkflowBinding.Denied();
             }
@@ -114,13 +113,13 @@ internal sealed class WorkflowAuthority(
             var state = developmentCommits is null
                 ? await tenants.ReadAsync(tenant, token).ConfigureAwait(false)
                 : developmentCommits(tenant);
-            if (state?.Status != TenantStatus.Active || !AdmissionAuthorityFreshness.IsFresh(state, clock, out now, out remaining))
+            if (state?.Status != TenantStatus.Active || !AdmissionAuthorityFreshness.TryGetWindow(state, clock, out window))
             {
                 throw WorkflowBinding.Denied();
             }
         }
 
         token.ThrowIfCancellationRequested();
-        return now >= start ? remaining : throw WorkflowBinding.Denied();
+        return window.ObservedAtUtc >= start ? window : throw WorkflowBinding.Denied();
     }
 }

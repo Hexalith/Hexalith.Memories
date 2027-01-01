@@ -20,20 +20,26 @@ using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.ServiceDefaults.Routing;
 using Hexalith.EventStore.Contracts.Streams;
 using Hexalith.Memories.Contracts.V1;
+using Hexalith.Memories.EventStore.Keys;
 using Hexalith.Memories.Server.Activities.Cases;
 using Hexalith.Memories.Server.Activities.Indexing;
 using Hexalith.Memories.Server.Activities.Ingestion;
+using Hexalith.Memories.Server.Activities.Restore;
 using Hexalith.Memories.Server.Activities.Tenants;
+using Hexalith.Memories.Server.Adapters.FalkorDb;
 using Hexalith.Memories.Server.Admission;
 using Hexalith.Memories.Server.Authentication.Durable;
 using Hexalith.Memories.Server.Authentication.OperatorArtifact;
 using Hexalith.Memories.Server.Authentication;
+using Hexalith.Memories.Server.Consistency;
 using Hexalith.Memories.Server.EventStoreIntegration;
+using Hexalith.Memories.Server.Graph;
 using Hexalith.Memories.Server.Hosting;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Ingestion;
 using Hexalith.Memories.Server.Serialization;
 using Hexalith.Memories.Server.Tenants;
+using Hexalith.Memories.Server.Tests.Activities.Indexing;
 using Hexalith.Memories.Server.Tests.Authentication.OperatorArtifact;
 using Hexalith.Memories.Server.Workflows;
 
@@ -172,7 +178,9 @@ public sealed class WorkflowAuthorityTests
         SetTenant(active);
         SetWorker(Owner);
         WorkflowAuthority gate = Gate();
-        (await gate.RequireAsync(Workflow, Run, owner, default)).ShouldBe(TimeSpan.FromSeconds(60));
+        (await gate.RequireAsync(Workflow, Run, owner, default))
+            .TryGetRemaining(_clock, default, out _, out _, out TimeSpan remaining).ShouldBeTrue();
+        remaining.ShouldBe(TimeSpan.FromSeconds(60));
         switch (reason)
         {
             case "inactive": SetTenant(Stream(Registration([Worker]))); break;
@@ -284,7 +292,9 @@ public sealed class WorkflowAuthorityTests
         object captured = await Capture(http).CaptureAsync(name, id, input, default);
         WorkflowAuthority gate = Gate();
         SetOperator(identity, deletion ? remove : provision);
-        (await gate.RequireAsync(name, id, captured, default)).ShouldBe(TimeSpan.FromSeconds(60));
+        (await gate.RequireAsync(name, id, captured, default))
+            .TryGetRemaining(_clock, default, out _, out _, out TimeSpan remaining).ShouldBeTrue();
+        remaining.ShouldBe(TimeSpan.FromSeconds(60));
         await Should.ThrowAsync<UnauthorizedAccessException>(() => gate.RequireAsync(name, "another-instance", captured, default));
         SetOperator(identity, deletion ? provision : remove);
         await Should.ThrowAsync<UnauthorizedAccessException>(() => gate.RequireAsync(name, id, captured, default));
@@ -318,7 +328,7 @@ public sealed class WorkflowAuthorityTests
         var refreshing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task<object?> task = lease.ExecuteAsync(async ct =>
         {
-            if (++calls == 1) { return TimeSpan.FromSeconds(8); }
+            if (++calls == 1) { return AuthorityWindow.FromRemaining(_clock, TimeSpan.FromSeconds(8)); }
             refreshing.SetResult();
             if (stalled) { await Task.Delay(Timeout.Infinite, ct); }
             throw new UnauthorizedAccessException();
@@ -346,7 +356,7 @@ public sealed class WorkflowAuthorityTests
         var activity = new DeleteRedisVectorActivity(redis, NullLogger<DeleteRedisVectorActivity>.Instance);
         using var stop = new CancellationTokenSource();
         var lease = new ActivityAuthority(_clock);
-        Task<object?> result = lease.ExecuteAsync(_ => Task.FromResult(TimeSpan.FromSeconds(60)),
+        Task<object?> result = lease.ExecuteAsync(_ => Task.FromResult(AuthorityWindow.FromRemaining(_clock, TimeSpan.FromSeconds(60))),
             async _ => await activity.RunAsync(Substitute.For<WorkflowActivityContext>(), new(Tenant)), stop.Token);
         stop.Cancel();
         first.SetResult(RedisResult.Create(1));
@@ -471,18 +481,20 @@ public sealed class WorkflowAuthorityTests
         var tenants = new CommittedTenantAdmissionReader(() => _source, _clock);
         var gate = new WorkflowAuthority(_keys, tenants, new(_lookup, tenants, _clock), reader, _clock);
         var lease = new ActivityAuthority(_clock);
-        var refreshed = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var refreshed = new TaskCompletionSource<AuthorityWindow>(TaskCreationOptions.RunContinuationsAsynchronously);
         var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task<object?> result = lease.ExecuteAsync(ct => gate.RequireAsync(name, Instance, input, ct),
             async ct => { await finish.Task.WaitAsync(ct); return true; }, default,
             renew: async ct =>
             {
-                TimeSpan remaining = await gate.RequireAsync(name, Instance, input, ct, renew: true);
-                refreshed.TrySetResult(remaining);
-                return remaining;
+                AuthorityWindow window = await gate.RequireAsync(name, Instance, input, ct, renew: true);
+                refreshed.TrySetResult(window);
+                return window;
             });
         _clock.Advance(TimeSpan.FromSeconds(30));
-        (await refreshed.Task.WaitAsync(TimeSpan.FromSeconds(3))).ShouldBe(TimeSpan.FromSeconds(60));
+        AuthorityWindow renewedWindow = await refreshed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        renewedWindow.TryGetRemaining(_clock, default, out _, out _, out TimeSpan renewedRemaining).ShouldBeTrue();
+        renewedRemaining.ShouldBe(TimeSpan.FromSeconds(60));
         _clock.Advance(TimeSpan.FromSeconds(31));
         finish.SetResult();
         (await result).ShouldBe(true);
@@ -532,7 +544,7 @@ public sealed class WorkflowAuthorityTests
         int refreshes = 0;
         bool dispatched = false;
         Task<object?> result = lease.ExecuteAsync(
-            _ => Task.FromResult(TimeSpan.FromMilliseconds(250)),
+            _ => Task.FromResult(AuthorityWindow.FromRemaining(_clock, TimeSpan.FromMilliseconds(250))),
             _ =>
             {
                 refreshes.ShouldBe(1);
@@ -544,7 +556,7 @@ public sealed class WorkflowAuthorityTests
                 refreshes++;
                 return renewedMilliseconds == 0
                     ? throw WorkflowBinding.Denied()
-                    : Task.FromResult(TimeSpan.FromMilliseconds(renewedMilliseconds));
+                    : Task.FromResult(AuthorityWindow.FromRemaining(_clock, TimeSpan.FromMilliseconds(renewedMilliseconds)));
             });
 
         if (renewedMilliseconds == 60000)
@@ -565,11 +577,650 @@ public sealed class WorkflowAuthorityTests
     {
         var lease = new ActivityAuthority(_clock);
         await Should.ThrowAsync<UnauthorizedAccessException>(() => lease.ExecuteAsync(
-            _ => Task.FromResult(TimeSpan.FromMilliseconds(100)),
+            _ => Task.FromResult(AuthorityWindow.FromRemaining(_clock, TimeSpan.FromMilliseconds(100))),
             _ => throw new InvalidOperationException(), default));
+        DateTimeOffset now = _clock.GetUtcNow();
+        long start = _clock.GetTimestamp();
         await Should.ThrowAsync<UnauthorizedAccessException>(() => lease.ExecuteAsync(
-            _ => Task.FromResult(TimeSpan.FromSeconds(61)),
+            _ => Task.FromResult(new AuthorityWindow(now, now.AddSeconds(61), start, TimeSpan.FromSeconds(61))),
             _ => throw new InvalidOperationException(), default));
+    }
+
+    [Theory]
+    [InlineData("both")]
+    [InlineData("wall")]
+    [InlineData("monotonic")]
+    public async Task PauseAfterInitialAuthorityDecisionRefusesExpiredEvidenceBeforeAnyWork(string advanceClock)
+    {
+        var clock = new IndependentClock(new DateTimeOffset(2027, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        DateTimeOffset observed = clock.GetUtcNow();
+        long observedTimestamp = clock.GetTimestamp();
+        // Evidence observed 59.4s ago has 600ms left at decision time.
+        clock.AdvanceBoth(TimeSpan.FromMilliseconds(59400));
+        var state = new CommittedTenantAdmissionState(
+            TenantStatus.Active, [], null, null, null, observed, observed, 60, observedTimestamp, TimeSpan.FromSeconds(60));
+        var tenants = new CommittedTenantAdmissionReader(() => _source, clock);
+        var gate = new WorkflowAuthority(_keys, tenants, new(_lookup, tenants, clock), _artifacts, clock,
+            developmentCommits: _ => state);
+        var owner = Input() with { WorkflowAuthority = new WorkflowBinding(Tenant, "alice").Seal(_keys, Workflow, Run) };
+        var lease = new ActivityAuthority(clock);
+        bool dispatched = false;
+
+        await Should.ThrowAsync<UnauthorizedAccessException>(() => lease.ExecuteAsync(
+            async ct =>
+            {
+                AuthorityWindow decision = await gate.RequireAsync(Workflow, Run, owner, ct);
+                clock.AdvanceSelected(advanceClock, TimeSpan.FromSeconds(1));
+                return decision;
+            },
+            _ =>
+            {
+                dispatched = true;
+                return Task.FromResult<object?>(true);
+            },
+            default));
+
+        dispatched.ShouldBeFalse();
+        ActivityAuthority.IsExecuting.ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData("both")]
+    [InlineData("wall")]
+    [InlineData("monotonic")]
+    public async Task PauseAfterRenewalDecisionStopsInFlightWorkWhenEvidenceExpires(string advanceClock)
+    {
+        var clock = new IndependentClock(new DateTimeOffset(2027, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var lease = new ActivityAuthority(clock);
+        var renewalInstalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool postRenewalWorkRan = false;
+        Task<object?> task = lease.ExecuteAsync(
+            _ => Task.FromResult(AuthorityWindow.FromRemaining(clock, TimeSpan.FromSeconds(60))),
+            async ct =>
+            {
+                await renewalInstalled.Task.WaitAsync(ct);
+                ActivityAuthority.Checkpoint();
+                postRenewalWorkRan = true;
+                return true;
+            },
+            default,
+            renew: _ =>
+            {
+                AuthorityWindow decision = AuthorityWindow.FromRemaining(clock, TimeSpan.FromMilliseconds(600));
+                clock.AdvanceSelected(advanceClock, TimeSpan.FromSeconds(1));
+                return Task.FromResult(decision);
+            });
+
+        clock.AdvanceBoth(TimeSpan.FromSeconds(30));
+        await Should.ThrowAsync<OperationCanceledException>(() => task.WaitAsync(TimeSpan.FromSeconds(3)));
+        postRenewalWorkRan.ShouldBeFalse();
+        ActivityAuthority.IsExecuting.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task DelayedPayloadLedgerReservationSettlesOnCancelPreservesPeerAndRetainsAmbiguousSave()
+    {
+        const string unit = "unit-ledger-a";
+        byte[] payload = "chunk-bytes"u8.ToArray();
+        var retainEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var retainRelease = new TaskCompletionSource<RedisResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool delayNextRetain = true;
+
+        var ledgerSet = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Dictionary<string, string>(StringComparer.Ordinal);
+        var fences = new HashSet<string>(StringComparer.Ordinal);
+        var dapr = Substitute.For<DaprClient>();
+        dapr.GetStateAsync<WorkflowPayloadStoreEntry?>(Arg.Any<string>(), Arg.Any<string>(), cancellationToken: Arg.Any<CancellationToken>())
+            .Returns((WorkflowPayloadStoreEntry?)null);
+
+        var db = Substitute.For<IDatabase>();
+        db.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(async call =>
+            {
+                string script = call.ArgAt<string>(0);
+                RedisValue[] args = call.ArgAt<RedisValue[]>(2);
+                if (script.Contains("HSET", StringComparison.Ordinal))
+                {
+                    string json = args[0].ToString();
+                    string writeId = args[1].ToString();
+                    ledgerSet.Add(json);
+                    pending[writeId] = json;
+                    if (delayNextRetain)
+                    {
+                        delayNextRetain = false;
+                        retainEntered.TrySetResult();
+                        return await retainRelease.Task.ConfigureAwait(false);
+                    }
+
+                    return RedisResult.Create(1);
+                }
+
+                if (script.Contains("HDEL", StringComparison.Ordinal))
+                {
+                    string writeId = args[0].ToString();
+                    string expected = args[1].ToString();
+                    if (pending.TryGetValue(writeId, out string? current) && current == expected)
+                    {
+                        pending.Remove(writeId);
+                        return RedisResult.Create(1);
+                    }
+
+                    return RedisResult.Create(0);
+                }
+
+                if (script.Contains("SREM", StringComparison.Ordinal))
+                {
+                    if (pending.Count != 0)
+                    {
+                        return RedisResult.Create(0);
+                    }
+
+                    return RedisResult.Create(ledgerSet.Remove(args[0].ToString()) ? 1 : 0);
+                }
+
+                return RedisResult.Create(0);
+            });
+        db.StringSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), Arg.Any<bool>(), Arg.Any<When>(), Arg.Any<CommandFlags>())
+            .Returns(call => { fences.Add(call.ArgAt<RedisKey>(0).ToString()); return Task.FromResult(true); });
+        db.HashLengthAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(_ => Task.FromResult((long)pending.Count));
+        db.SetLengthAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(_ => Task.FromResult((long)ledgerSet.Count));
+        db.SetMembersAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
+            .Returns(_ => Task.FromResult(ledgerSet.Select(value => (RedisValue)value).ToArray()));
+
+        var redis = Substitute.For<IConnectionMultiplexer>();
+        redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
+        var store = new DaprWorkflowPayloadStore(dapr, Options.Create(new WorkflowPayloadStoreOptions()), _clock, redis);
+        var ledger = new WorkflowPayloadLedger(redis);
+
+        // 1. Delay Redis reply and cancel -> settles exact writeId without calling Dapr, purge succeeds.
+        using (var stop = new CancellationTokenSource())
+        {
+            Task<WorkflowPayloadReference> save = store.SaveAsync(Tenant, unit, WorkflowPayloadKind.ChunkText, payload, "0", stop.Token);
+            await retainEntered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            pending.Count.ShouldBe(1);
+            stop.Cancel();
+            retainRelease.SetResult(RedisResult.Create(1));
+            await Should.ThrowAsync<OperationCanceledException>(() => save);
+        }
+
+        dapr.ReceivedCalls().ShouldNotContain(call => call.GetMethodInfo().Name == nameof(DaprClient.SaveStateAsync));
+        pending.ShouldBeEmpty();
+        await ledger.PurgeAsync(Tenant, unit, store, default);
+        ledgerSet.ShouldBeEmpty();
+
+        // 2. Peer isolation: cancelling our delayed reservation leaves an active peer's pending write intact.
+        var peerRef = new WorkflowPayloadReference("peer-id", "peer-hash", payload.Length, WorkflowPayloadKind.ChunkText, Tenant, unit);
+        string peerWriteId = await ledger.BeginAsync(peerRef, default);
+        pending.Count.ShouldBe(1);
+        retainEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        retainRelease = new TaskCompletionSource<RedisResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        delayNextRetain = true;
+        using (var stop = new CancellationTokenSource())
+        {
+            Task<WorkflowPayloadReference> save = store.SaveAsync(Tenant, unit, WorkflowPayloadKind.ChunkText, payload, "1", stop.Token);
+            await retainEntered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            pending.Count.ShouldBe(2);
+            stop.Cancel();
+            retainRelease.SetResult(RedisResult.Create(1));
+            await Should.ThrowAsync<OperationCanceledException>(() => save);
+        }
+
+        pending.Keys.ShouldBe([peerWriteId]);
+        (await Should.ThrowAsync<InvalidOperationException>(() => ledger.PurgeAsync(Tenant, unit, store, default)))
+            .Message.ShouldBe("workflow-payload-write-completion-unresolved");
+        await ledger.CompleteWriteAsync(peerRef, peerWriteId, default);
+        await ledger.PurgeAsync(Tenant, unit, store, default);
+        ledgerSet.ShouldBeEmpty();
+
+        // 3. Ambiguous Dapr save retains pending writeId and blocks purge.
+        var daprStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        dapr.SaveStateAsync(
+                Arg.Any<string>(), Arg.Any<string>(), Arg.Any<WorkflowPayloadStoreEntry>(),
+                Arg.Any<StateOptions?>(), Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                daprStarted.TrySetResult();
+                await Task.Delay(Timeout.Infinite, call.ArgAt<CancellationToken>(5)).ConfigureAwait(false);
+            });
+        using (var stop = new CancellationTokenSource())
+        {
+            Task<WorkflowPayloadReference> ambiguous = store.SaveAsync(Tenant, unit, WorkflowPayloadKind.ChunkText, payload, "2", stop.Token);
+            await daprStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            stop.Cancel();
+            await Should.ThrowAsync<OperationCanceledException>(() => ambiguous);
+        }
+
+        pending.Count.ShouldBe(1);
+        (await Should.ThrowAsync<InvalidOperationException>(() => ledger.PurgeAsync(Tenant, unit, store, default)))
+            .Message.ShouldBe("workflow-payload-write-completion-unresolved");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProjectionWriteRechecksAuthorityAfterScopeReadBeforeIssuingLua(bool revisioned)
+    {
+        const string tenantId = "a0123456789abcdefghj";
+        const string caseId = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        const string unitId = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        var clock = new IndependentClock(new DateTimeOffset(2027, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var db = Substitute.For<IDatabase>();
+        var scopeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var scopeRead = new TaskCompletionSource<RedisValue[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        db.HashGetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(_ =>
+            {
+                scopeStarted.TrySetResult();
+                return scopeRead.Task;
+            });
+        var lease = new ActivityAuthority(clock);
+        HashEntry[] entries = [new("tenantId", tenantId), new("memoryUnitId", unitId), new("caseId", caseId)];
+
+        Task<object?> execution = lease.ExecuteAsync(
+            _ => Task.FromResult(AuthorityWindow.FromRemaining(clock, TimeSpan.FromSeconds(5))),
+            async ct =>
+            {
+                if (revisioned)
+                {
+                    await SourcePublicationVisibility.WriteRevisionAsync(
+                        db, tenantId, caseId, unitId, new ProjectionRevision(1, 1, 1), KeyFamily.NaturalLanguageVector,
+                        [(IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(tenantId, unitId), entries)],
+                        tracked: false, sourceUri: null, token: ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    await SourcePublicationVisibility.WriteAsync(
+                        db, tenantId, unitId, IndexSchemaDefinitions.BuildNaturalLanguageSemanticKey(tenantId, unitId), entries,
+                        tracked: false, caseId: caseId, sourceUri: null, family: KeyFamily.NaturalLanguageVector, token: ct).ConfigureAwait(false);
+                }
+
+                return true;
+            },
+            default);
+
+        await scopeStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        // Expire wall clock during the scope read so the read returns before any timer fires,
+        // proving the post-read checkpoint blocks Lua dispatch.
+        clock.AdvanceSelected("wall", TimeSpan.FromSeconds(6));
+        scopeRead.SetResult([caseId, "file:///doc"]);
+        await Should.ThrowAsync<OperationCanceledException>(() => execution);
+        db.ReceivedCalls().ShouldNotContain(call => call.GetMethodInfo().Name == nameof(IDatabase.ScriptEvaluateAsync));
+    }
+
+    [Fact]
+    public async Task IndexSyntacticActivityRevocationBeforeMetadataWritePreventsSecondMutation()
+    {
+        var clock = new IndependentClock(new DateTimeOffset(2027, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var db = Substitute.For<IDatabase>();
+        var firstWrite = new TaskCompletionSource<RedisResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        db.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(firstWrite.Task);
+        var redis = Substitute.For<IConnectionMultiplexer>();
+        redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
+        var readiness = Substitute.For<ITenantIndexReadinessVerifier>();
+        var activity = new IndexSyntacticActivity(redis, NullLogger<IndexSyntacticActivity>.Instance, readinessVerifier: readiness);
+        var lease = new ActivityAuthority(clock);
+        var input = new IndexInput
+        {
+            MemoryUnitId = Run,
+            TenantId = Tenant,
+            CaseId = "case-a",
+            Content = "content",
+            ContentHash = "hash",
+            SourceUri = "file:///doc",
+            SourceType = SourceType.File,
+            IngestedBy = "audit",
+            IngestedAt = clock.GetUtcNow(),
+            EmbeddingVector = [],
+            EmbeddingProvider = "ollama",
+            EmbeddingModel = "nomic",
+            EmbeddingDimensions = 768,
+            Metadata = new Dictionary<string, MetadataField>(StringComparer.Ordinal),
+        };
+
+        Task<object?> execution = lease.ExecuteAsync(
+            _ => Task.FromResult(AuthorityWindow.FromRemaining(clock, TimeSpan.FromSeconds(5))),
+            async _ => await activity.RunAsync(Substitute.For<WorkflowActivityContext>(), input).ConfigureAwait(false),
+            default);
+
+        clock.AdvanceSelected("wall", TimeSpan.FromSeconds(6));
+        firstWrite.SetResult(RedisResult.Create(1));
+        await Should.ThrowAsync<OperationCanceledException>(() => execution);
+        db.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IDatabase.ScriptEvaluateAsync)).ShouldBe(1);
+        db.ReceivedCalls().ShouldNotContain(call => call.GetMethodInfo().Name == nameof(IDatabase.HashSetAsync));
+    }
+
+    [Fact]
+    public async Task DeleteAllPairsRechecksAuthorityAfterObserveErasureBeforeDeleteScript()
+    {
+        var clock = new IndependentClock(new DateTimeOffset(2027, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var db = Substitute.For<IDatabase>();
+        var observeRead = new TaskCompletionSource<RedisValue>(TaskCreationOptions.RunContinuationsAsynchronously);
+        db.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>()).Returns(observeRead.Task);
+        var lease = new ActivityAuthority(clock);
+
+        Task<object?> execution = lease.ExecuteAsync(
+            _ => Task.FromResult(AuthorityWindow.FromRemaining(clock, TimeSpan.FromSeconds(5))),
+            async ct =>
+            {
+                await RedisProjectionFence.DeleteAllPairsAsync(db, Tenant, "case-a", Run, [], token: ct).ConfigureAwait(false);
+                return true;
+            },
+            default);
+
+        clock.AdvanceSelected("wall", TimeSpan.FromSeconds(6));
+        observeRead.SetResult(RedisValue.Null);
+        await Should.ThrowAsync<OperationCanceledException>(() => execution);
+        db.ReceivedCalls().ShouldNotContain(call => call.GetMethodInfo().Name == nameof(IDatabase.ScriptEvaluateAsync));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task ConsistencyGraphReMergeTracksEveryQueryUnderTenantOperationsAndBlocksPrematurePurge(int delayQuery)
+    {
+        const string caseId = "case-repair";
+        const string unitId = "unit-repair";
+        (IConnectionMultiplexer redis, HashSet<string> operations) = CreateTenantOperationsHarness();
+        int dispatched = 0;
+        var delayedStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var neverFinish = new TaskCompletionSource<RedisResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        RedisResult applied = VerifyConsistencyActivityTestsFactory.BuildScalarResponse(1, "applied");
+        IDatabase falkorDb = Substitute.For<IDatabase>();
+        falkorDb.ExecuteAsync(Arg.Any<string>(), Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>())
+            .Returns(_ =>
+            {
+                int current = Interlocked.Increment(ref dispatched);
+                if (current == delayQuery)
+                {
+                    delayedStarted.TrySetResult();
+                    return neverFinish.Task;
+                }
+
+                return Task.FromResult(applied);
+            });
+        IConnectionMultiplexer falkor = Substitute.For<IConnectionMultiplexer>();
+        falkor.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(falkorDb);
+
+        var adapter = new FalkorDbConsistencyGraphStoreAdapter(falkor, new GraphQueryBuilder(), redis);
+        var request = new ConsistencyGraphNodeMergeRequest(
+            unitId, caseId, "body", "hash", "file:///doc", SourceType.File,
+            "ollama", "nomic", 768, "audit", DateTimeOffset.UtcNow, "{}");
+
+        using var stop = new CancellationTokenSource();
+        Task<bool> merge = adapter.ReMergeMemoryUnitAsync(Tenant, request, stop.Token);
+        await delayedStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        stop.Cancel();
+        await Should.ThrowAsync<OperationCanceledException>(() => merge);
+
+        dispatched.ShouldBe(delayQuery);
+        string expectedPrefix = TenantIngestionOwnership.ProjectionPrefix(caseId, unitId);
+        operations.ShouldHaveSingleItem().ShouldStartWith(expectedPrefix);
+        (await Should.ThrowAsync<InvalidOperationException>(() =>
+            TenantIngestionOwnership.PurgeAsync(redis, Tenant, null, default)))
+            .Message.ShouldBe("tenant-ingestion-write-completion-unresolved");
+    }
+
+    [Theory]
+    [InlineData("case", 1)]
+    [InlineData("annotation", 1)]
+    [InlineData("annotation", 2)]
+    public async Task CaseAndAnnotationGraphActivitiesTrackEveryMutationAndBlockPrematurePurge(string kind, int delayQuery)
+    {
+        const string caseId = "case-proj";
+        const string annotationUnit = "ann-unit-1";
+        (IConnectionMultiplexer redis, HashSet<string> operations) = CreateTenantOperationsHarness();
+        int dispatched = 0;
+        var delayedStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var neverFinish = new TaskCompletionSource<RedisResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        RedisResult applied = VerifyConsistencyActivityTestsFactory.BuildScalarResponse(1, "applied");
+        IDatabase falkorDb = Substitute.For<IDatabase>();
+        falkorDb.ExecuteAsync(Arg.Any<string>(), Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>())
+            .Returns(_ =>
+            {
+                int current = Interlocked.Increment(ref dispatched);
+                if (current == delayQuery)
+                {
+                    delayedStarted.TrySetResult();
+                    return neverFinish.Task;
+                }
+
+                return Task.FromResult(applied);
+            });
+        IConnectionMultiplexer falkor = Substitute.For<IConnectionMultiplexer>();
+        falkor.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(falkorDb);
+
+        var lease = new ActivityAuthority(_clock);
+        using var stop = new CancellationTokenSource();
+        Task<object?> execution = lease.ExecuteAsync(
+            _ => Task.FromResult(AuthorityWindow.FromRemaining(_clock, TimeSpan.FromSeconds(60))),
+            async _ =>
+            {
+                if (kind == "case")
+                {
+                    var activity = new ProjectCaseGraphActivity(falkor, new GraphQueryBuilder(), redis);
+                    return await activity.RunAsync(
+                        Substitute.For<WorkflowActivityContext>(),
+                        new ProjectCaseCreatedInput(Tenant, caseId, "Case Name", null, DateTimeOffset.UtcNow)).ConfigureAwait(false);
+                }
+
+                var annotationActivity = new ProjectAnnotationGraphActivity(falkor, new GraphQueryBuilder(), redis);
+                return await annotationActivity.RunAsync(
+                    Substitute.For<WorkflowActivityContext>(),
+                    new AnnotationProjectionInput(
+                        Tenant, caseId, annotationUnit, "target-unit", "urn:ann", "note", "note", "audit",
+                        new Dictionary<string, MetadataField>(StringComparer.Ordinal))).ConfigureAwait(false);
+            },
+            stop.Token);
+
+        await delayedStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        stop.Cancel();
+        await Should.ThrowAsync<OperationCanceledException>(() => execution);
+
+        dispatched.ShouldBe(delayQuery);
+        string expectedPrefix = kind == "case"
+            ? TenantIngestionOwnership.ProjectionPrefix(caseId)
+            : TenantIngestionOwnership.ProjectionPrefix(caseId, annotationUnit);
+        operations.ShouldHaveSingleItem().ShouldStartWith(expectedPrefix);
+        (await Should.ThrowAsync<InvalidOperationException>(() =>
+            TenantIngestionOwnership.PurgeAsync(redis, Tenant, null, default)))
+            .Message.ShouldBe("tenant-ingestion-write-completion-unresolved");
+    }
+
+    [Fact]
+    public async Task LateRenewalAfterPriorWindowWallExpiryCannotResurrectExpiredAuthority()
+    {
+        var clock = new IndependentClock(new DateTimeOffset(2027, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var lease = new ActivityAuthority(clock);
+        var waitForever = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool ranAfterLateRenewal = false;
+
+        Task<object?> task = lease.ExecuteAsync(
+            _ => Task.FromResult(AuthorityWindow.FromRemaining(clock, TimeSpan.FromSeconds(10))),
+            async ct =>
+            {
+                await waitForever.Task.WaitAsync(ct);
+                ActivityAuthority.Checkpoint();
+                ranAfterLateRenewal = true;
+                return true;
+            },
+            default,
+            renew: _ =>
+            {
+                // Advance only wall clock past the prior 10s deadline (without firing timers)
+                // and return a brand-new 60s window anchored to the later clock.
+                clock.AdvanceSelected("wall", TimeSpan.FromSeconds(6));
+                return Task.FromResult(AuthorityWindow.FromRemaining(clock, TimeSpan.FromSeconds(60)));
+            });
+
+        clock.AdvanceBoth(TimeSpan.FromSeconds(5));
+        await Should.ThrowAsync<OperationCanceledException>(() => task.WaitAsync(TimeSpan.FromSeconds(3)));
+        ranAfterLateRenewal.ShouldBeFalse();
+        ActivityAuthority.IsExecuting.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task PayloadSaveStopsAfterAcknowledgedWriteWhenWallClockExpiresBeforeFencedCleanup()
+    {
+        var clock = new IndependentClock(new DateTimeOffset(2027, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var dapr = Substitute.For<DaprClient>();
+        dapr.SaveStateAsync(
+                Arg.Any<string>(), Arg.Any<string>(), Arg.Any<WorkflowPayloadStoreEntry>(),
+                Arg.Any<StateOptions?>(), Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                clock.AdvanceSelected("wall", TimeSpan.FromSeconds(6));
+                return Task.CompletedTask;
+            });
+        var db = Substitute.For<IDatabase>();
+        db.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(RedisResult.Create(1));
+        var redis = Substitute.For<IConnectionMultiplexer>();
+        redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
+        var store = new DaprWorkflowPayloadStore(dapr, Options.Create(new WorkflowPayloadStoreOptions()), clock, redis);
+        var lease = new ActivityAuthority(clock);
+
+        await Should.ThrowAsync<OperationCanceledException>(() => lease.ExecuteAsync(
+            _ => Task.FromResult(AuthorityWindow.FromRemaining(clock, TimeSpan.FromSeconds(5))),
+            async ct => await store.SaveAsync(Tenant, Run, WorkflowPayloadKind.ChunkText, "bytes"u8.ToArray(), "0", ct).ConfigureAwait(false),
+            default));
+
+        dapr.ReceivedCalls().ShouldNotContain(call => call.GetMethodInfo().Name == nameof(DaprClient.DeleteStateAsync));
+    }
+
+    [Fact]
+    public async Task DeleteCompatibilityHashesStopsBeforeRedisLuaWhenAuthorityExpiredOrCanceled()
+    {
+        var clock = new IndependentClock(new DateTimeOffset(2027, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var db = Substitute.For<IDatabase>();
+        var lease = new ActivityAuthority(clock);
+
+        await Should.ThrowAsync<OperationCanceledException>(() => lease.ExecuteAsync(
+            _ => Task.FromResult(AuthorityWindow.FromRemaining(clock, TimeSpan.FromSeconds(5))),
+            async ct =>
+            {
+                clock.AdvanceSelected("wall", TimeSpan.FromSeconds(6));
+                return await RedisProjectionFence.DeleteCompatibilityHashesAsync(db, [(RedisKey)$"{Tenant}:vec:{Run}"], ct).ConfigureAwait(false);
+            },
+            default));
+
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        await Should.ThrowAsync<OperationCanceledException>(() =>
+            RedisProjectionFence.DeleteCompatibilityHashesAsync(db, [(RedisKey)$"{Tenant}:vec:{Run}"], canceled.Token));
+
+        db.ReceivedCalls().ShouldNotContain(call => call.GetMethodInfo().Name == nameof(IDatabase.ScriptEvaluateAsync));
+    }
+
+    [Fact]
+    public async Task DeleteMemoryUnitGraphTombstoneWriteBlocksTenantPurgeUntilSettled()
+    {
+        const string caseId = "case-erasure";
+        const string unitId = "unit-erasure";
+        var operations = new HashSet<string>(StringComparer.Ordinal);
+        IDatabase db = Substitute.For<IDatabase>();
+        db.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(call =>
+            {
+                string script = call.ArgAt<string>(0);
+                RedisValue[] args = call.ArgAt<RedisValue[]>(2);
+                if (script.Contains("return redis.call('SADD',KEYS[1],ARGV[1])", StringComparison.Ordinal))
+                {
+                    operations.Add(args[0].ToString());
+                    return Task.FromResult(RedisResult.Create(1L));
+                }
+
+                if (args.Length > 16 && args[16] == "observe")
+                {
+                    return Task.FromResult(RedisResult.Create(RedisValue.EmptyString));
+                }
+
+                if (script.EndsWith("return observeRetries(ARGV[1])", StringComparison.Ordinal))
+                {
+                    return Task.FromResult(RedisResult.Create(Array.Empty<RedisResult>()));
+                }
+
+                return Task.FromResult(RedisResult.Create(1L));
+            });
+        db.SetRemoveAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<CommandFlags>())
+            .Returns(call => Task.FromResult(operations.Remove(call.ArgAt<RedisValue>(1).ToString())));
+        db.SetLengthAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
+            .Returns(_ => Task.FromResult((long)operations.Count));
+        db.SetMembersAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
+            .Returns(Task.FromResult(Array.Empty<RedisValue>()));
+        db.StringSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), Arg.Any<bool>(), Arg.Any<When>(), Arg.Any<CommandFlags>())
+            .Returns(Task.FromResult(true));
+        db.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
+            .Returns(Task.FromResult(RedisValue.Null));
+        IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
+        redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
+
+        var tombstoneStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var neverFinish = new TaskCompletionSource<RedisResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        RedisResult unitScope = RedisResult.Create(
+        [
+            RedisResult.Create([RedisResult.Create([RedisResult.Create((RedisValue)1), RedisResult.Create((RedisValue)"scope")])]),
+            RedisResult.Create([RedisResult.Create([RedisResult.Create([RedisResult.Create((RedisValue)2), RedisResult.Create((RedisValue)"unit")])])]),
+            RedisResult.Create([RedisResult.Create(new RedisValue("Query internal execution time: 0.1 milliseconds"))]),
+        ]);
+        int queryCount = 0;
+        IDatabase falkorDb = Substitute.For<IDatabase>();
+        falkorDb.ExecuteAsync(Arg.Any<string>(), Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>())
+            .Returns(_ =>
+            {
+                if (Interlocked.Increment(ref queryCount) == 2)
+                {
+                    tombstoneStarted.TrySetResult();
+                    return neverFinish.Task;
+                }
+
+                return Task.FromResult(unitScope);
+            });
+        IConnectionMultiplexer falkor = Substitute.For<IConnectionMultiplexer>();
+        falkor.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(falkorDb);
+
+        var activity = new DeleteMemoryUnitProjectionActivity(redis, falkor, new GraphQueryBuilder(), workflowClient: Substitute.For<IDaprWorkflowClient>());
+        var lease = new ActivityAuthority(_clock);
+        using var stop = new CancellationTokenSource();
+        Task<object?> run = lease.ExecuteAsync(
+            _ => Task.FromResult(AuthorityWindow.FromRemaining(_clock, TimeSpan.FromSeconds(60))),
+            async _ => await activity.RunAsync(
+                Substitute.For<WorkflowActivityContext>(),
+                new MemoryUnitDeletionProjectionInput(Tenant, caseId, unitId, [])).ConfigureAwait(false),
+            stop.Token);
+
+        await tombstoneStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        stop.Cancel();
+        await Should.ThrowAsync<OperationCanceledException>(() => run);
+
+        queryCount.ShouldBe(2);
+        operations.Count.ShouldBe(1);
+        (await Should.ThrowAsync<InvalidOperationException>(() =>
+            TenantIngestionOwnership.PurgeAsync(redis, Tenant, null, default)))
+            .Message.ShouldBe("tenant-ingestion-write-completion-unresolved");
+    }
+
+    private static (IConnectionMultiplexer Redis, HashSet<string> Operations) CreateTenantOperationsHarness()
+    {
+        var operations = new HashSet<string>(StringComparer.Ordinal);
+        IDatabase db = Substitute.For<IDatabase>();
+        db.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
+            .Returns(call =>
+            {
+                RedisValue[] args = call.ArgAt<RedisValue[]>(2);
+                operations.Add(args[0].ToString());
+                return Task.FromResult(RedisResult.Create(1));
+            });
+        db.SetRemoveAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<CommandFlags>())
+            .Returns(call => Task.FromResult(operations.Remove(call.ArgAt<RedisValue>(1).ToString())));
+        db.SetLengthAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
+            .Returns(_ => Task.FromResult((long)operations.Count));
+        db.StringSetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<TimeSpan?>(), Arg.Any<bool>(), Arg.Any<When>(), Arg.Any<CommandFlags>())
+            .Returns(Task.FromResult(true));
+        IConnectionMultiplexer redis = Substitute.For<IConnectionMultiplexer>();
+        redis.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
+        return (redis, operations);
     }
 
     private WorkflowAuthorityCapture Capture(HttpContext http)
@@ -591,7 +1242,7 @@ public sealed class WorkflowAuthorityTests
         var owner = Input() with { WorkflowAuthority = new WorkflowBinding(Tenant, "alice").Seal(_keys, Workflow, Run) };
         SetTenant(Stream(Registration([]), Status(TenantStatus.Active)));
         using var cancellation = new CancellationTokenSource();
-        Task<TimeSpan> resume = Gate(catalog).RequireAsync(Workflow, Run, owner, cancellation.Token);
+        Task<AuthorityWindow> resume = Gate(catalog).RequireAsync(Workflow, Run, owner, cancellation.Token);
         resume.IsCompleted.ShouldBeFalse();
         _source.ReceivedCalls().ShouldBeEmpty();
         if (scenario == "canceled")
@@ -619,7 +1270,8 @@ public sealed class WorkflowAuthorityTests
         _clock.Advance(TimeSpan.FromMilliseconds(100));
         if (scenario == "active")
         {
-            (await resume).ShouldBeGreaterThan(TimeSpan.Zero);
+            (await resume).TryGetRemaining(_clock, default, out _, out _, out TimeSpan remaining).ShouldBeTrue();
+            remaining.ShouldBeGreaterThan(TimeSpan.Zero);
         }
         else
         {
@@ -675,5 +1327,46 @@ public sealed class WorkflowAuthorityTests
             type.GetProperty("SerializedInput")!.SetValue(metadata, serializer.Serialize(input));
         }
         return (WorkflowState)Activator.CreateInstance(typeof(WorkflowState), BindingFlags.Instance | BindingFlags.NonPublic, null, [metadata], null)!;
+    }
+
+    private sealed class IndependentClock(DateTimeOffset start) : TimeProvider
+    {
+        private readonly FakeTimeProvider _timers = new(start);
+        private DateTimeOffset _wall = start;
+        private long _monotonicTicks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override DateTimeOffset GetUtcNow() => _wall;
+
+        public override long GetTimestamp() => _monotonicTicks;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+            => _timers.CreateTimer(callback, state, dueTime, period);
+
+        public void AdvanceBoth(TimeSpan delta)
+        {
+            _wall += delta;
+            _monotonicTicks += delta.Ticks;
+            _timers.Advance(delta);
+        }
+
+        public void AdvanceSelected(string mode, TimeSpan delta)
+        {
+            switch (mode)
+            {
+                case "both":
+                    AdvanceBoth(delta);
+                    break;
+                case "wall":
+                    _wall += delta;
+                    break;
+                case "monotonic":
+                    _monotonicTicks += delta.Ticks;
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(mode));
+            }
+        }
     }
 }

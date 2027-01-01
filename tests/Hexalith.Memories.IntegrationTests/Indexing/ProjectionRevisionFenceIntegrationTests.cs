@@ -177,7 +177,7 @@ public sealed class ProjectionRevisionFenceIntegrationTests(RedisStackFixture re
                     raceWinner.EmbeddingModel, raceWinner.EmbeddingDimensions, raceWinner.IngestedBy, raceWinner.IngestedAt, raceWinner.IngestedAt)]);
             var merger = new GraphNodeMerger(
                 new RedisConsistencyDocumentStoreAdapter(redis.Connection),
-                new FalkorDbConsistencyGraphStoreAdapter(graph.Connection, _graphQueries),
+                new FalkorDbConsistencyGraphStoreAdapter(graph.Connection, _graphQueries, redis.Connection),
                 NullLogger<GraphNodeMerger>.Instance);
             InvalidOperationException refused = await Should.ThrowAsync<InvalidOperationException>(
                 () => merger.ReMergeFromSyntacticAsync(tenant, unit, TestContext.Current.CancellationToken));
@@ -1928,7 +1928,7 @@ public sealed class ProjectionRevisionFenceIntegrationTests(RedisStackFixture re
 
         // 3. Partially projected annotation (interrupted after stub creation, before edge creation) reconciles via never-scheduled flow.
         var (store, entry, source) = await UnscheduledAsync(tenant, caseA, partialAnn);
-        var projectAnn = new ProjectAnnotationGraphActivity(graph.Connection, _graphQueries);
+        var projectAnn = new ProjectAnnotationGraphActivity(graph.Connection, _graphQueries, redis.Connection);
         var partialInput = new AnnotationProjectionInput(tenant, caseA, partialAnn, "missing-target", source, "note", "note", "user",
             new Dictionary<string, MetadataField>(StringComparer.Ordinal));
         (await Should.ThrowAsync<InvalidOperationException>(() => projectAnn.RunAsync(null!, partialInput)))

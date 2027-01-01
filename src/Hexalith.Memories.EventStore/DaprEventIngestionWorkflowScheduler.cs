@@ -29,6 +29,13 @@ internal sealed class DaprEventIngestionWorkflowScheduler : IEventIngestionWorkf
         ArgumentException.ThrowIfNullOrWhiteSpace(instanceId);
         ArgumentNullException.ThrowIfNull(input);
         cancellationToken.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(input.WorkflowAuthority))
+        {
+            throw new UnauthorizedAccessException(
+                "EventStore workflow scheduling requires explicit workflow authority. "
+                + "Register an authenticated IEventIngestionWorkflowScheduler by calling "
+                + "AddMemoriesEventStoreIntegration(..., builder => builder.AddWorkflowScheduler<TImplementation>()).");
+        }
 
         try
         {

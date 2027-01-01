@@ -138,7 +138,7 @@ public sealed class ConsistencyAdapterSubstitutionContractTests
         await graph.DidNotReceive().ReMergeMemoryUnitAsync(Arg.Any<string>(), Arg.Any<ConsistencyGraphNodeMergeRequest>(), Arg.Any<CancellationToken>());
 
         IConnectionMultiplexer falkor = Substitute.For<IConnectionMultiplexer>();
-        FalkorDbConsistencyGraphStoreAdapter falkorAdapter = new(falkor, Substitute.For<IGraphQueryBuilder>());
+        FalkorDbConsistencyGraphStoreAdapter falkorAdapter = new(falkor, Substitute.For<IGraphQueryBuilder>(), Substitute.For<IConnectionMultiplexer>());
         ConsistencyGraphNodeMergeRequest request = new(
             UnitId,
             "case-1",

@@ -1,7 +1,9 @@
 namespace Hexalith.Memories.Server.Ingestion;
 
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
+using Hexalith.Memories.Server.Authentication.Durable;
 using StackExchange.Redis;
 
 /// <summary>Exact bounded tenant ownership and a permanent content-free fence for technical ingestion artifacts.</summary>
@@ -84,30 +86,37 @@ internal static class TenantIngestionOwnership
 
     /// <summary>Retains non-expiring write authority before an asynchronous graph materialization.</summary>
     internal static async Task<string> BeginOperationAsync(IDatabase db, string tenant, CancellationToken token,
-        Workflows.Contracts.IndexInput? projection = null)
-        => await TryBeginOperationAsync(db, tenant, token, projection).ConfigureAwait(false)
+        Workflows.Contracts.IndexInput? projection = null, string? projectionCase = null, string? projectionUnit = null)
+        => await TryBeginOperationAsync(db, tenant, token, projection, projectionCase, projectionUnit).ConfigureAwait(false)
             ?? throw new InvalidOperationException("graph-projection-write-refused");
 
     /// <summary>Returns no write authority for a tombstoned unit. A closed case always refuses admission.</summary>
     internal static async Task<string?> TryBeginOperationAsync(IDatabase db, string tenant, CancellationToken token,
-        Workflows.Contracts.IndexInput? projection)
+        Workflows.Contracts.IndexInput? projection, string? projectionCase = null, string? projectionUnit = null)
     {
+        ActivityAuthority.Checkpoint();
         token.ThrowIfCancellationRequested();
         string writeId = Guid.NewGuid().ToString("N");
         RedisKey[] keys = [Operations(tenant)];
-        if (projection is not null)
+        string? caseId = projection?.CaseId ?? projectionCase;
+        string? unitId = projection?.MemoryUnitId ?? projectionUnit;
+        if (projection is not null && projection.TenantId != tenant)
         {
-            if (projection.TenantId != tenant) { throw new InvalidOperationException("graph-projection-write-refused"); }
-            writeId = ProjectionPrefix(projection.CaseId, projection.MemoryUnitId) + writeId;
-            keys = [.. keys, Activities.Ingestion.PersistFailedUnitActivity.BuildCaseFenceKey(tenant, projection.CaseId),
-                SourcePublicationVisibility.Tombstone(tenant, projection.MemoryUnitId)];
+            throw new InvalidOperationException("graph-projection-write-refused");
+        }
+
+        if (caseId is not null)
+        {
+            writeId = ProjectionPrefix(caseId, unitId) + writeId;
+            keys = unitId is null
+                ? [.. keys, Activities.Ingestion.PersistFailedUnitActivity.BuildCaseFenceKey(tenant, caseId)]
+                : [.. keys, Activities.Ingestion.PersistFailedUnitActivity.BuildCaseFenceKey(tenant, caseId),
+                    SourcePublicationVisibility.Tombstone(tenant, unitId)];
         }
 
         const string verify = """
-            if #KEYS==5 then
-                if redis.call('EXISTS',KEYS[2])==1 then return -1 end
-                if redis.call('EXISTS',KEYS[3])==1 then return -2 end
-            end
+            if #KEYS>=4 and redis.call('EXISTS',KEYS[2])==1 then return -1 end
+            if #KEYS==5 and redis.call('EXISTS',KEYS[3])==1 then return -2 end
             if redis.call('SCARD',KEYS[1])>=4096 then return redis.error_reply('tenant-ingestion-operation-capacity') end
             """;
         RedisResult admission = await WriteAsync(db, tenant, "return redis.call('SADD',KEYS[1],ARGV[1])", keys, [writeId], CancellationToken.None,
@@ -129,21 +138,27 @@ internal static class TenantIngestionOwnership
     /// <param name="token">The operation cancellation token.</param>
     /// <param name="restoreRelationship">The relationship of a single FalkorDB restore-edge command, when applicable.</param>
     /// <param name="projection">The graph projection whose case and unit must remain live.</param>
+    /// <param name="projectionCase">Optional case scope when no full <see cref="Workflows.Contracts.IndexInput"/> is available.</param>
+    /// <param name="projectionUnit">Optional unit scope when <paramref name="projectionCase"/> is specified.</param>
     internal static async Task GraphWriteAsync(
         IDatabase db,
         string tenant,
         Func<Task> write,
         CancellationToken token,
         string? restoreRelationship = null,
-        Workflows.Contracts.IndexInput? projection = null)
+        Workflows.Contracts.IndexInput? projection = null,
+        string? projectionCase = null,
+        string? projectionUnit = null)
     {
-        string writeId = await BeginOperationAsync(db, tenant, token, projection).ConfigureAwait(false);
+        CancellationToken effectiveToken = token.CanBeCanceled ? token : ActivityAuthority.Token;
+        string writeId = await BeginOperationAsync(db, tenant, effectiveToken, projection, projectionCase, projectionUnit).ConfigureAwait(false);
         // Resolve an already-issued command even when admission closes. Only the exact
         // bookkeeping record may be settled after cancellation. Unknown outcomes stay pending.
-        if (token.IsCancellationRequested)
+        Exception? stopped = TryGetAuthorityStop(effectiveToken);
+        if (stopped is not null)
         {
             await CompleteOperationAsync(db, tenant, writeId).ConfigureAwait(false);
-            token.ThrowIfCancellationRequested();
+            ExceptionDispatchInfo.Capture(stopped).Throw();
         }
 
         try
@@ -153,13 +168,13 @@ internal static class TenantIngestionOwnership
             // outcome. Bound that drain to the activity's 250 ms safety margin. Once the wait
             // ends, no late continuation may release the tenant's erasure fence.
             using var drain = new CancellationTokenSource();
-            using CancellationTokenRegistration registration = token.Register(
+            using CancellationTokenRegistration registration = effectiveToken.Register(
                 () => drain.CancelAfter(TimeSpan.FromMilliseconds(250)));
             await command.WaitAsync(TimeSpan.FromSeconds(30), drain.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        catch (OperationCanceledException) when (effectiveToken.IsCancellationRequested)
         {
-            throw new OperationCanceledException(token);
+            throw new OperationCanceledException(effectiveToken);
         }
         catch (RedisServerException error) when (IsDefiniteGraphRejection(error))
         {
@@ -182,7 +197,30 @@ internal static class TenantIngestionOwnership
         }
 
         await CompleteOperationAsync(db, tenant, writeId).ConfigureAwait(false);
-        token.ThrowIfCancellationRequested();
+        ActivityAuthority.Checkpoint();
+        effectiveToken.ThrowIfCancellationRequested();
+    }
+
+    private static Exception? TryGetAuthorityStop(CancellationToken token)
+    {
+        if (token.IsCancellationRequested)
+        {
+            return new OperationCanceledException(token);
+        }
+
+        if (ActivityAuthority.IsExecuting)
+        {
+            try
+            {
+                ActivityAuthority.Checkpoint();
+            }
+            catch (Exception error) when (ActivityAuthority.IsCheckpointFailure(error))
+            {
+                return error;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>Recognizes the server's explicit command ACL denial, which proves that command could not execute.</summary>

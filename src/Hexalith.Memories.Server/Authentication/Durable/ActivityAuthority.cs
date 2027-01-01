@@ -11,6 +11,7 @@ namespace Hexalith.Memories.Server.Authentication.Durable;
 internal sealed class ActivityAuthority(TimeProvider clock)
 {
     private static readonly TimeSpan _minimumWindow = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan _safetyMargin = TimeSpan.FromMilliseconds(250);
     private static readonly AsyncLocal<ActivityAuthority?> _current = new();
     private readonly Lock _sync = new();
     private Func<Type, object, Task>? _nested;
@@ -60,43 +61,74 @@ internal sealed class ActivityAuthority(TimeProvider clock)
         }
     }
 
-    private void SetWindow(TimeSpan remaining)
+    private TimeSpan SetWindow(AuthorityWindow window, bool requireLiveWindow = false, CancellationTokenSource? deadline = null)
     {
         lock (_sync)
         {
-            if (!AdmissionAuthorityFreshness.TryGetUtcNow(clock, out var now) || now < _lastObserved
-                || !AdmissionAuthorityFreshness.TryGetMonotonicTimestamp(clock, out _start))
+            if (requireLiveWindow)
+            {
+                if (_token.IsCancellationRequested
+                    || !AdmissionAuthorityFreshness.TryGetUtcNow(clock, out DateTimeOffset currentNow)
+                    || currentNow < _lastObserved || currentNow >= _until
+                    || !AdmissionAuthorityFreshness.TryGetMonotonicElapsed(clock, _start, out TimeSpan priorElapsed)
+                    || priorElapsed < TimeSpan.Zero || priorElapsed >= _budget)
+                {
+                    throw new DispatchStoppedException(_token);
+                }
+            }
+
+            if (!window.TryGetRemaining(clock, _lastObserved, out DateTimeOffset now, out TimeSpan elapsed, out TimeSpan remaining))
             {
                 throw WorkflowBinding.Denied();
             }
 
-            _budget = Budget(remaining);
+            TimeSpan delay = Budget(remaining);
+            DateTimeOffset wallUntil = window.FreshUntilUtc - _safetyMargin;
+            TimeSpan monotonicBudget = window.MonotonicWindow - _safetyMargin;
+            if (now >= wallUntil || elapsed >= monotonicBudget)
+            {
+                throw WorkflowBinding.Denied();
+            }
+
+            if (deadline is not null)
+            {
+                deadline.CancelAfter(delay);
+                if (_token.IsCancellationRequested)
+                {
+                    throw new DispatchStoppedException(_token);
+                }
+            }
+
             _lastObserved = now;
-            _until = now + _budget;
+            _until = wallUntil;
+            _start = window.MonotonicStart;
+            _budget = monotonicBudget;
+            return delay;
         }
     }
 
     /// <summary>Runs work only inside a proved window. A late or failed refresh cannot extend the prior deadline.</summary>
     internal async Task<object?> ExecuteAsync(
-        Func<CancellationToken, Task<TimeSpan>> validate,
+        Func<CancellationToken, Task<AuthorityWindow>> validate,
         Func<CancellationToken, Task<object?>> execute, CancellationToken cancellation,
-        Func<CancellationToken, Task<TimeSpan>>? renew = null, Func<Type, object, Task>? nested = null)
+        Func<CancellationToken, Task<AuthorityWindow>>? renew = null, Func<Type, object, Task>? nested = null)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        TimeSpan remaining = await validate(lifetime.Token).ConfigureAwait(false);
+        AuthorityWindow window = await validate(lifetime.Token).ConfigureAwait(false);
         // A valid cached proof may be too close to expiry to start work. Request one
         // fresh decision before dispatch, subject to the same minimum window.
-        if (remaining > TimeSpan.Zero && remaining < _minimumWindow && renew is not null)
+        if (window.TryGetRemaining(clock, default, out _, out _, out TimeSpan remaining)
+            && remaining > TimeSpan.Zero && remaining < _minimumWindow && renew is not null)
         {
             lifetime.Token.ThrowIfCancellationRequested();
-            remaining = await renew(lifetime.Token).ConfigureAwait(false);
+            window = await renew(lifetime.Token).ConfigureAwait(false);
         }
 
-        SetWindow(remaining);
-        using var deadline = new CancellationTokenSource(_budget, clock);
+        TimeSpan delay = SetWindow(window);
+        using var deadline = new CancellationTokenSource(delay, clock);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, deadline.Token);
         _token = linked.Token;
-        Task renewals = RenewAsync(renew ?? validate, deadline, linked.Token, remaining);
+        Task renewals = RenewAsync(renew ?? validate, deadline, linked.Token, delay);
         _nested = nested;
         _current.Value = this;
         try
@@ -115,21 +147,19 @@ internal sealed class ActivityAuthority(TimeProvider clock)
 
     private static TimeSpan Budget(TimeSpan remaining)
         => remaining >= _minimumWindow && remaining <= AdmissionAuthorityFreshness.RequiredMaxAge
-            ? remaining - TimeSpan.FromMilliseconds(250) : throw WorkflowBinding.Denied();
+            ? remaining - _safetyMargin : throw WorkflowBinding.Denied();
 
-    private async Task RenewAsync(Func<CancellationToken, Task<TimeSpan>> validate, CancellationTokenSource deadline,
-        CancellationToken token, TimeSpan remaining)
+    private async Task RenewAsync(Func<CancellationToken, Task<AuthorityWindow>> validate, CancellationTokenSource deadline,
+        CancellationToken token, TimeSpan delay)
     {
         try
         {
             while (true)
             {
-                await Task.Delay(Budget(remaining) / 2, clock, token).ConfigureAwait(false);
+                await Task.Delay(delay / 2, clock, token).ConfigureAwait(false);
                 CheckWindow();
-                remaining = await validate(token).WaitAsync(token).ConfigureAwait(false);
-                CheckWindow();
-                SetWindow(remaining);
-                deadline.CancelAfter(_budget);
+                AuthorityWindow next = await validate(token).WaitAsync(token).ConfigureAwait(false);
+                delay = SetWindow(next, requireLiveWindow: true, deadline: deadline);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)

@@ -29,7 +29,9 @@ validates that the enrollment matches the exact callback endpoint and its compon
 
 A downstream host using `AddMemoriesEventStoreIntegration` must provide an
 `IPubSubDeliveryAdmission` implementation backed by an authenticated channel and committed tenant
-proof. A package host without an admission adapter refuses delivery.
+proof, and register an authenticated `IEventIngestionWorkflowScheduler` via
+`builder.AddWorkflowScheduler<TImplementation>()`. A package host without an admission adapter or
+authenticated workflow scheduler refuses delivery without accepting or holding dedup reservations.
 
 ### 1.2.1 Public wiring surface (stable) - Story 18.1
 

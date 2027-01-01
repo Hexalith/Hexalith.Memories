@@ -1,6 +1,7 @@
 namespace Hexalith.Memories.Server.Ingestion;
 
 using Hexalith.Memories.EventStore.Keys;
+using Hexalith.Memories.Server.Authentication.Durable;
 using Hexalith.Memories.Server.Infrastructure;
 using Hexalith.Memories.Server.Migration;
 using StackExchange.Redis;
@@ -70,8 +71,9 @@ internal static partial class SourcePublicationVisibility
 
     internal static async Task<bool> WriteAsync(IDatabase db, string tenant, string unit, string key, HashEntry[] entries, bool tracked,
         string? caseId = null, string? sourceUri = null, string? expectedRetryPayload = null, EmbeddingMigrationWriteAuthority? migrationAuthority = null,
-        KeyFamily? family = null, bool curated = false)
+        KeyFamily? family = null, bool curated = false, CancellationToken token = default)
     {
+        CancellationToken effectiveToken = token.CanBeCanceled ? token : ActivityAuthority.Token;
         IngestionIdentityGuard.Handle(unit);
         if (expectedRetryPayload is not null
             && (NaturalLanguage.FailedNaturalLanguageEmbeddingRegistry.TryDeserialize(expectedRetryPayload) is not { Revision: null } retry
@@ -84,10 +86,13 @@ internal static partial class SourcePublicationVisibility
         caseId ??= entries.FirstOrDefault(entry => entry.Name == "caseId").Value;
         if (!tracked && (string.IsNullOrWhiteSpace(sourceUri) || string.IsNullOrWhiteSpace(caseId)))
         {
+            ActivityAuthority.Checkpoint();
+            effectiveToken.ThrowIfCancellationRequested();
             RedisValue[] scope;
             try
             {
-                scope = await db.HashGetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit), ["caseId", "sourceUri"]).ConfigureAwait(false);
+                scope = await db.HashGetAsync(IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit), ["caseId", "sourceUri"])
+                    .WaitAsync(effectiveToken).ConfigureAwait(false);
             }
             catch (RedisServerException error) when (expectedRetryPayload is not null && error.Message.StartsWith("WRONGTYPE", StringComparison.Ordinal))
             {
@@ -130,6 +135,8 @@ internal static partial class SourcePublicationVisibility
         RedisResult result;
         try
         {
+            ActivityAuthority.Checkpoint();
+            effectiveToken.ThrowIfCancellationRequested();
             result = await TenantIngestionOwnership.WriteAsync(db, tenant, Stage,
             [(RedisKey)key, (RedisKey)Keys(tenant, unit), (RedisKey)Tombstone(tenant, unit),
                 (RedisKey)(scoped ? SourceInventoryStore.BuildKey(tenant, sourceUri!) : "__unused-source-inventory"),
@@ -139,7 +146,7 @@ internal static partial class SourcePublicationVisibility
                 (RedisKey)(expectedRetryPayload is null ? "__unused-retry-unit" : IndexSchemaDefinitions.BuildSyntacticKey(tenant, unit)),
                 (RedisKey)guard, (RedisKey)(family == KeyFamily.RawVector ? guard + ":documents" : "__unused-raw-projection-documents"),
                 expectedRetryPayload is null ? noRevision : RedisProjectionFence.GuardKey(tenant, string.Empty, unit, null, KeyFamily.Syntactic)],
-                arguments, precondition: (semantic ? RecoveryGuard + "\n" : string.Empty)
+                arguments, token: effectiveToken, precondition: (semantic ? RecoveryGuard + "\n" : string.Empty)
                     + (expectedRetryPayload is null ? string.Empty : retryGuard + "\n") + compatibilityGuard,
                 readOnlyKey: semantic ? (RedisKey?)EmbeddingMigrationMarkerReader.GetActiveMarkerKey(tenant) : null,
                 ownedKeyPositions: curated ? [1] : [1, 2, 11], projectionCase: caseId).ConfigureAwait(false);

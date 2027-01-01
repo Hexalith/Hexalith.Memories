@@ -54,4 +54,10 @@ public sealed record TenantRegistryEntry(
 
     /// <summary>Gets the pending terminal transition, sealed once its mutation slot is empty.</summary>
     internal TenantStatus? ProvisioningTerminalSeal { get; init; }
+
+    /// <summary>Gets the caller token that created an unsubmitted legacy deletion reservation; cleared once any submitter takes over.</summary>
+    internal string? LegacyDeletionReservationOwner { get; init; }
+
+    /// <summary>Gets the caller token holding exclusive submission ownership for a legacy deletion reservation.</summary>
+    internal string? LegacyDeletionSubmissionOwner { get; init; }
 }

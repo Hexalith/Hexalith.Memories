@@ -106,13 +106,13 @@ public sealed class IndexSemanticActivity : WorkflowTraceLinkedActivity<IndexInp
         {
             ActivityAuthority.Checkpoint();
             await SourcePublicationVisibility.WriteRevisionAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId, revision,
-                KeyFamily.RawVector, [(hashKey, [.. hashEntries])], input.SourceInventoryTracked, input.SourceUri, migrationAuthority).ConfigureAwait(false);
+                KeyFamily.RawVector, [(hashKey, [.. hashEntries])], input.SourceInventoryTracked, input.SourceUri, migrationAuthority, token: ActivityAuthority.Token).ConfigureAwait(false);
         }
         else
         {
             ActivityAuthority.Checkpoint();
             await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, hashKey, [.. hashEntries],
-                input.SourceInventoryTracked, input.CaseId, input.SourceUri, migrationAuthority: migrationAuthority, family: KeyFamily.RawVector).ConfigureAwait(false);
+                input.SourceInventoryTracked, input.CaseId, input.SourceUri, migrationAuthority: migrationAuthority, family: KeyFamily.RawVector, token: ActivityAuthority.Token).ConfigureAwait(false);
         }
 
         _logger.LogInformation(

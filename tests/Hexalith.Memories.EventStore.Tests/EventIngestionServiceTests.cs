@@ -5,11 +5,19 @@
 
 namespace Hexalith.Memories.EventStore.Tests;
 
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
+
+using Dapr.Workflow;
+using Dapr.Workflow.Client;
+using Dapr.Workflow.Registration;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore;
 
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -562,6 +570,162 @@ public sealed class EventIngestionServiceTests
 
         // A transient maintenance fault is retryable so DAPR redelivers; the upsert is idempotent.
         result.Outcome.ShouldBe(EventIngestionOutcome.ScheduleFailed);
+    }
+
+    [Fact]
+    public async Task DefaultHostService_WithoutAuthenticatedSchedulerOverride_RefusesAcceptanceAndReleasesDedupReservation()
+    {
+        IConfiguration configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["EventStoreIntegration:Routing:Topic"] = "memories-events",
+                ["EventStoreIntegration:Routing:AutoCreateCases"] = "true",
+                ["EventStoreIntegration:Routing:PreflightDedupEnabled"] = "true",
+                ["EventStoreIntegration:Routing:SourceToTenantMap:/enterprise/hr"] = "tenant-1",
+            })
+            .Build();
+        TrackingDedupStore dedup = new();
+        IPubSubDeliveryAdmission admission = Substitute.For<IPubSubDeliveryAdmission>();
+        admission.AdmitAsync(Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(new PubSubDeliveryAdmissionResult("tenant-1", false, null));
+
+        ServiceCollection services = new();
+        services.AddLogging();
+        services.AddSingleton<IPreflightDedupStore>(dedup);
+        services.AddSingleton(admission);
+        services.AddMemoriesEventStoreIntegration(configuration, builder => builder
+            .AddTenantStatusAccessor<ActiveTenantStatusAccessor>()
+            .AddCaseCreationService<StaticCaseCreationService>()
+            .AddAggregateCaseMappingStore<InMemoryAggregateCaseMappingStore>());
+
+        await using ServiceProvider provider = services.BuildServiceProvider();
+        IEventIngestionService service = provider.GetRequiredService<IEventIngestionService>();
+
+        EventIngestionProcessResult first = await service.ProcessAsync(Envelope(), CancellationToken.None);
+
+        first.Outcome.ShouldBe(EventIngestionOutcome.ScheduleFailed);
+        first.Response.Status.ShouldBe("schedule-failed");
+        string expectedKey = EventStoreDedupKey.Build("tenant-1", "case-created-1", "evt-1");
+        dedup.ReservedKeys.ShouldBe([expectedKey]);
+        dedup.ReleasedKeys.ShouldBe([expectedKey]);
+        dedup.IsHeld(expectedKey).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task StandaloneDaprScheduler_UnsignedMappedInput_RefusesBeforeDaprAndReleasesDedupReservation()
+    {
+        using TcpListener probe = new(IPAddress.Loopback, 0);
+        probe.Start();
+        int port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        await using DaprWorkflowClient workflowClient = new DaprWorkflowClientBuilder()
+            .UseGrpcEndpoint($"http://127.0.0.1:{port}")
+            .Build();
+        DaprEventIngestionWorkflowScheduler scheduler = new(workflowClient);
+        TrackingDedupStore dedup = new();
+        TenantEventRoutingOptions opts = new() { Topic = "t", PreflightDedupEnabled = true };
+        IOptionsMonitor<TenantEventRoutingOptions> optionsMonitor = Substitute.For<IOptionsMonitor<TenantEventRoutingOptions>>();
+        optionsMonitor.CurrentValue.Returns(opts);
+        ITenantEventRouter router = Substitute.For<ITenantEventRouter>();
+        router.ResolveAsync(Arg.Any<string>(), Arg.Any<CloudEventEnvelope>(), Arg.Any<CancellationToken>())
+            .Returns(TenantEventRouteResolution.Accepted(Route));
+        IPubSubDeliveryAdmission admission = Substitute.For<IPubSubDeliveryAdmission>();
+        admission.AdmitAsync(Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(new PubSubDeliveryAdmissionResult(Route.TenantId, false, null));
+        EventIngestionService service = new(
+            router,
+            scheduler,
+            dedup,
+            Substitute.For<ISearchIndexMaintenance>(),
+            Substitute.For<IEventIngestionTelemetry>(),
+            optionsMonitor,
+            NullLogger<EventIngestionService>.Instance,
+            admission);
+
+        EventIngestionProcessResult result = await service.ProcessAsync(Envelope(), CancellationToken.None);
+
+        result.Outcome.ShouldBe(EventIngestionOutcome.ScheduleFailed);
+        result.Response.Reason.ShouldNotBeNull().ShouldContain("requires explicit workflow authority");
+        probe.Pending().ShouldBeFalse();
+        string expectedKey = EventStoreDedupKey.Build(Route.TenantId, Route.CaseId, "evt-1");
+        dedup.ReservedKeys.ShouldBe([expectedKey]);
+        dedup.ReleasedKeys.ShouldBe([expectedKey]);
+        dedup.IsHeld(expectedKey).ShouldBeFalse();
+
+        IngestionInput whitespaceAuthority = new()
+        {
+            TenantId = Route.TenantId,
+            CaseId = Route.CaseId,
+            SourceUri = "event://source",
+            ContentType = "application/json",
+            SourceType = SourceType.Event,
+            IngestedBy = "eventstore",
+            WorkflowAuthority = "   ",
+        };
+        await Should.ThrowAsync<UnauthorizedAccessException>(() =>
+            scheduler.ScheduleAsync(expectedKey, whitespaceAuthority, CancellationToken.None));
+        probe.Pending().ShouldBeFalse();
+    }
+
+    private sealed class ActiveTenantStatusAccessor : ITenantStatusAccessor
+    {
+        public Task<EventStoreTenantStatus?> GetStatusAsync(string tenantId, CancellationToken cancellationToken)
+            => Task.FromResult<EventStoreTenantStatus?>(EventStoreTenantStatus.Active);
+    }
+
+    private sealed class StaticCaseCreationService : ICaseCreationService
+    {
+        public Task<string> CreateCaseAsync(string tenantId, string caseName, CancellationToken cancellationToken)
+            => Task.FromResult("case-created-1");
+    }
+
+    private sealed class InMemoryAggregateCaseMappingStore : IAggregateCaseMappingStore
+    {
+        private readonly Dictionary<string, string> _cases = new(StringComparer.Ordinal);
+
+        public Task<string?> GetCaseIdAsync(string tenantId, string aggregateType, CancellationToken cancellationToken)
+            => Task.FromResult(_cases.TryGetValue($"{tenantId}:{aggregateType}", out string? caseId) ? caseId : null);
+
+        public Task<long> GetAggregateCountAsync(string tenantId, CancellationToken cancellationToken)
+            => Task.FromResult((long)_cases.Count);
+
+        public Task<bool> TryAcquireCreationLockAsync(string tenantId, string aggregateType, TimeSpan leaseTtl, CancellationToken cancellationToken)
+            => Task.FromResult(true);
+
+        public Task ReleaseCreationLockAsync(string tenantId, string aggregateType, CancellationToken cancellationToken)
+            => Task.CompletedTask;
+
+        public Task<bool> TryStoreCaseIdAsync(string tenantId, string aggregateType, string caseId, CancellationToken cancellationToken)
+            => Task.FromResult(_cases.TryAdd($"{tenantId}:{aggregateType}", caseId));
+
+        public Task<long> DeleteCaseMappingsAsync(string tenantId, string caseId, CancellationToken cancellationToken)
+            => Task.FromResult(0L);
+
+        public Task DeleteAllTenantDataAsync(string tenantId, CancellationToken cancellationToken)
+            => Task.CompletedTask;
+    }
+
+    private sealed class TrackingDedupStore : IPreflightDedupStore
+    {
+        private readonly HashSet<string> _held = new(StringComparer.Ordinal);
+
+        public List<string> ReservedKeys { get; } = [];
+
+        public List<string> ReleasedKeys { get; } = [];
+
+        public bool IsHeld(string dedupKey) => _held.Contains(dedupKey);
+
+        public Task<PreflightReservationResult> TryReserveAsync(string dedupKey, TimeSpan ttl, CancellationToken cancellationToken)
+        {
+            ReservedKeys.Add(dedupKey);
+            return Task.FromResult(_held.Add(dedupKey) ? PreflightReservationResult.Reserved : PreflightReservationResult.Duplicate);
+        }
+
+        public Task ReleaseAsync(string dedupKey, CancellationToken cancellationToken)
+        {
+            ReleasedKeys.Add(dedupKey);
+            _held.Remove(dedupKey);
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class ReleaseFailureDedupStore : IPreflightDedupStore

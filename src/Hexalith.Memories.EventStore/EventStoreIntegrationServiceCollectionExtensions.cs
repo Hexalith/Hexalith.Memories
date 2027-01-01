@@ -85,7 +85,7 @@ public static class EventStoreIntegrationServiceCollectionExtensions
             .AddControllers()
             .AddApplicationPart(typeof(EventIngestionController).Assembly);
 
-        services.TryAddSingleton<IEventIngestionWorkflowScheduler, DaprEventIngestionWorkflowScheduler>();
+        services.TryAddSingleton<IEventIngestionWorkflowScheduler, MissingEventIngestionWorkflowScheduler>();
         services.TryAddSingleton<ITenantStatusAccessor, MissingTenantStatusAccessor>();
         services.TryAddSingleton<ICaseCreationService, MissingCaseCreationService>();
         services.TryAddSingleton<ISearchIndexMaintenance, MissingSearchIndexMaintenance>();

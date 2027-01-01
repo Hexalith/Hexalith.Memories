@@ -6,12 +6,14 @@
 namespace Hexalith.Memories.Server.Ingestion;
 
 using System.Globalization;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 
 using Dapr.Client;
 
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Activities.Indexing;
+using Hexalith.Memories.Server.Authentication.Durable;
 
 using Microsoft.Extensions.Options;
 
@@ -90,6 +92,17 @@ public sealed class DaprWorkflowPayloadStore : IWorkflowPayloadStore
         WorkflowPayloadStoreEntry entry = new(reference, bytes, now, now.AddSeconds(ttlSeconds));
 
         string? writeId = _ledger is null ? null : await _ledger.BeginAsync(reference, cancellationToken).ConfigureAwait(false);
+        Exception? stopped = TryGetAuthorityStop(cancellationToken);
+        if (stopped is not null)
+        {
+            if (_ledger is not null && writeId is not null)
+            {
+                await _ledger.CancelUnsubmittedWriteAsync(reference, writeId).ConfigureAwait(false);
+            }
+
+            ExceptionDispatchInfo.Capture(stopped).Throw();
+        }
+
         await _daprClient.SaveStateAsync(
             _options.StateStoreName,
             BuildStateKey(reference),
@@ -100,7 +113,9 @@ public sealed class DaprWorkflowPayloadStore : IWorkflowPayloadStore
             },
             cancellationToken: cancellationToken).ConfigureAwait(false);
 
-        if (_ledger is not null) { await _ledger.CompleteWriteAsync(reference, writeId!, cancellationToken).ConfigureAwait(false); }
+        if (_ledger is not null) { await _ledger.CompleteWriteAsync(reference, writeId!, CancellationToken.None).ConfigureAwait(false); }
+        ActivityAuthority.Checkpoint();
+        cancellationToken.ThrowIfCancellationRequested();
         if (_ledger is not null && await _ledger.IsFencedAsync(tenantId, memoryUnitId, cancellationToken).ConfigureAwait(false))
         {
             await DeleteAsync(reference, cancellationToken).ConfigureAwait(false);
@@ -166,6 +181,28 @@ public sealed class DaprWorkflowPayloadStore : IWorkflowPayloadStore
             if (remaining is not null) { throw new InvalidOperationException("workflow-payload-delete-not-observed"); }
             await _ledger.RemoveAsync(reference, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    private static Exception? TryGetAuthorityStop(CancellationToken token)
+    {
+        if (token.IsCancellationRequested)
+        {
+            return new OperationCanceledException(token);
+        }
+
+        if (ActivityAuthority.IsExecuting)
+        {
+            try
+            {
+                ActivityAuthority.Checkpoint();
+            }
+            catch (Exception error) when (ActivityAuthority.IsCheckpointFailure(error))
+            {
+                return error;
+            }
+        }
+
+        return null;
     }
 
     private static string BuildStateKey(WorkflowPayloadReference reference)

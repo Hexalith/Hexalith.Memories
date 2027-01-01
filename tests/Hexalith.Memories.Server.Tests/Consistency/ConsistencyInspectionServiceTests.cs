@@ -204,7 +204,7 @@ public class ConsistencyInspectionServiceTests
         IGraphQueryBuilder builder = CreateMockBuilder();
         ConsistencyInspectionService service = new(
             new RedisConsistencyDocumentStoreAdapter(redis),
-            new FalkorDbConsistencyGraphStoreAdapter(CreateFalkorMultiplexer(nodeExists: false), builder),
+            new FalkorDbConsistencyGraphStoreAdapter(CreateFalkorMultiplexer(nodeExists: false), builder, redis),
             Substitute.For<ILogger<ConsistencyInspectionService>>());
 
         ConsistencyInspectionResult result = await service.InspectAsync(TestTenantId, legacyAlias, CancellationToken.None);
@@ -395,7 +395,7 @@ public class ConsistencyInspectionServiceTests
 
         ConsistencyInspectionService service = new(
             new RedisConsistencyDocumentStoreAdapter(redis),
-            new FalkorDbConsistencyGraphStoreAdapter(CreateFalkorMultiplexer(nodeExists: true), CreateMockBuilder()),
+            new FalkorDbConsistencyGraphStoreAdapter(CreateFalkorMultiplexer(nodeExists: true), CreateMockBuilder(), redis),
             Substitute.For<ILogger<ConsistencyInspectionService>>());
 
         ConsistencyInspectionResult result = await service.InspectAsync(TestTenantId, ValidUlid, CancellationToken.None);
@@ -447,7 +447,7 @@ public class ConsistencyInspectionServiceTests
 
         return new ConsistencyInspectionService(
             new RedisConsistencyDocumentStoreAdapter(redis),
-            new FalkorDbConsistencyGraphStoreAdapter(falkorMux, effectiveBuilder),
+            new FalkorDbConsistencyGraphStoreAdapter(falkorMux, effectiveBuilder, redis),
             Substitute.For<ILogger<ConsistencyInspectionService>>());
     }
 
@@ -458,7 +458,7 @@ public class ConsistencyInspectionServiceTests
 
         return new ConsistencyInspectionService(
             new RedisConsistencyDocumentStoreAdapter(redis),
-            new FalkorDbConsistencyGraphStoreAdapter(CreateFalkorMultiplexer(nodeExists: false), builder),
+            new FalkorDbConsistencyGraphStoreAdapter(CreateFalkorMultiplexer(nodeExists: false), builder, redis),
             Substitute.For<ILogger<ConsistencyInspectionService>>());
     }
 

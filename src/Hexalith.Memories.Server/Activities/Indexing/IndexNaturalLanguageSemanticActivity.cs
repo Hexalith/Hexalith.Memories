@@ -125,13 +125,13 @@ public sealed class IndexNaturalLanguageSemanticActivity : WorkflowTraceLinkedAc
         {
             ActivityAuthority.Checkpoint();
             await SourcePublicationVisibility.WriteRevisionAsync(db, input.TenantId, input.CaseId, input.MemoryUnitId, revision,
-                KeyFamily.NaturalLanguageVector, [(hashKey, [.. hashEntries])], input.SourceInventoryTracked, input.SourceUri, migrationAuthority: migrationAuthority, expectedRetryPayload: expectedPayload).ConfigureAwait(false);
+                KeyFamily.NaturalLanguageVector, [(hashKey, [.. hashEntries])], input.SourceInventoryTracked, input.SourceUri, migrationAuthority: migrationAuthority, expectedRetryPayload: expectedPayload, token: ActivityAuthority.Token).ConfigureAwait(false);
         }
         else
         {
             ActivityAuthority.Checkpoint();
             await SourcePublicationVisibility.WriteAsync(db, input.TenantId, input.MemoryUnitId, hashKey, [.. hashEntries],
-                input.SourceInventoryTracked, caseId: input.CaseId, expectedRetryPayload: expectedPayload, migrationAuthority: migrationAuthority, family: KeyFamily.NaturalLanguageVector).ConfigureAwait(false);
+                input.SourceInventoryTracked, caseId: input.CaseId, expectedRetryPayload: expectedPayload, migrationAuthority: migrationAuthority, family: KeyFamily.NaturalLanguageVector, token: ActivityAuthority.Token).ConfigureAwait(false);
         }
 
         _logger.LogInformation(

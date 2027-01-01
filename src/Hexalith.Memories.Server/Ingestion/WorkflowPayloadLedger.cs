@@ -1,7 +1,9 @@
 namespace Hexalith.Memories.Server.Ingestion;
 
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Hexalith.Memories.Server.Authentication.Durable;
 using StackExchange.Redis;
 
 /// <summary>Retains bounded claim-check identities before save so failed compensation cannot orphan producer payload bytes.</summary>
@@ -16,14 +18,41 @@ internal sealed class WorkflowPayloadLedger(IConnectionMultiplexer redis)
         string json = JsonSerializer.Serialize(reference);
         string writeId = Guid.NewGuid().ToString("N");
         if (json.Length > 16384) { throw new InvalidOperationException("workflow-payload-ledger-reference-bound"); }
+        ActivityAuthority.Checkpoint();
+        token.ThrowIfCancellationRequested();
+        // Do not abandon the Redis reply before observing whether our exact writeId was persisted:
+        // a late HSET would otherwise block purge even though Dapr SaveStateAsync never started.
         long result = (long)await TenantIngestionOwnership.WriteAsync(redis.GetDatabase(), reference.TenantId, Retain,
             [(RedisKey)Key(reference.TenantId, reference.MemoryUnitId), (RedisKey)FenceKey(reference.TenantId, reference.MemoryUnitId), (RedisKey)PendingKey(reference.TenantId, reference.MemoryUnitId), (RedisKey)TenantIngestionOwnership.PayloadUnits(reference.TenantId)],
             [(RedisValue)json, (RedisValue)writeId, (RedisValue)reference.MemoryUnitId,
-                TenantIngestionOwnership.SourceFences(reference.TenantId), SourceFence(reference)], token,
+                TenantIngestionOwnership.SourceFences(reference.TenantId), SourceFence(reference)], CancellationToken.None,
             precondition: "if redis.call('EXISTS',KEYS[#KEYS])==1 or redis.call('SISMEMBER',ARGV[4],ARGV[5])==1 then return -1 end",
             readOnlyKey: SourcePublicationVisibility.Tombstone(reference.TenantId, reference.MemoryUnitId)).ConfigureAwait(false);
-        if (result != 1) { throw new InvalidOperationException(result == -1 ? "workflow-payload-unit-erased" : "workflow-payload-ledger-capacity"); }
+        if (result != 1)
+        {
+            token.ThrowIfCancellationRequested();
+            throw new InvalidOperationException(result == -1 ? "workflow-payload-unit-erased" : "workflow-payload-ledger-capacity");
+        }
+
+        Exception? stopped = TryGetAuthorityStop(token);
+        if (stopped is not null)
+        {
+            await CancelUnsubmittedWriteAsync(reference, writeId).ConfigureAwait(false);
+            ExceptionDispatchInfo.Capture(stopped).Throw();
+        }
+
         return writeId;
+    }
+
+    /// <summary>Settles only an exact reservation whose Dapr save was never submitted.</summary>
+    internal async Task CancelUnsubmittedWriteAsync(WorkflowPayloadReference reference, string writeId)
+    {
+        const string cancel = "if redis.call('HGET',KEYS[1],ARGV[1])~=ARGV[2] then return 0 end return redis.call('HDEL',KEYS[1],ARGV[1])";
+        await redis.GetDatabase().ScriptEvaluateAsync(cancel,
+            [(RedisKey)PendingKey(reference.TenantId, reference.MemoryUnitId)],
+            [(RedisValue)writeId, (RedisValue)JsonSerializer.Serialize(reference)])
+            .WaitAsync(TimeSpan.FromSeconds(10))
+            .ConfigureAwait(false);
     }
 
     /// <summary>Settles only a writer whose Dapr save returned an affirmative acknowledgement; ambiguous completions remain retained.</summary>
@@ -32,8 +61,30 @@ internal sealed class WorkflowPayloadLedger(IConnectionMultiplexer redis)
         const string complete = "if redis.call('HGET',KEYS[2],ARGV[1])~=ARGV[2] then return 0 end redis.call('SADD',KEYS[1],ARGV[2]); redis.call('HDEL',KEYS[2],ARGV[1]); return 1";
         if ((long)await redis.GetDatabase().ScriptEvaluateAsync(complete,
             [(RedisKey)Key(reference.TenantId, reference.MemoryUnitId), (RedisKey)PendingKey(reference.TenantId, reference.MemoryUnitId)],
-            [(RedisValue)writeId, (RedisValue)JsonSerializer.Serialize(reference)]).WaitAsync(token).ConfigureAwait(false) != 1)
+            [(RedisValue)writeId, (RedisValue)JsonSerializer.Serialize(reference)]).WaitAsync(TimeSpan.FromSeconds(10), token).ConfigureAwait(false) != 1)
         { throw new InvalidOperationException("workflow-payload-write-provenance-mismatch"); }
+    }
+
+    private static Exception? TryGetAuthorityStop(CancellationToken token)
+    {
+        if (token.IsCancellationRequested)
+        {
+            return new OperationCanceledException(token);
+        }
+
+        if (ActivityAuthority.IsExecuting)
+        {
+            try
+            {
+                ActivityAuthority.Checkpoint();
+            }
+            catch (Exception error) when (ActivityAuthority.IsCheckpointFailure(error))
+            {
+                return error;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>Subtracts only an exact reference after independent physical absence.</summary>
