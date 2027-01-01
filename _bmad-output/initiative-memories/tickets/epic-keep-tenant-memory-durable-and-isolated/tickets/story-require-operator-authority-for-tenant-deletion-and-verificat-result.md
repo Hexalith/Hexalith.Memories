@@ -1,7 +1,7 @@
 ---
 title: "Require operator authority for tenant deletion and verification"
 ticket: 48
-status: built
+status: done
 baseline_revision: "9e9d331ee9da09326463a24cf2a3a0a5329178fc"
 interactive: true
 review: "medium"
@@ -47,7 +47,7 @@ Ran in disposable copies with `run-with-temp` and the repository SDK. The fixtur
 - `dotnet build Hexalith.Memories.slnx --configuration Release --nologo -v:q` completed with zero errors and zero warnings.
 - `bash ./tools/test.sh --filter "Category!=Integration" --configuration Release --no-build --coverage --results-directory TestResults/test-unit-contract` passed 7,677 tests across nine projects.
 - `python3 tools/validate-coverage.py --results-directory TestResults/test-unit-contract --config tests/tooling/coverage_gate/line-coverage-gate.json` reported 46,320 of 54,869 lines covered (84.42%). The threshold is 76.50%.
-- NOT VERIFIED — unrelated integration suites and remote CI.
+- [Release CI on 5412bc79](https://github.com/Hexalith/Hexalith.Memories/actions/runs/53120643000/job/164494879339) passed on 2027-01-01. The integration project reported 1,306 passes, four existing skips and zero failures. See the [closure audit](#closure-audit-2027-01-01).
 
 ## Review
 
@@ -72,6 +72,7 @@ Applicable — Story 34.48 modifies Dapr workflow orchestration (`TenantDeletion
 | 2026-12-31 | `create-story` | Policy adoption baseline recorded during full code review (baseline `9e9d331ee9da09326463a24cf2a3a0a5329178fc`, owner Administrator). Prior phase deltas are not reconstructed. | Baseline not re-run at `9e9d331e` (owner: Administrator; historical commit baseline; reopen trigger: full regression verification). | `matched 40/40` forward-looking `## File Scope` (`git diff --name-status --no-renames -z 9e9d331ee9da09326463a24cf2a3a0a5329178fc af74487dc59f1ab260836c23551db0d87920ce39`). |
 | 2026-12-31 | `dev-story` | Implemented Story 34.48 operator authority for tenant deletion and verification (`f5a0fba9`, `af74487d`). | Prior `dev-story` recorded: 280 focused Server cases, 30 integration cases, 7,677 Release non-integration tests across 9 projects (`bash ./tools/test.sh --filter "Category!=Integration" --configuration Release --no-build --coverage --results-directory TestResults/test-unit-contract`). Phase delta vs `9e9d331e` not separately snapshotted. | `matched 40/40` (`git diff --name-status --no-renames -z 9e9d331ee9da09326463a24cf2a3a0a5329178fc af74487dc59f1ab260836c23551db0d87920ce39`). |
 | 2026-12-31 | `code-review` | Medium sharded 6-lens review of `9e9d331e..af74487d`; applied final recommendation (3 decisions resolved, 18 patches applied, 1 pre-existing sibling deferred to `deferred-work.md`). Added `MemoriesAggregateAdapterTests.DeletionCommands_PinCurrentServerEnforcedGatewayBoundary`, legacy/bound deletion guards and tests, `FirstWrite`/empty-ETag reservation hardening, deterministic pre-command clear, post-EventStore freshness check, `GetTenantRegistryActivity.RunAsync` null-on-mismatch + `IsDeletionEvidenceValid`, `TenantDiagnosticsEndpoints` deadline `RpcException(Cancelled)` handling, `route-surface.md` update, and ledger/checklist/anchor repairs. Note: uncommitted Story 34.46 changes also exist concurrently in the working tree (external lane, not absorbed into 34.48 delta). | Focused Debug xUnit v3 runs (post-patch): `DomainService.Tests` `MemoriesAggregateAdapterTests` 22/22 passed (+1 method), `EventStore.Tests` `AggregateCommandHandlerTests` 38/38 passed (+5 theory cases), `Server.Tests` 7 classes 306/306 passed (+26 cases vs prior 280-case run; 305/306 first run then `TenantRegistryServiceTests` 81/81 after mock `GetStateAsync` stub). Release solution suite not re-run after patches (concurrent Story 34.46 WIP in working tree). | `matched 41/41` cumulative Story 34.48 files (40 from `9e9d331e..af74487d` + `tests/Hexalith.Memories.DomainService.Tests/MemoriesAggregateAdapterTests.cs`). |
+| 2027-01-01 | `code-review` | Verified the final review patches against green Release CI. Closure added no product code or tests. | The same three selections passed 22 + 38 + 306 = 366 cases. Review delta +0. The four integration classes passed all 30 cases. See the [closure audit](#closure-audit-2027-01-01) for discovery units. | Matched 41/41 owned files against the implementation and review patches. |
 
 ## File List
 
@@ -171,6 +172,15 @@ Reviewed `9e9d331ee9da09326463a24cf2a3a0a5329178fc..af74487dc59f1ab260836c23551d
 - **Remediation Runtime Checklist:** PASS — Categories 1, 3, 4, 5 evidenced above; Category 2 N/A.
 - **Historical Slice Guard:** PASS — `tickets.toml` (`id = 48`) carries `Historical Context Classification` and `Slice Proof`.
 - **Epic AC Verification:** PASS — anchors corrected and `## Review` telemetry claim qualified; absence of `tools/tenant-isolation-surfaces.txt` and `tools/check-tenant-isolation-evidence.py` re-verified live.
+
+#### Closure audit 2027-01-01
+
+The user requested completion after green CI. [Run 53120643000](https://github.com/Hexalith/Hexalith.Memories/actions/runs/53120643000) passed at `5412bc797c22d4877535f1dbd1cd701e2905fb01`. This closes the operator initiation and verification slice. The workflow and background authority changes remain separate reviews.
+
+- **C1 passed.** Compared `git diff --name-status --no-renames -z 9e9d331e af74487d --` and `git diff --name-status --no-renames -z af74487d 5412bc79 -- tests/Hexalith.Memories.DomainService.Tests/MemoriesAggregateAdapterTests.cs` against the cumulative list in both directions. All 40 original paths and the additional review test from `6aad6e5a` match. The concurrent workflow and background changes belong to 34.46 and 34.47.
+- **C2 passed.** Built the Release solution in a disposable copy at `5412bc79`. For each test project, selected every class in the file list with `DiffEngine_Disabled=true dotnet exec tests/<project>/bin/Release/net11.0/<project>.dll -class <fully-qualified-class> … -list tests`. Repeated the selection with `-reporter verbose` for the four non-integration projects. Contracts, DomainService, EventStore and Server discovered 4, 11, 29 and 132 test names respectively. They executed 4, 22, 41 and 306 cases respectively with no skips or failures. The 41 EventStore cases include 38 aggregate handler and three grant amendment cases. Discovery names and expanded theory cases are separate units.
+- **Cross-tenant evidence passed.** The Release integration TRX from the local rerun contained 30 passes for the four classes in [Cross-Tenant Negative Evidence](#cross-tenant-negative-evidence), including the matching-tenant refusal and successful operator deletion. That run included the local pending-state change and failed separately on Google provider restart. The green GitHub run covered the complete committed integration project.
+- **C3, C4 and C6 passed.** `uv run _bmad/method/scripts/tickets.py --project-root . find 34.48` resolved this result to ticket 48, previously `built`. The user requested the transition to `done` on green CI. The three prior phases and all review chunks are complete. No checkpoint is pending. The recorded sibling deferral remains outside this slice.
 
 #### Rejected
 

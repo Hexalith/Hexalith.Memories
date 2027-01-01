@@ -5,6 +5,7 @@
 
 namespace Hexalith.Memories.Server.Authentication.Durable;
 
+using Hexalith.EventStore.ServiceDefaults.Routing;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.EventStore.Domain.Aggregates;
 using Hexalith.Memories.Server.Activities.Cases;
@@ -15,12 +16,14 @@ using Hexalith.Memories.Server.Tenants;
 using Hexalith.Memories.Server.Workflows;
 
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.Options;
 
 /// <summary>Checks live authority outside the deterministic orchestrator and returns only its remaining lifetime.</summary>
 internal sealed class WorkflowAuthority(
     IDataProtectionProvider protection, CommittedTenantAdmissionReader tenants, TrustedInternalAdmission workloads,
     IOperatorIdentityArtifactReader artifacts, TimeProvider clock,
-    Func<string, CommittedTenantAdmissionState?>? developmentCommits = null)
+    Func<string, CommittedTenantAdmissionState?>? developmentCommits = null,
+    IOptions<RouteCatalogHostOptions>? catalog = null)
 {
     /// <summary>Validates an exact workflow execution before replay or activity dispatch.</summary>
     internal async Task<TimeSpan> RequireAsync(string name, string instanceId, object? owner, CancellationToken token, bool renew = false)
@@ -44,6 +47,23 @@ internal sealed class WorkflowAuthority(
         if (renew && (binding.AppId is not null || binding.Operator is not null))
         {
             artifacts.InvalidateCache();
+        }
+
+        // Development binds the host's route catalog after ApplicationStarted. Dapr can
+        // resume work earlier. Wait only for that initial binding, never for a new grant.
+        if (!renew && binding.Operator is null && developmentCommits is null
+            && catalog?.Value is { DevelopmentFixture: true, Identity: null } routes)
+        {
+            long started = clock.GetTimestamp();
+            while (routes.Identity is null)
+            {
+                if (clock.GetElapsedTime(started) >= TimeSpan.FromSeconds(5))
+                {
+                    throw WorkflowBinding.Denied();
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(50), clock, token).ConfigureAwait(false);
+            }
         }
 
         DateTimeOffset now;

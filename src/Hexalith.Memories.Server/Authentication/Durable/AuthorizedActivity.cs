@@ -35,6 +35,21 @@ internal sealed class AuthorizedActivity<T>(IServiceProvider services) : IWorkfl
 
         var client = services.GetRequiredService<IDaprWorkflowClient>();
         WorkflowState? state = await client.GetWorkflowStateAsync(id, true, context.CancellationToken).ConfigureAwait(false);
+        // Dapr can deliver the first activity before the scheduling transition is visible.
+        // Re-read once for the same execution. Pending alone never authorizes work.
+        if (state is { RuntimeStatus: WorkflowRuntimeStatus.Pending } pending)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(50), context.CancellationToken).ConfigureAwait(false);
+            state = await client.GetWorkflowStateAsync(id, true, context.CancellationToken).ConfigureAwait(false);
+            // The initial placeholder has neither a name nor a creation time. If either
+            // was already published, refuse any change of execution during the read.
+            bool placeholder = string.IsNullOrEmpty(pending.WorkflowName) && pending.CreatedAt == default;
+            if (state is null || (!placeholder && (state.CreatedAt != pending.CreatedAt || state.WorkflowName != pending.WorkflowName)))
+            {
+                throw WorkflowBinding.Denied();
+            }
+        }
+
         if (state is not { IsWorkflowRunning: true, WorkflowName: { } name })
         {
             throw WorkflowBinding.Denied();

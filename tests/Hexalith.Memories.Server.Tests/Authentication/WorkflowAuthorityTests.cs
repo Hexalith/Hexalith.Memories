@@ -17,6 +17,7 @@ using Dapr.Workflow;
 
 using Hexalith.EventStore.Client.Streams;
 using Hexalith.EventStore.Contracts.Identity;
+using Hexalith.EventStore.ServiceDefaults.Routing;
 using Hexalith.EventStore.Contracts.Streams;
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.Server.Activities.Cases;
@@ -42,6 +43,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 
 using NSubstitute;
@@ -217,6 +219,46 @@ public sealed class WorkflowAuthorityTests
         SetTenant(Stream(Registration([])));
         await Should.ThrowAsync<UnauthorizedAccessException>(() => activity.RunAsync(context, payload));
         await _source.Received(1).ReadAsync(Arg.Any<AggregateIdentity>(), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData(WorkflowRuntimeStatus.Running, false, false, false)]
+    [InlineData(WorkflowRuntimeStatus.Running, true, false, false)]
+    [InlineData(WorkflowRuntimeStatus.Pending, true, false, false)]
+    [InlineData(WorkflowRuntimeStatus.Failed, true, false, false)]
+    [InlineData(WorkflowRuntimeStatus.Running, false, true, false)]
+    [InlineData(WorkflowRuntimeStatus.Running, true, false, true)]
+    public async Task PendingFirstDeliveryRequiresTheSameRunningOwner(
+        WorkflowRuntimeStatus next, bool placeholder, bool replaced, bool foreign)
+    {
+        var owner = Input() with { WorkflowAuthority = new WorkflowBinding(Tenant, "alice").Seal(_keys, Workflow, Run) };
+        SetTenant(Stream(Registration([]), Status(TenantStatus.Active)));
+        DateTime created = DateTime.UtcNow;
+        _client.GetWorkflowStateAsync(Run, true, Arg.Any<CancellationToken>()).Returns(
+            State(owner, WorkflowRuntimeStatus.Pending, placeholder ? DateTime.MinValue : created, placeholder ? string.Empty : Workflow),
+            State(foreign ? owner with { TenantId = "tenant-b" } : owner, next, replaced ? created.AddSeconds(1) : created));
+        var services = new ServiceCollection().AddLogging();
+        services.AddSingleton(_client);
+        services.AddSingleton(Gate());
+        services.AddSingleton<TimeProvider>(_clock);
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        services.AddSingleton(Substitute.For<IHostEnvironment>());
+        using var provider = services.BuildServiceProvider();
+        var activity = new AuthorizedActivity<PauseSourceInventoryProducerActivity>(provider);
+        var context = Substitute.For<WorkflowActivityContext>();
+        context.InstanceId.Returns(Run);
+        if (next == WorkflowRuntimeStatus.Running && !replaced && !foreign)
+        {
+            (await activity.RunAsync(context, Run)).ShouldBe(true);
+            await _source.Received(1).ReadAsync(Arg.Any<AggregateIdentity>(), Arg.Any<CancellationToken>());
+        }
+        else
+        {
+            await Should.ThrowAsync<UnauthorizedAccessException>(() => activity.RunAsync(context, Run));
+            _source.ReceivedCalls().ShouldBeEmpty();
+        }
+
+        await _client.Received(2).GetWorkflowStateAsync(Run, true, Arg.Any<CancellationToken>());
     }
 
     [Theory]
@@ -538,10 +580,60 @@ public sealed class WorkflowAuthorityTests
             new TrustedInternalAdmission(_lookup, new(() => _source, _clock), _clock));
     }
 
-    private WorkflowAuthority Gate()
+    [Theory]
+    [InlineData("active")]
+    [InlineData("revoked")]
+    [InlineData("timeout")]
+    [InlineData("canceled")]
+    public async Task ResumedWorkflowWaitsForDevelopmentCatalogBeforeReadingCurrentAuthority(string scenario)
+    {
+        var catalog = new RouteCatalogHostOptions { DevelopmentFixture = true, Profile = "Development" };
+        var owner = Input() with { WorkflowAuthority = new WorkflowBinding(Tenant, "alice").Seal(_keys, Workflow, Run) };
+        SetTenant(Stream(Registration([]), Status(TenantStatus.Active)));
+        using var cancellation = new CancellationTokenSource();
+        Task<TimeSpan> resume = Gate(catalog).RequireAsync(Workflow, Run, owner, cancellation.Token);
+        resume.IsCompleted.ShouldBeFalse();
+        _source.ReceivedCalls().ShouldBeEmpty();
+        if (scenario == "canceled")
+        {
+            cancellation.Cancel();
+            await Should.ThrowAsync<OperationCanceledException>(() => resume);
+            _source.ReceivedCalls().ShouldBeEmpty();
+            return;
+        }
+
+        if (scenario == "timeout")
+        {
+            _clock.Advance(TimeSpan.FromSeconds(5));
+            await Should.ThrowAsync<UnauthorizedAccessException>(() => resume);
+            _source.ReceivedCalls().ShouldBeEmpty();
+            return;
+        }
+
+        if (scenario == "revoked")
+        {
+            SetTenant(Stream(Registration([])));
+        }
+
+        catalog.Identity = new("host", "app", "inventory", "topology", "authentication");
+        _clock.Advance(TimeSpan.FromMilliseconds(100));
+        if (scenario == "active")
+        {
+            (await resume).ShouldBeGreaterThan(TimeSpan.Zero);
+        }
+        else
+        {
+            await Should.ThrowAsync<UnauthorizedAccessException>(() => resume);
+        }
+
+        await _source.Received(1).ReadAsync(Arg.Any<AggregateIdentity>(), Arg.Any<CancellationToken>());
+    }
+
+    private WorkflowAuthority Gate(RouteCatalogHostOptions? catalog = null)
     {
         var tenants = new CommittedTenantAdmissionReader(() => _source, _clock);
-        return new(_keys, tenants, new(_lookup, tenants, _clock), _artifacts, _clock);
+        return new(_keys, tenants, new(_lookup, tenants, _clock), _artifacts, _clock,
+            catalog: catalog is null ? null : Options.Create(catalog));
     }
 
     private void SetTenant(AuthoritativeEventStream? stream)
@@ -571,13 +663,17 @@ public sealed class WorkflowAuthorityTests
         ContentType = "text/plain", ContentBytes = [42], IngestedBy = "audit-only",
     };
 
-    private static WorkflowState State(IngestionInput input)
+    private static WorkflowState State(IngestionInput input, WorkflowRuntimeStatus status = WorkflowRuntimeStatus.Running,
+        DateTime? created = null, string name = Workflow)
     {
         var serializer = new JsonDaprSerializer(MemoriesJsonContext.Options);
         Type type = Type.GetType("Dapr.Workflow.Client.WorkflowMetadata, Dapr.Workflow", true)!;
-        object metadata = Activator.CreateInstance(type, Run, Workflow, WorkflowRuntimeStatus.Running,
-            DateTime.UtcNow, DateTime.UtcNow, serializer)!;
-        type.GetProperty("SerializedInput")!.SetValue(metadata, serializer.Serialize(input));
+        object metadata = Activator.CreateInstance(type, Run, name, status,
+            created ?? DateTime.UtcNow, DateTime.UtcNow, serializer)!;
+        if (name.Length > 0)
+        {
+            type.GetProperty("SerializedInput")!.SetValue(metadata, serializer.Serialize(input));
+        }
         return (WorkflowState)Activator.CreateInstance(typeof(WorkflowState), BindingFlags.Instance | BindingFlags.NonPublic, null, [metadata], null)!;
     }
 }
