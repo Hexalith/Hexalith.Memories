@@ -188,6 +188,63 @@ public class TenantMetricsServiceTests
         status.Syntactic.ShouldBe(IndexHealth.Degraded);
     }
 
+    [Fact]
+    public async Task GetIndexSizesAsync_UsesReadOnlyGraphQueryAndParsesCountWithoutCallingWriteQuery()
+    {
+        IDatabase redisDb = Substitute.For<IDatabase>();
+        ConfigureRediSearchInfo(redisDb, IndexSchemaDefinitions.GetSyntacticIndexName(TenantId), up: true, docs: 4);
+        ConfigureRediSearchInfo(redisDb, IndexSchemaDefinitions.GetSemanticIndexName(TenantId), up: true, docs: 4);
+
+        IDatabase falkorDb = Substitute.For<IDatabase>();
+        falkorDb.ExecuteAsync("graph.RO_QUERY", Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>())
+            .Returns(_ => Task.FromResult(CreateFalkorCountResult(17L)));
+
+        IConnectionMultiplexer falkor = Substitute.For<IConnectionMultiplexer>();
+        falkor.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(falkorDb);
+
+        TenantMetricsService service = new(CreateRedis(redisDb), falkor, NullLogger());
+
+        (TenantIndexSizes sizes, TenantIndexStatus status) = await service.GetIndexSizesAsync(TenantId, CancellationToken.None);
+
+        sizes.GraphNodeCount.ShouldBe(17L);
+        status.Graph.ShouldBe(IndexHealth.Ready);
+        await falkorDb.Received(1).ExecuteAsync(
+            "graph.RO_QUERY",
+            Arg.Is<ICollection<object>>(args =>
+                args != null
+                && args.Cast<object>().First().ToString() == TenantId
+                && args.Cast<object>().Any(item => item.ToString()!.Contains("MATCH (n) RETURN count(n)", StringComparison.Ordinal))),
+            Arg.Any<CommandFlags>());
+        await falkorDb.DidNotReceive().ExecuteAsync("graph.QUERY", Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>());
+    }
+
+    [Theory]
+    [InlineData("ERR Invalid graph operation on empty key")]
+    [InlineData("no such graph")]
+    [InlineData("unknown graph")]
+    public async Task GetIndexSizesAsync_WhenFalkorDbReportsMissingGraph_ReportsMissingWithoutCallingWriteQuery(string errorMessage)
+    {
+        IDatabase redisDb = Substitute.For<IDatabase>();
+        redisDb.ExecuteAsync("FT.INFO", Arg.Any<object[]>())
+            .ThrowsAsync(Hexalith.Memories.Server.Tests.RedisExceptionFactory.CreateServerException("no such index"));
+
+        IDatabase falkorDb = Substitute.For<IDatabase>();
+        falkorDb.ExecuteAsync("graph.RO_QUERY", Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>())
+            .ThrowsAsync(Hexalith.Memories.Server.Tests.RedisExceptionFactory.CreateServerException(errorMessage));
+
+        IConnectionMultiplexer falkor = Substitute.For<IConnectionMultiplexer>();
+        falkor.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(falkorDb);
+
+        TenantMetricsService service = new(CreateRedis(redisDb), falkor, NullLogger());
+
+        (TenantIndexSizes sizes, TenantIndexStatus status) = await service.GetIndexSizesAsync(TenantId, CancellationToken.None);
+
+        sizes.GraphNodeCount.ShouldBeNull();
+        status.Graph.ShouldBe(IndexHealth.Missing);
+        await falkorDb.Received(1).ExecuteAsync("graph.RO_QUERY", Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>());
+        await falkorDb.DidNotReceive().ExecuteAsync("graph.QUERY", Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>());
+    }
+
     // GetLastActivityAtAsync
 
     [Fact]
@@ -358,6 +415,26 @@ public class TenantMetricsServiceTests
         falkorDb.Execute(Arg.Any<string>(), Arg.Any<ICollection<object>>(), Arg.Any<CommandFlags>())
             .Returns(_ => throw new RedisConnectionException(ConnectionFailureType.UnableToConnect, StackExchange.Redis.CommandFlags.None, "FalkorDB down"));
         return falkor;
+    }
+
+    private static RedisResult CreateFalkorCountResult(long count)
+    {
+        RedisResult header = RedisResult.Create(
+        [
+            RedisResult.Create([RedisResult.Create(1), RedisResult.Create(new RedisValue("count(n)"))]),
+        ]);
+        RedisResult rows = RedisResult.Create(
+        [
+            RedisResult.Create(
+            [
+                RedisResult.Create([RedisResult.Create(3), RedisResult.Create(count)]),
+            ]),
+        ]);
+        RedisResult statistics = RedisResult.Create(
+        [
+            RedisResult.Create(new RedisValue("Query internal execution time: 0.1 milliseconds")),
+        ]);
+        return RedisResult.Create([header, rows, statistics]);
     }
 
     private static ILogger<TenantMetricsService> NullLogger()

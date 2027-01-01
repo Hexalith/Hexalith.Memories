@@ -5,20 +5,30 @@
 
 namespace Hexalith.Memories.IntegrationTests.Tenants;
 
+using System.Diagnostics.Metrics;
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
+using Dapr.Client;
+
 using Hexalith.Memories.Contracts.V1;
 using Hexalith.Memories.IntegrationTests.Fixtures;
+using Hexalith.Memories.Server.Authentication;
 using Hexalith.Memories.Server.Infrastructure;
+using Hexalith.Memories.Server.Ingestion;
+using Hexalith.Memories.Server.NaturalLanguage;
+using Hexalith.Memories.Server.Telemetry;
 using Hexalith.Memories.Server.Tenants;
 
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 using NFalkorDB;
+
+using NSubstitute;
 
 using Shouldly;
 
@@ -226,6 +236,182 @@ public sealed class TenantDeletionIntegrationTests
         await AssertDeletedGraphStaysAbsentAsync(tenantId);
     }
 
+    [Fact]
+    public async Task DeleteTenant_ConcurrentAndRepeatedMetricsAndSnapshotCache_NeverRecreateGraphOrLeakCrossTenantData()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        string deletedTenant = await ProvisionTenantAsync();
+        string survivingTenant = await ProvisionTenantAsync();
+
+        string deletedCanary = $"delcanary{Guid.NewGuid():N}";
+        string survivingCanary = $"survcanary{Guid.NewGuid():N}";
+
+        string deletedCaseId = await CreateCaseAsync(deletedTenant, "Deleted tenant metrics race case");
+        string survivingCaseId = await CreateCaseAsync(survivingTenant, "Surviving tenant metrics race case");
+
+        _ = await IngestMemoryUnitAsync(deletedTenant, deletedCaseId, $"file:///{deletedCanary}.txt", deletedCanary);
+        _ = await IngestMemoryUnitAsync(survivingTenant, survivingCaseId, $"file:///{survivingCanary}.txt", survivingCanary);
+
+        // Add >500 nodes on the target tenant so TenantDeletionWorkflow runs batched FalkorDB deletion
+        // and finalization, giving a real concurrency window for racing metrics and snapshot refreshes.
+        IDatabase falkorDb = _fixture.FalkorDbConnection.GetDatabase();
+        FalkorDB falkor = new(falkorDb);
+        const int extraNodes = 600;
+        for (int i = 0; i < extraNodes; i++)
+        {
+            await falkor.SelectGraph(deletedTenant).QueryAsync(
+                "CREATE (n:MetricsRaceNode {id: $id, canary: $canary})",
+                new Dictionary<string, object>
+                {
+                    ["id"] = $"race-node-{i}",
+                    ["canary"] = deletedCanary,
+                });
+        }
+
+        await falkor.SelectGraph(survivingTenant).QueryAsync(
+            "CREATE (n:MetricsRaceNode {id: $id, canary: $canary})",
+            new Dictionary<string, object>
+            {
+                ["id"] = "surviving-marker",
+                ["canary"] = survivingCanary,
+            });
+
+        TenantMetricsService metrics = new(
+            _fixture.RedisConnection,
+            _fixture.FalkorDbConnection,
+            NullLogger<TenantMetricsService>.Instance);
+
+        (TenantIndexSizes preSurvivingSizes, TenantIndexStatus preSurvivingStatus) =
+            await metrics.GetIndexSizesAsync(survivingTenant, ct);
+        preSurvivingStatus.ShouldBe(new TenantIndexStatus(IndexHealth.Ready, IndexHealth.Ready, IndexHealth.Ready));
+        preSurvivingSizes.GraphNodeCount.ShouldNotBeNull();
+        preSurvivingSizes.GraphNodeCount.Value.ShouldBeGreaterThanOrEqualTo(3);
+
+        await AssertGraphExistenceAsync(falkorDb, deletedTenant, expectedExists: true, ct);
+        await AssertGraphExistenceAsync(falkorDb, survivingTenant, expectedExists: true, ct);
+
+        using HttpResponseMessage deleteResponse = await _fixture.MemoriesClient.DeleteAsync($"/api/v1/tenants/{deletedTenant}", ct);
+        deleteResponse.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+
+        Task waitDeletionTask = _fixture.WaitForTenantDeletedAsync(deletedTenant, ct);
+
+        // Concurrently probe TenantMetricsService, TelemetrySnapshotCache (using a stale pre-deletion
+        // candidate list), and live server telemetry summary while TenantDeletionWorkflow executes.
+        int concurrentMetricsProbes = 0;
+        int concurrentSnapshotRefreshes = 0;
+        while (!waitDeletionTask.IsCompleted)
+        {
+            (TenantIndexSizes duringSizes, TenantIndexStatus duringStatus) =
+                await metrics.GetIndexSizesAsync(deletedTenant, ct);
+            duringSizes.ShouldNotBeNull();
+            (duringStatus.Graph == IndexHealth.Ready || duringStatus.Graph == IndexHealth.Missing).ShouldBeTrue();
+            concurrentMetricsProbes++;
+
+            TelemetrySnapshotCache racingCache = CreateRealBackendSnapshotCache(metrics, [deletedTenant, survivingTenant]);
+            await TriggerAndWaitForSnapshotAsync(racingCache, survivingTenant, ct);
+            concurrentSnapshotRefreshes++;
+
+            using HttpResponseMessage liveSummary = await _fixture.MemoriesClient.GetAsync(
+                $"/api/v1/tenants/{survivingTenant}/telemetry/summary", ct);
+            liveSummary.StatusCode.ShouldBe(HttpStatusCode.OK);
+        }
+
+        await waitDeletionTask;
+        concurrentMetricsProbes.ShouldBeGreaterThan(0);
+        concurrentSnapshotRefreshes.ShouldBeGreaterThan(0);
+
+        await AssertGraphExistenceAsync(falkorDb, deletedTenant, expectedExists: false, ct);
+        await AssertGraphExistenceAsync(falkorDb, survivingTenant, expectedExists: true, ct);
+
+        // Repeatedly invoke TenantMetricsService sequentially and concurrently after deletion completes.
+        for (int i = 0; i < 10; i++)
+        {
+            (TenantIndexSizes postSizes, TenantIndexStatus postStatus) =
+                await metrics.GetIndexSizesAsync(deletedTenant, ct);
+            postSizes.GraphNodeCount.ShouldBeNull();
+            postStatus.Graph.ShouldBe(IndexHealth.Missing);
+            postSizes.SyntacticKeyCount.ShouldBeNull();
+            postSizes.SemanticKeyCount.ShouldBeNull();
+        }
+
+        (TenantIndexSizes Sizes, TenantIndexStatus Status)[] parallelResults = await Task.WhenAll(
+            Enumerable.Range(0, 10).Select(_ => metrics.GetIndexSizesAsync(deletedTenant, ct)));
+        foreach ((TenantIndexSizes sizes, TenantIndexStatus status) in parallelResults)
+        {
+            sizes.GraphNodeCount.ShouldBeNull();
+            status.Graph.ShouldBe(IndexHealth.Missing);
+            sizes.SyntacticKeyCount.ShouldBeNull();
+            sizes.SemanticKeyCount.ShouldBeNull();
+        }
+
+        // Repeatedly invoke TelemetrySnapshotCache after deletion — first with a stale candidate list
+        // containing the deleted tenant, then with only the surviving tenant.
+        for (int i = 0; i < 5; i++)
+        {
+            TelemetrySnapshotCache staleCache = CreateRealBackendSnapshotCache(metrics, [deletedTenant, survivingTenant]);
+            await TriggerAndWaitForSnapshotAsync(staleCache, survivingTenant, ct);
+
+            TelemetrySnapshotCache.TenantSnapshot deletedSnapshot = staleCache.GetTenantSnapshot(deletedTenant);
+            deletedSnapshot.IndexSizes.GraphNodeCount.ShouldBeNull();
+            deletedSnapshot.IndexStatus.Graph.ShouldBe(IndexHealth.Missing);
+
+            Measurement<long>[] measurements = staleCache.GetIndexSizeMeasurements().ToArray();
+            measurements.Where(m => HasMeasurementTag(m, "tenant_id", deletedTenant)).ShouldBeEmpty();
+            measurements.ShouldContain(m =>
+                HasMeasurementTag(m, "tenant_id", survivingTenant)
+                && HasMeasurementTag(m, "axis", "graph")
+                && m.Value == preSurvivingSizes.GraphNodeCount.Value);
+
+            await AssertGraphExistenceAsync(falkorDb, deletedTenant, expectedExists: false, ct);
+        }
+
+        TelemetrySnapshotCache currentCache = CreateRealBackendSnapshotCache(metrics, [survivingTenant]);
+        await TriggerAndWaitForSnapshotAsync(currentCache, survivingTenant, ct);
+        currentCache.GetTenantSnapshot(deletedTenant).ShouldBe(TelemetrySnapshotCache.TenantSnapshot.Empty);
+        currentCache.GetIndexSizeMeasurements().Where(m => HasMeasurementTag(m, "tenant_id", deletedTenant)).ShouldBeEmpty();
+
+        using HttpResponseMessage deletedSummary = await _fixture.MemoriesClient.GetAsync(
+            $"/api/v1/tenants/{deletedTenant}/telemetry/summary", ct);
+        deletedSummary.StatusCode.ShouldBe(HttpStatusCode.NotFound);
+
+        // Verify surviving tenant graph, Redis indexes, metrics, and search remain isolated and intact.
+        await AssertGraphExistenceAsync(falkorDb, deletedTenant, expectedExists: false, ct);
+        await AssertGraphExistenceAsync(falkorDb, survivingTenant, expectedExists: true, ct);
+
+        (TenantIndexSizes postSurvivingSizes, TenantIndexStatus postSurvivingStatus) =
+            await metrics.GetIndexSizesAsync(survivingTenant, ct);
+        postSurvivingStatus.ShouldBe(new TenantIndexStatus(IndexHealth.Ready, IndexHealth.Ready, IndexHealth.Ready));
+        postSurvivingSizes.ShouldBe(preSurvivingSizes);
+
+        ResultSet leakedNodes = await falkor.SelectGraph(survivingTenant).ReadOnlyQueryAsync(
+            "MATCH (n {canary: $canary}) RETURN count(n) AS cnt",
+            new Dictionary<string, object> { ["canary"] = deletedCanary });
+        ReadCount(leakedNodes).ShouldBe(0);
+
+        ResultSet survivingNodes = await falkor.SelectGraph(survivingTenant).ReadOnlyQueryAsync(
+            "MATCH (n {canary: $canary}) RETURN count(n) AS cnt",
+            new Dictionary<string, object> { ["canary"] = survivingCanary });
+        ReadCount(survivingNodes).ShouldBe(1);
+
+        using HttpResponseMessage crossTenantSearch = await _fixture.MemoriesClient.GetAsync(
+            $"/api/v1/search?tenantId={survivingTenant}&query={deletedCanary}", ct);
+        crossTenantSearch.StatusCode.ShouldBe(HttpStatusCode.OK);
+        using (JsonDocument crossDoc = JsonDocument.Parse(await crossTenantSearch.Content.ReadAsStringAsync(ct)))
+        {
+            crossDoc.RootElement.GetProperty("totalCount").GetInt32().ShouldBe(0);
+            crossDoc.RootElement.GetProperty("results").GetArrayLength().ShouldBe(0);
+        }
+
+        using HttpResponseMessage survivingSearch = await _fixture.MemoriesClient.GetAsync(
+            $"/api/v1/search?tenantId={survivingTenant}&query={survivingCanary}", ct);
+        survivingSearch.StatusCode.ShouldBe(HttpStatusCode.OK);
+        using (JsonDocument survDoc = JsonDocument.Parse(await survivingSearch.Content.ReadAsStringAsync(ct)))
+        {
+            survDoc.RootElement.GetProperty("totalCount").GetInt32().ShouldBeGreaterThanOrEqualTo(1);
+            survDoc.RootElement.GetProperty("results").GetArrayLength().ShouldBeGreaterThanOrEqualTo(1);
+        }
+    }
+
     private async Task AssertDeletedGraphStaysAbsentAsync(string tenantId)
     {
         // A telemetry refresh can capture the tenant list before deletion and sample it afterward.
@@ -234,10 +420,100 @@ public sealed class TenantDeletionIntegrationTests
             _fixture.RedisConnection, _fixture.FalkorDbConnection, NullLogger<TenantMetricsService>.Instance);
         (TenantIndexSizes sizes, TenantIndexStatus status) = await metrics.GetIndexSizesAsync(tenantId, ct);
 
-        RedisResult graphs = await _fixture.FalkorDbConnection.GetDatabase().ExecuteAsync("GRAPH.LIST").WaitAsync(ct);
-        ((RedisResult[])graphs!).Select(graph => graph.ToString()).ShouldNotContain(tenantId);
+        await AssertGraphExistenceAsync(_fixture.FalkorDbConnection.GetDatabase(), tenantId, expectedExists: false, ct);
         sizes.GraphNodeCount.ShouldBeNull();
         status.Graph.ShouldBe(IndexHealth.Missing);
+    }
+
+    private TelemetrySnapshotCache CreateRealBackendSnapshotCache(
+        TenantMetricsService metrics,
+        IReadOnlyList<string> candidateTenantIds)
+    {
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        List<string> ids = [.. candidateTenantIds];
+        daprClient.GetStateAsync<List<string>?>(
+                "statestore",
+                "tenant-registry-index",
+                Arg.Any<ConsistencyMode?>(),
+                Arg.Any<IReadOnlyDictionary<string, string>?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult<List<string>?>(ids));
+
+        TenantRegistryService registry = new(daprClient, NullLogger<TenantRegistryService>.Instance);
+        PerTenantConcurrencyGate gate = new(Options.Create(new IngestionSettings()), NullLogger<PerTenantConcurrencyGate>.Instance);
+        GrantedWorker authority = new();
+        FailedNaturalLanguageEmbeddingRegistry nlRegistry = new(
+            _fixture.RedisConnection,
+            NullLogger<FailedNaturalLanguageEmbeddingRegistry>.Instance,
+            authority: authority);
+
+        return new TelemetrySnapshotCache(
+            registry,
+            metrics,
+            gate,
+            nlRegistry,
+            NullLogger<TelemetrySnapshotCache>.Instance,
+            authority);
+    }
+
+    private static async Task TriggerAndWaitForSnapshotAsync(
+        TelemetrySnapshotCache cache,
+        string expectedReadyTenantId,
+        CancellationToken ct)
+    {
+        DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(30);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            _ = cache.GetIndexSizeMeasurements();
+            TelemetrySnapshotCache.TenantSnapshot snap = cache.GetTenantSnapshot(expectedReadyTenantId);
+            if (snap.IndexStatus.Graph == IndexHealth.Ready)
+            {
+                return;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(50), ct).ConfigureAwait(false);
+        }
+
+        throw new TimeoutException($"TelemetrySnapshotCache did not complete refresh for '{expectedReadyTenantId}' in time.");
+    }
+
+    private static async Task AssertGraphExistenceAsync(
+        IDatabase falkorDb,
+        string tenantId,
+        bool expectedExists,
+        CancellationToken ct)
+    {
+        RedisResult graphsResult = await falkorDb.ExecuteAsync("GRAPH.LIST").WaitAsync(ct).ConfigureAwait(false);
+        string[] graphs = ((RedisResult[])graphsResult!).Select(graph => graph.ToString()).ToArray();
+        long rawExists = (long)(await falkorDb.ExecuteAsync("EXISTS", tenantId).WaitAsync(ct).ConfigureAwait(false));
+        bool keyExists = await falkorDb.KeyExistsAsync(tenantId).WaitAsync(ct).ConfigureAwait(false);
+
+        if (expectedExists)
+        {
+            graphs.ShouldContain(tenantId);
+            rawExists.ShouldBe(1L);
+            keyExists.ShouldBeTrue();
+        }
+        else
+        {
+            graphs.ShouldNotContain(tenantId);
+            rawExists.ShouldBe(0L);
+            keyExists.ShouldBeFalse();
+        }
+    }
+
+    private static bool HasMeasurementTag(Measurement<long> measurement, string key, string value)
+    {
+        foreach (KeyValuePair<string, object?> tag in measurement.Tags)
+        {
+            if (string.Equals(tag.Key, key, StringComparison.Ordinal)
+                && string.Equals(tag.Value?.ToString(), value, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     [Fact]
