@@ -495,12 +495,20 @@ public sealed class CapabilityAndObservabilityCheckpointTests
     [Fact]
     public async Task ActorMetadataProbe_PersistentlyAbsent_ExhaustsBoundAndFailsClosed()
     {
+        var time = new FakeTimeProvider();
         DaprClient client = Substitute.For<DaprClient>();
         client.GetMetadataAsync(Arg.Any<CancellationToken>()).Returns(
             Task.FromResult(new DaprMetadata("telemetry", [], new Dictionary<string, string>(), [])));
-        DaprAccessTelemetryCapabilityProbe probe = ActorMetadataProbe(client, TimeProvider.System);
+        DaprAccessTelemetryCapabilityProbe probe = ActorMetadataProbe(client, time);
 
-        AccessTelemetryCapabilityProbeResult result = await probe.ProbeAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(25));
+        Task<AccessTelemetryCapabilityProbeResult> attempt = probe.ProbeAsync(CancellationToken.None);
+        for (int step = 0; !attempt.IsCompleted && step < 100; step++)
+        {
+            time.Advance(TimeSpan.FromMilliseconds(500));
+            await Task.Yield();
+        }
+
+        AccessTelemetryCapabilityProbeResult result = await attempt.WaitAsync(TimeSpan.FromSeconds(5));
 
         result.Passed.ShouldBeFalse();
         await client.Received(30).GetMetadataAsync(Arg.Any<CancellationToken>());

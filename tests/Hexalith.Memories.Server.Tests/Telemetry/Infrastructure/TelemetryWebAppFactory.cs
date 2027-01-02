@@ -24,6 +24,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 using NSubstitute;
+using NSubstitute.ClearExtensions;
 
 using StackExchange.Redis;
 
@@ -83,6 +84,17 @@ internal sealed class TelemetryWebAppFactory : WebApplicationFactory<Program>
     {
         RedisMultiplexer.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(RedisDatabase);
         FalkorDbMultiplexer.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(FalkorDbDatabase);
+    }
+
+    /// <summary>Clears per-test substitute configurations, received calls, and captured logs for fixture reuse.</summary>
+    public void Reset()
+    {
+        AuditLogs.Clear();
+        DaprClient.ClearSubstitute();
+        RedisDatabase.ClearSubstitute();
+        FalkorDbDatabase.ClearSubstitute();
+        ActorProxyFactory.ClearSubstitute();
+        WorkAdmissionActorSubstitute.Install(ActorProxyFactory);
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)

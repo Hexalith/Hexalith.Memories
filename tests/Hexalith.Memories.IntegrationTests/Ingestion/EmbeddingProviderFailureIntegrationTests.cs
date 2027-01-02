@@ -22,32 +22,40 @@ using StackExchange.Redis;
 
 /// <summary>Story 26.3 and DW-564 provider boundary tests for ingestion retries and hybrid search degradation.</summary>
 [Collection("OllamaAspireIngestionPipeline")]
+[TestCaseOrderer(typeof(OllamaFailureTestOrderer))]
 [Trait("Category", "Integration")]
-public sealed class EmbeddingProviderFailureIntegrationTests : IAsyncDisposable
+public sealed class EmbeddingProviderFailureIntegrationTests : IClassFixture<OllamaOidcAspireFixture>, IAsyncDisposable
 {
+    private readonly OllamaOidcAspireFixture _sharedFixture;
     private readonly string _clientSecret = $"example-{Guid.NewGuid():N}";
-    private AspireIngestionPipelineFixture? _fixture;
-    private OllamaOidcFakeServer? _fakeServer;
+    private AspireIngestionPipelineFixture? _isolatedFixture;
+    private OllamaOidcFakeServer? _isolatedFakeServer;
 
-    private async ValueTask InitializeAsync(bool durable = false)
+    /// <summary>Initializes a new instance of the <see cref="EmbeddingProviderFailureIntegrationTests"/> class.</summary>
+    /// <param name="sharedFixture">Shared non-durable Ollama OIDC Aspire fixture.</param>
+    public EmbeddingProviderFailureIntegrationTests(OllamaOidcAspireFixture sharedFixture)
     {
-        _fakeServer = await OllamaOidcFakeServer.StartAsync(_clientSecret);
+        ArgumentNullException.ThrowIfNull(sharedFixture);
+        _sharedFixture = sharedFixture;
+    }
+
+    private async ValueTask InitializeIsolatedDurableAsync()
+    {
+        await _sharedFixture.EnsureDisposedAsync();
+        _isolatedFakeServer = await OllamaOidcFakeServer.StartAsync(_clientSecret);
         try
         {
-            _fixture = new AspireIngestionPipelineFixture(
+            _isolatedFixture = new AspireIngestionPipelineFixture(
                 EmbeddingProviderTestMode.OllamaOidcFake,
-                new EmbeddingProviderSecret(OllamaOidcFakeServer.SecretName, _clientSecret), trustedAdmission: durable);
-            if (durable)
-            {
-                _fixture.EnableNativeResume();
-            }
-            await _fixture.InitializeAsync();
+                new EmbeddingProviderSecret(OllamaOidcFakeServer.SecretName, _clientSecret), trustedAdmission: true);
+            _isolatedFixture.EnableNativeResume();
+            await _isolatedFixture.InitializeAsync();
         }
         catch
         {
-            await _fakeServer.DisposeAsync();
-            _fakeServer = null;
-            _fixture = null;
+            await _isolatedFakeServer.DisposeAsync();
+            _isolatedFakeServer = null;
+            _isolatedFixture = null;
             throw;
         }
     }
@@ -55,19 +63,19 @@ public sealed class EmbeddingProviderFailureIntegrationTests : IAsyncDisposable
     /// <inheritdoc/>
     public async ValueTask DisposeAsync()
     {
-        _fakeServer?.ClearEmbedFaultPlan();
+        _isolatedFakeServer?.ClearEmbedFaultPlan();
         try
         {
-            if (_fixture is not null)
+            if (_isolatedFixture is not null)
             {
-                await _fixture.DisposeAsync();
+                await _isolatedFixture.DisposeAsync();
             }
         }
         finally
         {
-            if (_fakeServer is not null)
+            if (_isolatedFakeServer is not null)
             {
-                await _fakeServer.DisposeAsync();
+                await _isolatedFakeServer.DisposeAsync();
             }
         }
     }
@@ -75,9 +83,7 @@ public sealed class EmbeddingProviderFailureIntegrationTests : IAsyncDisposable
     [Fact]
     public async Task TransientIngestionFailure_ShouldCompleteSuccessfullyAfterRetries()
     {
-        await InitializeAsync();
-        AspireIngestionPipelineFixture fixture = _fixture!;
-        OllamaOidcFakeServer fake = _fakeServer!;
+        (AspireIngestionPipelineFixture fixture, OllamaOidcFakeServer fake) = await _sharedFixture.GetSharedAsync();
         IngestionIntegrationTestDriver driver = new(fixture);
         string unique = Guid.NewGuid().ToString("N");
         string tenantId = AspireIngestionPipelineFixture.NewTenantId();
@@ -127,9 +133,7 @@ public sealed class EmbeddingProviderFailureIntegrationTests : IAsyncDisposable
     [Fact]
     public async Task Provider500_ExhaustsRetriesAndPersistsFailedUnit()
     {
-        await InitializeAsync();
-        AspireIngestionPipelineFixture fixture = _fixture!;
-        OllamaOidcFakeServer fake = _fakeServer!;
+        (AspireIngestionPipelineFixture fixture, OllamaOidcFakeServer fake) = await _sharedFixture.GetSharedAsync();
         IngestionIntegrationTestDriver driver = new(fixture);
         string unique = Guid.NewGuid().ToString("N");
         string tenantId = AspireIngestionPipelineFixture.NewTenantId();
@@ -190,9 +194,7 @@ public sealed class EmbeddingProviderFailureIntegrationTests : IAsyncDisposable
     [Fact]
     public async Task Provider429_ShouldReportToActorAndRetry()
     {
-        await InitializeAsync();
-        AspireIngestionPipelineFixture fixture = _fixture!;
-        OllamaOidcFakeServer fake = _fakeServer!;
+        (AspireIngestionPipelineFixture fixture, OllamaOidcFakeServer fake) = await _sharedFixture.GetSharedAsync();
         IngestionIntegrationTestDriver driver = new(fixture);
         string unique = Guid.NewGuid().ToString("N");
         string tenantId = AspireIngestionPipelineFixture.NewTenantId();
@@ -253,9 +255,9 @@ public sealed class EmbeddingProviderFailureIntegrationTests : IAsyncDisposable
     public async Task ProviderHttpDateSurvivesWorkerRestartWithoutAnEarlyProviderCall()
     {
         // The worker must recover the committed tenant stream after losing its process state.
-        await InitializeAsync(durable: true);
-        AspireIngestionPipelineFixture fixture = _fixture!;
-        OllamaOidcFakeServer fake = _fakeServer!;
+        await InitializeIsolatedDurableAsync();
+        AspireIngestionPipelineFixture fixture = _isolatedFixture!;
+        OllamaOidcFakeServer fake = _isolatedFakeServer!;
         IngestionIntegrationTestDriver driver = new(fixture);
         CancellationToken token = TestContext.Current.CancellationToken;
         string unique = Guid.NewGuid().ToString("N")[..10];
@@ -319,9 +321,7 @@ public sealed class EmbeddingProviderFailureIntegrationTests : IAsyncDisposable
     [Fact]
     public async Task HybridSearch_WhenQueryEmbeddingFails_DegradesOnlySemanticAndRecoversAsync()
     {
-        await InitializeAsync();
-        AspireIngestionPipelineFixture fixture = _fixture!;
-        OllamaOidcFakeServer fake = _fakeServer!;
+        (AspireIngestionPipelineFixture fixture, OllamaOidcFakeServer fake) = await _sharedFixture.GetSharedAsync();
         IngestionIntegrationTestDriver driver = new(fixture);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         string unique = Guid.NewGuid().ToString("N");

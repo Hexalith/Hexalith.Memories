@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import subprocess
@@ -130,16 +131,24 @@ class BuiltPackagesContractTests(unittest.TestCase):
         cases.extend((path, "true", "false") for path in inventory["nonPackableProjects"] if path != contracts)
         env = os.environ.copy()
         env.pop("HexalithCandidatePackages", None)
-        for project, flag, expected in cases:
+        env["DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER"] = "1"
+        env["MSBUILDDISABLENODEREUSE"] = "1"
+        def _eval_case(case: tuple[str, str | None, str]) -> tuple[tuple[str, str | None, str], str]:
+            project, flag, _expected = case
+            command = [
+                "dotnet", "msbuild", project, "-nologo", "-m:1", "-nr:false", "-p:Configuration=Release",
+                "-getProperty:IsPackable",
+            ]
+            if flag is not None:
+                command.append(f"-p:HexalithCandidatePackages={flag}")
+            actual = subprocess.check_output(command, cwd=REPO_ROOT, env=env, text=True, timeout=30)
+            return case, actual.strip().lower()
+
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            results = list(executor.map(_eval_case, cases))
+        for (project, flag, expected), actual in results:
             with self.subTest(project=project, candidate=flag):
-                command = [
-                    "dotnet", "msbuild", project, "-nologo", "-p:Configuration=Release",
-                    "-getProperty:IsPackable",
-                ]
-                if flag is not None:
-                    command.append(f"-p:HexalithCandidatePackages={flag}")
-                actual = subprocess.check_output(command, cwd=REPO_ROOT, env=env, text=True, timeout=30)
-                self.assertEqual(expected, actual.strip().lower())
+                self.assertEqual(expected, actual)
 
     def test_synthetic_repo_enforces_unconditional_is_packable_and_complete_src_inventory(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

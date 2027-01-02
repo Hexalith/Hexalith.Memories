@@ -52,6 +52,15 @@ internal sealed class CapturingAuditLoggerProvider : ILoggerProvider
         }
     }
 
+    /// <summary>Clears all captured audit entries between tests sharing a single factory.</summary>
+    public void Clear()
+    {
+        lock (_sync)
+        {
+            _captures.Clear();
+        }
+    }
+
     public ILogger CreateLogger(string categoryName) => new CapturingLogger(categoryName, _sync, _captures);
 
     public void Dispose()

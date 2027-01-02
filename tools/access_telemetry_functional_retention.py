@@ -1391,6 +1391,14 @@ def _revalidate_selected_loaded_input(held):
         _require(directory_identity(before) == directory_identity(named) == directory_identity(os.fstat(descriptor)), "selected-loaded-artifact-drift")
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
+
+
 class _PlatformRetentionConsumer:
     """Fixed workload and observation access only; Platform owns gate/lifecycle."""
 
@@ -1430,10 +1438,7 @@ class _PlatformRetentionConsumer:
         credentials = self.access[resource.removesuffix("/dapr")]
         token = credentials["DAPR_API_TOKEN" if resource.endswith("/dapr") else "APP_API_TOKEN"]
         request = urllib.request.Request(self.observation["endpoints"][resource].rstrip("/") + path, data=data, headers={"dapr-api-token": token, **(headers or {})})
-        class NoRedirect(urllib.request.HTTPRedirectHandler):
-            def redirect_request(self, *args, **kwargs):
-                return None
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        opener = _NO_REDIRECT_OPENER
         timeout = 120 if data is not None else 5
         if read_deadline is not None:
             remaining = read_deadline - time.monotonic()

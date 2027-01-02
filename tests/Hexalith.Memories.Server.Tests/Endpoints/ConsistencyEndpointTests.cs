@@ -47,12 +47,20 @@ using StackExchange.Redis;
 /// schedule/status happy paths now that the workflow client is abstracted behind
 /// <see cref="IConsistencyWorkflowService"/>.
 /// </summary>
-public sealed class ConsistencyEndpointTests : IDisposable
+public sealed class ConsistencyEndpointTests : IClassFixture<ConsistencyEndpointFixture>
 {
-    private const string StoreName = "statestore";
     private const string ValidUlid = "01HM5Q9WXGK6T8Q4Z5Y6V7W8X9";
 
-    private readonly ConsistencyEndpointFactory _factory = new();
+    private readonly ConsistencyEndpointFixture _factory;
+
+    /// <summary>Initializes a new instance of the <see cref="ConsistencyEndpointTests"/> class.</summary>
+    /// <param name="factory">Shared consistency endpoint host fixture.</param>
+    public ConsistencyEndpointTests(ConsistencyEndpointFixture factory)
+    {
+        ArgumentNullException.ThrowIfNull(factory);
+        _factory = factory;
+        _factory.Reset();
+    }
 
     [Fact]
     public async Task PostVerify_UnknownTenant_Returns404()
@@ -441,94 +449,5 @@ public sealed class ConsistencyEndpointTests : IDisposable
             CancellationToken.None);
 
         _factory.AuditLogs.AccessTelemetryCaptures.Count.ShouldBe(capturedBefore);
-    }
-
-    public void Dispose() => _factory.Dispose();
-
-    /// <summary>
-    /// Consistency-specific <see cref="WebApplicationFactory{TEntryPoint}"/> — mirrors the
-    /// telemetry factory shape but adds overrides for <see cref="IConsistencyInspectionService"/>.
-    /// </summary>
-    private sealed class ConsistencyEndpointFactory : WebApplicationFactory<Program>
-    {
-        public DaprClient DaprClient { get; } = Substitute.For<DaprClient>();
-
-        public IConsistencyInspectionService InspectionService { get; } = Substitute.For<IConsistencyInspectionService>();
-
-        public IConsistencyWorkflowService WorkflowService { get; } = Substitute.For<IConsistencyWorkflowService>();
-
-        public CapturingAuditLoggerProvider AuditLogs { get; } = new();
-
-        public void StubTenantActive(string tenantId)
-        {
-            TenantRegistryEntry entry = new(
-                new TenantInfo(tenantId, tenantId, TenantStatus.Active, DateTimeOffset.UtcNow),
-                WorkflowInstanceId: null);
-
-            DaprClient
-                .GetStateAsync<StoredTenantRegistryEntry?>(
-                    StoreName,
-                    Arg.Is<string>(k => k!.Contains(tenantId, StringComparison.Ordinal)),
-                    Arg.Any<ConsistencyMode?>(),
-                    Arg.Any<IReadOnlyDictionary<string, string>?>(),
-                    Arg.Any<CancellationToken>())
-                .Returns(entry);
-        }
-
-        protected override void ConfigureWebHost(IWebHostBuilder builder)
-        {
-            builder.UseEnvironment("Development");
-
-            builder.ConfigureAppConfiguration((context, configuration) =>
-            {
-                if (context.HostingEnvironment.IsDevelopment())
-                {
-                    configuration.AddInMemoryCollection(new Dictionary<string, string?>
-                    {
-                        [DaprApplicationTokenMiddleware.AppApiTokenOverrideConfigurationKey] = string.Empty,
-                    });
-                }
-            });
-
-            builder.UseSetting("ConnectionStrings:redis", "localhost:0,abortConnect=false,connectTimeout=1");
-            builder.UseSetting("ConnectionStrings:falkordb", "localhost:0,abortConnect=false,connectTimeout=1");
-
-            builder.ConfigureTestServices(services =>
-            {
-                services.AddKeyedSingleton<IConnectionMultiplexer>(
-                    "redis",
-                    (_, _) => Substitute.For<IConnectionMultiplexer>());
-                services.AddKeyedSingleton<IConnectionMultiplexer>(
-                    "falkordb",
-                    (_, _) => Substitute.For<IConnectionMultiplexer>());
-
-                services.RemoveAll<DaprClient>();
-                services.AddSingleton<DaprClient>(DaprClient);
-
-                services.RemoveAll<IConsistencyInspectionService>();
-                services.AddSingleton<IConsistencyInspectionService>(InspectionService);
-
-                services.RemoveAll<IConsistencyWorkflowService>();
-                services.AddSingleton<IConsistencyWorkflowService>(WorkflowService);
-
-                // Endpoint tests drive services directly; infrastructure services would resolve DAPR/backends at startup.
-                services.RemoveInfrastructureHostedServices();
-
-                services.AddSingleton<Microsoft.Extensions.Logging.ILoggerProvider>(AuditLogs);
-            });
-        }
-
-        protected override void ConfigureClient(HttpClient client)
-        {
-            ArgumentNullException.ThrowIfNull(client);
-            base.ConfigureClient(client);
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
-                "Bearer",
-                ServerTestBearerToken.Create(tenants:
-                [
-                    "acme-consistency",
-                    "unknown-tenant",
-                ]));
-        }
     }
 }

@@ -40,11 +40,20 @@ using StackExchange.Redis;
 /// while stubbing only the actor and backend seams needed for each failure path.
 /// </summary>
 [Collection(TelemetryTestCollection.Name)]
-public sealed class SearchEndpointContractTests : IDisposable
+public sealed class SearchEndpointContractTests : IClassFixture<SearchEndpointContractFixture>
 {
     private const string StoreName = "statestore";
 
-    private readonly TelemetryWebAppFactory _factory = new();
+    private readonly TelemetryWebAppFactory _factory;
+
+    /// <summary>Initializes a new instance of the <see cref="SearchEndpointContractTests"/> class.</summary>
+    /// <param name="fixture">Shared telemetry web application host fixture.</param>
+    public SearchEndpointContractTests(SearchEndpointContractFixture fixture)
+    {
+        ArgumentNullException.ThrowIfNull(fixture);
+        fixture.Reset();
+        _factory = fixture.Factory;
+    }
 
     [Theory]
     [InlineData("/api/v1/search?tenantId=acme-search&query=publication&axis=graph&startNodeId=unit", "search")]
@@ -842,11 +851,12 @@ public sealed class SearchEndpointContractTests : IDisposable
     [Fact]
     public async Task HybridSearch_StalledTenantStateReadReturnsBoundedUnavailable()
     {
+        using TelemetryWebAppFactory isolatedFactory = new();
         TaskCompletionSource<StoredTenantRegistryEntry?> unfinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        _factory.DaprClient.GetStateAsync<StoredTenantRegistryEntry?>(
+        isolatedFactory.DaprClient.GetStateAsync<StoredTenantRegistryEntry?>(
             StoreName, "tenant-registry-acme-search", cancellationToken: Arg.Any<CancellationToken>())
             .Returns(unfinished.Task);
-        using HttpClient client = _factory.CreateClient();
+        using HttpClient client = isolatedFactory.CreateClient();
         using CancellationTokenSource testTimeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         testTimeout.CancelAfter(TimeSpan.FromSeconds(10));
 
@@ -865,8 +875,6 @@ public sealed class SearchEndpointContractTests : IDisposable
             unfinished.TrySetResult(null);
         }
     }
-
-    public void Dispose() => _factory.Dispose();
 
     private void StubTenantActive(string tenantId)
     {

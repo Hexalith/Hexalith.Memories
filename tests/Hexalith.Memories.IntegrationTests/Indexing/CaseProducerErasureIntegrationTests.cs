@@ -125,7 +125,7 @@ public sealed class CaseProducerErasureIntegrationTests(RedisStackFixture redis,
         var db = await PrepareAsync();
         var store = Inventory();
         var units = Enumerable.Range(0, count).Select(_ => CaseAndMemoryUnitIdIssuer.Issue()).ToArray();
-        foreach (var batch in Enumerable.Range(0, count).Chunk(32))
+        foreach (var batch in Enumerable.Range(0, count).Chunk(128))
         {
             await Task.WhenAll(batch.Select(async i =>
             {
@@ -164,7 +164,7 @@ public sealed class CaseProducerErasureIntegrationTests(RedisStackFixture redis,
         var db = await PrepareAsync();
         var store = Inventory();
         string[] units = [.. Enumerable.Range(0, 4097).Select(_ => CaseAndMemoryUnitIdIssuer.Issue()).Order(StringComparer.Ordinal)];
-        foreach (var batch in Enumerable.Range(1, 4096).Chunk(32))
+        foreach (var batch in Enumerable.Range(1, 4096).Chunk(128))
         {
             await Task.WhenAll(batch.Select(i => store.AdmitAsync(units[i], File(i), token, ownershipGeneration: _settings.Value.OwnershipGeneration)));
         }

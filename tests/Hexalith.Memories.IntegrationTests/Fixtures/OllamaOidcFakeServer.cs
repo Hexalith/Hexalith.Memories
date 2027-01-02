@@ -118,6 +118,23 @@ public sealed class OllamaOidcFakeServer : IAsyncDisposable
     /// <summary>Clears this server's embed failure plan and restores normal success responses.</summary>
     public void ClearEmbedFaultPlan() => Volatile.Write(ref _embedFaultPlan, null);
 
+    /// <summary>Clears fault plans, recorded attempts, request counters, and captured request evidence between tests.</summary>
+    public void ResetEmbedState()
+    {
+        ClearEmbedFaultPlan();
+        Interlocked.Exchange(ref _embedAttemptCount, 0);
+        Interlocked.Exchange(ref _embedRequestCount, 0);
+        Interlocked.Exchange(ref _tokenRequestCount, 0);
+        while (_embedAttempts.TryDequeue(out _))
+        {
+        }
+
+        lock (_gate)
+        {
+            _requestEvidence.Clear();
+        }
+    }
+
     /// <summary>Creates a deterministic vector from model and input text.</summary>
     /// <param name="model">The model name.</param>
     /// <param name="input">The input text.</param>

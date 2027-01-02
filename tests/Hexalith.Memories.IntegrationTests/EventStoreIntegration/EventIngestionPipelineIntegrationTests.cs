@@ -27,7 +27,7 @@ using StackExchange.Redis;
 /// <summary>Qualifies broker intake through a scoped publisher, authenticated callback and committed tenant proof.</summary>
 [Collection(nameof(TrustedInternalAdmissionIntegrationCollection))]
 [Trait("Category", "Integration")]
-public sealed partial class EventIngestionPipelineIntegrationTests : IAsyncLifetime
+public sealed partial class EventIngestionPipelineIntegrationTests : IClassFixture<PubSubAspireIngestionPipelineFixture>
 {
     internal const string BrokerTopic = AspireIngestionPipelineFixture.PubSubTopic;
 
@@ -35,12 +35,15 @@ public sealed partial class EventIngestionPipelineIntegrationTests : IAsyncLifet
     private static readonly TimeSpan WorkflowTimeout = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan SearchTimeout = TimeSpan.FromSeconds(30);
 
-    private readonly AspireIngestionPipelineFixture _fixture =
-        new(EmbeddingProviderTestMode.GoogleFake, embeddingProviderSecret: null, enrollPubSub: true);
+    private readonly AspireIngestionPipelineFixture _fixture;
 
-    public ValueTask InitializeAsync() => _fixture.InitializeAsync(TestContext.Current.CancellationToken);
-
-    public ValueTask DisposeAsync() => _fixture.DisposeAsync();
+    /// <summary>Initializes a new instance of the <see cref="EventIngestionPipelineIntegrationTests"/> class.</summary>
+    /// <param name="fixture">Shared pub/sub-enrolled Aspire topology fixture.</param>
+    public EventIngestionPipelineIntegrationTests(PubSubAspireIngestionPipelineFixture fixture)
+    {
+        ArgumentNullException.ThrowIfNull(fixture);
+        _fixture = fixture.Pipeline;
+    }
 
     [Fact]
     public async Task BrokerRefusesForeignDeclarationBeforeAnyTenantEffectAndOnlyAdmitsTheChannelTenant()

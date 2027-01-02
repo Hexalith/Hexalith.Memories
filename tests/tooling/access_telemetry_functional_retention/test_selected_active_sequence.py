@@ -1,4 +1,5 @@
 """Offline real selected sequence with controlled UTC/monotonic, HTTP and SQL; no live credit."""
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import redirect_stdout
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -45,7 +46,24 @@ CONSISTENT_REJECTIONS = {
 }
 
 
+def _run_sequence_variant_worker(variant: str) -> str:
+    SelectedActiveSequenceTests("runTest").run_sequence(variant)
+    return variant
+
+
 class SelectedActiveSequenceTests(unittest.TestCase):
+    def run_variants_parallel(self, variants: tuple[str, ...]) -> None:
+        workers = min(4, len(variants), os.cpu_count() or 1)
+        if workers <= 1:
+            for variant in variants:
+                with self.subTest(variant=variant):
+                    self.run_sequence(variant)
+            return
+        with ProcessPoolExecutor(max_workers=workers) as executor:
+            futures = [(variant, executor.submit(_run_sequence_variant_worker, variant)) for variant in variants]
+            for variant, future in futures:
+                with self.subTest(variant=variant):
+                    future.result()
     def run_sequence(self, variant="pass"):
         passing = {"pass", "sql-latency", "fresh-actor", "large-artifact", "delayed-purge", "batch-16", "batch-near-budget"}
         with tempfile.TemporaryDirectory() as directory:
@@ -484,40 +502,31 @@ class SelectedActiveSequenceTests(unittest.TestCase):
                 self.assertEqual(poll, item["observation"])
 
     def test_capability_refusal_and_secret_projection_are_retained_before_unchanged_loss_failure(self):
-        for variant in ("capability-refusal", "capability-secret"):
-            with self.subTest(variant=variant):
-                self.run_sequence(variant)
+        self.run_variants_parallel(("capability-refusal", "capability-secret"))
 
     def test_accounting_failure_retains_bounded_rejection_counters_before_validation(self):
         self.run_sequence("accounting-loss")
 
     def test_accounting_capture_excludes_untrusted_fields_values_and_foreign_identities(self):
-        for variant in ("accounting-private", "accounting-bounds", "accounting-foreign"):
-            with self.subTest(variant=variant):
-                self.run_sequence(variant)
+        self.run_variants_parallel(("accounting-private", "accounting-bounds", "accounting-foreign"))
 
     def test_pre_enqueue_rejection_retains_bounded_breakdown_and_still_fails_accounting(self):
         self.run_sequence("pre-enqueue-rejection")
 
     def test_rejection_breakdown_values_are_allow_listed_and_must_be_consistent(self):
-        for variant in ("breakdown-private", "breakdown-bootstrap-private", "breakdown-nonempty-on-pass"):
-            with self.subTest(variant=variant):
-                self.run_sequence(variant)
+        self.run_variants_parallel(("breakdown-private", "breakdown-bootstrap-private", "breakdown-nonempty-on-pass"))
 
     def test_consistent_nonzero_breakdown_is_complete_and_still_fails_accounting(self):
         self.run_sequence("breakdown-consistent-rejection")
 
     def test_inconsistent_breakdown_is_retained_but_disclosed_incomplete(self):
-        for variant in ("breakdown-reason-sum-mismatch", "breakdown-stage-sum-mismatch", "breakdown-exceeds-rejected", "breakdown-bootstrap-inconsistent"):
-            with self.subTest(variant=variant):
-                self.run_sequence(variant)
+        self.run_variants_parallel(("breakdown-reason-sum-mismatch", "breakdown-stage-sum-mismatch", "breakdown-exceeds-rejected", "breakdown-bootstrap-inconsistent"))
 
     def test_accounting_capture_cannot_overwrite_an_existing_observation(self):
         self.run_sequence("accounting-occupied")
 
     def test_loaded_binary_over_json_limit_is_fully_hashed_and_tail_drift_refused(self):
-        self.run_sequence("large-artifact")
-        self.run_sequence("large-tail-drift")
+        self.run_variants_parallel(("large-artifact", "large-tail-drift"))
 
     def test_real_selected_sequence_reconciles_cleanup_before_first_poll(self):
         self.run_sequence()
@@ -629,9 +638,7 @@ class SelectedActiveSequenceTests(unittest.TestCase):
         self.assertEqual(16, len(admitted))
 
     def test_real_selected_sequence_refuses_behavior_clock_and_custody_failures(self):
-        for variant in ("b-loss", "b-mutation", "missing-ttl", "early-ttl", "late-ttl", "row-drift", "non-tls", "deadline", "withdrawal", "persist-failure", "symlink-output"):
-            with self.subTest(variant=variant):
-                self.run_sequence(variant)
+        self.run_variants_parallel(("b-loss", "b-mutation", "missing-ttl", "early-ttl", "late-ttl", "row-drift", "non-tls", "deadline", "withdrawal", "persist-failure", "symlink-output"))
 
 
 if __name__ == "__main__":

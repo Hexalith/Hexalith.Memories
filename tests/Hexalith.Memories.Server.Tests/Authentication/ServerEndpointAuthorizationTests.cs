@@ -25,9 +25,21 @@ using Shouldly;
 
 /// <summary>Endpoint-level guards for the Memories Server fallback authorization policy.</summary>
 [Trait("Category", "Unit")]
-public sealed class ServerEndpointAuthorizationTests : IDisposable
+public sealed class ServerEndpointAuthorizationTests : IClassFixture<ServerEndpointAuthorizationFixture>
 {
-    private readonly EventStoreWebAppFactory _factory = new();
+    private readonly EventStoreWebAppFactory _factory;
+
+    /// <summary>Initializes a new instance of the <see cref="ServerEndpointAuthorizationTests"/> class.</summary>
+    /// <param name="fixture">The shared test web host fixture.</param>
+    public ServerEndpointAuthorizationTests(ServerEndpointAuthorizationFixture fixture)
+    {
+        _factory = fixture.Factory;
+        _factory.DaprClient.ClearReceivedCalls();
+        _factory.ActorProxyFactory.ClearReceivedCalls();
+        _factory.RedisDatabase.ClearReceivedCalls();
+        _factory.FalkorDbDatabase.ClearReceivedCalls();
+        _factory.PreflightDedup.ClearReceivedCalls();
+    }
 
     [Fact]
     public async Task AnonymousSyntacticSearchReturnsOnlyTheApplicationChallenge()
@@ -606,6 +618,4 @@ public sealed class ServerEndpointAuthorizationTests : IDisposable
                 options: MemoriesJsonContext.Options),
             _ => throw new ArgumentOutOfRangeException(nameof(requestKind), requestKind, "Unknown scheduling request kind."),
         };
-
-    public void Dispose() => _factory.Dispose();
 }

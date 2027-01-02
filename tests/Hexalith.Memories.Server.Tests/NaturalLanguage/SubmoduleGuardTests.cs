@@ -363,10 +363,14 @@ public sealed partial class SubmoduleGuardTests
             start.Environment.Remove(key);
         }
 
+        start.Environment["DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER"] = "1";
+        start.Environment["MSBUILDDISABLENODEREUSE"] = "1";
         start.ArgumentList.Add("msbuild");
         start.ArgumentList.Add(project);
         start.ArgumentList.Add("-t:CheckSubmodules");
         start.ArgumentList.Add("-nologo");
+        start.ArgumentList.Add("-m:1");
+        start.ArgumentList.Add("-nr:false");
         start.ArgumentList.Add(fromSource ? "-p:Configuration=Debug" : "-p:Configuration=Release");
         start.ArgumentList.Add(fromSource ? "-p:UseHexalithProjectReferences=true" : "-p:UseHexalithProjectReferences=false");
         foreach (string argument in additionalArguments)

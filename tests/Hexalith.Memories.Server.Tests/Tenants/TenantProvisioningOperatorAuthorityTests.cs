@@ -60,7 +60,7 @@ using Shouldly;
 /// <summary>Exercises the tenant provisioning ingress and startup boundaries without external services.</summary>
 [Collection(TelemetryTestCollection.Name)]
 [Trait("Category", "Unit")]
-public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
+public sealed class TenantProvisioningOperatorAuthorityTests : IClassFixture<TenantProvisioningOperatorAuthorityFixture>, IDisposable
 {
     private const string AuthorizedSubject = "provisioning-operator";
     private const string TenantId = "victim-tenant";
@@ -68,15 +68,26 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
     private const string SecretMarker = "fixture-secret-value";
     private const long ArtifactRevision = 42;
 
-    private readonly TelemetryWebAppFactory _factory = new();
-    private readonly IDaprWorkflowClient _workflowClient = Substitute.For<IDaprWorkflowClient>();
-    private readonly IMemoriesCommandStore _commandStore = Substitute.For<IMemoriesCommandStore>();
+    private readonly TelemetryWebAppFactory _factory;
+    private readonly IDaprWorkflowClient _workflowClient;
+    private readonly IMemoriesCommandStore _commandStore;
+    private readonly MutableTestTimeProvider _timeProvider;
+    private readonly WebApplicationFactory<Program> _defaultHost;
     private readonly ConcurrentQueue<Activity> _activities = new();
     private readonly ActivityListener _listener;
 
     /// <summary>Starts a listener on the shared Memories tenant lifecycle activity source.</summary>
-    public TenantProvisioningOperatorAuthorityTests()
+    /// <param name="fixture">Shared default test host fixture.</param>
+    public TenantProvisioningOperatorAuthorityTests(TenantProvisioningOperatorAuthorityFixture fixture)
     {
+        ArgumentNullException.ThrowIfNull(fixture);
+        fixture.Reset();
+        _factory = fixture.Factory;
+        _workflowClient = fixture.WorkflowClient;
+        _commandStore = fixture.CommandStore;
+        _timeProvider = fixture.TimeProvider;
+        _defaultHost = fixture.DefaultHost;
+
         _listener = new ActivityListener
         {
             ShouldListenTo = source => source.Name == MemoriesActivitySource.SourceName,
@@ -110,7 +121,8 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
                 clock.Advance(TimeSpan.FromSeconds(60));
                 return exists ? new StoredTenantRegistryEntry(new(TenantId, "Test", TenantStatus.Active, clock.GetUtcNow()), null) : null;
             });
-        using WebApplicationFactory<Program> host = CreateHost(services => services.AddSingleton<TimeProvider>(clock));
+        _timeProvider.Set(clock);
+        WebApplicationFactory<Program> host = _defaultHost;
         using HttpClient client = CreateOperatorClient(host, delete ? "deleter" : "verifier", []);
         CancellationToken ct = TestContext.Current.CancellationToken;
         using HttpResponseMessage response = delete
@@ -143,7 +155,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
     {
         SetArtifactJson(_factory.DaprClient, OperatorIdentityArtifactJson.Serialize(CreateArtifact(
             DateTimeOffset.UtcNow, [ProvisioningOperator(AuthorizedSubject) with { CanonicalPrincipal = "system:*" }])));
-        using WebApplicationFactory<Program> host = CreateHost();
+        WebApplicationFactory<Program> host = _defaultHost;
         using HttpClient client = CreateOperatorClient(host, caller ? "*" : AuthorizedSubject, []);
         CancellationToken ct = TestContext.Current.CancellationToken;
         using HttpResponseMessage response = delete
@@ -189,7 +201,8 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
                 clock.Advance(TimeSpan.FromSeconds(60));
                 return Task.FromResult<WorkflowState>(null!);
             });
-        using WebApplicationFactory<Program> host = CreateHost(services => services.AddSingleton<TimeProvider>(clock));
+        _timeProvider.Set(clock);
+        WebApplicationFactory<Program> host = _defaultHost;
         using HttpClient client = CreateOperatorClient(host, "deleter", []);
         CancellationToken ct = TestContext.Current.CancellationToken;
         using HttpResponseMessage response = await client.DeleteAsync($"/api/v1/tenants/{TenantId}", ct);
@@ -214,7 +227,8 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
                 clock.Advance(TimeSpan.FromSeconds(60));
                 throw new DaprException("Canceled", new RpcException(new Status(StatusCode.Cancelled, "deadline")));
             });
-        using WebApplicationFactory<Program> host = CreateHost(services => services.AddSingleton<TimeProvider>(clock));
+        _timeProvider.Set(clock);
+        WebApplicationFactory<Program> host = _defaultHost;
         using HttpClient client = CreateOperatorClient(host, "verifier", []);
         CancellationToken ct = TestContext.Current.CancellationToken;
         using HttpResponseMessage response = await client.PostAsync($"/api/v1/tenants/{TenantId}/verify", null, ct);
@@ -239,7 +253,8 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
                 clock.Advance(TimeSpan.FromSeconds(60));
                 return new List<string>();
             });
-        using WebApplicationFactory<Program> host = CreateHost(services => services.AddSingleton<TimeProvider>(clock));
+        _timeProvider.Set(clock);
+        WebApplicationFactory<Program> host = _defaultHost;
         using HttpClient client = CreateOperatorClient(host, "verifier", []);
         CancellationToken ct = TestContext.Current.CancellationToken;
         using HttpResponseMessage response = await client.PostAsync($"/api/v1/tenants/{TenantId}/verify", null, ct);
@@ -277,7 +292,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
         };
         _factory.DaprClient.GetStateAsync<StoredTenantRegistryEntry?>("statestore", $"tenant-registry-{TenantId}",
             cancellationToken: Arg.Any<CancellationToken>()).Returns(current);
-        using WebApplicationFactory<Program> host = CreateHost();
+        WebApplicationFactory<Program> host = _defaultHost;
         using HttpClient client = CreateOperatorClient(host, "deleter", []);
         CancellationToken ct = TestContext.Current.CancellationToken;
         using HttpResponseMessage response = await client.DeleteAsync($"/api/v1/tenants/{TenantId}", ct);
@@ -308,7 +323,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
     public async Task Lifecycle_RequiresExactOperatorPrivilegeBeforeDependencies(bool delete, string subject, bool tenantClaim)
     {
         ConfigureLifecycleOperators(_factory.DaprClient);
-        using WebApplicationFactory<Program> host = CreateHost();
+        WebApplicationFactory<Program> host = _defaultHost;
         using HttpClient client = CreateOperatorClient(host, subject, tenantClaim ? [TenantId] : []);
         CancellationToken ct = TestContext.Current.CancellationToken;
         using HttpResponseMessage response = delete
@@ -337,7 +352,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
             $"system:{AuthorizedSubject}", true,
             [permitted ? OperatorLifecycleOperation.GrantAmendment : OperatorLifecycleOperation.TenantProvisioning]);
         SetArtifactJson(_factory.DaprClient, OperatorIdentityArtifactJson.Serialize(CreateArtifact(DateTimeOffset.UtcNow, [human])));
-        using WebApplicationFactory<Program> host = CreateHost();
+        WebApplicationFactory<Program> host = _defaultHost;
         using HttpClient client = CreateOperatorClient(host, AuthorizedSubject, tenantClaim ? [TenantId] : []);
         using var malformed = new StringContent("{", Encoding.UTF8, "application/json");
         using HttpResponseMessage response = await client.PatchAsync(
@@ -363,7 +378,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
         SetArtifactJson(_factory.DaprClient, OperatorIdentityArtifactJson.Serialize(CreateArtifact(DateTimeOffset.UtcNow,
             [new(ServerTestBearerToken.Issuer, AuthorizedSubject, $"system:{AuthorizedSubject}", true,
                 [OperatorLifecycleOperation.GrantAmendment])])));
-        using WebApplicationFactory<Program> host = CreateHost();
+        WebApplicationFactory<Program> host = _defaultHost;
         using HttpClient client = CreateOperatorClient(host, AuthorizedSubject, []);
         string path = $"/api/v1/tenants/{TenantId}/grant";
         TenantGrantAmendmentInput change = new("id", 0, ["Worker-a"], []);
@@ -485,7 +500,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
                 Arg.Any<CancellationToken>())
             .Returns(call => Task.FromResult(call.ArgAt<string>(1)));
 
-        using WebApplicationFactory<Program> host = CreateHost();
+        WebApplicationFactory<Program> host = _defaultHost;
         using HttpClient client = CreateOperatorClient(host, AuthorizedSubject, tenantClaims: []);
         using var content = new StringContent(
             """
@@ -586,7 +601,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
                 Arg.Do<TenantProvisioningWorkflowInput>(input => scheduled = input),
                 (DateTimeOffset?)null, Arg.Any<CancellationToken>())
             .Returns(call => Task.FromResult(call.ArgAt<string>(1)));
-        using WebApplicationFactory<Program> host = CreateHost();
+        WebApplicationFactory<Program> host = _defaultHost;
         using HttpClient client = CreateOperatorClient(host, AuthorizedSubject, tenantClaims: []);
         using JsonContent content = JsonContent.Create(new TenantProvisioningInput(TenantId, "A tenant"));
 
@@ -650,7 +665,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
     public async Task PostTenants_RefusesInvalidGrantBeforeRegistryOrScheduling(string? appId)
     {
         ConfigureOperatorArtifact(_factory.DaprClient, AuthorizedSubject);
-        using WebApplicationFactory<Program> host = CreateHost();
+        WebApplicationFactory<Program> host = _defaultHost;
         using HttpClient client = CreateOperatorClient(host, AuthorizedSubject, tenantClaims: []);
         using JsonContent content = JsonContent.Create(new TenantProvisioningInput(TenantId, "A tenant")
         {
@@ -686,7 +701,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
                 AllowProvisioningRetry = projectedStatus == TenantStatus.Failed,
                 GrantAppIds = historical ? null : ["worker-b"],
             });
-        using WebApplicationFactory<Program> host = CreateHost();
+        WebApplicationFactory<Program> host = _defaultHost;
         using HttpClient client = CreateOperatorClient(host, AuthorizedSubject, tenantClaims: []);
         using JsonContent content = JsonContent.Create(new TenantProvisioningInput(TenantId, "A tenant") { GrantAppIds = [] });
 
@@ -724,7 +739,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
                 nameof(TenantProvisioningWorkflow), Arg.Any<string>(), Arg.Any<TenantProvisioningWorkflowInput>(),
                 (DateTimeOffset?)null, Arg.Any<CancellationToken>())
             .Returns(call => Task.FromResult(call.ArgAt<string>(1)));
-        using WebApplicationFactory<Program> host = CreateHost();
+        WebApplicationFactory<Program> host = _defaultHost;
         using HttpClient client = CreateOperatorClient(host, AuthorizedSubject, tenantClaims: []);
 
         foreach (string guess in new[] { "worker-b", "Worker-a" })
@@ -752,7 +767,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
     public async Task PostTenants_RefusesInvalidProvisioningTenantWithoutReadingRegistryOrScheduling(string tenantId)
     {
         ConfigureOperatorArtifact(_factory.DaprClient, AuthorizedSubject);
-        using WebApplicationFactory<Program> host = CreateHost();
+        WebApplicationFactory<Program> host = _defaultHost;
         using HttpClient client = CreateOperatorClient(host, AuthorizedSubject, tenantClaims: []);
         using JsonContent content = JsonContent.Create(new TenantProvisioningInput(tenantId, "A tenant"));
 
@@ -795,7 +810,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
             .Returns(initial);
         _factory.DaprClient.GetStateAndETagAsync<StoredTenantRegistryEntry?>("statestore", stateKey, cancellationToken: CancellationToken.None)
             .Returns((initial, "initial-etag"), (current, "current-etag"));
-        using WebApplicationFactory<Program> host = CreateHost();
+        WebApplicationFactory<Program> host = _defaultHost;
         ConfigureLifecycleOperators(_factory.DaprClient);
         using HttpClient client = CreateOperatorClient(host, "deleter", []);
 
@@ -919,7 +934,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
                 : store.CommitTenantLifecycleAsync(TenantId, call.Arg<UpdateTenantLifecycleStatusCommand>(), call.ArgAt<string>(2), CancellationToken.None));
         _workflowClient.ScheduleNewWorkflowAsync(nameof(TenantDeletionWorkflow), committedOwner, Arg.Any<TenantDeletionInput>())
             .Returns(committedOwner);
-        using WebApplicationFactory<Program> host = CreateHost();
+        WebApplicationFactory<Program> host = _defaultHost;
         ConfigureLifecycleOperators(_factory.DaprClient);
         using HttpClient client = CreateOperatorClient(host, "deleter", []);
 
@@ -1125,7 +1140,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
             spoofedClaims.Add(new Claim(tenantClaimType, TenantId));
         }
 
-        using WebApplicationFactory<Program> host = CreateHost();
+        WebApplicationFactory<Program> host = _defaultHost;
         using HttpClient client = CreateOperatorClient(host, subject, tenantClaims: [], spoofedClaims);
         using var content = new StringContent(
             """{"tenantId":"victim-tenant","displayName":"","initiatingPrincipal":"system:spoof"}""",
@@ -1146,7 +1161,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
         string contentType)
     {
         ConfigureOperatorArtifact(_factory.DaprClient, AuthorizedSubject);
-        using WebApplicationFactory<Program> host = CreateHost();
+        WebApplicationFactory<Program> host = _defaultHost;
         using HttpClient client = CreateOperatorClient(host, "unlisted-operator", tenantClaims: []);
         using var content = new StringContent($$"""{"tenantId":"{{TenantId}}","{{SecretMarker}}""", Encoding.UTF8, contentType);
 
@@ -1200,7 +1215,8 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
         };
         SetArtifactJson(_factory.DaprClient, artifactJson);
 
-        using WebApplicationFactory<Program> host = CreateHost(services => services.AddSingleton<TimeProvider>(clock));
+        _timeProvider.Set(clock);
+        WebApplicationFactory<Program> host = _defaultHost;
         using HttpClient client = CreateOperatorClient(host, AuthorizedSubject, tenantClaims: []);
         if (failureMode == "stale")
         {
@@ -1228,7 +1244,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
         string contentType, HttpStatusCode expectedStatus)
     {
         ConfigureOperatorArtifact(_factory.DaprClient, AuthorizedSubject);
-        using WebApplicationFactory<Program> host = CreateHost();
+        WebApplicationFactory<Program> host = _defaultHost;
         using HttpClient client = CreateOperatorClient(host, AuthorizedSubject, tenantClaims: []);
         using var content = new StringContent("{", Encoding.UTF8, contentType);
 
@@ -1390,7 +1406,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
             "foreign-tenant-claim" => ["other-tenant"],
             _ => [],
         };
-        using WebApplicationFactory<Program> host = CreateHost();
+        WebApplicationFactory<Program> host = _defaultHost;
         using HttpClient client = CreateOperatorClient(host, subject, claims);
 
         using HttpResponseMessage response = await client.GetAsync(
@@ -1477,7 +1493,7 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
     [Fact]
     public void ProvisioningWorkflowAndAllInvokedActivities_AreRegisteredAndActivateThroughDaprFactory()
     {
-        using WebApplicationFactory<Program> host = CreateHost();
+        WebApplicationFactory<Program> host = _defaultHost;
         using IServiceScope scope = host.Services.CreateScope();
         IServiceProvider services = scope.ServiceProvider;
         IWorkflowsFactory factory = services.GetRequiredService<IWorkflowsFactory>();
@@ -1515,8 +1531,8 @@ public sealed class TenantProvisioningOperatorAuthorityTests : IDisposable
     /// <inheritdoc />
     public void Dispose()
     {
+        _timeProvider.Reset();
         _listener.Dispose();
-        _factory.Dispose();
     }
 
     /// <summary>Configures the Dapr secret response with a valid artifact for the named test bearer subjects.</summary>

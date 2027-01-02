@@ -103,6 +103,10 @@ internal static class ProviderBoundaryAnalyzer
         {
             switch (node)
             {
+                case LiteralExpressionSyntax:
+                    // Primitive and null literals cannot introduce Redis or FalkorDB SDK types.
+                    break;
+
                 case ExpressionSyntax expressionSyntax:
                     // Note: TypeSyntax derives from ExpressionSyntax in Roslyn, so handling ExpressionSyntax
                     // directly covers both type references and identifier/name expressions without shadowing

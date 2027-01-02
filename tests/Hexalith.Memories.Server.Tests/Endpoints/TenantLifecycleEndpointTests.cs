@@ -29,21 +29,26 @@ using NSubstitute;
 using Shouldly;
 
 /// <summary>Tests tenant lifecycle HTTP results against the registered workflow and state-store seams.</summary>
-public sealed class TenantLifecycleEndpointTests : IDisposable
+public sealed class TenantLifecycleEndpointTests : IClassFixture<TenantLifecycleEndpointFixture>
 {
     private const string TenantId = "tenant-a";
     private const string StateStore = "statestore";
     private const string StateKey = "tenant-registry-" + TenantId;
     private const string InternalError = "private sidecar diagnostic";
 
-    private readonly EventStoreWebAppFactory _factory = new();
-    private readonly IDaprWorkflowClient _workflowClient = Substitute.For<IDaprWorkflowClient>();
+    private readonly EventStoreWebAppFactory _factory;
+    private readonly IDaprWorkflowClient _workflowClient;
     private readonly WebApplicationFactory<Program> _host;
 
-    public TenantLifecycleEndpointTests()
+    /// <summary>Initializes a new instance of the <see cref="TenantLifecycleEndpointTests"/> class.</summary>
+    /// <param name="fixture">Shared tenant lifecycle host fixture.</param>
+    public TenantLifecycleEndpointTests(TenantLifecycleEndpointFixture fixture)
     {
-        _host = _factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(
-            services => services.AddSingleton(_workflowClient)));
+        ArgumentNullException.ThrowIfNull(fixture);
+        fixture.Reset();
+        _factory = fixture.Factory;
+        _workflowClient = fixture.WorkflowClient;
+        _host = fixture.Host;
     }
 
     [Theory]
@@ -315,12 +320,6 @@ public sealed class TenantLifecycleEndpointTests : IDisposable
         await AssertErrorAsync(response, HttpStatusCode.Forbidden, "OPERATOR_FORBIDDEN");
         _factory.DaprClient.ReceivedCalls().ShouldBeEmpty();
         _workflowClient.ReceivedCalls().ShouldBeEmpty();
-    }
-
-    public void Dispose()
-    {
-        _host.Dispose();
-        _factory.Dispose();
     }
 
     private void StubActiveTenant()

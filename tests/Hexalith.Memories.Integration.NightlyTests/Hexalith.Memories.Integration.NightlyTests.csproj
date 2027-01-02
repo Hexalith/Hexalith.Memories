@@ -65,6 +65,7 @@
     <Compile Include="..\Hexalith.Memories.IntegrationTests\AssemblyInfo.cs" Link="AssemblyInfo.cs" />
     <Compile Include="..\Hexalith.Memories.IntegrationTests\Cli\CliSearchIntegrationTests.cs" Link="Cli\CliSearchIntegrationTests.cs" />
     <Compile Include="..\Hexalith.Memories.IntegrationTests\EventStoreIntegration\EventIngestionPipelineIntegrationTests.cs" Link="EventStoreIntegration\EventIngestionPipelineIntegrationTests.cs" />
+    <Compile Include="..\Hexalith.Memories.IntegrationTests\EventStoreIntegration\PubSubAspireIngestionPipelineFixture.cs" Link="EventStoreIntegration\PubSubAspireIngestionPipelineFixture.cs" />
     <Compile Include="..\Hexalith.Memories.IntegrationTests\Factories\IndexInputFactory.cs" Link="Factories\IndexInputFactory.cs" />
     <Compile Include="..\Hexalith.Memories.IntegrationTests\Fixtures\AspireContainerRemovalTrace.cs" Link="Fixtures\AspireContainerRemovalTrace.cs" />
     <Compile Include="..\Hexalith.Memories.IntegrationTests\Fixtures\TrustedInternalAdmissionIntegrationCollection.cs" Link="Fixtures\TrustedInternalAdmissionIntegrationCollection.cs" />

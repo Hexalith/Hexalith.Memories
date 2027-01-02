@@ -7,9 +7,9 @@ runs:
       shell: bash
       run: python3 tools/validate-coverage.py --manifest TestResults/shared-ci/unit.json --config tests/tooling/coverage_gate/line-coverage-gate.json
 
-    - name: Validate built Release NuGet packages without rebuilding
+    - name: Validate release package and container inventories without rebuilding
       shell: bash
-      run: python3 tools/validate-built-packages.py
+      run: python3 tools/validate-built-packages.py --inventory-only
 
     - name: Validate Memories NuGet package consumers without rebuilding
       shell: bash
@@ -53,6 +53,10 @@ runs:
         PYTHONDONTWRITEBYTECODE: '1'
         PYTHONHASHSEED: '0'
       run: env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY python3 -m unittest discover -s tests/tooling/access_telemetry_owner_discovery -p "test_*.py"
+
+    - name: Run nightly sharding fixtures
+      shell: bash
+      run: env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY python3 -m unittest discover -s tests/tooling/nightly_sharding -p "test_*.py"
 
     - name: Run access-telemetry functional-retention safety fixtures
       shell: bash

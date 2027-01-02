@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import re
 import subprocess
@@ -263,32 +265,52 @@ def validate_nupkgs(package_dir: Path, expected_ids: set[str], version: str) -> 
         raise ValueError("Hexalith.Memories.Mcp must reference Hexalith.Memories.ServiceDefaults exactly once")
 
 
-def main() -> int:
+def _pack_project(project: str, output_dir: Path) -> None:
+    subprocess.run(
+        [
+            "dotnet",
+            "pack",
+            project,
+            "--configuration",
+            "Release",
+            "--no-build",
+            "--no-restore",
+            "--disable-build-servers",
+            f"-p:Version={CI_TEST_VERSION}",
+            f"-p:PackageVersion={CI_TEST_VERSION}",
+            "-p:ContinuousIntegrationBuild=true",
+            "--output",
+            str(output_dir),
+        ],
+        check=True,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--inventory-only",
+        action="store_true",
+        help="Validate package and container project inventories without packing temporary .nupkg archives.",
+    )
+    args = parser.parse_args(argv)
     packages = validate_inventory()
     images = validate_container_inventory()
+    if args.inventory_only:
+        print(
+            f"Validated {len(packages)} package declarations and "
+            f"{len(images)} container project declarations."
+        )
+        return 0
     expected_ids = {entry["id"] for entry in packages}
     with tempfile.TemporaryDirectory(prefix="hexalith-memories-packages-") as temp:
         output_dir = Path(temp) / "nupkg"
         output_dir.mkdir()
-        for entry in packages:
-            subprocess.run(
-                [
-                    "dotnet",
-                    "pack",
-                    entry["project"],
-                    "--configuration",
-                    "Release",
-                    "--no-build",
-                    "--no-restore",
-                    "--disable-build-servers",
-                    f"-p:Version={CI_TEST_VERSION}",
-                    f"-p:PackageVersion={CI_TEST_VERSION}",
-                    "-p:ContinuousIntegrationBuild=true",
-                    "--output",
-                    str(output_dir),
-                ],
-                check=True,
-            )
+        max_workers = min(4, len(packages))
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = [executor.submit(_pack_project, entry["project"], output_dir) for entry in packages]
+            for future in futures:
+                future.result()
         validate_nupkgs(output_dir, expected_ids, CI_TEST_VERSION)
     print(
         f"Validated {len(packages)} built Release NuGet packages and "

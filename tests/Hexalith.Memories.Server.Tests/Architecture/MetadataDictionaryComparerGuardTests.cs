@@ -5,6 +5,8 @@
 
 namespace Hexalith.Memories.Server.Tests.Architecture;
 
+using System.Collections.Concurrent;
+
 using Hexalith.Memories.TestHelpers.Documentation;
 
 using Microsoft.CodeAnalysis;
@@ -34,12 +36,17 @@ public sealed class MetadataDictionaryComparerGuardTests
 
         // Directory.Build.targets enables these symbols on the supported EventStore source and package profiles.
         string[][] profiles = [[], ["HEXALITH_DEVELOPMENT_CATALOG_SOURCE", "HEXALITH_EVENTSTORE_MULTI_DOMAIN_WORKLOAD"]];
-        foreach (string[] symbols in profiles)
+        (string[] Violations, int CheckedCount)[] profileResults = new (string[], int)[profiles.Length];
+        _ = Parallel.For(0, profiles.Length, i =>
         {
-            CSharpParseOptions options = CSharpParseOptions.Default.WithPreprocessorSymbols(symbols);
+            CSharpParseOptions options = CSharpParseOptions.Default.WithPreprocessorSymbols(profiles[i]);
             SyntaxTree[] trees = sources.Select(source => CSharpSyntaxTree.ParseText(source.Text, options, source.Path)).ToArray();
-            CheckConstructors(trees, out int checkedCount)
-                .ShouldBeEmpty("Metadata dictionaries must pass StringComparer.Ordinal explicitly.");
+            string[] violations = CheckConstructors(trees, out int checkedCount);
+            profileResults[i] = (violations, checkedCount);
+        });
+        foreach ((string[] violations, int checkedCount) in profileResults)
+        {
+            violations.ShouldBeEmpty("Metadata dictionaries must pass StringComparer.Ordinal explicitly.");
             checkedCount.ShouldBeGreaterThan(0, "The guard must bind constructors in the Server sources.");
         }
     }
@@ -81,11 +88,12 @@ public sealed class MetadataDictionaryComparerGuardTests
         var metadataDictionary = dictionary.Construct(compilation.GetSpecialType(SpecialType.System_String), metadata);
         var stringComparer = compilation.GetTypeByMetadataName("System.StringComparer");
 
-        checkedCount = 0;
-        List<string> violations = [];
-        foreach (SyntaxTree tree in trees)
+        int totalChecked = 0;
+        ConcurrentBag<string> violations = [];
+        _ = Parallel.ForEach(trees, tree =>
         {
-            SemanticModel model = compilation.GetSemanticModel(tree);
+            SemanticModel? model = null;
+            int localChecked = 0;
             foreach (ExpressionSyntax expression in tree.GetRoot().DescendantNodes().OfType<ExpressionSyntax>())
             {
                 if (expression is not (BaseObjectCreationExpressionSyntax or CollectionExpressionSyntax))
@@ -93,13 +101,14 @@ public sealed class MetadataDictionaryComparerGuardTests
                     continue;
                 }
 
+                model ??= compilation.GetSemanticModel(tree);
                 TypeInfo typeInfo = model.GetTypeInfo(expression);
                 if (!SymbolEqualityComparer.Default.Equals(typeInfo.Type ?? typeInfo.ConvertedType, metadataDictionary))
                 {
                     continue;
                 }
 
-                checkedCount++;
+                localChecked++;
                 if (model.GetOperation(expression) is IObjectCreationOperation creation
                     && creation.Arguments.Any(argument => argument is
                     {
@@ -114,8 +123,14 @@ public sealed class MetadataDictionaryComparerGuardTests
                 FileLinePositionSpan location = expression.GetLocation().GetLineSpan();
                 violations.Add($"{location.Path}:{location.StartLinePosition.Line + 1}");
             }
-        }
 
-        return [.. violations];
+            if (localChecked > 0)
+            {
+                _ = Interlocked.Add(ref totalChecked, localChecked);
+            }
+        });
+
+        checkedCount = totalChecked;
+        return [.. violations.OrderBy(static item => item, StringComparer.Ordinal)];
     }
 }

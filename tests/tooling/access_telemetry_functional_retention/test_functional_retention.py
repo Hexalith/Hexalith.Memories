@@ -1,5 +1,6 @@
 """Historical VM orchestration and reusable semantic regressions; offline only."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -738,26 +739,57 @@ class AssetFetchTests(unittest.TestCase):
 
 
 class SourceArchiveGuardTests(unittest.TestCase):
+    @staticmethod
+    def _msbuild_env():
+        env = os.environ.copy()
+        env["DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER"] = "1"
+        env["MSBUILDDISABLENODEREUSE"] = "1"
+        return env
+
     def invoke(self, *properties, target="GuardSourceContainerArchive"):
-        result = subprocess.run([shutil.which("dotnet"), "msbuild", str(ROOT / "src/Hexalith.Memories.AccessTelemetry.Clock/Hexalith.Memories.AccessTelemetry.Clock.csproj"), "-nologo", "-t:" + target, "-p:UseHexalithProjectReferences=true", "-p:Configuration=Debug", *properties], cwd=ROOT, capture_output=True, text=True, timeout=30)
+        result = subprocess.run([shutil.which("dotnet"), "msbuild", str(ROOT / "src/Hexalith.Memories.AccessTelemetry.Clock/Hexalith.Memories.AccessTelemetry.Clock.csproj"), "-nologo", "-m:1", "-nr:false", "-t:" + target, "-p:UseHexalithProjectReferences=true", "-p:Configuration=Debug", *properties], cwd=ROOT, env=self._msbuild_env(), capture_output=True, text=True, timeout=30)
         return result
 
     def test_only_absolute_local_debug_archive_is_allowed(self):
         args = ["-p:LocalSourceContainerArchive=true", "-p:ContainerArchiveOutputPath=/tmp/functional-guard-test.tar"]
-        result = self.invoke(*args)
+        invalid_cases = (
+            ("-p:ContainerRegistry=example.invalid",),
+            ("-p:RegistryUrl=example.invalid",),
+            ("-p:Configuration=Release",),
+            ("-p:ContainerArchiveOutputPath=relative.tar",),
+            ("-p:EnableContainer=false",),
+            ("-p:LocalSourceContainerArchive=false",),
+        )
+        all_calls = [args, *([*args, *additional] for additional in invalid_cases)]
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            results = list(executor.map(lambda call_args: self.invoke(*call_args), all_calls))
+        result = results[0]
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        for additional in (("-p:ContainerRegistry=example.invalid",), ("-p:RegistryUrl=example.invalid",), ("-p:Configuration=Release",), ("-p:ContainerArchiveOutputPath=relative.tar",), ("-p:EnableContainer=false",), ("-p:LocalSourceContainerArchive=false",)):
+        for additional, case_result in zip(invalid_cases, results[1:], strict=True):
             with self.subTest(additional=additional):
-                self.assertNotEqual(0, self.invoke(*args, *additional).returncode)
+                self.assertNotEqual(0, case_result.returncode)
 
     def test_package_pack_and_release_source_guards_are_preserved(self):
-        self.assertNotEqual(0, self.invoke("-p:LocalSourceContainerArchive=true", "-p:ContainerArchiveOutputPath=/tmp/functional-guard-test.tar", target="FailPackWithHexalithProjectReferences").returncode)
-        self.assertNotEqual(0, self.invoke("-p:Configuration=Release", target="FailReleaseWithHexalithProjectReferences").returncode)
+        cases = (
+            (("-p:LocalSourceContainerArchive=true", "-p:ContainerArchiveOutputPath=/tmp/functional-guard-test.tar"), "FailPackWithHexalithProjectReferences"),
+            (("-p:Configuration=Release",), "FailReleaseWithHexalithProjectReferences"),
+        )
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(lambda c: self.invoke(*c[0], target=c[1]), cases))
+        for case_result in results:
+            self.assertNotEqual(0, case_result.returncode)
 
     def test_local_archive_property_cannot_select_package_daemon_or_registry_output(self):
-        for options in (("-p:UseHexalithProjectReferences=false", "-p:LocalSourceContainerArchive=true"), ("-p:UseHexalithProjectReferences=false", "-p:FunctionalRetentionArchive=true"), ("-p:UseHexalithProjectReferences=false", "-p:LocalSourceContainerArchive=true", "-p:ContainerArchiveOutputPath=/tmp/functional-guard-test.tar")):
+        cases = (
+            ("-p:UseHexalithProjectReferences=false", "-p:LocalSourceContainerArchive=true"),
+            ("-p:UseHexalithProjectReferences=false", "-p:FunctionalRetentionArchive=true"),
+            ("-p:UseHexalithProjectReferences=false", "-p:LocalSourceContainerArchive=true", "-p:ContainerArchiveOutputPath=/tmp/functional-guard-test.tar"),
+        )
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            results = list(executor.map(lambda opts: self.invoke(*opts), cases))
+        for options, case_result in zip(cases, results, strict=True):
             with self.subTest(options=options):
-                self.assertNotEqual(0, self.invoke(*options).returncode)
+                self.assertNotEqual(0, case_result.returncode)
 
     def hook(self, target, *properties):
         with tempfile.TemporaryDirectory(prefix="functional-msbuild-hook-") as temporary:
@@ -768,24 +800,36 @@ class SourceArchiveGuardTests(unittest.TestCase):
                                f'<Import Project="{ROOT / "Directory.Build.props"}" />'
                                f'<Import Project="{ROOT / "Directory.Build.targets"}" />'
                                + ''.join(f'<Target Name="{name}"><WriteLinesToFile File="{marker}" Lines="{name}" /></Target>' for name in ("Publish", "PublishContainer", "Pack", "GenerateNuspec")) + '</Project>')
-            result = subprocess.run([shutil.which("dotnet"), "msbuild", str(project), "-nologo", "-t:" + target, "-p:UseHexalithProjectReferences=true", "-p:Configuration=Debug", *properties], cwd=ROOT, capture_output=True, text=True, timeout=30)
+            result = subprocess.run([shutil.which("dotnet"), "msbuild", str(project), "-nologo", "-m:1", "-nr:false", "-t:" + target, "-p:UseHexalithProjectReferences=true", "-p:Configuration=Debug", *properties], cwd=ROOT, env=self._msbuild_env(), capture_output=True, text=True, timeout=30)
             return result, marker.exists()
 
     def test_real_beforetargets_hooks_refuse_before_publication_markers(self):
         valid = ("-p:LocalSourceContainerArchive=true", "-p:ContainerArchiveOutputPath=/tmp/functional-hook.tar")
+        invalid_variants = (
+            (),
+            ("-p:LocalSourceContainerArchive=true",),
+            (*valid, "-p:ContainerRegistry=remote.invalid"),
+            (*valid, "-p:Configuration=Release"),
+            (*valid, "-p:UseHexalithProjectReferences=false"),
+            ("-p:UseHexalithProjectReferences=false", "-p:FunctionalRetentionArchive=true"),
+        )
+        cases: list[tuple[str, tuple[str, ...], bool]] = []
         for target in ("Publish", "PublishContainer"):
-            result, marked = self.hook(target, *valid)
-            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-            self.assertTrue(marked)
-            for invalid in ((), ("-p:LocalSourceContainerArchive=true",), (*valid, "-p:ContainerRegistry=remote.invalid"), (*valid, "-p:Configuration=Release"), (*valid, "-p:UseHexalithProjectReferences=false"), ("-p:UseHexalithProjectReferences=false", "-p:FunctionalRetentionArchive=true")):
-                with self.subTest(target=target, invalid=invalid):
-                    result, marked = self.hook(target, *invalid)
+            cases.append((target, valid, True))
+            for invalid in invalid_variants:
+                cases.append((target, invalid, False))
+        for target in ("Pack", "GenerateNuspec"):
+            cases.append((target, valid, False))
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            results = list(executor.map(lambda c: self.hook(c[0], *c[1]), cases))
+        for (target, props, expect_allowed), (result, marked) in zip(cases, results, strict=True):
+            if expect_allowed:
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertTrue(marked)
+            else:
+                with self.subTest(target=target, invalid=props):
                     self.assertNotEqual(0, result.returncode)
                     self.assertFalse(marked)
-        for target in ("Pack", "GenerateNuspec"):
-            result, marked = self.hook(target, *valid)
-            self.assertNotEqual(0, result.returncode)
-            self.assertFalse(marked)
 
 
 class SourceClosureTests(unittest.TestCase):

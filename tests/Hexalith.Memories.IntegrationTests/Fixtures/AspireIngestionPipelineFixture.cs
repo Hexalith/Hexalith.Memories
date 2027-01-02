@@ -79,7 +79,7 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
     private static readonly TimeSpan EndpointReadyTimeout = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan EndpointProbeTimeout = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan DaprSecretProbeTimeout = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan EndpointPollInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan EndpointPollInterval = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan DockerVolumeCleanupTimeout = TimeSpan.FromSeconds(30);
     private static readonly HttpStatusCode[] DaprSecretFailClosedStatusCodes =
     [
@@ -2881,6 +2881,8 @@ public sealed partial class AspireIngestionPipelineFixture : IAsyncLifetime
             context.EnvironmentVariables["Ingestion__OwnershipGeneration"] = _ownershipGeneration;
             context.EnvironmentVariables["Ingestion__OwnershipWriterExclusionEvidenceId"] = _redisVolumeName;
             context.EnvironmentVariables["Ingestion__UrlFetcher__AllowPrivateHosts"] = _allowPrivateHosts ? "true" : "false";
+            context.EnvironmentVariables["Logging__LogLevel__System.Net.Http.HttpClient"] = "Warning";
+            context.EnvironmentVariables["Logging__LogLevel__Polly"] = "Warning";
             if (AdmissionProfileRequested)
             {
                 context.EnvironmentVariables["Memories__Testing__TraceWorkAdmissionReference"] = "true";

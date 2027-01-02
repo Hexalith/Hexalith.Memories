@@ -1268,6 +1268,7 @@ metadata:
 spec:
   serviceAccountName: memories-mcp
   restartPolicy: Never
+  terminationGracePeriodSeconds: 0
   containers:
     - name: client
       image: {self.mcp_image}

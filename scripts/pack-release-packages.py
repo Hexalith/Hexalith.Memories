@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -171,7 +172,11 @@ def pack_release_packages(
     packages = validate_inventory(root)
     env = sanitized_env()
 
-    evaluated = [evaluate_project_package(root, entry, env) for entry in packages]
+    max_workers = min(4, len(packages))
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        evaluated = list(
+            executor.map(lambda entry: evaluate_project_package(root, entry, env), packages)
+        )
     versions = {item["PackageVersion"] for item in evaluated}
     if len(versions) != 1:
         raise ValueError(
@@ -195,16 +200,21 @@ def pack_release_packages(
 
     output.mkdir(parents=True, exist_ok=False)
     try:
-        for entry in packages:
+        def _run_pack(entry: dict[str, str]) -> tuple[str, int]:
             completed = subprocess.run(
                 pack_command(entry["project"], evaluated_version, output),
                 cwd=root,
                 env=env,
                 check=False,
             )
-            if completed.returncode != 0:
+            return entry["id"], completed.returncode
+
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            pack_results = list(executor.map(_run_pack, packages))
+        for package_id, returncode in pack_results:
+            if returncode != 0:
                 raise ValueError(
-                    f"dotnet pack failed for {entry['id']} (exit {completed.returncode})"
+                    f"dotnet pack failed for {package_id} (exit {returncode})"
                 )
 
         for path, expected_digest in before_digests.items():

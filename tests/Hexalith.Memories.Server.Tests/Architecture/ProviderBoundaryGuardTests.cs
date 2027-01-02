@@ -80,14 +80,23 @@ public sealed class ProviderBoundaryGuardTests
             [ImplicitServerGlobalUsings, .. trees],
             References);
 
-        Dictionary<string, IReadOnlyList<string>> providerReferences = new(StringComparer.Ordinal);
-        Dictionary<string, IReadOnlyList<string>> declaredNamespaces = new(StringComparer.Ordinal);
+        IReadOnlyList<string>[] providerResults = new IReadOnlyList<string>[sources.Length];
+        IReadOnlyList<string>[] namespaceResults = new IReadOnlyList<string>[sources.Length];
+
+        _ = Parallel.For(0, sources.Length, i =>
+        {
+            providerResults[i] = ProviderBoundaryAnalyzer.FindProviderReferencesInCompilation(compilation, trees[i]);
+            namespaceResults[i] = ProviderBoundaryAnalyzer.FindDeclaredNamespaces(trees[i]);
+        });
+
+        Dictionary<string, IReadOnlyList<string>> providerReferences = new(sources.Length, StringComparer.Ordinal);
+        Dictionary<string, IReadOnlyList<string>> declaredNamespaces = new(sources.Length, StringComparer.Ordinal);
 
         for (int i = 0; i < sources.Length; i++)
         {
             string relativePath = sources[i].RelativePath;
-            providerReferences[relativePath] = ProviderBoundaryAnalyzer.FindProviderReferencesInCompilation(compilation, trees[i]);
-            declaredNamespaces[relativePath] = ProviderBoundaryAnalyzer.FindDeclaredNamespaces(trees[i]);
+            providerReferences[relativePath] = providerResults[i];
+            declaredNamespaces[relativePath] = namespaceResults[i];
         }
 
         IReadOnlyList<string> violations = ProviderBoundaryAnalyzer.EvaluateBoundary(
